@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Run one K6 scenario as a Kubernetes Job against the service that is deployed in a cluster, wait for the Job and
+# print the K6 summary.
+#
+# Usage: run-k8s-load-test.sh [-s scenario] [-p profile] [-n namespace] [-H api_host] [-P api_port]
+#                             [-r remote_write_url] [-t timeout_seconds] [-k]
+#   -s  scenario script of tests/Load/scripts, without .js (default: health)
+#   -p  smoke, average, stress, spike or all (default: smoke); every profile named is run by the one Job
+#   -n  namespace of the Job and of its ConfigMaps (default: the namespace of the current kubectl context)
+#   -H  host name of the service as the pod resolves it (default: notification-service)
+#   -P  port of the service (default: 8081)
+#   -r  Prometheus remote-write URL: the Job then exports its metrics with K6's experimental-prometheus-rw output
+#   -t  seconds to wait for the Job (default: 900); the Job's own deadline is 60 seconds longer
+#   -k  keep the Job and the ConfigMaps (default: delete them when the script ends)
+# A scenario name that is a profile name and has no script of its own (`-s smoke`) means that profile of `health`.
+# Environment: KUBECTL (default kubectl) is the client; KUBECONFIG and the current context select the cluster.
+# Exit status: 0 the Job succeeded; 1 K6 failed (a crossed threshold or a failed check) or the Job timed out;
+# 2 usage error or a missing tool.
+set -euo pipefail
+
+LOAD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "${LOAD_DIR}/../.." && pwd)"
+TEMPLATE="${LOAD_DIR}/k8s/k6-job.yaml"
+KUBECTL="${KUBECTL:-kubectl}"
+CONFIGMAP_PREFIX="k6-load-test"
+PROFILES="smoke average stress spike"
+
+scenario=""
+profile=""
+namespace=""
+api_host="notification-service"
+api_port="8081"
+remote_write_url=""
+timeout_seconds=900
+keep=false
+
+usage() {
+  echo "Usage: run-k8s-load-test.sh [-s scenario] [-p smoke|average|stress|spike|all] [-n namespace] [-H api_host] [-P api_port] [-r remote_write_url] [-t timeout_seconds] [-k]" >&2
+  exit 2
+}
+
+fail() {
+  echo "Error: $*" >&2
+  exit 2
+}
+
+while getopts ':s:p:n:H:P:r:t:kh' option; do
+  case "${option}" in
+    s) scenario="${OPTARG}" ;;
+    p) profile="${OPTARG}" ;;
+    n) namespace="${OPTARG}" ;;
+    H) api_host="${OPTARG}" ;;
+    P) api_port="${OPTARG}" ;;
+    r) remote_write_url="${OPTARG}" ;;
+    t) timeout_seconds="${OPTARG}" ;;
+    k) keep=true ;;
+    *) usage ;;
+  esac
+done
+[[ $# -eq $((OPTIND - 1)) ]] || usage
+
+scenarios="$("${LOAD_DIR}/get-load-test-scenarios.sh")"
+[[ -n "${scenarios}" ]] || fail "No load test scenarios found."
+
+# `-s smoke` is the form of the acceptance check of the issue: a profile name without a script selects `health`.
+if [[ -n "${scenario}" && -z "${profile}" && " ${PROFILES} " == *" ${scenario} "* ]] \
+  && ! grep -qxF -- "${scenario}" <<<"${scenarios}"; then
+  profile="${scenario}"
+  scenario="health"
+fi
+scenario="${scenario:-health}"
+profile="${profile:-smoke}"
+
+grep -qxF -- "${scenario}" <<<"${scenarios}" || fail "unknown scenario '${scenario}'; the scenarios are: $(tr '\n' ' ' <<<"${scenarios}")"
+[[ ${scenario} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "the scenario name '${scenario}' is not a valid label value."
+[[ ${profile} == all || " ${PROFILES} " == *" ${profile} "* ]] || fail "unknown profile '${profile}'; use smoke, average, stress, spike or all."
+url_pattern='^https?://[A-Za-z0-9._~:/?#@!$&*+,=%-]+$'
+# The values go into a YAML file and into environment variables of a container: plain characters only.
+[[ ${api_host} =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || fail "the API host '${api_host}' is not a host name."
+[[ ${api_port} =~ ^[0-9]{1,5}$ ]] || fail "the API port '${api_port}' is not a port number."
+[[ -z ${namespace} || ${namespace} =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "the namespace '${namespace}' is not a namespace name."
+[[ -z ${remote_write_url} || ${remote_write_url} =~ ${url_pattern} ]] || fail "the remote-write URL is not an http or https URL."
+[[ ${timeout_seconds} =~ ^[0-9]{1,6}$ && ${timeout_seconds} -gt 0 ]] || fail "the timeout '${timeout_seconds}' is not a number of seconds."
+command -v "${KUBECTL}" >/dev/null 2>&1 || fail "${KUBECTL} is not installed or not on the PATH."
+
+# The K6 image is pinned in make/tool-versions.mk (lines of the form `export NAME := value`).
+k6_image="${K6_IMAGE:-$(sed -n 's/^export K6_IMAGE[[:space:]]*:=[[:space:]]*//p' "${REPO_ROOT}/make/tool-versions.mk" | head -n 1)}"
+[[ -n ${k6_image} ]] || fail "K6_IMAGE is not set and not found in make/tool-versions.mk."
+
+run_flag() {
+  if [[ ${profile} == all || ${profile} == "$1" ]]; then echo true; else echo false; fi
+}
+
+kubectl_args=()
+[[ -z ${namespace} ]] || kubectl_args+=(--namespace "${namespace}")
+k() {
+  "${KUBECTL}" ${kubectl_args[@]+"${kubectl_args[@]}"} "$@"
+}
+
+run_id="$(date -u +%Y%m%d%H%M%S)"
+job_name="${CONFIGMAP_PREFIX}-${run_id}"
+results_dir="${LOAD_DIR}/results/k8s"
+log_file="${results_dir}/${job_name}.log"
+mkdir -p "${results_dir}"
+
+work="$(mktemp -d)"
+cleanup() {
+  rm -rf -- "${work}"
+  if [[ ${keep} == true ]]; then
+    echo "Kept the Job ${job_name} and the ConfigMaps ${CONFIGMAP_PREFIX}-{scripts,utils,config}."
+  else
+    k delete job "${job_name}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    k delete configmap "${CONFIGMAP_PREFIX}-scripts" "${CONFIGMAP_PREFIX}-utils" "${CONFIGMAP_PREFIX}-config" --ignore-not-found >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The scenarios, the helpers and the profile settings of tests/Load, mounted by the Job as /loadTests/...
+# (the K6 scripts import ../utils/... and read ../config.json.dist).
+apply_configmap() {
+  local name="$1"
+  shift
+  k create configmap "${name}" "$@" --dry-run=client --output yaml | k apply --filename - >/dev/null
+}
+apply_configmap "${CONFIGMAP_PREFIX}-scripts" --from-file="${LOAD_DIR}/scripts"
+apply_configmap "${CONFIGMAP_PREFIX}-utils" --from-file="${LOAD_DIR}/utils"
+apply_configmap "${CONFIGMAP_PREFIX}-config" --from-file="config.json.dist=${LOAD_DIR}/config.json.dist"
+
+# Rendering: the lines tagged `# prometheus-remote-write` stay, without the tag, only with a remote-write URL.
+# The URL is escaped for sed (`\`, `&` and the delimiter `|`).
+escaped_url="$(printf '%s' "${remote_write_url}" | sed -e 's/[\\&|]/\\&/g')"
+if [[ -n ${remote_write_url} ]]; then
+  filter=(sed -e 's/ # prometheus-remote-write$//')
+else
+  filter=(sed -e '/# prometheus-remote-write$/d')
+fi
+"${filter[@]}" "${TEMPLATE}" | sed \
+  -e "s|__JOB_NAME__|${job_name}|g" \
+  -e "s|__SCENARIO__|${scenario}|g" \
+  -e "s|__PROFILE__|${profile}|g" \
+  -e "s|__ACTIVE_DEADLINE__|$((timeout_seconds + 60))|g" \
+  -e "s|__K6_IMAGE__|${k6_image}|g" \
+  -e "s|__RUN_SMOKE__|$(run_flag smoke)|g" \
+  -e "s|__RUN_AVERAGE__|$(run_flag average)|g" \
+  -e "s|__RUN_STRESS__|$(run_flag stress)|g" \
+  -e "s|__RUN_SPIKE__|$(run_flag spike)|g" \
+  -e "s|__API_HOST__|${api_host}|g" \
+  -e "s|__API_PORT__|${api_port}|g" \
+  -e "s|__REMOTE_WRITE_URL__|${escaped_url}|g" \
+  -e "s|__CONFIGMAP_PREFIX__|${CONFIGMAP_PREFIX}|g" >"${work}/job.yaml"
+
+echo "Starting the Job ${job_name}: scenario ${scenario}, profile ${profile}, service ${api_host}:${api_port}"
+k apply --filename "${work}/job.yaml"
+
+# Poll the Job: `kubectl wait` cannot wait for the first of two conditions.
+deadline=$((SECONDS + timeout_seconds))
+outcome=timeout
+while ((SECONDS < deadline)); do
+  counts="$(k get job "${job_name}" --output 'jsonpath={.status.succeeded}/{.status.failed}')"
+  succeeded="${counts%%/*}"
+  failed="${counts##*/}"
+  if [[ ${succeeded:-0} -ge 1 ]]; then
+    outcome=succeeded
+    break
+  fi
+  if [[ ${failed:-0} -ge 1 ]]; then
+    outcome=failed
+    break
+  fi
+  sleep 5
+done
+
+# Collect the K6 output, which ends with the summary, also after a failure; keep a copy in tests/Load/results/k8s.
+if ! k logs "job/${job_name}" --container k6 >"${log_file}" 2>&1; then
+  echo "Could not read the logs of the Job ${job_name}." >>"${log_file}"
+fi
+cat "${log_file}"
+echo "The log of the run is in ${log_file#"${REPO_ROOT}"/}."
+
+case "${outcome}" in
+  succeeded)
+    echo "The load test passed."
+    ;;
+  failed)
+    echo "The load test failed: a threshold was crossed, a check failed or K6 could not run (see the summary above)." >&2
+    exit 1
+    ;;
+  *)
+    echo "The Job ${job_name} did not finish within ${timeout_seconds} seconds." >&2
+    k get pods --selector "job-name=${job_name}" >&2 || true
+    exit 1
+    ;;
+esac

@@ -1,6 +1,6 @@
 # Load testing
 
-The load-test kit is in `tests/Load`. It runs [K6](https://k6.io) from the pinned image `grafana/k6` (nothing is built) against the production image of the service. This document describes the profiles, the budgets and the rule that derives them, how to add a scenario, the isolated environment the runs use, and the runner for a temporary AWS instance.
+The load-test kit is in `tests/Load`. It runs [K6](https://k6.io) from the pinned image `grafana/k6` (nothing is built) against the production image of the service. This document describes the profiles, the budgets and the rule that derives them, how to add a scenario, the isolated environment the runs use, and the Kubernetes Job that runs a scenario against the service in a cluster.
 
 ## Profiles
 
@@ -51,7 +51,7 @@ Procedure:
 1. Run `make load-tests BUILD_IMAGE=0` three times in a row on the production image of the change, on a machine that runs nothing else, and read the p99 of every profile from the end-of-run summaries or from the dashboards in `tests/Load/results/`. Every check must pass in every run. For the smoke profile, also read the p99 of the hosted runner from the job log or from the `load-test-results` artifact.
 2. Take the worst p99 of each profile, compute the budget with the rule and record every measurement, its date and the budget in the table below. Add rows; never overwrite old ones.
 3. Change the budgets in `tests/Load/config.json.dist` in a pull request with the label `approved-config-change`.
-4. The average, stress and spike profiles run in no pipeline, so their budgets come from the local runs until a maintainer measures them on comparable hardware (the default AWS instance has 4 vCPU) and applies the same rule.
+4. The average, stress and spike profiles run in no pipeline, so their budgets come from the local runs until a maintainer measures them on comparable hardware (the nodes of the cluster, measured with [the Kubernetes Job](#the-kubernetes-job)) and applies the same rule.
 
 ## The subscriptions scenario
 
@@ -203,43 +203,47 @@ Schemathesis and K6 run against the production image in a compose project of the
 
 To test a service that already runs elsewhere, call the runners directly with `API_HOST` and `API_PORT` set; no environment is started then.
 
-## The AWS runner
+## The Kubernetes Job
 
-`make aws-load-tests` runs the load tests on a temporary EC2 instance and `make aws-load-tests-cleanup` removes everything it created. Use it to measure on hardware that is not your own. The host needs Docker and git only (the dry run, git only): the AWS CLI runs from a pinned image, the run id comes from `/dev/urandom`, and the policy files are rendered with `sed`.
+`make k8s-load-tests` runs one scenario as a Kubernetes Job against the service that is deployed in a cluster, waits for the Job and prints the K6 summary. Use it to measure on the hardware of the cluster, from inside it, so the numbers do not include the network between a laptop and the cluster. Nothing outside Kubernetes is needed: the host needs `kubectl`, a context that points at the cluster (`KUBECONFIG` and the current context decide) and the right to create Jobs and ConfigMaps in the namespace.
 
 ```sh
-make aws-load-tests region=eu-west-1 instance_type=c6i.xlarge load_target=smoke-load-tests
-make aws-load-tests-cleanup
+make k8s-load-tests                                   # scenario health, profile smoke, service notification-service:8081
+make k8s-load-tests scenario=health profile=stress namespace=notifications
+make k8s-load-tests namespace=perf remote_write_url=http://prometheus.monitoring:9090/api/v1/write
 ```
 
-Parameters (all optional): `region`, `ami`, `instance_type`, `instance_tag`, `role`, `branch`, `repo_url`, `security_group`, `load_target`. Defaults: region `us-east-1`; instance type `c6i.xlarge` (4 vCPU, 8 GiB; a cold release build of the image takes about 5 minutes, which a `t2.micro` cannot do); the AMI is Ubuntu 24.04, resolved for the chosen region from the public SSM parameter `/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`; the repository is `repo_url` (an http or https URL; credentials are removed) or else the `origin` remote of the checkout, converted to HTTPS (a remote that is a local path is refused with exit status 2: give `repo_url=https://…`); the branch is the checked-out branch, which must be pushed; the load target is `smoke-load-tests`.
+Parameters (all optional):
 
-### Credentials
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `scenario` | `health` | a script of `tests/Load/scripts`, without `.js`; a profile name that is no scenario (`scenario=smoke`) means that profile of `health` |
+| `profile` | `smoke` | `smoke`, `average`, `stress`, `spike` or `all`; one Job runs the profiles named |
+| `namespace` | the namespace of the current context | where the Job and its ConfigMaps are created |
+| `api_host` | `notification-service` | the name of the Service of the deployment, as the pod resolves it |
+| `api_port` | `8081` | the port of that Service |
+| `remote_write_url` | none | a Prometheus remote-write endpoint; the Job then exports its metrics with the K6 output `experimental-prometheus-rw` |
+| `job_timeout` | `900` | seconds to wait for the Job; the Job's own deadline is 60 seconds longer |
+| `keep_job` | `false` | `true` keeps the Job and the ConfigMaps for inspection |
 
-The runner reads the AWS credentials from the environment of the host and never from a file of the repository:
+The Job template is `tests/Load/k8s/k6-job.yaml` and the runner is `tests/Load/k8s/run-k8s-load-test.sh`. The runner:
 
-| Variable | Meaning |
-| --- | --- |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the access key of a user or role allowed to manage the resources listed below |
-| `AWS_SESSION_TOKEN` | only with temporary credentials |
-| `AWS_REGION` | the region, when the parameter `region` (option `-r`) is not given |
+1. Creates three ConfigMaps from `tests/Load`: `k6-load-test-scripts` (the scenarios), `k6-load-test-utils` (the helpers) and `k6-load-test-config` (`config.json.dist`, the profile settings and budgets). The Job mounts them at `/loadTests/scripts`, `/loadTests/utils` and `/loadTests/config.json.dist`, so a new scenario needs no change of the template and no image is built.
+2. Renders the template and applies the Job `k6-load-test-<UTC time>`. The Job runs the pinned stock K6 image of `make/tool-versions.mk` with `API_HOST` and `API_PORT` set, as a non-root user with a read-only root file system, no capabilities, no service account token and no retries (`backoffLimit: 0`).
+3. Polls the Job until it succeeds or fails, or until `job_timeout` ends. K6 ends with a failure when a threshold is crossed or the success rate of the checks is not above 99%, so the Job fails then.
+4. Prints the log of the pod, which ends with the K6 summary, and keeps a copy in `tests/Load/results/k8s/<job>.log`.
+5. Deletes the Job and the ConfigMaps, unless `keep_job=true`. The Job also carries `ttlSecondsAfterFinished: 3600`, which removes it when the runner was killed.
 
-The region is taken from the `region` Make parameter (option `-r`) first, then from the `AWS_REGION` variable of the caller's environment, then `us-east-1`; a value in `.env` is not read for it. The cleanup uses the region recorded in `tests/Load/aws-run.env`, whatever the parameter or the environment say.
+The exit status is 0 when the Job succeeded and non-zero when K6 failed or the Job timed out; Make reports it as status 2.
 
-Without them (and without local mode) the script stops and names the variables. Export them in the shell, or let a profile tool export them; do not put them in `.env`. The identity needs permissions for EC2 (run and terminate instances, security groups), S3 (bucket, objects, bucket policy), IAM (role, instance profile, managed policy) and the SSM parameter read; use a sandbox account.
+Things to know before a run:
 
-### What it does
-
-1. Creates a security group, an S3 bucket, a role with a bucket policy, a managed policy rendered from `s3-access-policy.json`, and an instance profile. Their names carry a run id of 8 hexadecimal characters and are written to `tests/Load/aws-run.env`, which `make aws-load-tests-cleanup` reads. IAM changes need time to propagate: the script retries up to 53 times, 5 seconds apart.
-2. Starts the instance with a 30 GB root volume and the shutdown behaviour `terminate`. On the instance, `user-data.sh` installs Docker, git, make and the AWS CLI from Ubuntu packages and snap, clones the repository and branch, runs `make <load_target>`, and in an exit trap uploads `tests/Load/results/` and the cloud-init log, writes `DONE` or `FAILED` to the bucket and shuts the instance down, so it terminates on success and on failure.
-3. Waits for `<run-id>/DONE` or `<run-id>/FAILED`, polling every 30 seconds for at most 45 minutes (`wait=false` skips the wait), downloads the results to `tests/Load/results/aws/<run-id>/`, prints `Launched instance: <id>` and `You can access the S3 bucket here: <console URL>`, and exits with status 1 on `FAILED` or on timeout.
-
-Run `make aws-load-tests-cleanup` afterwards, also after a failure or a timeout. It skips resources that no longer exist and removes `aws-run.env`.
-
-### Costs
-
-A smoke run keeps one `c6i.xlarge` instance for the image build (about 5 minutes), the environment start and the profiles, in all roughly 15 minutes of instance time, plus a 30 GB volume and a few megabytes in S3. At the on-demand price of that instance type, which is of the order of 0.15 to 0.20 US dollars per hour in `us-east-1` and differs by region, a run costs a few cents. A run whose `FAILED` marker or timeout leaves the instance up costs by the hour until it is terminated: check the console after a timeout. Prices change; look up the current price of the instance type in your region before you run `average`, `stress` or `spike` profiles for a long time. The security group, bucket and role cost next to nothing, but the cleanup target removes them so that nothing is left behind.
+- The service accepts connections only from the API gateway. Run the Job in a namespace whose network policy admits it, or add the label `app.kubernetes.io/name: k6-load-test` of the Job's pod to the policy of the service. A refused connection shows as failed checks in the summary.
+- The `health` scenario needs nothing else. The `subscriptions` scenario holds subscribers of the event type `load.test` and measures the delay of events that carry their send time in `data.sentAtMs`; the cluster needs a publisher that writes such events to the topic (the compose stack runs `load-test-publisher` for this, see `docker-compose.load_test.override.yml`). Without one the scenario stops in its `setup`.
+- The budgets of `config.json.dist` are those of the local runs. A run on a cluster that crosses them is a measurement, not a fault: record it in the table `Measured values` and derive a budget with the rule above instead of loosening one to make a run pass.
+- The Job's pod is limited to 2 CPUs and 1 GiB. A `stress` or `spike` profile of the `subscriptions` scenario needs more; raise the limits in `tests/Load/k8s/k6-job.yaml` for such a run rather than measuring the load generator.
+- `make smoke-load-tests` and the other local targets stay the way to run the scenarios against the isolated compose environment; the Job is not part of any pipeline.
 
 ### What is verified
 
-The AWS flow is verified only by its dry run: with `LOCAL_MODE_ENV=true` every call goes to the stub AWS CLI `tests/Load/stub-aws.sh` instead of the CLI image, so the dry run needs neither credentials, an emulator nor Docker. The stub answers each call of the runner and of its cleanup with a canned value (the AMI of the SSM parameter, a VPC, a security group, an instance id, ARNs that carry the run id) and starts nothing, so the wait is skipped. With `AWS_STUB_LOG=<file>` it appends every call to that file. The Bats suite asserts the two output markers, the calls made and a clean `make aws-load-tests-cleanup` in that mode. Nothing in CI starts a real instance. The first real run is yours: expect to adjust the permissions of the identity, the instance type or the region, and report what you had to change.
+The Bats suite (`make_k8s_load_tests.bats`) runs the target with a stand-in for `kubectl`: it asserts the objects that are created, the rendered Job (scenario, profile, service, the optional remote-write output), the outcome for a succeeded, a failed and a timed-out Job, the cleanup and the refusal of bad input. Nothing in CI starts a cluster; the first run against a real cluster is yours, and a kind cluster with the production image loaded is enough for `scenario=health profile=smoke`.
