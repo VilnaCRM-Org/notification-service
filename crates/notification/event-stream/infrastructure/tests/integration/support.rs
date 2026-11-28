@@ -50,6 +50,7 @@ pub(crate) fn settings(topic: &str) -> KafkaSettings {
         topic: topic.to_owned(),
         client_id: "event-stream-integration".to_owned(),
         security: KafkaSecurity::Plaintext,
+        tls_ca_file: None,
         request_timeout: REQUEST_TIMEOUT,
         connect_timeout: CONNECT_TIMEOUT,
         fetch_wait: Duration::from_millis(500),
