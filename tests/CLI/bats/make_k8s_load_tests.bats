@@ -19,18 +19,30 @@ setup() {
   : >"${KUBECTL_LOG}"
   cat >"${FAKE_BIN}/kubectl" <<'STUB'
 #!/usr/bin/env bash
-# Records every call. FAKE_JOB_COUNTS is what `get job` reports as <succeeded>/<failed>.
+# Records every call. FAKE_JOB_COUNTS is what `get job` reports as <succeeded>/<failed>; the first
+# FAKE_GET_JOB_FAILURES calls of `get job` fail instead (an API-server blip).
 echo "$*" >>"${KUBECTL_LOG}"
+case "$*" in
+  *"get job"*)
+    seen="$(grep -c 'get job' "${KUBECTL_LOG}")"
+    if [[ ${seen} -le ${FAKE_GET_JOB_FAILURES:-0} ]]; then
+      echo "Unable to connect to the server" >&2
+      exit 1
+    fi
+    printf '%s' "${FAKE_JOB_COUNTS:-1/}"
+    exit 0
+    ;;
+esac
 case "$*" in
   *"create configmap"*) echo "apiVersion: v1" ;;
   *"apply --filename -"*) cat >/dev/null ;;
   *"apply --filename "*) cp "${@: -1}" "${JOB_FILE}" ;;
-  *"get job"*) printf '%s' "${FAKE_JOB_COUNTS:-1/}" ;;
   *"logs"*) echo "K6 SUMMARY http_req_duration p(99)=3ms" ;;
 esac
 STUB
   chmod +x "${FAKE_BIN}/kubectl"
   export KUBECTL="${FAKE_BIN}/kubectl"
+  export POLL_SECONDS=1
 }
 
 teardown() {
@@ -43,22 +55,45 @@ teardown() {
   assert_output --partial 'scenario health, profile smoke, service notification-service:8081'
   assert_output --partial 'K6 SUMMARY http_req_duration p(99)=3ms'
   assert_output --partial 'The load test passed.'
-  run grep -c -E '^create configmap k6-load-test-(scripts|utils|config) ' "${KUBECTL_LOG}"
+  run grep -c -E '^create configmap k6-load-test-[0-9]{14}-(scripts|utils|config) ' "${KUBECTL_LOG}"
   assert_output 3
-  run grep -F -e '- /loadTests/scripts/health.js' -e '- run_smoke=true' -e '- run_average=false' "${JOB_FILE}"
-  assert_success
+  assert_file_contains "${JOB_FILE}" '^ *- /loadTests/scripts/health[.]js$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_smoke=true$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_average=false$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_stress=false$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_spike=false$'
   run grep -c -F 'K6_OUT' "${JOB_FILE}"
   assert_output 0
+  run grep -c -e ' # prometheus-remote-write$' "${JOB_FILE}"
+  assert_output 0
   assert_file_contains "${KUBECTL_LOG}" 'delete job k6-load-test-'
-  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-scripts k6-load-test-utils k6-load-test-config'
+  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-scripts k6-load-test-[0-9]\{14\}-utils k6-load-test-[0-9]\{14\}-config'
+}
+
+@test "k8s-load-tests names the ConfigMaps after the Job so that runs in one namespace stay apart" {
+  run make --no-print-directory k8s-load-tests
+  assert_success
+  job="$(sed -n -E 's/^Starting the Job (k6-load-test-[0-9]+):.*/\1/p' <<<"${output}")"
+  [[ -n ${job} ]]
+  assert_file_contains "${JOB_FILE}" "^  name: ${job}\$"
+  assert_file_contains "${JOB_FILE}" "^ *name: ${job}-scripts\$"
+  assert_file_contains "${JOB_FILE}" "^ *name: ${job}-utils\$"
+  assert_file_contains "${JOB_FILE}" "^ *name: ${job}-config\$"
+  run grep -c -E 'name: k6-load-test-(scripts|utils|config)$' "${JOB_FILE}"
+  assert_output 0
 }
 
 @test "k8s-load-tests passes the scenario, the profile, the namespace and the service to the Job" {
   run make --no-print-directory k8s-load-tests scenario=subscriptions profile=all namespace=perf api_host=gateway.edge api_port=8080
   assert_success
-  assert_file_contains "${KUBECTL_LOG}" '^[-][-]namespace perf create configmap k6-load-test-scripts'
-  run grep -F -e '- /loadTests/scripts/subscriptions.js' -e '- run_spike=true' -e "value: 'gateway.edge'" -e "value: '8080'" "${JOB_FILE}"
-  assert_success
+  assert_file_contains "${KUBECTL_LOG}" '^[-][-]namespace perf create configmap k6-load-test-[0-9]\{14\}-scripts'
+  assert_file_contains "${JOB_FILE}" '^ *- /loadTests/scripts/subscriptions[.]js$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_smoke=true$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_average=true$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_stress=true$'
+  assert_file_contains "${JOB_FILE}" '^ *- run_spike=true$'
+  assert_file_contains "${JOB_FILE}" "^ *value: 'gateway[.]edge'\$"
+  assert_file_contains "${JOB_FILE}" "^ *value: '8080'\$"
 }
 
 @test "k8s-load-tests reads a profile name as the profile of the health scenario" {
@@ -70,9 +105,12 @@ teardown() {
 @test "k8s-load-tests exports to Prometheus remote write only when a URL is given" {
   run make --no-print-directory k8s-load-tests remote_write_url=http://prometheus:9090/api/v1/write
   assert_success
-  run grep -F -e 'experimental-prometheus-rw' -e "value: 'http://prometheus:9090/api/v1/write'" "${JOB_FILE}"
-  assert_success
-  refute_output --partial 'prometheus-remote-write'
+  assert_file_contains "${JOB_FILE}" '^ *- name: K6_OUT$'
+  assert_file_contains "${JOB_FILE}" '^ *value: experimental-prometheus-rw$'
+  assert_file_contains "${JOB_FILE}" '^ *- name: K6_PROMETHEUS_RW_SERVER_URL$'
+  assert_file_contains "${JOB_FILE}" "^ *value: 'http://prometheus:9090/api/v1/write'\$"
+  run grep -c -e ' # prometheus-remote-write$' "${JOB_FILE}"
+  assert_output 0
 }
 
 @test "k8s-load-tests fails when the Job fails, after printing the summary and cleaning up" {
@@ -80,6 +118,23 @@ teardown() {
   assert_failure 2
   assert_output --partial 'K6 SUMMARY'
   assert_output --partial 'The load test failed'
+  assert_file_contains "${KUBECTL_LOG}" 'delete job k6-load-test-'
+}
+
+@test "k8s-load-tests survives a failed poll of the Job and still reports the result" {
+  FAKE_GET_JOB_FAILURES=2 run make --no-print-directory k8s-load-tests
+  assert_success
+  assert_output --partial 'The load test passed.'
+  assert_output --partial 'K6 SUMMARY'
+  run grep -c 'get job' "${KUBECTL_LOG}"
+  assert_output 3
+}
+
+@test "k8s-load-tests stops waiting after repeated failed polls but still collects the log and cleans up" {
+  FAKE_GET_JOB_FAILURES=100 run make --no-print-directory k8s-load-tests
+  assert_failure 2
+  assert_output --partial 'K6 SUMMARY'
+  assert_output --partial '12 times in a row'
   assert_file_contains "${KUBECTL_LOG}" 'delete job k6-load-test-'
 }
 
@@ -92,7 +147,7 @@ teardown() {
 @test "k8s-load-tests keeps the Job and the ConfigMaps with keep_job=true" {
   run make --no-print-directory k8s-load-tests keep_job=true
   assert_success
-  assert_output --partial 'Kept the Job k6-load-test-'
+  assert_output --regexp 'Kept the Job k6-load-test-[0-9]{14} and the ConfigMaps k6-load-test-[0-9]{14}-scripts k6-load-test-[0-9]{14}-utils k6-load-test-[0-9]{14}-config'
   run grep -c -E '^delete ' "${KUBECTL_LOG}"
   assert_output 0
 }
@@ -121,6 +176,11 @@ teardown() {
   run make --no-print-directory k8s-load-tests 'remote_write_url=ftp://prometheus'
   assert_failure 2
   assert_output --partial 'is not an http or https URL'
+  run make --no-print-directory k8s-load-tests 'remote_write_url=http://user:secret@prometheus:9090/api/v1/write'
+  assert_failure 2
+  assert_output --partial 'must not carry credentials'
+  run grep -c . "${KUBECTL_LOG}"
+  assert_output 0
 }
 
 @test "k8s-load-tests names the missing client when kubectl is not installed" {

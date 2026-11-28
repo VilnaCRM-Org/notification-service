@@ -9,11 +9,16 @@
 #   -n  namespace of the Job and of its ConfigMaps (default: the namespace of the current kubectl context)
 #   -H  host name of the service as the pod resolves it (default: notification-service)
 #   -P  port of the service (default: 8081)
-#   -r  Prometheus remote-write URL: the Job then exports its metrics with K6's experimental-prometheus-rw output
+#   -r  Prometheus remote-write URL: the Job then exports its metrics with K6's experimental-prometheus-rw output;
+#       the URL is stored as plain text in the Job, so it must not carry credentials (no user:password@)
 #   -t  seconds to wait for the Job (default: 900); the Job's own deadline is 60 seconds longer
-#   -k  keep the Job and the ConfigMaps (default: delete them when the script ends)
+#   -k  keep the Job and its ConfigMaps (default: delete them when the script ends)
 # A scenario name that is a profile name and has no script of its own (`-s smoke`) means that profile of `health`.
-# Environment: KUBECTL (default kubectl) is the client; KUBECONFIG and the current context select the cluster.
+# Environment: KUBECTL (default kubectl) is the client; KUBECONFIG and the current context select the cluster;
+# POLL_SECONDS (default 5) is the pause between two polls of the Job.
+# The ConfigMaps are named after the Job (<job>-scripts, <job>-utils, <job>-config), so runs that overlap in one
+# namespace never share or delete each other's files. A failed poll (an API-server blip) is retried; after
+# MAX_POLL_FAILURES (12) failures in a row the script stops waiting, still collects the log and reports failure.
 # Exit status: 0 the Job succeeded; 1 K6 failed (a crossed threshold or a failed check) or the Job timed out;
 # 2 usage error or a missing tool.
 set -euo pipefail
@@ -22,8 +27,10 @@ LOAD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "${LOAD_DIR}/../.." && pwd)"
 TEMPLATE="${LOAD_DIR}/k8s/k6-job.yaml"
 KUBECTL="${KUBECTL:-kubectl}"
-CONFIGMAP_PREFIX="k6-load-test"
+JOB_PREFIX="k6-load-test"
 PROFILES="smoke average stress spike"
+POLL_SECONDS="${POLL_SECONDS:-5}"
+MAX_POLL_FAILURES=12
 
 scenario=""
 profile=""
@@ -80,6 +87,8 @@ url_pattern='^https?://[A-Za-z0-9._~:/?#@!$&*+,=%-]+$'
 [[ ${api_port} =~ ^[0-9]{1,5}$ ]] || fail "the API port '${api_port}' is not a port number."
 [[ -z ${namespace} || ${namespace} =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "the namespace '${namespace}' is not a namespace name."
 [[ -z ${remote_write_url} || ${remote_write_url} =~ ${url_pattern} ]] || fail "the remote-write URL is not an http or https URL."
+# The URL becomes a literal environment value of the Job (readable by whoever can get jobs or pods) and K6 prints it.
+[[ ! ${remote_write_url} =~ ^https?://[^/]*@ ]] || fail "the remote-write URL must not carry credentials (user:password@)."
 [[ ${timeout_seconds} =~ ^[0-9]{1,6}$ && ${timeout_seconds} -gt 0 ]] || fail "the timeout '${timeout_seconds}' is not a number of seconds."
 command -v "${KUBECTL}" >/dev/null 2>&1 || fail "${KUBECTL} is not installed or not on the PATH."
 
@@ -98,7 +107,8 @@ k() {
 }
 
 run_id="$(date -u +%Y%m%d%H%M%S)"
-job_name="${CONFIGMAP_PREFIX}-${run_id}"
+job_name="${JOB_PREFIX}-${run_id}"
+configmaps=("${job_name}-scripts" "${job_name}-utils" "${job_name}-config")
 results_dir="${LOAD_DIR}/results/k8s"
 log_file="${results_dir}/${job_name}.log"
 mkdir -p "${results_dir}"
@@ -107,10 +117,10 @@ work="$(mktemp -d)"
 cleanup() {
   rm -rf -- "${work}"
   if [[ ${keep} == true ]]; then
-    echo "Kept the Job ${job_name} and the ConfigMaps ${CONFIGMAP_PREFIX}-{scripts,utils,config}."
+    echo "Kept the Job ${job_name} and the ConfigMaps ${configmaps[*]}."
   else
     k delete job "${job_name}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-    k delete configmap "${CONFIGMAP_PREFIX}-scripts" "${CONFIGMAP_PREFIX}-utils" "${CONFIGMAP_PREFIX}-config" --ignore-not-found >/dev/null 2>&1 || true
+    k delete configmap "${configmaps[@]}" --ignore-not-found >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -124,9 +134,9 @@ apply_configmap() {
   shift
   k create configmap "${name}" "$@" --dry-run=client --output yaml | k apply --filename - >/dev/null
 }
-apply_configmap "${CONFIGMAP_PREFIX}-scripts" --from-file="${LOAD_DIR}/scripts"
-apply_configmap "${CONFIGMAP_PREFIX}-utils" --from-file="${LOAD_DIR}/utils"
-apply_configmap "${CONFIGMAP_PREFIX}-config" --from-file="config.json.dist=${LOAD_DIR}/config.json.dist"
+apply_configmap "${job_name}-scripts" --from-file="${LOAD_DIR}/scripts"
+apply_configmap "${job_name}-utils" --from-file="${LOAD_DIR}/utils"
+apply_configmap "${job_name}-config" --from-file="config.json.dist=${LOAD_DIR}/config.json.dist"
 
 # Rendering: the lines tagged `# prometheus-remote-write` stay, without the tag, only with a remote-write URL.
 # The URL is escaped for sed (`\`, `&` and the delimiter `|`).
@@ -149,16 +159,27 @@ fi
   -e "s|__API_HOST__|${api_host}|g" \
   -e "s|__API_PORT__|${api_port}|g" \
   -e "s|__REMOTE_WRITE_URL__|${escaped_url}|g" \
-  -e "s|__CONFIGMAP_PREFIX__|${CONFIGMAP_PREFIX}|g" >"${work}/job.yaml"
+  -e "s|__CONFIGMAP_PREFIX__|${job_name}|g" >"${work}/job.yaml"
 
 echo "Starting the Job ${job_name}: scenario ${scenario}, profile ${profile}, service ${api_host}:${api_port}"
 k apply --filename "${work}/job.yaml"
 
-# Poll the Job: `kubectl wait` cannot wait for the first of two conditions.
+# Poll the Job: `kubectl wait` cannot wait for the first of two conditions. A failed poll is retried, so that one
+# API-server blip does not drop the result of a long run; the script gives up after MAX_POLL_FAILURES in a row.
 deadline=$((SECONDS + timeout_seconds))
 outcome=timeout
+poll_failures=0
 while ((SECONDS < deadline)); do
-  counts="$(k get job "${job_name}" --output 'jsonpath={.status.succeeded}/{.status.failed}')"
+  if ! counts="$(k get job "${job_name}" --output 'jsonpath={.status.succeeded}/{.status.failed}' 2>/dev/null)"; then
+    poll_failures=$((poll_failures + 1))
+    if ((poll_failures >= MAX_POLL_FAILURES)); then
+      outcome=unreachable
+      break
+    fi
+    sleep "${POLL_SECONDS}"
+    continue
+  fi
+  poll_failures=0
   succeeded="${counts%%/*}"
   failed="${counts##*/}"
   if [[ ${succeeded:-0} -ge 1 ]]; then
@@ -169,7 +190,7 @@ while ((SECONDS < deadline)); do
     outcome=failed
     break
   fi
-  sleep 5
+  sleep "${POLL_SECONDS}"
 done
 
 # Collect the K6 output, which ends with the summary, also after a failure; keep a copy in tests/Load/results/k8s.
@@ -185,6 +206,10 @@ case "${outcome}" in
     ;;
   failed)
     echo "The load test failed: a threshold was crossed, a check failed or K6 could not run (see the summary above)." >&2
+    exit 1
+    ;;
+  unreachable)
+    echo "Could not read the status of the Job ${job_name} ${MAX_POLL_FAILURES} times in a row; the result is unknown." >&2
     exit 1
     ;;
   *)

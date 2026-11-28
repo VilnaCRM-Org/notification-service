@@ -153,8 +153,25 @@ docs/new-service.md
 docs/repository-settings.md
 docs/troubleshooting.md
 # The removal of SQS and LocalStack (ADR 0023) deletes or changes these template files; a sync would re-add SQS.
+# The template still ships the SQS probe and the messaging module: keep these entries until it drops them.
+crates/internal/health-check/infrastructure/src/probe/sqs.rs
+crates/internal/health-check/infrastructure/src/probe/sqs/tests.rs
+crates/internal/health-check/infrastructure/tests/integration/sqs_probe.rs
 crates/internal/health-check/infrastructure/tests/integration/cache_probe.rs
+crates/shared/infrastructure/src/messaging.rs
+crates/shared/infrastructure/src/messaging/tests.rs
+crates/shared/infrastructure/tests/integration/messaging.rs
 crates/service/src/main.rs
 crates/service/src/command/serve/
 tests/CLI/bats/test_helper.bash
 .claude/skills/load-testing/SKILL.md
+# Issue 28 deletes the template's EC2 load-test runner (the scripts that start with the cloud provider's name and
+# `stub-`, config.sh, cleanup.sh, user-data.sh and the bucket and trust policies); the template still ships them and
+# a sync would bring the runner back. The entries are pathspecs, so the provider's name is not spelled out.
+tests/Load/*-execute-load-tests.sh
+tests/Load/stub-*.sh
+tests/Load/config.sh
+tests/Load/cleanup.sh
+tests/Load/user-data.sh
+tests/Load/s3-*-policy.json
+tests/Load/trust-policy.json

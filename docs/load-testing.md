@@ -222,15 +222,15 @@ Parameters (all optional):
 | `namespace` | the namespace of the current context | where the Job and its ConfigMaps are created |
 | `api_host` | `notification-service` | the name of the Service of the deployment, as the pod resolves it |
 | `api_port` | `8081` | the port of that Service |
-| `remote_write_url` | none | a Prometheus remote-write endpoint; the Job then exports its metrics with the K6 output `experimental-prometheus-rw` |
+| `remote_write_url` | none | a Prometheus remote-write endpoint; the Job then exports its metrics with the K6 output `experimental-prometheus-rw`. The URL is stored as plain text in the Job and K6 prints it, so it must not carry credentials (`user:password@` is refused) |
 | `job_timeout` | `900` | seconds to wait for the Job; the Job's own deadline is 60 seconds longer |
 | `keep_job` | `false` | `true` keeps the Job and the ConfigMaps for inspection |
 
 The Job template is `tests/Load/k8s/k6-job.yaml` and the runner is `tests/Load/k8s/run-k8s-load-test.sh`. The runner:
 
-1. Creates three ConfigMaps from `tests/Load`: `k6-load-test-scripts` (the scenarios), `k6-load-test-utils` (the helpers) and `k6-load-test-config` (`config.json.dist`, the profile settings and budgets). The Job mounts them at `/loadTests/scripts`, `/loadTests/utils` and `/loadTests/config.json.dist`, so a new scenario needs no change of the template and no image is built.
+1. Creates three ConfigMaps from `tests/Load`, named after the Job so that runs that overlap in one namespace never share or delete each other's files: `<job>-scripts` (the scenarios), `<job>-utils` (the helpers) and `<job>-config` (`config.json.dist`, the profile settings and budgets). The Job mounts them at `/loadTests/scripts`, `/loadTests/utils` and `/loadTests/config.json.dist`, so a new scenario needs no change of the template and no image is built.
 2. Renders the template and applies the Job `k6-load-test-<UTC time>`. The Job runs the pinned stock K6 image of `make/tool-versions.mk` with `API_HOST` and `API_PORT` set, as a non-root user with a read-only root file system, no capabilities, no service account token and no retries (`backoffLimit: 0`).
-3. Polls the Job until it succeeds or fails, or until `job_timeout` ends. K6 ends with a failure when a threshold is crossed or the success rate of the checks is not above 99%, so the Job fails then.
+3. Polls the Job every `POLL_SECONDS` (default 5) until it succeeds or fails, or until `job_timeout` ends. A failed poll (an API-server blip) is retried; after 12 failed polls in a row the runner stops waiting, still collects the log and fails. K6 ends with a failure when a threshold is crossed or the success rate of the checks is not above 99%, so the Job fails then.
 4. Prints the log of the pod, which ends with the K6 summary, and keeps a copy in `tests/Load/results/k8s/<job>.log`.
 5. Deletes the Job and the ConfigMaps, unless `keep_job=true`. The Job also carries `ttlSecondsAfterFinished: 3600`, which removes it when the runner was killed.
 
@@ -246,4 +246,4 @@ Things to know before a run:
 
 ### What is verified
 
-The Bats suite (`make_k8s_load_tests.bats`) runs the target with a stand-in for `kubectl`: it asserts the objects that are created, the rendered Job (scenario, profile, service, the optional remote-write output), the outcome for a succeeded, a failed and a timed-out Job, the cleanup and the refusal of bad input. Nothing in CI starts a cluster; the first run against a real cluster is yours, and a kind cluster with the production image loaded is enough for `scenario=health profile=smoke`.
+The Bats suite (`make_k8s_load_tests.bats`) runs the target with a stand-in for `kubectl`: it asserts the objects that are created, the rendered Job (scenario, profile, service, the optional remote-write output), the outcome for a succeeded, a failed and a timed-out Job, the cleanup, the per-Job ConfigMap names, the retry of a failed poll and the refusal of bad input (a remote-write URL with credentials included). Nothing in CI starts a cluster; the first run against a real cluster is yours, and a kind cluster with the production image loaded is enough for `scenario=health profile=smoke`.
