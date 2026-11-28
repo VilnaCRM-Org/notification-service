@@ -41,6 +41,7 @@ The matrix jobs have an aggregator job with a fixed name. The aggregator is the 
 | `manifest` | Manifest and lock validation | G5 | yes |
 | `crate-isolation` | Crate isolation | G29 | yes |
 | `check-requirements` | Configuration check | G6 | yes |
+| `check-event-types` | Event type registry | G32 | yes |
 | `dependency-policy` | Dependency policy | G7 | yes |
 | `unused-dependencies` | Unused dependencies | G8 | yes |
 

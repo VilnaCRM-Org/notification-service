@@ -33,6 +33,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 | `build-prod-image` | HOST | none | yes | Build the production image |
 | `check-commit-message` | HOST | none | no | Check the commit message in COMMIT_MSG_FILE or the title in COMMIT_TITLE |
 | `check-crate-isolation` | TOOL | none | yes (G29) | Check that every crate builds alone, with each feature |
+| `check-event-types` | TOOL | none | yes (G32) | Check the event type registry, the table of the producer contract and every configured EVENT_TYPES |
 | `check-requirements` | TOOL | none | yes (G6) | Check that the service configuration is valid |
 | `check-security` | TOOL | network | yes (G7) | Check advisories, licences, bans and sources of the locked dependencies |
 | `check-security-offline` | TOOL | none | no (hook) | Check licences, bans and sources without network access |
@@ -158,7 +159,7 @@ All 68 targets of the PHP template are accounted for. "Kept" means the same name
 | `ci-deptrac` | merged into `ci-static-analysis` | |
 | `ci-tests-and-openapi` | split into `ci-tests` and `ci-contracts` | |
 
-New targets without a PHP counterpart: `doctor`, `bootstrap`, `start-deps`, `ensure-deps`, `build-prod-image`, `format-repo`, `lint-code`, `lint-rustdoc`, `check-crate-isolation`, `doc-tests`, `unused-dependencies`, `unused-dependencies-fix`, `mutation-tests-diff`, `validate-contract-snapshots`, `graphql-diff`, `lint-load-tests`, `check-security-offline`, `secrets-scan`, `image-scan`, `docs-check`, `validate-architecture-model`, the ten `lint-*` and `validate-invariants` targets, `install-hooks`, `pre-commit`, `pre-push`, `check-commit-message`, the five `bmalph-*` targets, `new-context`, `ci-list`, `ci-delivery` and `ci-cli`.
+New targets without a PHP counterpart: `doctor`, `bootstrap`, `start-deps`, `ensure-deps`, `build-prod-image`, `format-repo`, `lint-code`, `lint-rustdoc`, `check-crate-isolation`, `check-event-types`, `doc-tests`, `unused-dependencies`, `unused-dependencies-fix`, `mutation-tests-diff`, `validate-contract-snapshots`, `graphql-diff`, `lint-load-tests`, `check-security-offline`, `secrets-scan`, `image-scan`, `docs-check`, `validate-architecture-model`, the ten `lint-*` and `validate-invariants` targets, `install-hooks`, `pre-commit`, `pre-push`, `check-commit-message`, the five `bmalph-*` targets, `new-context`, `ci-list`, `ci-delivery` and `ci-cli`.
 
 Removed since the first version because no requirement asks for them: `run` (it ran cargo on the host outside the execution switch; `cargo run -p service -- serve` works without a wrapper) and migrate-status. Removed with PostgreSQL ([ADR 0020](adr/0020-postgresql-is-removed.md)): the targets migrate, migrate-rollback, create-migration, setup-test-db, setup-load-test-db, sqlx-prepare, validate-sqlx-metadata and ensure-database, and the gate G30.
 
@@ -212,6 +213,7 @@ A gate target has its negative test in the Bats suite and no second passing run 
 | G28 | `check-commit-message` | CI only (pull-request job `title`) | `make_hooks_and_commits.bats` (each rejected example) |
 | G29 | `check-crate-isolation` | stage 2 | `make_quality_gates.bats` (a function that breaks the build of one crate alone) |
 | G31 | `validate-invariants` | stage 1 | `make_repository.bats` and `check_invariants.bats` (one test per rule) |
+| G32 | `check-event-types` | stage 2 | `make_event_types.bats` (a type in `EVENT_TYPES` without a registry entry; a registry whose table differs from the contract) |
 
 ## Targets without a Bats test
 
