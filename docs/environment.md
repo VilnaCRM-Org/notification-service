@@ -21,10 +21,11 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `EVENT_TYPES` | comma-separated event type names, 1 to 1 000 distinct names, each 1 to 128 characters matching `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`; no empty value or entry; a repeated name counts once | unset (an empty catalog) | no | `service` (the catalog of `GET /api/event-types`) | none |
 | `KAFKA_BOOTSTRAP_SERVERS` | comma-separated `host:port`, 1 to 16 entries; host a DNS name, an IPv4 address or a bracketed IPv6 address; port 1 to 65 535; no empty entry | none | yes for `serve`, `check-config` | `service`; compose (`docker-compose.yml` sets `kafka:9092` in the `app` container, `docker-compose.prod.yml` requires it from the environment); `.env` holds `localhost:9095`, the host listener of the local broker that `make ensure-kafka` publishes | none |
 | `KAFKA_TOPIC` | Kafka topic name: 1 to 249 characters of `A-Z a-z 0-9 . _ -`, not `.` or `..` | `notifications` | no | `service` (the topic of the events) | none |
-| `KAFKA_SECURITY_PROTOCOL` | `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` | `plaintext` | no | `service`; TLS verifies the broker against the public root certificates the client ships | none |
+| `KAFKA_SECURITY_PROTOCOL` | `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` | `plaintext` | no | `service`; TLS verifies the broker against the public root certificates the client ships, or against `KAFKA_TLS_CA_FILE` when that is set | none |
 | `KAFKA_SASL_MECHANISM` | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` | unset | yes with `sasl_plaintext` or `sasl_ssl`; must be unset otherwise | `service` | none |
 | `KAFKA_SASL_USERNAME` | text, not empty | unset | yes with `sasl_plaintext` or `sasl_ssl`; must be unset otherwise | `service` | none |
 | `KAFKA_SASL_PASSWORD` | secret text, not empty; never logged or printed | unset | yes with `sasl_plaintext` or `sasl_ssl`; must be unset otherwise | `service` | none |
+| `KAFKA_TLS_CA_FILE` | path of a PEM file with one or more CA certificates; never printed | unset (the public root certificates) | no; allowed only with `ssl` or `sasl_ssl` | `service` (the certificate authorities that the certificate of a broker must chain to, instead of the public roots, for example the Strimzi cluster CA mounted from its secret; the file is read again at every new Kafka connection, so a replaced file needs no restart) | none |
 | `KAFKA_CLIENT_ID` | text, 1 to 128 characters | `notification-service` | no | `service` (the client id of every Kafka connection of the node) | none |
 | `KAFKA_REQUEST_TIMEOUT` | duration, `1s` to `30s` | `3s` | no | `service` (the request time-out of the client and the base of the time-out of every broker call) | none |
 | `KAFKA_CONNECT_TIMEOUT` | duration, `100ms` to `30s`, not longer than `KAFKA_REQUEST_TIMEOUT` | `2s` | no | `service` (the connect time-out of the client) | none |
@@ -42,13 +43,14 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `STREAM_KEEP_ALIVE` | duration, `1s` to `5m` | `15s` | no | `service` (keep-alive, WebSocket ping, send bound and write deadline of the streams) | none |
 | `CORS_ALLOWED_ORIGINS` | exactly `*`, or comma-separated origins as a browser sends them: scheme `http` or `https`, a host, an optional port, lower case, nothing else; `*` inside a list and an empty entry are invalid | unset (no other origin: no CORS header, and a WebSocket handshake with an `Origin` header is refused) | no | `service` (the CORS layer of the HTTP routes and the origin check of the WebSocket handshake) | none |
 
-Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIMEOUT`. `KAFKA_CONNECT_TIMEOUT` is not longer than `KAFKA_REQUEST_TIMEOUT`; the three `KAFKA_SASL_*` variables are each required when `KAFKA_SECURITY_PROTOCOL` is `sasl_plaintext` or `sasl_ssl` and must be unset otherwise. The rules between variables are reported after the problems of single variables. A configuration problem never prints the value of a variable.
+Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIMEOUT`. `KAFKA_CONNECT_TIMEOUT` is not longer than `KAFKA_REQUEST_TIMEOUT`; the three `KAFKA_SASL_*` variables are each required when `KAFKA_SECURITY_PROTOCOL` is `sasl_plaintext` or `sasl_ssl` and must be unset otherwise; `KAFKA_TLS_CA_FILE` must be unset unless `KAFKA_SECURITY_PROTOCOL` is `ssl` or `sasl_ssl`, and must name a file the service can read that holds at least one PEM certificate (`check-config` and `serve` check this at start-up and read the file; they open no connection). The rules between variables are reported after the problems of single variables. A configuration problem never prints the value of a variable.
 
 ## Compose and local stack
 
 | Name | Type | Default | Required | Consumer | PHP name |
 | --- | --- | --- | --- | --- | --- |
 | `STRUCTURIZR_PORT` | integer | `8080` | no | compose | `STRUCTURIZR_PORT` |
+| `KAFKA_TLS_TEST_BOOTSTRAP_SERVERS` | `host:port` | `localhost:9097` in `.env`; `kafka-tls:9096` in the development container (`docker-compose.override.yml`) | no | the integration tests (not the service): the SASL_SSL listener of the TLS test broker `kafka-tls`, whose certificate a private authority signed, started by `make ensure-kafka`; the tests read the authority from `target/kafka-tls/ca.pem` | none |
 | `GITHUB_TOKEN` | token | unset | no | compose: the source of the build secret `github_token` of the development image; raises the rate limit of the tool downloads | none |
 
 ## Test seeds
