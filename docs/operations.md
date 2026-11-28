@@ -604,3 +604,24 @@ Rules for both files:
 2. Every entry carries the date of acceptance, the reason and the review date. The review date is at most three months away.
 3. When the review date has passed, either remove the entry (the finding is fixed) or renew it with a new date and reason.
 4. Both files belong to the service after a repository is created from the template, and template sync ignores them.
+
+## Verify and pin the release image
+
+Every release publishes `ghcr.io/vilnacrm-org/notification-service:<version>` (see `publish.yml`). Take the digest, verify the signature, then pin the digest in the deployment; a tag can move, a digest cannot.
+
+```bash
+IMAGE=ghcr.io/vilnacrm-org/notification-service
+DIGEST=$(docker buildx imagetools inspect "$IMAGE:1.0.0" --format '{{ .Manifest.Digest }}')
+
+# Signature: only the publish workflow of this repository may have signed it.
+cosign verify \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/VilnaCRM-Org/notification-service/\.github/workflows/publish\.yml@' \
+  "$IMAGE@$DIGEST"
+
+# SBOM and SLSA provenance (BuildKit attestations stored with the image).
+docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .SBOM }}'
+docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .Provenance }}'
+```
+
+Pin the result in the deploy repository as `image: ghcr.io/vilnacrm-org/notification-service@sha256:<digest>` (Kubernetes) or `image.digest` in the Helm values. A cluster can enforce the signature with an admission policy (for example Kyverno `verifyImages` or the Sigstore policy-controller) using the same issuer and identity. The Helm chart, when published, is `oci://ghcr.io/vilnacrm-org/charts/notification-service` and is signed the same way.

@@ -1,0 +1,133 @@
+name: Publish
+
+# Builds the production image of a release, pushes it to GHCR, attaches an SBOM and SLSA provenance,
+# signs it with cosign (keyless) and, when the chart exists, publishes the Helm chart as an OCI artifact.
+# Runs on the GitHub release created by release.yml (a release event is not affected by `[skip ci]`).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Publish the image of this existing release tag (vX.Y.Z)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  image:
+    name: Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # push the image and the chart to GHCR
+      id-token: write # keyless cosign signing (GitHub OIDC token)
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      PUBLISH_ARM64: ${{ vars.PUBLISH_ARM64 }}
+    steps:
+      - name: Resolve names
+        id: names
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag '$RELEASE_TAG' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          repository="${GITHUB_REPOSITORY,,}"
+          {
+            echo "version=${RELEASE_TAG#v}"
+            echo "image=ghcr.io/${repository}"
+            echo "chart_repository=ghcr.io/${repository%%/*}/charts"
+            if [ "$PUBLISH_ARM64" = 'true' ]; then
+              echo 'platforms=linux/amd64,linux/arm64'
+            else
+              echo 'platforms=linux/amd64'
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Set up QEMU
+        if: env.PUBLISH_ARM64 == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: prod
+          platforms: ${{ steps.names.outputs.platforms }}
+          push: true
+          tags: |
+            ${{ steps.names.outputs.image }}:${{ steps.names.outputs.version }}
+            ${{ steps.names.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.names.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=prod-image
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the image by digest
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Verify the signature
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@" \
+            "${IMAGE}@${DIGEST}" > /dev/null
+          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .SBOM }}' | jq -e 'length > 0' > /dev/null
+          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .Provenance }}' | jq -e 'length > 0' > /dev/null
+
+      - name: Publish the Helm chart
+        env:
+          VERSION: ${{ steps.names.outputs.version }}
+          CHART_REPOSITORY: ${{ steps.names.outputs.chart_repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          chart=deploy/helm/notification-service
+          if [ ! -d "$chart" ]; then
+            echo "::notice::No chart at $chart; nothing to publish"
+            exit 0
+          fi
+          printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
+          helm push "$RUNNER_TEMP/chart/notification-service-${VERSION}.tgz" "oci://${CHART_REPOSITORY}" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
+          chart_digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/helm-push.txt")"
+          cosign sign --yes "${CHART_REPOSITORY}/notification-service@${chart_digest}"

@@ -124,6 +124,12 @@ The workflows `release.yml`, `template-sync-app.yml`, `template-sync-pat.yml` an
 
 Without the App and its secrets the release job succeeds with a notice and nothing is released.
 
+## Image publishing
+
+`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` and `:latest`, attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When `deploy/helm/notification-service` exists, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The workflow does not run on pull requests, so it is no required check.
+
+A maintainer must, once: create the secrets `VILNACRM_APP_ID` and `VILNACRM_APP_PRIVATE_KEY` (see `.github/AUTORELEASE.md`), and after the first publish set the visibility of the GHCR packages `notification-service` and `charts/notification-service` and let this repository write to them (package settings, "Manage Actions access"). Verification and digest pinning are described in [`operations.md`](operations.md#verify-and-pin-the-release-image).
+
 ## Private vulnerability reporting
 
 `SECURITY.md` tells reporters to use GitHub private vulnerability reporting on the repository. Enable it under Settings, Code security, "Private vulnerability reporting". Without it the instruction in `SECURITY.md` leads nowhere. Advisories are published as GitHub security advisories.
@@ -142,6 +148,7 @@ The file is the PHP template's `.coderabbit.yaml` unchanged (FR97). The test "FR
 | `PERSONAL_ACCESS_TOKEN` | secret | `template-sync-pat.yml` | the job succeeds with a notice |
 | `CODECOV_TOKEN` | secret | job `tests` | the upload step is skipped with a notice; the coverage gate is unaffected |
 | `CODE_SCANNING_ENABLED` | repository variable | `clippy-sarif-upload`, `codeql` and the scheduled `code-scanning` job | unset: published in a public repository, skipped with a notice in a private one |
+| `PUBLISH_ARM64` | repository variable | `publish.yml` | unset: only `linux/amd64` is published |
 | `GITHUB_TOKEN` | automatic | every workflow | not a setting; it is read-only except where a job states otherwise |
 
 No step reads a secret in a condition. A job that needs an optional secret writes a notice to its log when the secret is missing and skips the later steps, so a repository without any of these settings stays green. `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` are not used.
@@ -181,8 +188,7 @@ The template does not ship the following. Each is a decision for the owners of a
 - Auto-merge for pull requests whose required checks passed.
 - A stale bot for abandoned issues and pull requests.
 - OSSF Scorecard, to publish a supply-chain score.
-- Multi-architecture container images (the images of the template are built for the architecture of the runner).
-- Image publishing with an SBOM and provenance attestation.
+- A `linux/arm64` image is published only when the repository variable `PUBLISH_ARM64` is `true`; it is built under QEMU, which is slow. Prefer a native ARM runner once the cluster has ARM nodes.
 - Stored performance baselines and a trend comparison of the load tests.
 - An automatic issue for a failed scheduled run.
 - Automatic updates of the versions in `make/tool-versions.mk` (a maintainer reviews it, see `docs/operations.md`).
