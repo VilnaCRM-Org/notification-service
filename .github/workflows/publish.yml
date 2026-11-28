@@ -26,16 +26,19 @@ defaults:
     shell: bash
 
 jobs:
-  image:
+  release:
     name: Image
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # NFR39 caps a job at 45 minutes. The optional linux/arm64 build runs under QEMU and must fit in it; when it
+    # does not, build arm64 on a native ARM runner instead of raising this limit.
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write # push the image and the chart to GHCR
       id-token: write # keyless cosign signing (GitHub OIDC token)
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      EVENT_NAME: ${{ github.event_name }}
       PUBLISH_ARM64: ${{ vars.PUBLISH_ARM64 }}
     steps:
       - name: Resolve names
@@ -45,11 +48,28 @@ jobs:
             echo "::error::The tag '$RELEASE_TAG' is not of the form vX.Y.Z"
             exit 1
           fi
+          # The signer identity that consumers verify is publish.yml@refs/heads/main or publish.yml@refs/tags/vX.Y.Z,
+          # so a run of any other ref must not sign and push anything.
+          if [ "$EVENT_NAME" = 'workflow_dispatch' ] && [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo "::error::A manual publish runs only from the main branch, not from '$GITHUB_REF'"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = 'release' ] && [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::A release publish runs from its own tag, not from '$GITHUB_REF'"
+            exit 1
+          fi
           repository="${GITHUB_REPOSITORY,,}"
           {
             echo "version=${RELEASE_TAG#v}"
             echo "image=ghcr.io/${repository}"
             echo "chart_repository=ghcr.io/${repository%%/*}/charts"
+            echo 'tags<<TAGS_EOF'
+            echo "ghcr.io/${repository}:${RELEASE_TAG#v}"
+            # :latest follows the release event only; a manual re-publish of an older tag must not move it back.
+            if [ "$EVENT_NAME" = 'release' ]; then
+              echo "ghcr.io/${repository}:latest"
+            fi
+            echo 'TAGS_EOF'
             if [ "$PUBLISH_ARM64" = 'true' ]; then
               echo 'platforms=linux/amd64,linux/arm64'
             else
@@ -61,6 +81,10 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+
+      - name: Resolve the built commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         if: env.PUBLISH_ARM64 == 'true'
@@ -82,13 +106,11 @@ jobs:
           target: prod
           platforms: ${{ steps.names.outputs.platforms }}
           push: true
-          tags: |
-            ${{ steps.names.outputs.image }}:${{ steps.names.outputs.version }}
-            ${{ steps.names.outputs.image }}:latest
+          tags: ${{ steps.names.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.names.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=prod-image
@@ -109,7 +131,7 @@ jobs:
         run: |
           cosign verify \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@" \
+            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$" \
             "${IMAGE}@${DIGEST}" > /dev/null
           docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .SBOM }}' | jq -e 'length > 0' > /dev/null
           docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .Provenance }}' | jq -e 'length > 0' > /dev/null

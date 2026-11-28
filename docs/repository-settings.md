@@ -109,7 +109,7 @@ The jobs that are not required have a reason:
 - `bats-group` is one of six groups of the Bats suite; its aggregator `bats` fails when any group fails.
 - `clippy-sarif-upload` and `codeql` publish findings to code scanning. They are not gates, and they are skipped where code scanning is not available (see [Code scanning](#code-scanning)).
 
-The workflows `release.yml`, `template-sync-app.yml`, `template-sync-pat.yml` and `scheduled.yml` do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
+The workflows `release.yml`, `publish.yml`, `template-sync-app.yml`, `template-sync-pat.yml` and `scheduled.yml` do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
 
 ## Merging
 
@@ -120,13 +120,13 @@ The workflows `release.yml`, `template-sync-app.yml`, `template-sync-pat.yml` an
 
 ## Release identity
 
-`release.yml` pushes a release commit and a tag to `main` with the token of a GitHub App. Branch protection on `main` must let that App push without a pull request: add the App to the list of identities that may bypass the pull-request requirement, or the equivalent allowance of your protection model. The release commit carries `[skip ci]`, so it starts no workflow. Creating the App, its permissions and its two secrets are described in `.github/AUTORELEASE.md`.
+`release.yml` pushes a release commit and a tag to `main` with the token of a GitHub App. Branch protection on `main` must let that App push without a pull request: add the App to the list of identities that may bypass the pull-request requirement, or the equivalent allowance of your protection model. The release commit carries `[skip ci]`, so it starts no workflow; the GitHub release that `release.yml` then creates starts `publish.yml` (see [Image publishing](#image-publishing)). Creating the App, its permissions and its two secrets are described in `.github/AUTORELEASE.md`.
 
 Without the App and its secrets the release job succeeds with a notice and nothing is released.
 
 ## Image publishing
 
-`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` and `:latest`, attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When `deploy/helm/notification-service` exists, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The workflow does not run on pull requests, so it is no required check.
+`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` (and `:latest`, on the release event only, so a manual re-publish of an older tag never moves it back), attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When `deploy/helm/notification-service` exists, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The job is named `release` and has a timeout of 45 minutes (NFR39). A manual run is accepted only from `main`, and the signer identity to verify is `publish.yml@refs/heads/main` or `publish.yml@refs/tags/vX.Y.Z`; a run of any other ref fails before it signs anything. The optional `linux/arm64` image (repository variable `PUBLISH_ARM64`) is built under QEMU and must fit in the 45 minutes. The workflow does not run on pull requests, so it is no required check.
 
 A maintainer must, once: create the secrets `VILNACRM_APP_ID` and `VILNACRM_APP_PRIVATE_KEY` (see `.github/AUTORELEASE.md`), and after the first publish set the visibility of the GHCR packages `notification-service` and `charts/notification-service` and let this repository write to them (package settings, "Manage Actions access"). Verification and digest pinning are described in [`operations.md`](operations.md#verify-and-pin-the-release-image).
 
@@ -188,7 +188,7 @@ The template does not ship the following. Each is a decision for the owners of a
 - Auto-merge for pull requests whose required checks passed.
 - A stale bot for abandoned issues and pull requests.
 - OSSF Scorecard, to publish a supply-chain score.
-- A `linux/arm64` image is published only when the repository variable `PUBLISH_ARM64` is `true`; it is built under QEMU, which is slow. Prefer a native ARM runner once the cluster has ARM nodes.
+- Native `linux/arm64` builds. An arm64 image is available only under QEMU through `PUBLISH_ARM64`; use a native ARM runner once the cluster has ARM nodes.
 - Stored performance baselines and a trend comparison of the load tests.
 - An automatic issue for a failed scheduled run.
 - Automatic updates of the versions in `make/tool-versions.mk` (a maintainer reviews it, see `docs/operations.md`).
