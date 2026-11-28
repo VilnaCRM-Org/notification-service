@@ -3,6 +3,10 @@
 
 .PHONY: ensure-kafka kafka-tls-dir
 
+# Where the tests read the certificates of the TLS test broker. Absolute, so that a test run in a copy of the tree
+# (cargo-mutants) finds them; the development container sets its own value (docker-compose.override.yml).
+export KAFKA_TLS_TEST_DIR ?= $(CURDIR)/target/kafka-tls
+
 kafka-tls-dir: ## Create target/kafka-tls, where the TLS test broker writes its certificates and the tests read them
 	mkdir -p target/kafka-tls
 

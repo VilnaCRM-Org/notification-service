@@ -18,6 +18,7 @@ services:
       IN_DEV_CONTAINER: '1'
       # The SASL_SSL listener of the TLS test broker on the compose network (the host uses .env).
       KAFKA_TLS_TEST_BOOTSTRAP_SERVERS: kafka-tls:9096
+      KAFKA_TLS_TEST_DIR: /app/target/kafka-tls
       # Removed so that the binary reads .env and the test targets read .env.test.
       APP_ENV: !reset null
       LOG_LEVEL: !reset null

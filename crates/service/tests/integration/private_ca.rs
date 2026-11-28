@@ -11,9 +11,6 @@ use tokio::time::Instant;
 
 use crate::support::{Scratch, Server, serve, stack_variable};
 
-/// The directory the TLS test broker writes its certificates to (`make ensure-kafka`).
-const CERTIFICATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/kafka-tls");
-
 const PASSWORD: &str = "local-dev-only";
 
 /// How long a test waits for the node to read the topic after its CA file was replaced.
@@ -21,7 +18,8 @@ const RECOVERY_LIMIT: Duration = Duration::from_secs(30);
 
 /// The content of a certificate file of the TLS test broker.
 fn certificate(name: &str) -> Vec<u8> {
-    let path = Path::new(CERTIFICATES).join(name);
+    // The directory the TLS test broker writes its certificates to (`make ensure-kafka`).
+    let path = Path::new(&stack_variable("KAFKA_TLS_TEST_DIR")).join(name);
     fs::read(&path).unwrap_or_else(|error| {
         panic!(
             "{} cannot be read ({error}); run `make ensure-kafka`",

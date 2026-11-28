@@ -29,9 +29,6 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// stopped.
 pub(crate) const DEAD_BOOTSTRAP_SERVERS: &str = "127.0.0.1:1";
 
-/// The directory the TLS test broker writes its certificates to (`make ensure-kafka`).
-const CERTIFICATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../target/kafka-tls");
-
 /// The SCRAM user of the TLS test broker, created by its health check.
 const TLS_USER: &str = "notification-service";
 
@@ -58,7 +55,8 @@ fn variable(name: &str) -> String {
 /// The PEM file of a certificate authority of the TLS test broker: `ca.pem` signed its
 /// certificate, `other-ca.pem` did not.
 pub(crate) fn certificate(name: &str) -> std::path::PathBuf {
-    let path = std::path::Path::new(CERTIFICATES).join(name);
+    // The directory the TLS test broker writes its certificates to (`make ensure-kafka`).
+    let path = std::path::Path::new(&variable("KAFKA_TLS_TEST_DIR")).join(name);
     assert!(
         path.is_file(),
         "{} is missing; run `make ensure-kafka`",
