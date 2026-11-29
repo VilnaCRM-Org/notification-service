@@ -214,10 +214,19 @@ fn a_file_limit_that_cannot_be_raised_is_logged_as_a_warning() {
     );
 }
 
-/// Whether this kernel can bind `[::1]`; containers without IPv6 cannot, and the v6 case skips there.
+/// Whether this kernel can bind `[::1]`; containers without IPv6 cannot, and the v6 case skips there
+/// with a message. Branch-free, so that every line runs in both environments.
 fn ipv6_loopback_is_available() -> bool {
-    bind_ipv6_loopback().is_ok()
+    let available = bind_ipv6_loopback().is_ok();
+    eprint!("{}", IPV6_SKIP_NOTES[usize::from(!available)]);
+    available
 }
+
+/// What the probe prints when IPv6 loopback is present (nothing) and when it is not.
+const IPV6_SKIP_NOTES: [&str; 2] = [
+    "",
+    "skipped the IPv6 address-family check: no IPv6 loopback\n",
+];
 
 /// Binds a probe socket to `[::1]`; each line runs whether or not the kernel allows it.
 fn bind_ipv6_loopback() -> io::Result<()> {
