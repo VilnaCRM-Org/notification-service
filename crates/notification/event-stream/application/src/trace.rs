@@ -43,11 +43,12 @@ pub fn delivery_span(
     let Some(parent) = parent else {
         return Span::none();
     };
+    let sequence = event.sequence.value();
     let span = tracing::info_span!(
         "event.deliver",
         event.r#type = %event.event_type,
         event.id = %event.id,
-        event.sequence = event.sequence.value(),
+        event.sequence = sequence,
         subscribers.behind = tracing::field::Empty,
     );
     link.adopt(&span, parent);

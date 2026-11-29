@@ -105,7 +105,7 @@ impl Tracing {
     }
 
     /// Exports every finished span still in the buffer and keeps the exporter running, within
-    /// [`EXPORT_TIMEOUT`].
+    /// 3 seconds.
     ///
     /// # Errors
     ///
@@ -115,7 +115,7 @@ impl Tracing {
     }
 
     /// Exports every finished span still in the buffer and stops the exporter, within
-    /// [`EXPORT_TIMEOUT`]; the result says whether it succeeded. Call it outside an asynchronous
+    /// 3 seconds; the result says whether it succeeded. Call it outside an asynchronous
     /// runtime.
     ///
     /// # Errors
