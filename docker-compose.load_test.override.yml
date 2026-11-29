@@ -15,8 +15,10 @@ services:
   kafka-tls-setup:
     profiles: [local]
   # The publisher of the K6 scenario `subscriptions` (FR-37): one event of type `load.test` every 100 ms, whose
-  # data carries its send time `sentAtMs` in epoch milliseconds. The service has no publishing route; the stack
-  # writes the events with the console producer of the broker's own image. `$$` is a literal `$` for the shell.
+  # data carries its send time `sentAtMs` in epoch milliseconds. Every event is scoped (issue #16): it carries the
+  # `userId` and the `projectId` that the scenario subscribes with, so a subscriber of another user receives none.
+  # The service has no publishing route; the stack writes the events with the console producer of the broker's own
+  # image. `$$` is a literal `$` for the shell.
   load-test-publisher:
     image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
     depends_on:
@@ -28,7 +30,7 @@ services:
         until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic notifications
         > /dev/null 2>&1; do sleep 1; done;
         while true; do
-        printf '{"id":"%s","type":"load.test","occurredAt":"%s","data":{"sentAtMs":%s}}\n'
+        printf '{"id":"%s","type":"load.test","occurredAt":"%s","data":{"sentAtMs":%s},"userId":"00000000-0000-4000-8000-0000000000a1","projectId":"00000000-0000-4000-8000-0000000000b1"}\n'
         "$$(cat /proc/sys/kernel/random/uuid)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(date +%s%3N)";
         sleep 0.1;
         done | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic notifications

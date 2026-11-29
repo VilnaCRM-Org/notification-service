@@ -25,6 +25,14 @@ fn subscription(event_type: &str, last_event_id: Option<&str>) -> String {
     format!("subscription {{ events(types: [\"{event_type}\"]{cursor}) {{ id type data }} }}")
 }
 
+/// The subscription of the one type `event_type` for `user_id` with the selection
+/// `{ id type data }`.
+fn subscription_of_a_user(event_type: &str, user_id: &str) -> String {
+    format!(
+        "subscription {{ events(types: [\"{event_type}\"], scope: {{ userId: \"{user_id}\" }}) {{ id type data }} }}"
+    )
+}
+
 /// The subscription of the type list `types`, a GraphQL list literal, with the extra arguments
 /// `arguments`.
 fn events_of(types: &str, arguments: &str) -> String {
@@ -152,6 +160,26 @@ async fn subscription_is_open(world: &mut AppWorld, event_type: String, form: St
     assert_event_stream(world);
 }
 
+#[given(
+    expr = "a GraphQL subscription of {string} for the user {string} is open in the {word} form"
+)]
+async fn subscription_of_a_user_is_open(
+    world: &mut AppWorld,
+    event_type: String,
+    user: String,
+    form: String,
+) {
+    world.set_subscriber_scope(Some(&user), None);
+    send_in_form(
+        world,
+        &form,
+        &subscription_of_a_user(&event_type, &user),
+        None,
+    )
+    .await;
+    assert_event_stream(world);
+}
+
 #[when(expr = "a GraphQL subscription of {string} is sent in the {word} form")]
 async fn subscription_is_sent(world: &mut AppWorld, event_type: String, form: String) {
     send_in_form(world, &form, &subscription(&event_type, None), None).await;
@@ -202,6 +230,16 @@ async fn resubscribes_by_header(world: &mut AppWorld, event_type: String, form: 
 )]
 async fn subscriber_receives(world: &mut AppWorld, event_type: String) {
     for expected in world.take_unchecked(&event_type) {
+        let block = world.next_graphql_result().await;
+        assert_eq!(block.text, next_block(&expected));
+    }
+}
+
+#[then(
+    expr = "the GraphQL subscriber receives the produced {string} events that its scope admits as next blocks with their id"
+)]
+async fn subscriber_receives_admitted(world: &mut AppWorld, event_type: String) {
+    for expected in world.take_admitted(&event_type) {
         let block = world.next_graphql_result().await;
         assert_eq!(block.text, next_block(&expected));
     }

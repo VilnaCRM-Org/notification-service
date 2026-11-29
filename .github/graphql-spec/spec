@@ -8,6 +8,14 @@ type Event {
   type: String!
 }
 
+"The scope argument of the field: the user and the project the subscription is for, both optional."
+input EventScopeInput {
+  "The project the subscription is for, a UUID in lower case."
+  projectId: String
+  "The user the subscription is for, a UUID in lower case."
+  userId: String
+}
+
 "The status of the event stream on the answering instance; 64-bit values are decimal strings."
 type EventStreamStatus {
   "Whether the last read of the topic watermarks succeeded."
@@ -55,8 +63,8 @@ type Query {
 
 "Subscription root."
 type Subscription {
-  "Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, types: [String!]!): Event!
+  "Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!
 }
 
 "Directs the executor to include this field or fragment only when the `if` argument is true."

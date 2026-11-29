@@ -12,10 +12,13 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use async_graphql::indexmap::IndexMap;
 use async_graphql::parser::types::Field;
 use async_graphql::registry::Registry;
+use async_graphql::registry::{Deprecation, MetaInputValue, MetaType, MetaTypeId};
 use async_graphql::{
-    Context, ContextSelectionSet, Json, Object, OutputType, Positioned, ServerResult,
+    Context, ContextSelectionSet, InputType, InputValueError, InputValueResult, Json, Name, Object,
+    OutputType, Positioned, ServerResult, Value,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::Sequence;
@@ -26,7 +29,9 @@ use tokio::sync::watch;
 
 use super::state;
 use crate::http::EventStreamState;
-use crate::http::dto::{CursorFault, parse_names, read_cursor, types_problem};
+use crate::http::dto::{
+    CursorFault, ScopeFault, parse_names, parse_scope, read_cursor, types_problem,
+};
 use crate::http::frame::Frame;
 use crate::http::hub::HubError;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
@@ -179,26 +184,26 @@ impl EventObject {
     }
 }
 
-/// The event object of a frame as the `JSON` scalar: the type of `Json<async_graphql::Value>`,
+/// The event object of a frame as the `JSON` scalar: the type of `Json<Value>`,
 /// resolved by a clone of the value the frame read once, where `Json` would encode its value
 /// again for every subscriber.
 #[derive(Debug)]
-struct EventData<'frame>(&'frame async_graphql::Value);
+struct EventData<'frame>(&'frame Value);
 
 impl OutputType for EventData<'_> {
     fn type_name() -> Cow<'static, str> {
-        <Json<async_graphql::Value> as OutputType>::type_name()
+        <Json<Value> as OutputType>::type_name()
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
-        <Json<async_graphql::Value> as OutputType>::create_type_info(registry)
+        <Json<Value> as OutputType>::create_type_info(registry)
     }
 
     fn resolve(
         &self,
         _ctx: &ContextSelectionSet<'_>,
         _field: &Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<async_graphql::Value>> + Send {
+    ) -> impl Future<Output = ServerResult<Value>> + Send {
         std::future::ready(Ok(self.0.clone()))
     }
 }
@@ -214,21 +219,134 @@ fn link<'ctx>(ctx: &Context<'ctx>) -> async_graphql::Result<&'ctx StreamLink> {
         .map_err(|_error| problem_to_error(Problem::internal(&MissingLink)))
 }
 
-/// The subscription the arguments ask for: the types first, then the cursor of the carrier that
-/// wins, the header over the argument (FR-11, FR-13).
+/// The scope argument of the field: the user and the project the subscription is for, both optional.
+///
+/// The `InputType` is written by hand: the code that `#[derive(InputObject)]` generates for
+/// `parse` carries no coverage counters, so no test could ever cover it.
+#[derive(Debug, Default)]
+pub(super) struct EventScopeInput {
+    /// The user the subscription is for, a UUID in lower case.
+    user_id: Option<String>,
+    /// The project the subscription is for, a UUID in lower case.
+    project_id: Option<String>,
+}
+
+const SCOPE_TYPE: &str = "EventScopeInput";
+const USER_ID: &str = "userId";
+const PROJECT_ID: &str = "projectId";
+
+impl EventScopeInput {
+    /// The member `name` of the object the client sent, absent or null when it was left out.
+    fn member(
+        members: &IndexMap<Name, Value>,
+        name: &str,
+    ) -> Result<Option<String>, InputValueError<Self>> {
+        <Option<String> as InputType>::parse(members.get(name).cloned())
+            .map_err(InputValueError::propagate)
+    }
+
+    /// The metadata of one optional string member.
+    fn meta(name: &str, description: &str, ty: &str) -> MetaInputValue {
+        MetaInputValue {
+            name: name.to_owned(),
+            description: Some(description.to_owned()),
+            ty: ty.to_owned(),
+            deprecation: Deprecation::NoDeprecated,
+            default_value: None,
+            visible: None,
+            inaccessible: false,
+            tags: Vec::new(),
+            is_secret: false,
+            directive_invocations: Vec::new(),
+        }
+    }
+}
+
+impl InputType for EventScopeInput {
+    type RawValueType = Self;
+
+    fn type_name() -> Cow<'static, str> {
+        Cow::Borrowed(SCOPE_TYPE)
+    }
+
+    fn create_type_info(registry: &mut Registry) -> String {
+        registry.create_input_type::<Self, _>(MetaTypeId::InputObject, |registry| {
+            let member = <Option<String> as InputType>::create_type_info(registry);
+            MetaType::InputObject {
+                name: SCOPE_TYPE.to_owned(),
+                description: Some(
+                    "The scope argument of the field: the user and the project the subscription is for, both optional."
+                        .to_owned(),
+                ),
+                input_fields: IndexMap::from([
+                    (
+                        USER_ID.to_owned(),
+                        Self::meta(USER_ID, "The user the subscription is for, a UUID in lower case.", &member),
+                    ),
+                    (
+                        PROJECT_ID.to_owned(),
+                        Self::meta(
+                            PROJECT_ID,
+                            "The project the subscription is for, a UUID in lower case.",
+                            &member,
+                        ),
+                    ),
+                ]),
+                visible: None,
+                inaccessible: false,
+                tags: Vec::new(),
+                rust_typename: Some(std::any::type_name::<Self>()),
+                oneof: false,
+                directive_invocations: Vec::new(),
+            }
+        })
+    }
+
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        let Some(Value::Object(members)) = value else {
+            return Err(InputValueError::expected_type(value.unwrap_or_default()));
+        };
+        Ok(Self {
+            user_id: Self::member(&members, USER_ID)?,
+            project_id: Self::member(&members, PROJECT_ID)?,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Object(IndexMap::from([
+            (Name::new(USER_ID), InputType::to_value(&self.user_id)),
+            (Name::new(PROJECT_ID), InputType::to_value(&self.project_id)),
+        ]))
+    }
+
+    fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+        Some(self)
+    }
+}
+
+/// The subscription the arguments ask for: the types first, then the scope, then the cursor of
+/// the carrier that wins, the header over the argument (FR-11, FR-13).
 ///
 /// # Errors
 ///
-/// The 422 problem of the first faulty argument, with one violation.
+/// The 422 problem of the first faulty argument: one violation for the types or the cursor, one
+/// per faulty member for the scope.
 fn request(
     types: &[String],
+    scope: &EventScopeInput,
     link: &StreamLink,
     last_event_id: Option<&str>,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
+    let scope = parse_scope(scope.user_id.as_deref(), scope.project_id.as_deref())
+        .map_err(ScopeFault::violation)?;
     let cursor =
         read_cursor(link.last_event_id(), last_event_id).map_err(CursorFault::violation)?;
-    Ok(SubscriptionRequest { types, cursor })
+    Ok(SubscriptionRequest {
+        types,
+        scope,
+        cursor,
+    })
 }
 
 /// Registers the hub subscriber and reports the outcome through the link. A refusal is not
@@ -286,16 +404,19 @@ pub struct EventStreamSubscription;
 
 #[async_graphql::Subscription]
 impl EventStreamSubscription {
-    /// Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
+    /// Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first.
     async fn events(
         &self,
         ctx: &Context<'_>,
         types: Vec<String>,
+        scope: Option<EventScopeInput>,
         last_event_id: Option<String>,
     ) -> async_graphql::Result<impl Stream<Item = EventObject>> {
         let state = state(ctx)?;
         let link = link(ctx)?;
-        let request = request(&types, link, last_event_id.as_deref()).map_err(problem_to_error)?;
+        let scope = scope.unwrap_or_default();
+        let request =
+            request(&types, &scope, link, last_event_id.as_deref()).map_err(problem_to_error)?;
         let subscription = open(state, link, request)?;
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
         std::future::ready(Ok(events(subscription, link.clone()))).await

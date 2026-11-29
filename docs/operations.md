@@ -186,7 +186,7 @@ kafka-topics.sh --bootstrap-server <broker:port> --create --topic notifications 
 
 ### Broker settings a deployment needs
 
-The service only reads: it produces nothing, joins no consumer group and commits nothing. What it can deliver therefore depends on how the topic and its producers are set up. These settings belong to the Kafka deployment, not to the service:
+The service only reads: it produces nothing, joins no consumer group and commits nothing. What it can deliver therefore depends on how the topic and its producers are set up. The format of the records, their size, the types and their versioning are the [producer contract](producer-contract.md); these settings belong to the Kafka deployment, not to the service:
 
 | Setting | Where | Recommendation | Why |
 | --- | --- | --- | --- |
@@ -226,7 +226,7 @@ A connection that is still open keeps the trust it was made with, and never drop
 
 #### Oversized records
 
-Every node skips a record whose value is larger than `EVENT_MAX_DATA_BYTES`, measured on the uncompressed value, and writes `event record rejected` with the reason `value too large`; the event is lost for every client. The broker compares `max.message.bytes` with the record batch after compression, so with producer or topic compression a value larger than `EVENT_MAX_DATA_BYTES` can be accepted by the broker and then be skipped by every node, and its producer gets no error. A deployment therefore takes one of two measures: every producer checks the size of the value against `EVENT_MAX_DATA_BYTES` before it writes, or the deployment relies on the broker limit and sets `compression.type` to `none` on the topic and on its producers, so that the broker refuses an oversized record to its producer.
+The limit is that of the [producer contract](producer-contract.md#size). Every node skips a record whose value is larger than `EVENT_MAX_DATA_BYTES`, measured on the uncompressed value, and writes `event record rejected` with the reason `value too large`; the event is lost for every client. The broker compares `max.message.bytes` with the record batch after compression, so with producer or topic compression a value larger than `EVENT_MAX_DATA_BYTES` can be accepted by the broker and then be skipped by every node, and its producer gets no error. A deployment therefore takes one of two measures: every producer checks the size of the value against `EVENT_MAX_DATA_BYTES` before it writes, or the deployment relies on the broker limit and sets `compression.type` to `none` on the topic and on its producers, so that the broker refuses an oversized record to its producer.
 
 ### Readiness and the status route
 

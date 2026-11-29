@@ -19,6 +19,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | [Request collection](requests.http) | one request for each endpoint, in the plain-text `.http` format |
 | [Architecture](architecture.md) | layers, crates and bounded contexts; request flow; error model; statelessness; deployment assumptions; link to the architecture model |
 | [Decision records](adr/README.md) | the architecture decision records, in the form context, decision, consequences |
+| [Producer contract](producer-contract.md) | the rules every service follows when it writes events: record, envelope, ids, scope, size, event types, versioning, ordering, privacy; with the registry [`event-types.json`](event-types.json) and the conformance kit |
 | [Extension seams](extension-seams.md) | where Redis, tracing and metrics and authentication plug in |
 
 ## Operations and project settings

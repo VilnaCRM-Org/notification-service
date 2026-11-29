@@ -25,11 +25,18 @@ GET {{baseUrl}}/api/events/stream?types=user.created,order.paid
 Accept: text/event-stream
 Last-Event-ID: 0
 
+### Event stream (SSE) of one user and one project: userId and projectId are optional UUIDs in lower case and scope the subscription; 422 for an invalid one
+# The stream receives the events of its types that carry no userId and no projectId, the events of this user and the events of this project; an event that carries both ids reaches only a subscription that holds both, and an event of another user or project never arrives. Without userId and projectId a subscription receives no event that carries one. The gateway authorizes the scope before it proxies the request; the service does not.
+# A resume sends the scope again: the cursor replays only the events the scope admits.
+GET {{baseUrl}}/api/events/stream?types=user.created,order.paid&userId=0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55&projectId=0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90
+Accept: text/event-stream
+Last-Event-ID: 0
+
 ### Event stream (WebSocket) of the listed event types: 101 that upgrades the connection; types is optional, and the client adds and removes types at run time with the text frames {"action":"subscribe","types":["order.paid"]} and {"action":"unsubscribe","types":["order.paid"]}
 # Each event is one text frame {"id":"<id>","type":"<type>","data":<event>}; an invalid command gets one frame {"error":"<reason>"} and the connection stays open; a ping every STREAM_KEEP_ALIVE; close code 1001 at shutdown, 1011 when a replay cannot read Kafka.
-# Before the upgrade, in this order: 403 for an Origin header that CORS_ALLOWED_ORIGINS does not allow, 400 for an unreadable query, 422 for invalid types, 400 for an invalid cursor, 503 while the node is shutting down, starting or at its subscriber capacity, then the 4xx of a request that is not a valid upgrade, each as a problem. Resume as on the SSE route (Last-Event-ID wins over lastEventId); the cursor replays only the types of this request (without types the socket starts live), so a reconnecting client names its whole set of types here.
+# Before the upgrade, in this order: 403 for an Origin header that CORS_ALLOWED_ORIGINS does not allow, 400 for an unreadable query, 422 for invalid types, 422 for an invalid userId or projectId, 400 for an invalid cursor, 503 while the node is shutting down, starting or at its subscriber capacity, then the 4xx of a request that is not a valid upgrade, each as a problem. Resume as on the SSE route (Last-Event-ID wins over lastEventId); the cursor replays only the types of this request (without types the socket starts live), so a reconnecting client names its whole set of types here.
 # JetBrains IDEs open the socket with WEBSOCKET; other clients use any WebSocket tool on the same URL.
-WEBSOCKET {{wsUrl}}/api/events/ws?types=user.created&lastEventId=0
+WEBSOCKET {{wsUrl}}/api/events/ws?types=user.created&userId=0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55&lastEventId=0
 
 ### GraphQL query: one page of the subscribable event types (page and itemsPerPage have defaults 1 and 30)
 # The JSON transport: 200 application/json with the execution result; the 415, 413, 400 and 422 problems for a body that is not a GraphQL request, in that order, then the 422 problem with one length violation when query is longer than 4 096 characters or operationName longer than 128 (one violation for each; the value is never echoed).
@@ -63,6 +70,17 @@ Accept: text/event-stream
 {
   "query": "subscription ($types: [String!]!) { events(types: $types) { id type data } }",
   "variables": { "types": ["user.created", "order.paid"] }
+}
+
+### GraphQL subscription over SSE (POST) of one user and one project: the single argument `scope: EventScopeInput { userId, projectId }` has two optional members, UUIDs in lower case
+# The subscription receives the events of its types that its scope admits, as on the REST routes (docs/streaming-protocol.md, section "Scoped subscriptions and the gateway"): events without userId and projectId, the events of this user and the events of this project; an event that carries both ids reaches only a subscription that holds both. An invalid member arrives inside the stream as the error VALIDATION_FAILED with one violation, code "format", for each faulty member of the scope (userId or projectId).
+POST {{baseUrl}}/api/graphql
+Content-Type: application/json
+Accept: text/event-stream
+
+{
+  "query": "subscription ($scope: EventScopeInput) { events(types: [\"user.created\"], scope: $scope) { id type data } }",
+  "variables": { "scope": { "userId": "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55", "projectId": "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" } }
 }
 
 ### GraphQL subscription over SSE (POST), resumed after the last event id received: every retained event of the types with a higher id comes first

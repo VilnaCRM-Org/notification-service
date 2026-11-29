@@ -4,6 +4,8 @@ This is the reference of every variable the template reads: the service settings
 
 A service that adds variables for its own adapters adds their rows here. The sync never overwrites this file.
 
+Scoped subscriptions add no variable. The scope of a subscription (`userId`, `projectId`) is a parameter of each request, and the service does not verify it: the API gateway authorizes who may subscribe for which user or project before it proxies the request, and the pods must be reachable only from the gateway (see [`streaming-protocol.md`](streaming-protocol.md), section "Scoped subscriptions and the gateway", and [`SECURITY.md`](../SECURITY.md)). A record whose `userId` or `projectId` is invalid is rejected and counted in `rejectedRecords` like every invalid record.
+
 ## Service settings
 
 "Required" means the command fails with exit status 2 when the variable is missing. A duration is one or more numbers, each with a unit: `h`, `m` (minutes), `s`, `ms`, `us` or `ns`, or a long name such as `min` or `seconds`, the largest unit first, for example `500ms`, `2s`, `1m` or `1m30s`; `0` alone stands for zero, and units of days and longer are refused.
