@@ -12,6 +12,7 @@ Every push to `main` can produce a release: a version number, a changelog entry,
 6. Otherwise cocogitto runs the pre-bump hook `scripts/set-version.sh`, which sets the version in the workspace manifest and refreshes `Cargo.lock`, prepends the new section to `CHANGELOG.md`, commits and tags `v<version>`.
 7. The script amends the commit message to `chore(release): v<version> [skip ci]`, moves the tag onto the amended commit and pushes the commit to `main` and the tag.
 8. It creates the GitHub release `v<version>` with the changelog section of that version as its notes.
+9. The release event starts `.github/workflows/publish.yml`, which publishes and signs the container image ([`docs/operations.md`](../docs/operations.md#verify-and-pin-the-release-image)).
 
 Only one release runs at a time and a running release is never cancelled. When two pushes arrive together, the later run releases both changes. A push that is rejected because `main` moved fails the job; the next push to `main` releases both changes.
 
