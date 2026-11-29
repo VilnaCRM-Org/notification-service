@@ -33,9 +33,9 @@ This document specifies the two streaming routes of the service, `GET /api/event
 
 ## Events, ids and cursors
 
-Producers write events to one Kafka topic with exactly one partition. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
+Producers write events to one Kafka topic with exactly one partition, under the rules of the [producer contract](producer-contract.md), which is the one place that defines the record, the envelope, the ids, the size limit, the event types and their versioning. This document describes what the service does with those records and what clients see. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
 
-**Event type names.** A name has 1 to 128 characters and matches `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`, for example `user.created` or `order-paid`. The catalog of `GET /api/event-types` lists the names the deployment announces (`EVENT_TYPES`). It is informative: a client may subscribe to any well-formed name, and an event of a type that is not in the catalog still reaches the subscribers of that type.
+**Event type names.** A name has 1 to 128 characters and matches `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`, for example `user.created` or `order-paid`; the registered names are in [`event-types.json`](event-types.json) (see the [producer contract](producer-contract.md#event-types-and-the-registry)). The catalog of `GET /api/event-types` lists the names the deployment announces (`EVENT_TYPES`). It is informative: a client may subscribe to any well-formed name, and an event of a type that is not in the catalog still reaches the subscribers of that type.
 
 **Event id.** The event at Kafka offset `o` has the id `o + 1`, written in decimal. The id of an event is the same on every node, so a client can resume on any node. Ids are not dense: transaction markers, records of aborted transactions, invalid records and events of other types take offsets, so a client sees gaps. A gap is never a loss.
 
@@ -54,7 +54,7 @@ Producers write events to one Kafka topic with exactly one partition. Every node
 | `occurredAt` | the time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged |
 | `data` | the producer's data, any JSON value; equal as a JSON value to what the producer wrote (member order inside it and the spelling of numbers may change, white space outside strings is removed) |
 
-The members appear in this order. Members other than these four, the record key and the record headers never reach a client. A record whose value is not a valid envelope, or is larger than `EVENT_MAX_DATA_BYTES`, is skipped by every node and never reaches a client; it only leaves a gap in the ids.
+The members appear in this order. Members other than these four, the record key and the record headers never reach a client. A record whose value is not a valid envelope, or is larger than `EVENT_MAX_DATA_BYTES` (the whole record value, not `data` alone: see [Size](producer-contract.md#size)), is skipped by every node and never reaches a client; it only leaves a gap in the ids.
 
 ## Opening a stream
 
@@ -215,7 +215,7 @@ Replays from Kafka are limited per node: at most `EVENT_REPLAY_PERMITS` replays 
 
 The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog. `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)).
 
-Every event written to the topic can therefore reach every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
+Every event written to the topic can therefore reach every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant. The scope members `userId` and `projectId` of the [producer contract](producer-contract.md#scope-userid-and-projectid) are ignored until scoped subscriptions ([issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16)) ship, so a scoped event is still delivered to every subscriber of its type, and producers keep such events switched off until then. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
 
 ## Browser access
 
