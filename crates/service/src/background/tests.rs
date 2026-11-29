@@ -127,6 +127,7 @@ impl Fakes {
 
     fn ports(&self) -> TailPorts {
         TailPorts {
+            topic: Arc::from("events"),
             probe: Arc::new(TimedProbe {
                 inner: self.probe.clone(),
                 timeline: self.timeline.clone(),

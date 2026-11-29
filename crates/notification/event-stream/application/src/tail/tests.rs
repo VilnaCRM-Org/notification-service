@@ -32,6 +32,9 @@ use crate::window::{Window, WindowRead};
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
 
+/// The topic the tails of these tests read.
+const TOPIC: &str = "orders";
+
 /// The largest record value the tails of these tests accept.
 const MAX_BYTES: usize = 512;
 
@@ -199,6 +202,7 @@ impl Harness {
         let window = Arc::new(Window::new(100, 1_000_000));
         let publisher = Arc::new(RecordingPublisher::watching(Arc::clone(&window)));
         let ports = TailPorts {
+            topic: Arc::from(TOPIC),
             probe: Arc::new(JournaledProbe {
                 inner: probe.clone(),
                 journal: journal.clone(),
@@ -446,7 +450,7 @@ fn the_topic_faults_have_their_texts() {
     assert_eq!(TopicFault::Missing.to_string(), "the topic does not exist");
     assert_eq!(
         TopicFault::Partitions(3).to_string(),
-        "the topic must have exactly one partition"
+        "the topic must have exactly one partition, it has 3"
     );
     assert!(TopicFault::Missing.source().is_none());
 }
@@ -509,6 +513,7 @@ fn the_ports_hold_the_topic_readers_and_the_clock() {
     let now = time(0);
     let topic = StaticTopic::empty();
     let ports = TailPorts {
+        topic: Arc::from(TOPIC),
         probe: Arc::new(topic.clone()),
         tail: Box::new(topic),
         clock: Arc::new(FixedClock::at(now)),
@@ -634,8 +639,18 @@ async fn a_missing_topic_and_a_topic_of_three_partitions_are_logged_once_per_cha
             .iter()
             .all(|line| line.message == "event topic invalid")
     );
-    assert_eq!(fields(&lines[0]), vec![("reason", "topic-not-found")]);
-    assert_eq!(fields(&lines[1]), vec![("reason", "partition-count")]);
+    assert_eq!(
+        fields(&lines[0]),
+        vec![("reason", "topic-not-found"), ("topic", TOPIC)]
+    );
+    assert_eq!(
+        fields(&lines[1]),
+        vec![
+            ("reason", "partition-count"),
+            ("topic", TOPIC),
+            ("partitions", "3")
+        ]
+    );
     let state = harness.state();
     assert!(!state.broker_reachable);
     assert_eq!(state.observations, 0);
@@ -1568,5 +1583,170 @@ async fn dropping_the_tail_drops_the_sender_of_its_state() {
             .await
             .expect("the receiver notices the dropped sender")
             .is_err()
+    );
+}
+
+/// Advances the clock of the tests by the period of the partition check and scripts the rest of a
+/// tail round that reads nothing: an empty fetch at `position` and the watermarks at `end`.
+async fn due_round(harness: &mut Harness, position: u64, end: u64) -> Result<(), RoundFailed> {
+    advance(TailEvents::PARTITIONS_CHECK_EVERY).await;
+    harness.fetches(Vec::new(), position);
+    harness.probe.push_watermarks(Ok(watermarks(0, end)));
+    harness.round().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_does_not_read_the_partition_count_before_the_period_is_over() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+
+    advance(
+        TailEvents::PARTITIONS_CHECK_EVERY
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    )
+    .await;
+    harness.fetches(Vec::new(), 0);
+    harness.probe.push_watermarks(Ok(watermarks(0, 0)));
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch", "watermarks"]);
+    assert_eq!(harness.state().fault, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_with_one_partition_keeps_no_fault_when_it_rereads_the_count() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(1)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(
+        harness.journal.take(),
+        vec!["fetch", "watermarks", "partition count"]
+    );
+    assert_eq!(harness.state().fault, None);
+    assert!(harness.state().started);
+    assert_eq!(messages(&logs), Vec::<&str>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_added_to_a_started_node_is_published_and_logged_once_with_topic_and_count() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (recorder, _guard) = StateAtEntry::install(harness.state.clone());
+    harness.probe.push_partition_count(Ok(Some(2)));
+    harness.probe.push_partition_count(Ok(Some(2)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    let first = harness.published();
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    let second = harness.published();
+
+    assert_eq!(first.fault, Some(TopicFault::Partitions(2)));
+    assert_eq!(second.fault, Some(TopicFault::Partitions(2)));
+    assert!(first.started && second.started);
+    let lines = recorder.logs.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(lines[0].message, "event topic invalid");
+    assert_eq!(
+        fields(&lines[0]),
+        vec![
+            ("reason", "partition-count"),
+            ("topic", TOPIC),
+            ("partitions", "2")
+        ]
+    );
+    assert_eq!(recorder.at("event topic invalid"), vec![first]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_keeps_reading_partition_zero_while_its_partition_count_is_wrong() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.probe.push_partition_count(Ok(Some(3)));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness.journal.take();
+    harness.publisher.take();
+
+    harness.fetches(valid_range(0..2), 2);
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch"]);
+    assert_eq!(
+        harness.publisher.take(),
+        vec!["publish 1 held 1", "publish 2 held 2", "advance 2"]
+    );
+    assert_eq!(harness.state().fault, Some(TopicFault::Partitions(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fault_clears_and_is_logged_when_the_topic_has_one_partition_again() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(2)));
+    harness.probe.push_partition_count(Ok(Some(1)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(harness.state().fault, None);
+    let lines = logs.lines();
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.message.as_str())
+            .collect::<Vec<_>>(),
+        vec!["event topic invalid", "event topic valid again"]
+    );
+    assert_eq!(lines[1].level, Level::INFO);
+    assert_eq!(
+        fields(&lines[1]),
+        vec![("topic", TOPIC), ("partitions", "1")]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_topic_or_a_failed_read_does_not_change_the_fault_of_a_started_node() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(2)));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness.probe.push_partition_count(Ok(None));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness
+        .probe
+        .push_partition_count(Err(unavailable("connection refused")));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(harness.state().fault, Some(TopicFault::Partitions(2)));
+    assert_eq!(messages(&logs), vec!["event topic invalid"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_fault_of_the_start_up_is_logged_again_when_it_returns_after_the_node_started()
+{
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.probe.push_partition_count(Ok(Some(2)));
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    harness.passes_start_up(0, 0);
+    assert_eq!(harness.round().await, Ok(()));
+    harness.probe.push_partition_count(Ok(Some(2)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(
+        messages(&logs),
+        vec![
+            "event topic invalid",
+            "event tail ready",
+            "event topic invalid"
+        ]
     );
 }

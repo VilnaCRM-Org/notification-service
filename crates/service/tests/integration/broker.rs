@@ -12,7 +12,10 @@ use std::time::Duration;
 use event_stream_domain::{Cursor, TopicProbe as _};
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, KafkaTopic};
 use krafka::Kafka;
-use krafka::admin::{CreateTopicsOptions, DeleteTopicsOptions, DescribeClusterOptions, NewTopic};
+use krafka::admin::{
+    CreatePartitionsOptions, CreateTopicsOptions, DeleteTopicsOptions, DescribeClusterOptions,
+    NewTopic,
+};
 use krafka::producer::{Acks, Record};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -127,6 +130,19 @@ impl TestTopic {
         };
         topic.wait_for_partitions(partitions).await;
         topic
+    }
+
+    /// Grows the topic to `partitions` partitions, which an operator must never do to the topic of
+    /// the service.
+    pub(crate) async fn add_partitions(&self, partitions: i32) {
+        let grown = bounded(self.kafka.admin().create_partitions(
+            [(self.name.as_str(), partitions)],
+            CreatePartitionsOptions::default(),
+        ))
+        .await
+        .unwrap();
+        grown[&self.name].clone().unwrap();
+        self.wait_for_partitions(partitions).await;
     }
 
     async fn wait_for_partitions(&self, partitions: i32) {

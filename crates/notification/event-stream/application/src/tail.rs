@@ -43,6 +43,8 @@ pub struct TailSettings {
 /// The ports the tail uses; one struct so that its constructor stays under five arguments.
 #[derive(Debug)]
 pub struct TailPorts {
+    /// The name of the topic the ports read; the log entries about the topic name it.
+    pub topic: Arc<str>,
     /// The metadata reads of the topic.
     pub probe: Arc<dyn TopicProbe>,
     /// The reader of the tail of the topic.
@@ -61,7 +63,7 @@ pub enum TopicFault {
     #[error("the topic does not exist")]
     Missing,
     /// The topic has this number of partitions instead of one.
-    #[error("the topic must have exactly one partition")]
+    #[error("the topic must have exactly one partition, it has {0}")]
     Partitions(u32),
 }
 
@@ -69,7 +71,8 @@ pub enum TopicFault {
 /// sender when it stops).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TailState {
-    /// Why the topic cannot be read, `None` when it can.
+    /// Why the topic cannot be read, `None` when it can. A started node sets it to `Partitions`
+    /// when a later check finds more than one partition (ADR 0029); it keeps reading partition 0.
     pub fault: Option<TopicFault>,
     /// The position reached the start goal once (FR-20); never reset.
     pub started: bool,
@@ -201,11 +204,28 @@ pub struct TailEvents {
     last_attempt: Instant,
     health: Health,
     last_fault: Option<TopicFault>,
+    topic: Arc<str>,
+    last_partition_check: Instant,
+    partitions_entry: Option<PartitionsEntry>,
+}
+
+/// The log entry a round writes, once it has published the state, about a change of the partition
+/// count of a started node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartitionsEntry {
+    /// The topic has this number of partitions instead of one.
+    Invalid(u32),
+    /// The topic has one partition again.
+    Recovered,
 }
 
 impl TailEvents {
     /// The watermark period of the tail rounds (FR-21).
     pub const OBSERVE_EVERY: Duration = Duration::from_secs(1);
+
+    /// How often a started node reads the partition count of the topic again (ADR 0029): a
+    /// partition added while the node runs fails its readiness within this period.
+    pub const PARTITIONS_CHECK_EVERY: Duration = Duration::from_secs(10);
 
     /// The tail and the receiver of the state it publishes after every round.
     #[must_use]
@@ -229,6 +249,9 @@ impl TailEvents {
             last_attempt: Instant::now(),
             health: Health::Unproven,
             last_fault: None,
+            topic: ports.topic,
+            last_partition_check: Instant::now(),
+            partitions_entry: None,
         };
         (events, receiver)
     }
@@ -255,8 +278,9 @@ impl TailEvents {
         };
         self.sender.send_replace(self.state.clone());
         if fault_changed && let Err(error) = &result {
-            log_fault(error);
+            log_fault(&self.topic, error);
         }
+        self.log_partitions();
         self.log_ready(was_started);
         self.note_health(&result);
         if result.is_ok() {
@@ -284,6 +308,8 @@ impl TailEvents {
         self.tail.seek(start).await?;
         self.state.position = Some(start);
         self.state.fault = None;
+        self.last_fault = None;
+        self.last_partition_check = Instant::now();
         self.catch_up(start);
         Ok(start)
     }
@@ -320,7 +346,41 @@ impl TailEvents {
         if reseek_due(fetched, observed, position) {
             errors.keep(self.tail.seek(position).await);
         }
+        self.recheck_partitions().await;
         errors.into_result(position)
+    }
+
+    /// Reads the partition count again when [`Self::PARTITIONS_CHECK_EVERY`] has passed since the
+    /// last read: a count other than one is the fault `Partitions`, which fails the readiness probe
+    /// while the node keeps reading partition 0; one partition again clears it. A topic that is
+    /// missing or a read that fails changes nothing, because the watermark reads report it.
+    async fn recheck_partitions(&mut self) {
+        if self.last_partition_check.elapsed() < Self::PARTITIONS_CHECK_EVERY {
+            return;
+        }
+        self.last_partition_check = Instant::now();
+        let Ok(Some(count)) = self.probe.partition_count().await else {
+            return;
+        };
+        let fault = (count != 1).then_some(TopicFault::Partitions(count));
+        if self.last_fault == fault {
+            return;
+        }
+        self.last_fault = fault;
+        self.state.fault = fault;
+        self.partitions_entry = Some(fault.map_or(PartitionsEntry::Recovered, |_| {
+            PartitionsEntry::Invalid(count)
+        }));
+    }
+
+    /// Writes the entry of a change of the partition count that the round found, once the state
+    /// is published.
+    fn log_partitions(&mut self) {
+        match self.partitions_entry.take() {
+            Some(PartitionsEntry::Invalid(count)) => log_partitions_invalid(&self.topic, count),
+            Some(PartitionsEntry::Recovered) => log_partitions_recovered(&self.topic),
+            None => {}
+        }
     }
 
     /// Hands the records of the batch to the window and, once started, to the publisher; the
@@ -484,11 +544,11 @@ fn reseek_due(fetched: Fetched, observed: Observed, position: Cursor) -> bool {
     }
 }
 
-fn log_fault(error: &RoundError) {
+fn log_fault(topic: &str, error: &RoundError) {
     match error.fault() {
         TopicFault::Unreachable => log_topic_unreachable(error),
-        TopicFault::Missing => log_topic_invalid("topic-not-found"),
-        TopicFault::Partitions(_) => log_topic_invalid("partition-count"),
+        TopicFault::Missing => log_topic_missing(topic),
+        TopicFault::Partitions(count) => log_partitions_invalid(topic, count),
     }
 }
 
@@ -496,8 +556,23 @@ fn log_topic_unreachable(error: &RoundError) {
     tracing::warn!(error = %error_chain(error), "event topic unreachable");
 }
 
-fn log_topic_invalid(reason: &'static str) {
-    tracing::error!(reason, "event topic invalid");
+fn log_topic_missing(topic: &str) {
+    tracing::error!(reason = "topic-not-found", topic, "event topic invalid");
+}
+
+/// The entry names the topic and the number of partitions it has, so that an operator sees what
+/// to fix without reading the broker.
+fn log_partitions_invalid(topic: &str, partitions: u32) {
+    tracing::error!(
+        reason = "partition-count",
+        topic,
+        partitions,
+        "event topic invalid"
+    );
+}
+
+fn log_partitions_recovered(topic: &str) {
+    tracing::info!(topic, partitions = 1_u32, "event topic valid again");
 }
 
 fn log_tail_ready(position: Cursor) {

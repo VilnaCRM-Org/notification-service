@@ -35,6 +35,12 @@ const MAX_BYTES: i32 = 1_048_576;
 /// The only partition of the topic.
 const PARTITION: i32 = 0;
 
+/// How long a reader may answer a metadata request from its cache. The client's default is five
+/// minutes, which would delay the discovery of a partition added to the topic by that long: the
+/// tail rereads the partition count every 10 seconds, so a cache entry older than 5 seconds is
+/// fetched again.
+const METADATA_MAX_AGE: Duration = Duration::from_secs(5);
+
 /// The SASL mechanism of `KAFKA_SASL_MECHANISM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaslMechanism {
@@ -324,6 +330,7 @@ async fn connect_consumer(
 ) -> Result<Reader, TopicError> {
     let connect = builder
         .client_id(settings.client_id.as_str())
+        .metadata_max_age(METADATA_MAX_AGE)
         .security(auth_config(&settings.security))
         .request_timeout(settings.request_timeout)
         .connect_timeout(settings.connect_timeout)
