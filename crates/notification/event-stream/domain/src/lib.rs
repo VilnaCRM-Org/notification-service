@@ -11,7 +11,9 @@ pub mod value_object;
 
 pub use error::{InvalidCursor, InvalidEvent};
 pub use event::StoredEvent;
-pub use port::topic::{Batch, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail};
+pub use port::topic::{
+    Batch, Refusal, Refused, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail,
+};
 pub use value_object::cursor::Cursor;
 pub use value_object::event_type::EventType;
 pub use value_object::offset::Offset;

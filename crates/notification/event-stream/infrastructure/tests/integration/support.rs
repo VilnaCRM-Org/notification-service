@@ -6,9 +6,12 @@ use std::hash::BuildHasher as _;
 use std::time::Duration;
 
 use event_stream_domain::{Cursor, TopicProbe as _, TopicRecord};
-use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, KafkaTopic};
+use event_stream_infrastructure::{
+    KafkaSecurity, KafkaSettings, KafkaTopic, SaslCredentials, SaslMechanism,
+};
 use krafka::Kafka;
 use krafka::admin::{CreateTopicsOptions, DeleteRecordsOptions, DeleteTopicsOptions, NewTopic};
+use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::TopicPartition;
 use krafka::producer::{Acks, Producer, Record};
 
@@ -26,14 +29,91 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// stopped.
 pub(crate) const DEAD_BOOTSTRAP_SERVERS: &str = "127.0.0.1:1";
 
+/// The SCRAM user of the TLS test broker, created by its health check.
+const TLS_USER: &str = "notification-service";
+
+/// The brokers of the test stack: the plaintext one, and the one with a `SASL_SSL` listener whose
+/// certificate a private authority signed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Cluster {
+    Plain,
+    PrivateCa,
+}
+
 #[expect(
     clippy::disallowed_methods,
-    reason = "the broker of the test stack is described by the environment"
+    reason = "the brokers of the test stack are described by the environment"
 )]
-fn bootstrap_servers() -> String {
-    std::env::var("KAFKA_BOOTSTRAP_SERVERS").unwrap_or_else(|_| {
-        panic!("KAFKA_BOOTSTRAP_SERVERS is not set; run the tests through `make`")
-    })
+fn variable(name: &str) -> String {
+    std::env::var(name)
+        .unwrap_or_else(|_| panic!("{name} is not set; run the tests through `make`"))
+}
+
+/// The password of the SCRAM user of the TLS test broker (`KAFKA_TLS_TEST_PASSWORD`, set by `make`).
+pub(crate) fn tls_password() -> String {
+    variable("KAFKA_TLS_TEST_PASSWORD")
+}
+
+/// The PEM file of a certificate authority of the TLS test broker: `ca.pem` signed its
+/// certificate, `other-ca.pem` did not.
+pub(crate) fn certificate(name: &str) -> std::path::PathBuf {
+    // The directory the TLS test broker writes its certificates to (`make ensure-kafka`).
+    let path = std::path::Path::new(&variable("KAFKA_TLS_TEST_DIR")).join(name);
+    assert!(
+        path.is_file(),
+        "{} is missing; run `make ensure-kafka`",
+        path.display()
+    );
+    path
+}
+
+impl Cluster {
+    fn bootstrap_servers(self) -> String {
+        match self {
+            Self::Plain => variable("KAFKA_BOOTSTRAP_SERVERS"),
+            Self::PrivateCa => variable("KAFKA_TLS_TEST_BOOTSTRAP_SERVERS"),
+        }
+    }
+
+    /// The security of the test clients that create and fill topics.
+    fn client_security(self) -> AuthConfig {
+        match self {
+            Self::Plain => AuthConfig::plaintext(),
+            Self::PrivateCa => AuthConfig::sasl_scram_sha512(TLS_USER, tls_password())
+                .with_tls(TlsConfig::new().with_ca_cert(certificate("ca.pem").to_str().unwrap())),
+        }
+    }
+
+    /// The settings of readers of `topic` on this broker; the private-CA broker is read over
+    /// `SASL_SSL` with SCRAM-SHA-512 and trusts `ca.pem` alone.
+    pub(crate) fn settings(self, topic: &str) -> KafkaSettings {
+        let (security, tls_ca_file) = match self {
+            Self::Plain => (KafkaSecurity::Plaintext, None),
+            Self::PrivateCa => (
+                KafkaSecurity::SaslSsl(credentials(&tls_password())),
+                Some(certificate("ca.pem").to_str().unwrap().to_owned()),
+            ),
+        };
+        KafkaSettings {
+            bootstrap_servers: self.bootstrap_servers(),
+            topic: topic.to_owned(),
+            client_id: "event-stream-integration".to_owned(),
+            security,
+            tls_ca_file,
+            request_timeout: REQUEST_TIMEOUT,
+            connect_timeout: CONNECT_TIMEOUT,
+            fetch_wait: Duration::from_millis(500),
+        }
+    }
+}
+
+/// The SCRAM-SHA-512 credentials of the TLS test broker's user with `password`.
+pub(crate) fn credentials(password: &str) -> SaslCredentials {
+    SaslCredentials {
+        mechanism: SaslMechanism::ScramSha512,
+        username: TLS_USER.to_owned(),
+        password: password.to_owned(),
+    }
 }
 
 /// Awaits `future` within [`TEST_LIMIT`].
@@ -43,17 +123,9 @@ pub(crate) async fn bounded<F: Future>(future: F) -> F::Output {
         .expect("the call must end on its own")
 }
 
-/// The settings of readers of `topic` on the broker of the test stack.
+/// The settings of readers of `topic` on the plaintext broker of the test stack.
 pub(crate) fn settings(topic: &str) -> KafkaSettings {
-    KafkaSettings {
-        bootstrap_servers: bootstrap_servers(),
-        topic: topic.to_owned(),
-        client_id: "event-stream-integration".to_owned(),
-        security: KafkaSecurity::Plaintext,
-        request_timeout: REQUEST_TIMEOUT,
-        connect_timeout: CONNECT_TIMEOUT,
-        fetch_wait: Duration::from_millis(500),
-    }
+    Cluster::Plain.settings(topic)
 }
 
 /// A topic name no other test and no earlier run uses: the test's name and a random number of
@@ -63,11 +135,12 @@ pub(crate) fn unique_name(test: &str) -> String {
     format!("event-stream-it.{test}.{random:016x}")
 }
 
-/// A handle of a test client on the broker of the test stack.
-async fn test_client() -> Kafka {
+/// A handle of a test client on `cluster`.
+async fn test_client(cluster: Cluster) -> Kafka {
     bounded(
-        Kafka::builder(bootstrap_servers())
+        Kafka::builder(cluster.bootstrap_servers())
             .client_id("event-stream-integration-admin")
+            .security(cluster.client_security())
             .request_timeout(REQUEST_TIMEOUT)
             .connect(),
     )
@@ -78,6 +151,7 @@ async fn test_client() -> Kafka {
 /// A topic of one test, created on the broker of the test stack; [`TestTopic::delete`] removes it.
 pub(crate) struct TestTopic {
     pub(crate) name: String,
+    cluster: Cluster,
     kafka: Kafka,
 }
 
@@ -85,8 +159,13 @@ impl TestTopic {
     /// Creates a topic of `partitions` partitions named after `test`, and waits until its
     /// metadata names them.
     pub(crate) async fn create(test: &str, partitions: i32) -> Self {
+        Self::create_on(Cluster::Plain, test, partitions).await
+    }
+
+    /// [`TestTopic::create`] on `cluster`.
+    pub(crate) async fn create_on(cluster: Cluster, test: &str, partitions: i32) -> Self {
         let name = unique_name(test);
-        let kafka = test_client().await;
+        let kafka = test_client(cluster).await;
         let created = bounded(kafka.admin().create_topics(
             [NewTopic::new(name.as_str(), partitions, 1).unwrap()],
             CreateTopicsOptions::default(),
@@ -94,13 +173,17 @@ impl TestTopic {
         .await
         .unwrap();
         created[&name].clone().unwrap();
-        let topic = Self { name, kafka };
+        let topic = Self {
+            name,
+            cluster,
+            kafka,
+        };
         topic.wait_for_partitions(partitions).await;
         topic
     }
 
     async fn wait_for_partitions(&self, partitions: i32) {
-        let probe = KafkaTopic::new(settings(&self.name)).probe();
+        let probe = self.readers().probe();
         let expected = u32::try_from(partitions).ok();
         bounded(async {
             while bounded(probe.partition_count()).await.unwrap() != expected {
@@ -112,7 +195,7 @@ impl TestTopic {
 
     /// The readers of this topic.
     pub(crate) fn readers(&self) -> KafkaTopic {
-        KafkaTopic::new(settings(&self.name))
+        KafkaTopic::new(self.cluster.settings(&self.name))
     }
 
     async fn producer(&self) -> Producer {

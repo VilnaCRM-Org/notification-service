@@ -34,3 +34,10 @@ services:
 
   kafka:
     profiles: [local]
+
+  # The broker that only the tests use belongs to the inactive profile local as well.
+  kafka-tls:
+    profiles: [local]
+
+  kafka-tls-setup:
+    profiles: [local]

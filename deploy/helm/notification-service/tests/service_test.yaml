@@ -1,0 +1,65 @@
+suite: service and service account
+templates:
+  - templates/service.yaml.txt
+  - templates/serviceaccount.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: exposes the named http port of the container
+    template: templates/service.yaml.txt
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 8081
+              targetPort: http
+              protocol: TCP
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: notification-service
+            app.kubernetes.io/instance: RELEASE-NAME
+
+  - it: leaves the IP family to the cluster, so that no default is IPv6 only
+    template: templates/service.yaml.txt
+    asserts:
+      - notExists:
+          path: spec.ipFamilyPolicy
+      - notExists:
+          path: spec.ipFamilies
+
+  - it: takes a dual-stack configuration
+    template: templates/service.yaml.txt
+    set:
+      service.ipFamilyPolicy: PreferDualStack
+      service.ipFamilies:
+        - IPv4
+        - IPv6
+    asserts:
+      - equal:
+          path: spec.ipFamilyPolicy
+          value: PreferDualStack
+      - equal:
+          path: spec.ipFamilies
+          value:
+            - IPv4
+            - IPv6
+
+  - it: creates a service account that mounts no token
+    template: templates/serviceaccount.yaml.txt
+    asserts:
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+
+  - it: creates no service account when asked not to
+    template: templates/serviceaccount.yaml.txt
+    set:
+      serviceAccount.create: false
+    asserts:
+      - hasDocuments:
+          count: 0

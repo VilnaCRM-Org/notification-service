@@ -21,6 +21,8 @@ mod limit;
 #[cfg(test)]
 mod panic;
 #[cfg(test)]
+mod private_ca;
+#[cfg(test)]
 mod request_target;
 #[cfg(test)]
 mod scope;

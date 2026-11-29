@@ -65,12 +65,15 @@ pub async fn health(State(state): State<HealthCheckState>) -> Result<StatusCode,
     let failures = report
         .failures()
         .iter()
-        .map(|failure| failure_of(failure.dependency))
+        .map(|failure| DependencyFailure {
+            dependency: failure.dependency.identifier().to_owned(),
+            message: failure.message(),
+        })
         .collect();
     Err(Problem::dependency_unavailable(failures))
 }
 
-/// The failure that the 500 problem lists for `dependency`: its identifier and its message.
+/// The failure that the 500 problem lists for `dependency` with its fixed message.
 fn failure_of(dependency: Dependency) -> DependencyFailure {
     DependencyFailure {
         dependency: dependency.identifier().to_owned(),
