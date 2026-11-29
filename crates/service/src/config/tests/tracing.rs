@@ -50,6 +50,7 @@ fn an_endpoint_enables_the_export_and_the_ratio_defaults_to_all_traces() {
 #[case::path_and_slash("http://collector:4318/otlp/", "http://collector:4318/otlp")]
 #[case::ipv4("http://127.0.0.1:4318", "http://127.0.0.1:4318")]
 #[case::ipv6("http://[::1]:4318", "http://[::1]:4318")]
+#[case::ipv6_without_a_port("http://[::1]", "http://[::1]")]
 fn an_http_or_https_url_is_kept_without_its_trailing_slash(
     #[case] value: &str,
     #[case] kept: &str,

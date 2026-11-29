@@ -273,6 +273,13 @@ async fn a_collector_that_does_not_answer_never_blocks_the_shutdown_for_long() {
 
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
+    let failed = finished
+        .lines
+        .iter()
+        .find(|line| line["message"] == "trace export did not flush")
+        .expect("the failed flush is logged");
+    assert_eq!(failed["level"], "WARN");
+    assert!(failed["error"].is_string());
     assert!(
         started.elapsed() < Duration::from_secs(9),
         "the flush is bounded: {:?}",
