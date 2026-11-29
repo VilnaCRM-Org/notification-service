@@ -180,8 +180,14 @@ watch_pid=$!
 sleep 2
 "${kube[@]}" rollout restart "deployment/${deployment}"
 "${kube[@]}" rollout status "deployment/${deployment}" --timeout=300s
-# The kubelet writes the terminated state of a pod before the pod object is deleted.
-sleep 5
+# The rollout is complete when the new pods are ready; the old ones may still be in their preStop sleep and drain.
+no_terminating_pods() {
+  [[ -z "$("${kube[@]}" get pods --selector "app.kubernetes.io/name=notification-service" \
+    --output 'jsonpath={range .items[*]}{.metadata.deletionTimestamp}{end}')" ]]
+}
+retry 180 no_terminating_pods || fail "a pod is still terminating three minutes after the rollout"
+# The kubelet writes the terminated state of a pod before the pod object is deleted; the watch gets it first.
+sleep 3
 kill "${watch_pid}" 2> /dev/null || true
 watch_pid=''
 exits="$(awk -F '\t' '$3 != "" { print $1, $3 }' "${work}/pods.tsv" | sort -u)"
