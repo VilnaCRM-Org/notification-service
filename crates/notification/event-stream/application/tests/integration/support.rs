@@ -16,11 +16,13 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
 use test_support::fixture::{scoped_event, stored_event};
 use test_support::static_topic::StaticTopic;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
@@ -188,27 +190,54 @@ impl Node {
     }
 
     /// Sends the handshake on `/events/ws` with `query`, which the node must refuse; returns the
-    /// status, the content type and the body of its answer.
+    /// status, the content type and the complete body of its answer. The request goes over a raw
+    /// stream, so that the whole body is read up to its `Content-Length` (or the end of the
+    /// connection) and not only what arrived with the headers.
     pub(crate) async fn connect_refused(&self, query: &str) -> (u16, String, String) {
-        let request = format!("ws://{}/events/ws{query}", self.address)
-            .into_client_request()
-            .unwrap();
-        let stream = dial(self.address).await;
-        match bounded(client_async(request, stream)).await {
-            Err(WsError::Http(response)) => {
-                let content_type = response.headers()["content-type"]
-                    .to_str()
-                    .unwrap()
-                    .to_owned();
-                let body = response.body().clone().unwrap_or_default();
-                (
-                    response.status().as_u16(),
-                    content_type,
-                    String::from_utf8(body).unwrap(),
-                )
+        let request = format!(
+            "GET /events/ws{query} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n",
+            self.address,
+            generate_key(),
+        );
+        let mut stream = dial(self.address).await;
+        bounded(stream.write_all(request.as_bytes())).await.unwrap();
+        let mut raw = Vec::new();
+        let head_end = loop {
+            if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position.saturating_add(4);
             }
-            other => panic!("the handshake was not refused: {other:?}"),
+            let mut chunk = [0_u8; 1_024];
+            let read = bounded(stream.read(&mut chunk)).await.unwrap();
+            assert!(read > 0, "the connection ended inside the headers");
+            raw.extend_from_slice(&chunk[..read]);
+        };
+        let head = String::from_utf8(raw[..head_end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n");
+        let status: u16 = lines
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .and_then(|code| code.parse().ok())
+            .expect("a status line");
+        let header = |name: &str| {
+            lines
+                .clone()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim().to_owned())
+        };
+        let content_type = header("content-type").expect("a content type");
+        let length: Option<usize> = header("content-length").map(|value| value.parse().unwrap());
+        let mut body = raw[head_end..].to_vec();
+        while length.is_none_or(|length| body.len() < length) {
+            let mut chunk = [0_u8; 1_024];
+            let read = bounded(stream.read(&mut chunk)).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
         }
+        (status, content_type, String::from_utf8(body).unwrap())
     }
 
     /// Opens a WebSocket on `/events/ws` with `query` (empty or starting with `?`) and, when

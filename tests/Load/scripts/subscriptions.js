@@ -151,19 +151,34 @@ function holdScopedSse(holdSeconds) {
 }
 
 /**
- * The `owner` of the data of each complete event frame of a held SSE body. Only the blocks ended by a blank line are
- * read: the timeout can cut the last one short.
+ * The events of the complete event frames of a held SSE body. Only the blocks ended by a blank line are read: the
+ * timeout can cut the last one short, and a frame without `data:` (a keep-alive comment) holds no event.
  *
  * @param {string} body
- * @returns {Array<string|undefined>}
+ * @returns {Array<{type: string, data: {owner?: string}}>}
  */
-function owners(body) {
+function parsedEvents(body) {
   return body
     .split('\n\n')
     .slice(0, -1)
     .map(block => block.split('\n').find(line => line.startsWith('data: ')))
     .filter(line => line !== undefined)
-    .map(line => JSON.parse(line.slice('data: '.length)).data.owner);
+    .map(line => JSON.parse(line.slice('data: '.length)));
+}
+
+/**
+ * Whether a held scoped SSE response holds at least one complete event and none of them belongs to another user; an
+ * event without an owner is valid, because the user of the subscription also receives the events without a scope.
+ *
+ * @param {import('k6/http').RefinedResponse<'text'>} response
+ * @returns {boolean}
+ */
+function receivedOnlyOwnEvents(response) {
+  if (typeof response.body !== 'string') {
+    return false;
+  }
+  const events = parsedEvents(response.body);
+  return events.length > 0 && events.every(event => event.data.owner !== foreignUser);
 }
 
 /**
@@ -250,6 +265,6 @@ export default async function subscriptions() {
   utils.checkResponse(
     scoped,
     'held scoped SSE response received no event of another user',
-    res => typeof res.body === 'string' && owners(res.body).every(owner => owner !== foreignUser)
+    receivedOnlyOwnEvents
   );
 }

@@ -93,14 +93,15 @@ Feature: Event stream
   Scenario: An SSE subscriber receives only the events of its user and the events without a user
     Given a ready node with a topic of its own
     And an SSE subscriber of "user.created" for the user "u1"
-    # The last event is for u1, so a delivered event of u2 would arrive before it and break the
-    # comparison.
+    # The last two events are for u1, so a delivered event of u2 would arrive before them and break
+    # the comparison, and an extra event after the expected ones would be caught by the receive step.
     When these scoped events are produced:
       | type         | userId | projectId |
       | user.created | u2     |           |
       | user.created |        |           |
       | user.created | u1     |           |
       | user.created | u2     | p1        |
+      | user.created | u1     |           |
       | user.created | u1     |           |
     Then the SSE subscriber of the user "u1" receives the produced "user.created" events that reach it with their id, event and data fields
 
@@ -114,9 +115,10 @@ Feature: Event stream
       | user.created | u2     |           |
     And the node has read every produced event
     And an SSE subscriber of "user.created" for the user "u1" resumes from the id "0" in the query parameter lastEventId
-    # Event 5 arrives live, right after the replay: a gap or a duplicate would break the comparison.
+    # Events 5 and 6 arrive live, right after the replay: a gap or a duplicate would break the comparison.
     And these scoped events are produced:
       | type         | userId | projectId |
+      | user.created | u1     |           |
       | user.created | u1     |           |
     Then the SSE subscriber of the user "u1" receives the produced "user.created" events that reach it with their id, event and data fields
 

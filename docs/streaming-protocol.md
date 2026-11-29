@@ -62,7 +62,7 @@ The members appear in this order. The envelope has two more members, the optiona
 | Route | Transport | `types` |
 | --- | --- | --- |
 | `GET /api/events/stream?types=<a,b,...>[&userId=<id>][&projectId=<id>]` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
-| `GET /api/events/ws[?types=<a,b,...>][&userId=<id>][&projectId=<id>]` | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
+| `GET /api/events/ws[?types=<a,b,...>&userId=<id>&projectId=<id>]` (every parameter optional; the first one present follows the `?`, for example `/api/events/ws?userId=u1`) | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
 
 Parameters, on both routes:
 

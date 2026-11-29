@@ -135,10 +135,11 @@ pub(crate) struct Produced {
 }
 
 impl Produced {
-    /// True when an event of this scope reaches a subscription of `user`: it has no `userId`, or
-    /// the subscription asks for the same one.
+    /// True when an event of this scope reaches a subscription of `user` alone: it has no
+    /// `projectId` (a subscription without one never receives it), and no `userId` or the same
+    /// one.
     pub(crate) fn reaches_user(&self, user: &str) -> bool {
-        self.user_id.as_deref().is_none_or(|id| id == user)
+        self.project_id.is_none() && self.user_id.as_deref().is_none_or(|id| id == user)
     }
 }
 
