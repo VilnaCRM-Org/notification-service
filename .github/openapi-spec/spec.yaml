@@ -258,7 +258,7 @@ paths:
       tags:
       - EventStream
       summary: Opens an event stream of the listed event types.
-      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
+      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_stream_get
       parameters:
       - name: types
@@ -278,6 +278,26 @@ paths:
         explode: false
         example:
         - load.test
+      - name: userId
+        in: query
+        description: 'The user the subscription is for: 1 to 128 characters matching `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types that carry no `userId` and those that carry this one; without it, only the events that carry no `userId`. The service does not check that the caller may subscribe for this user: the API gateway does. An invalid value is the 422 problem with one violation on `userId`, a parameter given twice the 400 problem.'
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: 5f2c9a1e
+      - name: projectId
+        in: query
+        description: 'The project the subscription is for: 1 to 128 characters matching `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types that carry no `projectId` and those that carry this one; without it, only the events that carry no `projectId`. An event that carries both a `userId` and a `projectId` is delivered only when both match. The service does not check that the caller may subscribe for this project: the API gateway does. An invalid value is the 422 problem with one violation on `projectId`, a parameter given twice the 400 problem.'
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: acme-web
       - name: lastEventId
         in: query
         description: 'The cursor of a resume: the id of the last event received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, leading zeros accepted). The stream first delivers the retained events of the types of the request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, also beside a valid `Last-Event-ID` header.'
@@ -326,7 +346,7 @@ paths:
                 title: Bad Request
                 type: about:blank
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:
@@ -366,7 +386,7 @@ paths:
       tags:
       - EventStream
       summary: Upgrades to a WebSocket subscription of the listed event types.
-      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
+      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_ws_get
       parameters:
       - name: types
@@ -386,6 +406,26 @@ paths:
         explode: false
         example:
         - load.test
+      - name: userId
+        in: query
+        description: 'The user the subscription is for: 1 to 128 characters matching `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types that carry no `userId` and those that carry this one; without it, only the events that carry no `userId`. The service does not check that the caller may subscribe for this user: the API gateway does. An invalid value is the 422 problem with one violation on `userId`, a parameter given twice the 400 problem.'
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: 5f2c9a1e
+      - name: projectId
+        in: query
+        description: 'The project the subscription is for: 1 to 128 characters matching `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types that carry no `projectId` and those that carry this one; without it, only the events that carry no `projectId`. An event that carries both a `userId` and a `projectId` is delivered only when both match. The service does not check that the caller may subscribe for this project: the API gateway does. An invalid value is the 422 problem with one violation on `projectId`, a parameter given twice the 400 problem.'
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: acme-web
       - name: lastEventId
         in: query
         description: 'The cursor of a resume: the id of the last event received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, leading zeros accepted). The stream first delivers the retained events of the types of the request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, also beside a valid `Last-Event-ID` header.'
@@ -486,7 +526,7 @@ paths:
                 title: Forbidden
                 type: about:blank
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:

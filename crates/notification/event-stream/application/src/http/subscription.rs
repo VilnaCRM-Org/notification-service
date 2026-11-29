@@ -11,13 +11,18 @@
 //! below it is dropped, so ids on a connection strictly increase, no offset is written twice and
 //! no id at or below the cursor is written. Run-time `subscribe` gives a new type the hub position
 //! as its since, so no replay writes an older event of that type.
+//!
+//! The scope of the request (a user id and a project id, both optional) holds for the whole
+//! connection: the hub hands it only the live events whose scope reaches it, and a replay, from
+//! the window and from Kafka alike, keeps only such events, so a reconnect never replays the
+//! events of another user or project.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::iter;
 use std::sync::Arc;
 
 use event_stream_domain::{
-    Batch, Cursor, EventType, PageLimit, Sequence, StoredEvent, TopicError, TopicRecord,
+    Batch, Cursor, EventType, PageLimit, Scope, Sequence, StoredEvent, TopicError, TopicRecord,
     TopicReplay,
 };
 use shared_domain::error_chain;
@@ -37,6 +42,9 @@ pub struct SubscriptionRequest {
     pub types: BTreeSet<EventType>,
     /// The cursor of a resume; `None` asks for live events only.
     pub cursor: Option<Cursor>,
+    /// The user id and the project id of the subscription; an event is delivered when its scope
+    /// reaches this one ([`Scope::reaches`]).
+    pub scope: Scope,
 }
 
 /// The bounds of the replays of this node.
@@ -90,7 +98,7 @@ impl Subscriptions {
     ///
     /// The refusal of the hub: `Closed`, `NotReady` or `AtCapacity`.
     pub fn open(&self, request: SubscriptionRequest) -> Result<Subscription, HubError> {
-        let subscriber = self.hub.register(&request.types)?;
+        let subscriber = self.hub.register(&request.types, &request.scope)?;
         let position = subscriber.position();
         let (floor, target) = request
             .cursor
@@ -107,6 +115,7 @@ impl Subscriptions {
                 .into_iter()
                 .map(|event_type| (event_type, Cursor::START))
                 .collect(),
+            scope: request.scope,
             floor,
             target,
             pending: VecDeque::new(),
@@ -173,6 +182,8 @@ pub struct Subscription {
     settings: ReplaySettings,
     /// Type -> since: only events above it are written.
     types: BTreeMap<EventType, Cursor>,
+    /// The scope of the connection: only events whose scope reaches it are written.
+    scope: Scope,
     /// Everything at or below it is settled for this connection.
     floor: Cursor,
     /// `None`: a replay must start; `Some(t)`: replay while the floor is below `t`, else live.
@@ -387,10 +398,12 @@ impl Subscription {
         if self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
-        match self
-            .window
-            .read(self.floor, target, &self.types, Self::REPLAY_PAGE)
-        {
+        match self.window.read(
+            self.floor,
+            target,
+            (&self.types, &self.scope),
+            Self::REPLAY_PAGE,
+        ) {
             WindowRead::Page { events, settled } => self.window_page(events, settled).await,
             WindowRead::Evicted => match kafka {
                 KafkaRead::Allowed => self.kafka_page(target).await,
@@ -447,8 +460,8 @@ impl Subscription {
     }
 
     /// The events of the first [`Self::REPLAY_PAGE`] rows of records that are above the floor,
-    /// at or below the target, parse and are wanted. An invalid record is skipped without a log
-    /// entry or a count: the tail counted it when it passed it.
+    /// at or below the target, parse, are wanted and reach the scope of the connection. An invalid
+    /// record is skipped without a log entry or a count: the tail counted it when it passed it.
     fn keep(&self, records: Vec<TopicRecord>, target: Cursor) -> VecDeque<Arc<StoredEvent>> {
         records
             .into_iter()
@@ -466,6 +479,7 @@ impl Subscription {
                 .ok()
             })
             .filter(|event| wanted(&self.types, &event.event_type, event.sequence))
+            .filter(|event| event.scope.reaches(&self.scope))
             .map(Arc::new)
             .collect()
     }

@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use event_stream_domain::{Cursor, EventType, TopicReplay};
-use test_support::fixture::stored_event;
+use event_stream_domain::{Cursor, EventType, Scope, StoredEvent, TopicReplay};
+use test_support::fixture::{scope, stored_event};
 use test_support::static_topic::StaticTopic;
 use tokio::sync::watch;
 
@@ -99,10 +99,21 @@ impl Node {
 
     /// Opens the subscription of `types` resuming after `cursor`; the hub must accept it.
     pub(crate) fn open(&self, types: &[&str], cursor: Option<u64>) -> Subscription {
+        self.open_scoped(types, Scope::default(), cursor)
+    }
+
+    /// [`Node::open`] for a subscription of `scope`.
+    pub(crate) fn open_scoped(
+        &self,
+        types: &[&str],
+        scope: Scope,
+        cursor: Option<u64>,
+    ) -> Subscription {
         self.subscriptions
             .open(SubscriptionRequest {
                 types: names(types),
                 cursor: cursor.map(Cursor::new),
+                scope,
             })
             .unwrap()
     }
@@ -114,8 +125,25 @@ impl Node {
 
     /// What the tail does with a valid event: the window first, then the hub.
     pub(crate) fn pass(&self, id: u64, event_type: &str) {
-        let event = stored_event(id, event_type, &event_json(id));
+        self.pass_event(&stored_event(id, event_type, &event_json(id)));
+    }
+
+    /// [`Node::pass`] for an event of the user `user` and the project `project`.
+    pub(crate) fn pass_scoped(
+        &self,
+        id: u64,
+        event_type: &str,
+        user: Option<&str>,
+        project: Option<&str>,
+    ) {
+        self.pass_event(&StoredEvent {
+            scope: scope(user, project),
+            ..stored_event(id, event_type, &event_json(id))
+        });
+    }
+
+    fn pass_event(&self, event: &StoredEvent) {
         self.window.push(Arc::new(event.clone()));
-        self.hub.publish(&event);
+        self.hub.publish(event);
     }
 }

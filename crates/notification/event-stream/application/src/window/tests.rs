@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use event_stream_domain::{Cursor, EventType, PageLimit, Sequence, StoredEvent};
-use test_support::fixture::stored_event;
+use event_stream_domain::{Cursor, EventType, PageLimit, Scope, Sequence, StoredEvent};
+use test_support::fixture::{scope, scoped_event, stored_event};
 
 use super::{Window, WindowRead};
 
@@ -45,7 +45,7 @@ fn held_ids(window: &Window) -> Vec<u64> {
     match window.read(
         window.start(),
         cursor(u64::MAX),
-        &types(&[("t", 0), ("a", 0), ("b", 0)]),
+        (&types(&[("t", 0), ("a", 0), ("b", 0)]), &Scope::default()),
         UNLIMITED,
     ) {
         WindowRead::Page { events, .. } => ids(&events),
@@ -188,8 +188,18 @@ fn a_read_after_a_cursor_below_the_floor_is_evicted() {
     }
     assert_eq!(window.start(), cursor(2));
 
-    let below = window.read(cursor(1), cursor(4), &types(&[("a", 0)]), UNLIMITED);
-    let at_floor = window.read(cursor(2), cursor(4), &types(&[("a", 0)]), UNLIMITED);
+    let below = window.read(
+        cursor(1),
+        cursor(4),
+        (&types(&[("a", 0)]), &Scope::default()),
+        UNLIMITED,
+    );
+    let at_floor = window.read(
+        cursor(2),
+        cursor(4),
+        (&types(&[("a", 0)]), &Scope::default()),
+        UNLIMITED,
+    );
 
     assert_eq!(below, WindowRead::Evicted);
     assert_eq!(page(at_floor), (vec![3, 4], cursor(4)));
@@ -201,11 +211,21 @@ fn a_restarted_floor_evicts_reads_below_it() {
     window.restart(cursor(10));
 
     assert_eq!(
-        window.read(cursor(9), cursor(20), &types(&[("a", 0)]), UNLIMITED),
+        window.read(
+            cursor(9),
+            cursor(20),
+            (&types(&[("a", 0)]), &Scope::default()),
+            UNLIMITED
+        ),
         WindowRead::Evicted
     );
     assert_eq!(
-        page(window.read(cursor(10), cursor(20), &types(&[("a", 0)]), UNLIMITED)),
+        page(window.read(
+            cursor(10),
+            cursor(20),
+            (&types(&[("a", 0)]), &Scope::default()),
+            UNLIMITED
+        )),
         (vec![], cursor(20))
     );
 }
@@ -217,7 +237,12 @@ fn no_types_gives_an_empty_page_settled_at_up_to() {
         window.push(typed(id, "a"));
     }
 
-    let read = window.read(Cursor::START, cursor(2), &BTreeMap::new(), UNLIMITED);
+    let read = window.read(
+        Cursor::START,
+        cursor(2),
+        (&BTreeMap::new(), &Scope::default()),
+        UNLIMITED,
+    );
 
     assert_eq!(page(read), (vec![], cursor(2)));
 }
@@ -232,7 +257,7 @@ fn only_events_of_the_wanted_types_in_after_up_to_are_collected() {
     let read = window.read(
         cursor(1),
         cursor(5),
-        &types(&[("a", 0), ("c", 0)]),
+        (&types(&[("a", 0), ("c", 0)]), &Scope::default()),
         UNLIMITED,
     );
 
@@ -249,7 +274,7 @@ fn an_event_is_collected_only_when_its_type_since_is_below_its_id() {
     let read = window.read(
         Cursor::START,
         cursor(5),
-        &types(&[("a", 3), ("b", 1)]),
+        (&types(&[("a", 3), ("b", 1)]), &Scope::default()),
         UNLIMITED,
     );
 
@@ -262,7 +287,12 @@ fn the_returned_events_are_the_held_ones() {
     let event = typed(1, "a");
     window.push(Arc::clone(&event));
 
-    match window.read(Cursor::START, cursor(1), &types(&[("a", 0)]), UNLIMITED) {
+    match window.read(
+        Cursor::START,
+        cursor(1),
+        (&types(&[("a", 0)]), &Scope::default()),
+        UNLIMITED,
+    ) {
         WindowRead::Page { events, settled } => {
             assert_eq!(events.len(), 1);
             assert!(Arc::ptr_eq(&events[0], &event));
@@ -283,7 +313,7 @@ fn the_row_limit_cuts_at_the_last_collected_id() {
         page(window.read(
             Cursor::START,
             cursor(6),
-            &wanted,
+            (&wanted, &Scope::default()),
             PageLimit {
                 rows,
                 bytes: usize::MAX,
@@ -308,8 +338,18 @@ fn the_byte_limit_counts_json_bytes_and_cuts_once_reached() {
         bytes,
     };
 
-    let reached = window.read(Cursor::START, cursor(4), &wanted, limit(20));
-    let one_above = window.read(Cursor::START, cursor(4), &wanted, limit(21));
+    let reached = window.read(
+        Cursor::START,
+        cursor(4),
+        (&wanted, &Scope::default()),
+        limit(20),
+    );
+    let one_above = window.read(
+        Cursor::START,
+        cursor(4),
+        (&wanted, &Scope::default()),
+        limit(21),
+    );
 
     assert_eq!(page(reached), (vec![1, 2], cursor(2)));
     assert_eq!(page(one_above), (vec![1, 2, 3], cursor(3)));
@@ -322,9 +362,113 @@ fn a_page_of_nothing_wanted_is_settled_at_up_to() {
         window.push(typed(id, "a"));
     }
 
-    let read = window.read(Cursor::START, cursor(7), &types(&[("b", 0)]), UNLIMITED);
+    let read = window.read(
+        Cursor::START,
+        cursor(7),
+        (&types(&[("b", 0)]), &Scope::default()),
+        UNLIMITED,
+    );
 
     assert_eq!(page(read), (vec![], cursor(7)));
+}
+
+// ----- scope -----------------------------------------------------------------------------------
+
+fn scoped(sequence: u64, user: Option<&str>, project: Option<&str>) -> Arc<StoredEvent> {
+    Arc::new(scoped_event(sequence, "a", user, project))
+}
+
+/// The ids a subscription of `user` and `project` reads from a window of the given events.
+fn read_by(events: &[Arc<StoredEvent>], user: Option<&str>, project: Option<&str>) -> Vec<u64> {
+    let window = unbounded();
+    for event in events {
+        window.push(Arc::clone(event));
+    }
+    page(window.read(
+        Cursor::START,
+        cursor(u64::MAX),
+        (&types(&[("a", 0)]), &scope(user, project)),
+        UNLIMITED,
+    ))
+    .0
+}
+
+#[test]
+fn a_read_collects_only_the_events_of_its_user_in_id_order() {
+    let events = [
+        scoped(1, Some("u1"), None),
+        scoped(2, Some("u2"), None),
+        scoped(3, None, None),
+        scoped(4, Some("u1"), None),
+        scoped(5, Some("u2"), None),
+    ];
+
+    assert_eq!(read_by(&events, Some("u1"), None), vec![1, 3, 4]);
+    assert_eq!(read_by(&events, Some("u2"), None), vec![2, 3, 5]);
+    assert_eq!(read_by(&events, None, None), vec![3]);
+}
+
+#[test]
+fn a_read_by_project_and_by_both_follows_the_matching_rule() {
+    let events = [
+        scoped(1, None, Some("p1")),
+        scoped(2, Some("u1"), Some("p1")),
+        scoped(3, Some("u1"), Some("p2")),
+        scoped(4, Some("u1"), None),
+        scoped(5, None, None),
+    ];
+
+    assert_eq!(read_by(&events, None, Some("p1")), vec![1, 5]);
+    assert_eq!(read_by(&events, Some("u1"), Some("p1")), vec![1, 2, 4, 5]);
+    assert_eq!(read_by(&events, Some("u1"), Some("p2")), vec![3, 4, 5]);
+    assert_eq!(read_by(&events, Some("u2"), Some("p1")), vec![1, 5]);
+}
+
+#[test]
+fn an_event_of_another_scope_counts_as_examined_and_settles_the_read() {
+    let window = unbounded();
+    for id in 1..=3 {
+        window.push(scoped(id, Some("u2"), None));
+    }
+
+    let read = window.read(
+        Cursor::START,
+        cursor(3),
+        (&types(&[("a", 0)]), &scope(Some("u1"), None)),
+        UNLIMITED,
+    );
+
+    assert_eq!(page(read), (vec![], cursor(3)));
+}
+
+#[test]
+fn the_row_limit_counts_only_the_events_of_the_scope() {
+    let window = unbounded();
+    for (id, user) in [(1, "u1"), (2, "u2"), (3, "u1"), (4, "u2"), (5, "u1")] {
+        window.push(scoped(id, Some(user), None));
+    }
+
+    let read = window.read(
+        Cursor::START,
+        cursor(5),
+        (&types(&[("a", 0)]), &scope(Some("u1"), None)),
+        PageLimit {
+            rows: 2,
+            bytes: usize::MAX,
+        },
+    );
+
+    assert_eq!(page(read), (vec![1, 3], cursor(3)));
+}
+
+#[test]
+fn the_cost_of_a_held_event_counts_its_scope() {
+    let window = unbounded();
+    window.push(scoped(1, Some("user-1"), Some("p1")));
+    window.push(typed(2, "a"));
+
+    // 7 json bytes + 1 type byte + 8 id bytes + 128, then 2 + 1 + 128.
+    assert_eq!(window.bytes(), 144 + 131);
 }
 
 #[test]
@@ -338,13 +482,13 @@ fn the_scan_bound_settles_at_the_last_examined_id() {
     let nothing_wanted = window.read(
         Cursor::START,
         cursor(scan + 1),
-        &types(&[("b", 0)]),
+        (&types(&[("b", 0)]), &Scope::default()),
         UNLIMITED,
     );
     let (collected, settled) = page(window.read(
         Cursor::START,
         cursor(scan + 1),
-        &types(&[("a", 0)]),
+        (&types(&[("a", 0)]), &Scope::default()),
         UNLIMITED,
     ));
 
@@ -362,7 +506,12 @@ fn the_scan_bound_starts_after_the_cursor() {
         window.push(typed(id, "a"));
     }
 
-    let read = window.read(cursor(5), cursor(scan + 6), &types(&[("b", 0)]), UNLIMITED);
+    let read = window.read(
+        cursor(5),
+        cursor(scan + 6),
+        (&types(&[("b", 0)]), &Scope::default()),
+        UNLIMITED,
+    );
 
     assert_eq!(page(read), (vec![], cursor(scan + 5)));
 }
@@ -378,7 +527,7 @@ fn exactly_scan_entries_examined_is_not_a_cut() {
     let read = window.read(
         Cursor::START,
         cursor(scan + 50),
-        &types(&[("b", 0)]),
+        (&types(&[("b", 0)]), &Scope::default()),
         UNLIMITED,
     );
 
@@ -393,7 +542,12 @@ fn entries_above_up_to_do_not_count_against_the_scan_bound() {
         window.push(typed(id, "a"));
     }
 
-    let read = window.read(Cursor::START, cursor(scan), &types(&[("b", 0)]), UNLIMITED);
+    let read = window.read(
+        Cursor::START,
+        cursor(scan),
+        (&types(&[("b", 0)]), &Scope::default()),
+        UNLIMITED,
+    );
 
     assert_eq!(page(read), (vec![], cursor(scan)));
 }
@@ -418,7 +572,12 @@ fn a_poisoned_lock_is_taken_over() {
     assert_eq!(window.last(), Some(sequence(3)));
     assert_eq!(window.bytes(), 2 * (2 + 1 + 128));
     assert_eq!(
-        page(window.read(cursor(1), cursor(3), &types(&[("a", 0)]), UNLIMITED)),
+        page(window.read(
+            cursor(1),
+            cursor(3),
+            (&types(&[("a", 0)]), &Scope::default()),
+            UNLIMITED
+        )),
         (vec![2, 3], cursor(3))
     );
 

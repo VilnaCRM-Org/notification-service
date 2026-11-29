@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use super::state;
 use crate::http::EventStreamState;
-use crate::http::dto::{CursorFault, parse_names, read_cursor, types_problem};
+use crate::http::dto::{CursorFault, parse_names, parse_scope, read_cursor, types_problem};
 use crate::http::frame::Frame;
 use crate::http::hub::HubError;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
@@ -214,21 +214,28 @@ fn link<'ctx>(ctx: &Context<'ctx>) -> async_graphql::Result<&'ctx StreamLink> {
         .map_err(|_error| problem_to_error(Problem::internal(&MissingLink)))
 }
 
-/// The subscription the arguments ask for: the types first, then the cursor of the carrier that
-/// wins, the header over the argument (FR-11, FR-13).
+/// The subscription the arguments ask for: the types first, then the scope, then the cursor of the
+/// carrier that wins, the header over the argument (FR-11, FR-13).
 ///
 /// # Errors
 ///
-/// The 422 problem of the first faulty argument, with one violation.
+/// The 422 problem of the first faulty argument group: one violation for the types or the cursor,
+/// one for each faulty id of the scope.
 fn request(
     types: &[String],
+    scope: (Option<&str>, Option<&str>),
     link: &StreamLink,
     last_event_id: Option<&str>,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
+    let scope = parse_scope(scope.0, scope.1)?;
     let cursor =
         read_cursor(link.last_event_id(), last_event_id).map_err(CursorFault::violation)?;
-    Ok(SubscriptionRequest { types, cursor })
+    Ok(SubscriptionRequest {
+        types,
+        cursor,
+        scope,
+    })
 }
 
 /// Registers the hub subscriber and reports the outcome through the link. A refusal is not
@@ -286,16 +293,24 @@ pub struct EventStreamSubscription;
 
 #[async_graphql::Subscription]
 impl EventStreamSubscription {
-    /// Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each GraphQL argument of the field is one parameter of the resolver, and a schema argument cannot be grouped into one parameter without changing the contract"
+    )]
     async fn events(
         &self,
         ctx: &Context<'_>,
         types: Vec<String>,
+        user_id: Option<String>,
+        project_id: Option<String>,
         last_event_id: Option<String>,
     ) -> async_graphql::Result<impl Stream<Item = EventObject>> {
         let state = state(ctx)?;
         let link = link(ctx)?;
-        let request = request(&types, link, last_event_id.as_deref()).map_err(problem_to_error)?;
+        let scope = (user_id.as_deref(), project_id.as_deref());
+        let request =
+            request(&types, scope, link, last_event_id.as_deref()).map_err(problem_to_error)?;
         let subscription = open(state, link, request)?;
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
         std::future::ready(Ok(events(subscription, link.clone()))).await

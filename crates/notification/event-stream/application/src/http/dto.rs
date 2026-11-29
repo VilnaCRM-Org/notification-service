@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use event_stream_domain::{Cursor, EventType, InvalidEvent};
+use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, ScopeId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shared_application::http::{Problem, Violation};
@@ -159,22 +159,29 @@ impl From<NodeStatus> for EventStreamStatusResponse {
 /// Query parameters of the SSE route.
 ///
 /// `types` is required: without it the query string does not deserialize, which is the 400
-/// problem naming `types`. Both values are parsed by the handler, so that every fault of the types
-/// is one 422 violation on `types`. The document describes them by [`IntoParams`].
+/// problem naming `types`. The types and the scope are parsed by the handler, so that every fault
+/// of the types is one 422 violation on `types` and every fault of an id is one 422 violation on
+/// `userId` or `projectId`. The document describes them by [`IntoParams`].
 #[derive(Debug, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamParams {
     /// Comma-separated event type names.
     pub types: String,
+    /// The user id of the subscription.
+    pub user_id: Option<String>,
+    /// The project id of the subscription.
+    pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
 }
 
 impl IntoParams for StreamParams {
-    /// `types`, required, then `lastEventId`.
+    /// `types`, required, then `userId`, `projectId` and `lastEventId`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::True, STREAM_TYPES),
+            scope_parameter(USER_ID, USER_ID_TEXT),
+            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT),
             cursor_parameter(),
         ]
     }
@@ -191,15 +198,21 @@ impl IntoParams for StreamParams {
 pub struct WsParams {
     /// Comma-separated event type names.
     pub types: Option<String>,
+    /// The user id of the subscription; it holds for every type the connection subscribes to.
+    pub user_id: Option<String>,
+    /// The project id of the subscription; it holds for every type the connection subscribes to.
+    pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
 }
 
 impl IntoParams for WsParams {
-    /// `types`, optional, then `lastEventId`.
+    /// `types`, optional, then `userId`, `projectId` and `lastEventId`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::False, WS_TYPES),
+            scope_parameter(USER_ID, USER_ID_TEXT),
+            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT),
             cursor_parameter(),
         ]
     }
@@ -347,6 +360,38 @@ const WS_TYPES: &str = "The event types to deliver from the start, as on the SSE
     too, which the schema, counting every name, cannot express. A parameter given twice is the \
     400 problem, an invalid list the 422 problem with one violation on `types`.";
 
+/// The name of the user id parameter, argument and violation.
+pub(crate) const USER_ID: &str = "userId";
+
+/// The name of the project id parameter, argument and violation.
+pub(crate) const PROJECT_ID: &str = "projectId";
+
+/// The grammar of a user id and of a project id, the `pattern` of their schemas.
+const SCOPE_PATTERN: &str = "^[A-Za-z0-9._:-]+$";
+
+/// The example of a user id.
+const EXAMPLE_USER_ID: &str = "5f2c9a1e";
+
+/// The example of a project id.
+const EXAMPLE_PROJECT_ID: &str = "acme-web";
+
+/// The description of `userId`.
+const USER_ID_TEXT: &str = "The user the subscription is for: 1 to 128 characters matching \
+    `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types \
+    that carry no `userId` and those that carry this one; without it, only the events that carry \
+    no `userId`. The service does not check that the caller may subscribe for this user: the \
+    API gateway does. An invalid value is the 422 problem with one violation on `userId`, a \
+    parameter given twice the 400 problem.";
+
+/// The description of `projectId`.
+const PROJECT_ID_TEXT: &str = "The project the subscription is for: 1 to 128 characters matching \
+    `^[A-Za-z0-9._:-]+$`. Optional. With it the stream delivers the events of the listed types \
+    that carry no `projectId` and those that carry this one; without it, only the events that \
+    carry no `projectId`. An event that carries both a `userId` and a `projectId` is delivered \
+    only when both match. The service does not check that the caller may subscribe for this \
+    project: the API gateway does. An invalid value is the 422 problem with one violation on \
+    `projectId`, a parameter given twice the 400 problem.";
+
 /// The description of `lastEventId`.
 const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last event \
     received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, \
@@ -395,6 +440,29 @@ fn types_parameter(required: Required, description: &str) -> Parameter {
                 .max_items(Some(Subscription::MAX_TYPES)),
         ))
         .example(Some(json!([EXAMPLE_TYPE])))
+        .build()
+}
+
+/// The `userId` or `projectId` parameter: an optional scope id.
+fn scope_parameter(name: &str, description: &str) -> Parameter {
+    let example = if name == USER_ID {
+        EXAMPLE_USER_ID
+    } else {
+        EXAMPLE_PROJECT_ID
+    };
+    ParameterBuilder::new()
+        .name(name)
+        .parameter_in(ParameterIn::Query)
+        .required(Required::False)
+        .description(Some(description))
+        .schema(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .min_length(Some(1))
+                .max_length(Some(ScopeId::MAX_CHARS))
+                .pattern(Some(SCOPE_PATTERN)),
+        ))
+        .example(Some(json!(example)))
         .build()
 }
 
@@ -639,6 +707,37 @@ pub(crate) fn types_problem(error: TypesError) -> Problem {
         message: error.message(),
         code: error.code().to_owned(),
     }])
+}
+
+/// The scope of a subscription from the `userId` and `projectId` parameters or arguments, each
+/// optional; an id is not trimmed or changed.
+///
+/// # Errors
+///
+/// The 422 problem with one violation for each id that is not a scope id, sorted by property path
+/// like every validation problem; the violation holds the code `length` or `pattern` and never the
+/// value.
+pub(crate) fn parse_scope(user: Option<&str>, project: Option<&str>) -> Result<Scope, Problem> {
+    let user = scope_member(USER_ID, user);
+    let project = scope_member(PROJECT_ID, project);
+    match (user, project) {
+        (Ok(user), Ok(project)) => Ok(Scope::new(user, project)),
+        (user, project) => Err(Problem::validation_failed(
+            [user.err(), project.err()].into_iter().flatten().collect(),
+        )),
+    }
+}
+
+/// The id of one member, or the violation on `name`.
+fn scope_member(name: &str, value: Option<&str>) -> Result<Option<ScopeId>, Violation> {
+    value
+        .map(|text| ScopeId::new(text.to_owned()))
+        .transpose()
+        .map_err(|reason| Violation {
+            property_path: name.to_owned(),
+            message: reason.to_string(),
+            code: reason.code().to_owned(),
+        })
 }
 
 /// A cursor carrier whose value is not a decimal unsigned 64-bit integer.
