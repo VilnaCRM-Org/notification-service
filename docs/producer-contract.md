@@ -56,10 +56,21 @@ Each type in the registry has a scope that says who may see its events:
 | Scope | Audience | Envelope members |
 | --- | --- | --- |
 | `user` | one user | `userId` is required, `projectId` is absent |
-| `project` | the members of one project | `projectId` is required, `userId` is optional |
+| `project` | the members of one project | `projectId` is required; omit `userId` unless the event is meant for one user in that project |
 | `global` | every subscriber of the type | neither |
 
-The scope members are what scoped subscriptions match ([issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16): the frontend passes the user or project id, the gateway and IAM authorise it). **Until #16 ships, notification-service reads and ignores `userId` and `projectId`**, checks no token, and delivers every event to every subscriber of its type (see [`streaming-protocol.md`](streaming-protocol.md#no-subscriber-authorization)). A producer therefore keeps its `user` and `project` events switched off in a deployment until #16 is deployed there, as user-service does with `ACCOUNT_NOTIFICATIONS_ENABLED`.
+### Matching rule
+
+`userId` and `projectId` are both match keys, and a subscription must satisfy every key the event carries (AND):
+
+- a `global` event carries neither key and reaches every subscriber of its type;
+- a `user` event reaches the subscriptions that hold that `userId`;
+- a `project` event reaches the subscriptions that hold that `projectId`;
+- a `project` event that also carries a `userId` narrows the audience to the subscriptions that hold **both** the `projectId` and the `userId`.
+
+A producer therefore **omits `userId` on a project-wide event**. It sets `userId` on a `project` event only to mean "only this user, in this project".
+
+The frontend passes the user or project id of a subscription, and the gateway and IAM authorise it ([issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16)). **Until that scoping is deployed, notification-service reads and ignores `userId` and `projectId`**, checks no token, and delivers every event to every subscriber of its type; [`streaming-protocol.md`](streaming-protocol.md) describes what the reading side does today. A producer therefore keeps its `user` and `project` events switched off in a deployment until the scoping is deployed there, as user-service does with `ACCOUNT_NOTIFICATIONS_ENABLED`.
 
 ## Size
 
