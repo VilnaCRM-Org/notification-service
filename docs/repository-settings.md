@@ -130,6 +130,8 @@ Without the App and its secrets the release job succeeds with a notice and nothi
 
 A maintainer must, once: create the secrets `VILNACRM_APP_ID` and `VILNACRM_APP_PRIVATE_KEY` (see `.github/AUTORELEASE.md`), and after the first publish set the visibility of the GHCR packages `notification-service` and `charts/notification-service` and let this repository write to them (package settings, "Manage Actions access"). Verification and digest pinning are described in [`operations.md`](operations.md#verify-and-pin-the-release-image).
 
+A maintainer must also create a tag ruleset on `v*` that only the release GitHub App may bypass, blocking creation, update and deletion of release tags (Settings, Rules, Rulesets). The signer identity trusts `refs/tags/vX.Y.Z`, so anyone who can create such a tag can run the signing workflow from it.
+
 ## Private vulnerability reporting
 
 `SECURITY.md` tells reporters to use GitHub private vulnerability reporting on the repository. Enable it under Settings, Code security, "Private vulnerability reporting". Without it the instruction in `SECURITY.md` leads nowhere. Advisories are published as GitHub security advisories.

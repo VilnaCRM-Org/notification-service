@@ -624,4 +624,6 @@ docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .SBOM }}'
 docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .Provenance }}'
 ```
 
+These BuildKit attestations are manifests inside the signed image index, so the cosign signature of `$IMAGE@$DIGEST` covers them through the index digest; they are not separate cosign attestations, and `cosign verify-attestation` does not apply.
+
 Pin the result in the deploy repository as `image: ghcr.io/vilnacrm-org/notification-service@sha256:<digest>` (Kubernetes) or `image.digest` in the Helm values. A cluster can enforce the signature with an admission policy (for example Kyverno `verifyImages` or the Sigstore policy-controller) using the same issuer and the same anchored identity (a pattern without the ref after `@` would also accept a run of a branch). The Helm chart, when published, is `oci://ghcr.io/vilnacrm-org/charts/notification-service` and is signed the same way.

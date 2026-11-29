@@ -142,6 +142,7 @@ jobs:
           CHART_REPOSITORY: ${{ steps.names.outputs.chart_repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           chart=deploy/helm/notification-service
           if [ ! -d "$chart" ]; then
@@ -152,4 +153,12 @@ jobs:
           helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
           helm push "$RUNNER_TEMP/chart/notification-service-${VERSION}.tgz" "oci://${CHART_REPOSITORY}" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
           chart_digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/helm-push.txt")"
+          if ! printf '%s' "$chart_digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::helm push did not report a valid chart digest: '${chart_digest}'"
+            exit 1
+          fi
           cosign sign --yes "${CHART_REPOSITORY}/notification-service@${chart_digest}"
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$" \
+            "${CHART_REPOSITORY}/notification-service@${chart_digest}" > /dev/null
