@@ -270,6 +270,38 @@ async fn sse_subscriber_receives_admitted(world: &mut AppWorld, event_type: Stri
     }
 }
 
+#[given(expr = "a second SSE subscriber of {string} for the user {string}")]
+async fn second_sse_subscriber_of_a_user(world: &mut AppWorld, types: String, user: String) {
+    world
+        .open_second_sse(
+            &format!(
+                "/api/events/stream?{}",
+                scoped_query(&types, Some(&user), None)
+            ),
+            Some(&user),
+            None,
+        )
+        .await;
+}
+
+#[then(
+    expr = "the first SSE subscriber receives the produced {string} events that its scope admits with their id, event and data fields"
+)]
+async fn first_sse_subscriber_receives_admitted(world: &mut AppWorld, event_type: String) {
+    for expected in world.peek_admitted_by_first(&event_type) {
+        assert_eq!(world.next_sse_event().await, sse_event(&expected));
+    }
+}
+
+#[then(
+    expr = "the second SSE subscriber receives the produced {string} events that its scope admits with their id, event and data fields"
+)]
+async fn second_sse_subscriber_receives_admitted(world: &mut AppWorld, event_type: String) {
+    for expected in world.take_admitted_by_second(&event_type) {
+        assert_eq!(world.next_second_sse_event().await, sse_event(&expected));
+    }
+}
+
 #[given(expr = "a WebSocket of {string} for the user {string}")]
 async fn websocket_of_a_user(world: &mut AppWorld, types: String, user: String) {
     world.set_subscriber_scope(Some(&user), None);

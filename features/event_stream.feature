@@ -117,6 +117,25 @@ Feature: Event stream
       | user.created |
     Then the SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
 
+  Scenario: Two SSE subscribers of different users open at the same time each receive only their own events
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55"
+    And a second SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66"
+    # Both streams stay open while the events are produced, so a frame of the other user's scope
+    # would arrive before the next expected frame of its subscriber and break the comparison.
+    When these events are produced:
+      | type         |
+      | user.created |
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the first SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+    And the second SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
   Scenario: An SSE subscriber of a project receives only the events of that project and the global ones
     Given a ready node with a topic of its own
     And an SSE subscriber of "user.created" for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90"

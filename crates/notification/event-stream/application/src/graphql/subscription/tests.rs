@@ -7,8 +7,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use async_graphql::{
-    Context, EmptyMutation, EmptySubscription, Json, Object, OutputType, Request, Response,
-    SDLExportOptions, Schema, Variables,
+    Context, EmptyMutation, EmptySubscription, InputType, Json, Object, OutputType, Pos, Request,
+    Response, SDLExportOptions, Schema, Value as GraphqlValue, Variables,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{Cursor, Offset, Scope, Sequence, TopicError, TopicRecord, TopicReplay};
@@ -26,7 +26,9 @@ use tokio::time::timeout;
 use tracing::Level;
 use uuid::Uuid;
 
-use super::{EventData, EventObject, EventStreamSubscription, StreamLink, StreamPhase};
+use super::{
+    EventData, EventObject, EventScopeInput, EventStreamSubscription, StreamLink, StreamPhase,
+};
 use crate::graphql::EventStreamQuery;
 use crate::http::frame::Frame;
 use crate::http::hub::{Delivery, Hub, HubError, HubSettings};
@@ -363,8 +365,8 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names) that the scope of userId and projectId admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!
 }
 "#;
 
@@ -1353,7 +1355,7 @@ const BOB: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66";
 const PROJECT: &str = "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90";
 
 /// A subscription of `a` whose scope arguments are variables.
-const WITH_SCOPE: &str = "subscription($userId: String, $projectId: String, $lastEventId: String) { events(types: [\"a\"], userId: $userId, projectId: $projectId, lastEventId: $lastEventId) { id } }";
+const WITH_SCOPE: &str = "subscription($scope: EventScopeInput, $lastEventId: String) { events(types: [\"a\"], scope: $scope, lastEventId: $lastEventId) { id } }";
 
 fn scope_of(user: Option<&str>, project: Option<&str>) -> Scope {
     Scope::new(
@@ -1368,9 +1370,15 @@ fn id_result(id: u64) -> Value {
 }
 
 fn scoped_subscription(user: Option<&str>, project: Option<&str>) -> String {
-    let user = user.map_or_else(String::new, |value| format!(r#", userId: "{value}""#));
-    let project = project.map_or_else(String::new, |value| format!(r#", projectId: "{value}""#));
-    format!(r#"subscription {{ events(types: ["a"]{user}{project}) {{ id }} }}"#)
+    let user = user.map(|value| format!(r#"userId: "{value}""#));
+    let project = project.map(|value| format!(r#"projectId: "{value}""#));
+    let members: Vec<String> = user.into_iter().chain(project).collect();
+    let scope = if members.is_empty() {
+        String::new()
+    } else {
+        format!(", scope: {{ {} }}", members.join(", "))
+    };
+    format!(r#"subscription {{ events(types: ["a"]{scope}) {{ id }} }}"#)
 }
 
 #[tokio::test(start_paused = true)]
@@ -1443,11 +1451,11 @@ async fn a_resume_of_a_scoped_subscription_replays_only_the_events_of_its_scope(
 }
 
 #[rstest]
-#[case::user(json!({"userId": "x"}), &["userId"])]
-#[case::project(json!({"projectId": ""}), &["projectId"])]
-#[case::upper_case(json!({"userId": "0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55"}), &["userId"])]
-#[case::both(json!({"userId": "x", "projectId": "y"}), &["projectId", "userId"])]
-#[case::before_a_bad_cursor(json!({"userId": "x", "lastEventId": "abc"}), &["userId"])]
+#[case::user(json!({"scope": {"userId": "x"}}), &["userId"])]
+#[case::project(json!({"scope": {"projectId": ""}}), &["projectId"])]
+#[case::upper_case(json!({"scope": {"userId": "0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55"}}), &["userId"])]
+#[case::both(json!({"scope": {"userId": "x", "projectId": "y"}}), &["projectId", "userId"])]
+#[case::before_a_bad_cursor(json!({"scope": {"userId": "x"}, "lastEventId": "abc"}), &["userId"])]
 #[tokio::test(start_paused = true)]
 async fn an_invalid_scope_argument_yields_one_validation_error_and_registers_nothing(
     #[case] variables: Value,
@@ -1490,7 +1498,8 @@ async fn an_invalid_scope_argument_yields_one_validation_error_and_registers_not
 async fn the_types_are_checked_before_the_scope() {
     let fixture = Fixture::ready();
     let link = StreamLink::new(None);
-    let document = r#"subscription { events(types: ["User.Created"], userId: "x") { id } }"#;
+    let document =
+        r#"subscription { events(types: ["User.Created"], scope: { userId: "x" }) { id } }"#;
 
     let mut responses = fixture.subscribe(document, &link);
 
@@ -1500,4 +1509,97 @@ async fn the_types_are_checked_before_the_scope() {
         .unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0]["propertyPath"], "types");
+}
+
+fn scope_value(value: Value) -> GraphqlValue {
+    GraphqlValue::from_json(value).unwrap()
+}
+
+fn parsed_scope(value: Value) -> EventScopeInput {
+    <EventScopeInput as InputType>::parse(Some(scope_value(value))).unwrap()
+}
+
+fn refusal_of(value: Option<Value>) -> String {
+    <EventScopeInput as InputType>::parse(value.map(scope_value))
+        .unwrap_err()
+        .into_server_error(Pos::default())
+        .message
+}
+
+#[test]
+fn a_scope_input_with_a_user_and_a_project_keeps_both() {
+    let input = parsed_scope(json!({"userId": ALICE, "projectId": PROJECT}));
+
+    assert_eq!(input.user_id.as_deref(), Some(ALICE));
+    assert_eq!(input.project_id.as_deref(), Some(PROJECT));
+}
+
+#[test]
+fn a_scope_input_without_members_or_with_null_members_holds_nothing() {
+    for value in [json!({}), json!({"userId": null, "projectId": null})] {
+        let input = parsed_scope(value);
+
+        assert_eq!(input.user_id, None);
+        assert_eq!(input.project_id, None);
+    }
+}
+
+#[test]
+fn a_scope_input_keeps_one_member_and_leaves_the_other_empty() {
+    let user = parsed_scope(json!({"userId": ALICE}));
+    let project = parsed_scope(json!({"projectId": PROJECT}));
+
+    assert_eq!(
+        (user.user_id.as_deref(), user.project_id.as_deref()),
+        (Some(ALICE), None)
+    );
+    assert_eq!(
+        (project.user_id.as_deref(), project.project_id.as_deref()),
+        (None, Some(PROJECT))
+    );
+}
+
+#[rstest]
+#[case::a_string(json!("alice"))]
+#[case::a_list(json!([ALICE]))]
+#[case::a_number(json!(7))]
+fn a_scope_input_that_is_not_an_object_is_refused(#[case] value: Value) {
+    let message = refusal_of(Some(value));
+
+    assert!(
+        message.starts_with(r#"Expected input type "EventScopeInput""#),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_missing_scope_input_is_refused() {
+    let message = refusal_of(None);
+
+    assert!(
+        message.starts_with(r#"Expected input type "EventScopeInput""#),
+        "{message}"
+    );
+}
+
+#[rstest]
+#[case::user(json!({"userId": 7}))]
+#[case::project(json!({"projectId": true}))]
+fn a_scope_member_that_is_not_a_string_is_refused(#[case] value: Value) {
+    let message = refusal_of(Some(value));
+
+    assert!(message.contains("Expected input type"), "{message}");
+}
+
+#[test]
+fn a_scope_input_writes_back_the_members_it_holds() {
+    let input = parsed_scope(json!({"userId": ALICE}));
+
+    assert_eq!(
+        input.to_value().into_json().unwrap(),
+        json!({"userId": ALICE, "projectId": null})
+    );
+    let raw = input.as_raw_value().unwrap();
+    assert_eq!(raw.user_id.as_deref(), Some(ALICE));
+    assert_eq!(raw.project_id, None);
 }

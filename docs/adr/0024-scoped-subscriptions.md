@@ -10,7 +10,7 @@ The frontend subscribes for a user and a project. The API gateway and its IAM de
 
 ## Decision
 
-1. **Two optional members.** An envelope may carry `userId` and `projectId`, each a UUID string in the 36-character hyphenated form in lower case. A subscription may carry the same two members, as the query parameters `userId` and `projectId` of `GET /api/events/stream` and `GET /api/events/ws` and as the arguments of the GraphQL field `events`. The scope of a connection is fixed when it opens.
+1. **Two optional members.** An envelope may carry `userId` and `projectId`, each a UUID string in the 36-character hyphenated form in lower case. A subscription may carry the same two members, as the query parameters `userId` and `projectId` of `GET /api/events/stream` and `GET /api/events/ws` and as the members of the argument `scope` (`EventScopeInput { userId, projectId }`) of the GraphQL field `events`. The scope of a connection is fixed when it opens.
 2. **One matching rule.** A subscription receives an event of a subscribed type when, for each member the event carries, the subscription holds the same member. A global event (no members) reaches every subscription. An event of a user reaches the subscriptions for that user; of a project, the subscriptions for that project; of both, only the subscriptions that hold both. A subscription without a scope receives global events only. The rule lives in the domain value object `Scope::admits`, and no layer repeats it.
 3. **Every path applies the rule.** The live path (the hub), the window read, the Kafka page, the rest of a page and a queued frame all check it, so a resume with `Last-Event-ID` never replays another scope's event.
 4. **The hub indexes by scope.** The queues of a type are kept in `everyone`, `users`, `projects` and `pairs` maps, so an event reads only the queues that can admit it and encodes a frame only when one does. The cost of a delivery follows the number of matching subscribers, not the number of subscribers of the type.
@@ -19,7 +19,7 @@ The frontend subscribes for a user and a project. The API gateway and its IAM de
 
 ## Consequences
 
-The event object gains the members `userId` and `projectId` after `data` when the envelope carried them; an event without them has the bytes it had before. The OpenAPI and GraphQL documents gain the parameters and arguments, which is not a breaking change: they are optional.
+The event object gains the members `userId` and `projectId` after `data` when the envelope carried them; an event without them has the bytes it had before. The OpenAPI and GraphQL documents gain the parameters and the optional argument `scope`, which is not a breaking change: they are optional.
 
 A subscriber that names no scope stops receiving events that carry one. That is the intended default: until a producer writes scoped events, nothing changes; once it does, only a subscription that names the scope receives them. A client that reconnects names its scope again.
 

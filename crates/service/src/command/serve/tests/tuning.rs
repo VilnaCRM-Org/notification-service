@@ -216,9 +216,13 @@ fn a_file_limit_that_cannot_be_raised_is_logged_as_a_warning() {
 
 /// Whether this kernel can bind `[::1]`; containers without IPv6 cannot, and the v6 case skips there.
 fn ipv6_loopback_is_available() -> bool {
-    Socket::new(Domain::IPV6, Type::STREAM, None)
-        .and_then(|probe| probe.bind(&SocketAddr::from((Ipv6Addr::LOCALHOST, 0)).into()))
-        .is_ok()
+    bind_ipv6_loopback().is_ok()
+}
+
+/// Binds a probe socket to `[::1]`; each line runs whether or not the kernel allows it.
+fn bind_ipv6_loopback() -> io::Result<()> {
+    let probe = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+    probe.bind(&SocketAddr::from((Ipv6Addr::LOCALHOST, 0)).into())
 }
 
 #[rstest::rstest]
@@ -228,13 +232,16 @@ fn the_socket_has_the_address_family_of_the_address(
     #[case] address: SocketAddr,
     #[case] family: Domain,
 ) {
-    if address.is_ipv6() && !ipv6_loopback_is_available() {
-        eprintln!("skipped: this environment has no IPv6 loopback ([::1] cannot be bound)");
-        return;
-    }
-    let socket = socket_for(address).unwrap();
+    // Branch-free, so that every line runs in both environments: without IPv6 loopback the v6 case
+    // checks that no socket was inspected, and with it the family of the socket.
+    let available = !address.is_ipv6() || ipv6_loopback_is_available();
+    let domain = available.then(|| {
+        SockRef::from(&socket_for(address).unwrap())
+            .domain()
+            .unwrap()
+    });
 
-    assert_eq!(SockRef::from(&socket).domain().unwrap(), family);
+    assert_eq!(domain, available.then_some(family));
 }
 
 #[tokio::test]

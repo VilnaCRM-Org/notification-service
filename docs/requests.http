@@ -79,8 +79,8 @@ Content-Type: application/json
 Accept: text/event-stream
 
 {
-  "query": "subscription ($userId: String, $projectId: String) { events(types: [\"user.created\"], userId: $userId, projectId: $projectId) { id type data } }",
-  "variables": { "userId": "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55", "projectId": "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" }
+  "query": "subscription ($scope: EventScopeInput) { events(types: [\"user.created\"], scope: $scope) { id type data } }",
+  "variables": { "scope": { "userId": "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55", "projectId": "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" } }
 }
 
 ### GraphQL subscription over SSE (POST), resumed after the last event id received: every retained event of the types with a higher id comes first

@@ -485,6 +485,10 @@ pub(crate) struct AppWorld {
     graphql_last_id: Option<String>,
     /// The user id and the project id of the subscriber the scenario opened, when it has them.
     subscriber_scope: (Option<String>, Option<String>),
+    /// The second SSE stream a scenario holds beside the first, with its own scope.
+    second_sse: Option<SseStream>,
+    /// The user id and the project id of the second SSE stream.
+    second_scope: (Option<String>, Option<String>),
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -661,6 +665,7 @@ impl AppWorld {
     /// scenario made them. The runner calls it after every scenario.
     pub(crate) async fn end_event_stream(&mut self) {
         self.sse = None;
+        self.second_sse = None;
         self.websocket = None;
         self.graphql = None;
         if let Some(node) = self.node.take() {
@@ -833,7 +838,29 @@ impl AppWorld {
     /// subscriber admits, in offset order: an event that carries a user id or a project id is
     /// admitted only when the subscriber holds the same one. At least one.
     pub(crate) fn take_admitted(&mut self, event_type: &str) -> Vec<Produced> {
-        let (user, project) = self.subscriber_scope.clone();
+        let admitted = self.admitted_by(event_type, &self.subscriber_scope.clone());
+        self.checked = self.produced.len();
+        admitted
+    }
+
+    /// Like [`Self::take_admitted`] for the scope of the second SSE stream.
+    pub(crate) fn take_admitted_by_second(&mut self, event_type: &str) -> Vec<Produced> {
+        let admitted = self.admitted_by(event_type, &self.second_scope.clone());
+        self.checked = self.produced.len();
+        admitted
+    }
+
+    /// Like [`Self::take_admitted`] for the scope of the first SSE stream, but the comparison
+    /// does not move: the step of the second stream that follows reads the same events.
+    pub(crate) fn peek_admitted_by_first(&self, event_type: &str) -> Vec<Produced> {
+        self.admitted_by(event_type, &self.subscriber_scope)
+    }
+
+    fn admitted_by(
+        &self,
+        event_type: &str,
+        (user, project): &(Option<String>, Option<String>),
+    ) -> Vec<Produced> {
         let admitted: Vec<Produced> = self.produced[self.checked..]
             .iter()
             .filter(|event| {
@@ -849,7 +876,6 @@ impl AppWorld {
             })
             .cloned()
             .collect();
-        self.checked = self.produced.len();
         assert!(
             !admitted.is_empty(),
             "no {event_type} event the subscriber may receive was written since the last comparison"
@@ -928,6 +954,39 @@ impl AppWorld {
         }
         self.sse_path = Some(path.to_owned());
         self.sse = Some(SseStream::new(body));
+    }
+
+    /// Opens the second SSE stream on `path` of the node for the scope `user_id` and
+    /// `project_id`, beside the first; the answer must be 200.
+    pub(crate) async fn open_second_sse(
+        &mut self,
+        path: &str,
+        user_id: Option<&str>,
+        project_id: Option<&str>,
+    ) {
+        let request = Request::get(path)
+            .body(Body::empty())
+            .expect("valid request");
+        let response = bounded(self.node().router.clone().oneshot(request))
+            .await
+            .expect("infallible");
+        let status = response.status();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the second SSE request answered {status}"
+        );
+        self.second_scope = (user_id.map(str::to_owned), project_id.map(str::to_owned));
+        self.second_sse = Some(SseStream::new(response.into_body()));
+    }
+
+    /// The next event of the second SSE stream.
+    pub(crate) async fn next_second_sse_event(&mut self) -> SseEvent {
+        self.second_sse
+            .as_mut()
+            .expect("a second SSE stream is open")
+            .next_event()
+            .await
     }
 
     /// The next event of the SSE stream, whose id becomes the last id received.
