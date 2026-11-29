@@ -342,3 +342,70 @@ fn the_command_checks_prints_and_reports() {
     assert!(out.contains("Validate the registry"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn every_scope_is_written_by_its_registry_name_in_the_table() {
+    let registry = registry::parse(
+        "\
+version: 1
+types:
+  - {name: a.none, owner: svc, scope: none, description: d, data: {type: object, additionalProperties: true}}
+  - {name: b.user, owner: svc, scope: user, description: d, data: {type: object, additionalProperties: true}}
+  - {name: c.project, owner: svc, scope: project, description: d, data: {type: object, additionalProperties: true}}
+  - {name: d.both, owner: svc, scope: both, description: d, data: {type: object, additionalProperties: true}}
+",
+    )
+    .unwrap();
+    let table = registry::table(&registry);
+    for row in [
+        "| `a.none` | `svc` | none | d |",
+        "| `b.user` | `svc` | user | d |",
+        "| `c.project` | `svc` | project | d |",
+        "| `d.both` | `svc` | both | d |",
+    ] {
+        assert!(table.contains(row), "{row} in {table}");
+    }
+}
+
+/// A writer that refuses every write, like a closed pipe.
+struct Closed;
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn output_that_cannot_be_written_is_a_could_not_run_status() {
+    let dir = std::env::temp_dir().join(format!("event-types-closed-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let registry_path = dir.join("event-types.yaml");
+    fs::write(&registry_path, VALID).unwrap();
+    let mut err = Vec::new();
+    let code = run(
+        [
+            "event-types",
+            "value",
+            "--registry",
+            registry_path.to_str().unwrap(),
+        ],
+        &mut Closed,
+        &mut err,
+    );
+    assert_eq!(code, ExitCode::from(2));
+    let code = run(["event-types", "bogus"], &mut Vec::new(), &mut Closed);
+    assert_eq!(code, ExitCode::from(2));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn main_reads_the_process_arguments_and_refuses_those_of_the_test_harness() {
+    // The test harness passes its own arguments (a test name, `--exact`, or none), which name no
+    // command of this tool: `main` reports a usage error with the could-not-run status.
+    assert_eq!(super::main(), ExitCode::from(2));
+}
