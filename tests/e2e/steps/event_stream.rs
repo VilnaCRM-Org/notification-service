@@ -24,6 +24,13 @@ fn websocket_frame(event: &Produced) -> String {
     )
 }
 
+/// The query string of a subscription of `types` for `user_id` and `project_id`, each when given.
+fn scoped_query(types: &str, user_id: Option<&str>, project_id: Option<&str>) -> String {
+    let user = user_id.map_or_else(String::new, |id| format!("&userId={id}"));
+    let project = project_id.map_or_else(String::new, |id| format!("&projectId={id}"));
+    format!("types={types}{user}{project}")
+}
+
 /// The WebSocket command `action` for the one type `event_type`.
 fn command(action: &str, event_type: &str) -> String {
     json!({"action": action, "types": [event_type]}).to_string()
@@ -69,6 +76,41 @@ async fn these_events_are_produced(world: &mut AppWorld, step: &Step) {
     for row in &table.rows[1..] {
         world.produce_event(&row[0]).await;
     }
+}
+
+#[when(expr = "a(n) {string} event for the user {string} is produced")]
+async fn event_for_a_user_is_produced(world: &mut AppWorld, event_type: String, user: String) {
+    world
+        .produce_scoped_event(&event_type, Some(&user), None)
+        .await;
+}
+
+#[when(expr = "a(n) {string} event for the project {string} is produced")]
+async fn event_for_a_project_is_produced(
+    world: &mut AppWorld,
+    event_type: String,
+    project: String,
+) {
+    world
+        .produce_scoped_event(&event_type, None, Some(&project))
+        .await;
+}
+
+#[when(expr = "a(n) {string} event for the user {string} in the project {string} is produced")]
+async fn event_for_a_user_in_a_project_is_produced(
+    world: &mut AppWorld,
+    event_type: String,
+    user: String,
+    project: String,
+) {
+    world
+        .produce_scoped_event(&event_type, Some(&user), Some(&project))
+        .await;
+}
+
+#[when(expr = "a record with an invalid {word} is produced")]
+async fn record_with_an_invalid_scope_is_produced(world: &mut AppWorld, member: String) {
+    world.produce_with_invalid_scope(&member).await;
 }
 
 #[when("a record that is not an event is produced")]
@@ -139,6 +181,55 @@ async fn sse_subscriber(world: &mut AppWorld, types: String) {
         .await;
 }
 
+#[given(expr = "an SSE subscriber of {string} for the user {string}")]
+async fn sse_subscriber_of_a_user(world: &mut AppWorld, types: String, user: String) {
+    world.set_subscriber_scope(Some(&user), None);
+    world
+        .open_sse(
+            &format!(
+                "/api/events/stream?{}",
+                scoped_query(&types, Some(&user), None)
+            ),
+            None,
+        )
+        .await;
+}
+
+#[given(expr = "an SSE subscriber of {string} for the project {string}")]
+async fn sse_subscriber_of_a_project(world: &mut AppWorld, types: String, project: String) {
+    world.set_subscriber_scope(None, Some(&project));
+    world
+        .open_sse(
+            &format!(
+                "/api/events/stream?{}",
+                scoped_query(&types, None, Some(&project))
+            ),
+            None,
+        )
+        .await;
+}
+
+#[when(
+    expr = "an SSE subscriber of {string} for the user {string} resumes from the id {string} in the query parameter lastEventId"
+)]
+async fn sse_subscriber_of_a_user_resumes(
+    world: &mut AppWorld,
+    types: String,
+    user: String,
+    id: String,
+) {
+    world.set_subscriber_scope(Some(&user), None);
+    world
+        .open_sse(
+            &format!(
+                "/api/events/stream?{}&lastEventId={id}",
+                scoped_query(&types, Some(&user), None)
+            ),
+            None,
+        )
+        .await;
+}
+
 #[when(
     expr = "an SSE subscriber of {string} resumes from the id {string} in the query parameter lastEventId"
 )]
@@ -167,6 +258,35 @@ async fn sse_subscriber_reconnects(world: &mut AppWorld) {
 async fn sse_subscriber_receives(world: &mut AppWorld, event_type: String) {
     for expected in world.take_unchecked(&event_type) {
         assert_eq!(world.next_sse_event().await, sse_event(&expected));
+    }
+}
+
+#[then(
+    expr = "the SSE subscriber receives the produced {string} events that its scope admits with their id, event and data fields"
+)]
+async fn sse_subscriber_receives_admitted(world: &mut AppWorld, event_type: String) {
+    for expected in world.take_admitted(&event_type) {
+        assert_eq!(world.next_sse_event().await, sse_event(&expected));
+    }
+}
+
+#[given(expr = "a WebSocket of {string} for the user {string}")]
+async fn websocket_of_a_user(world: &mut AppWorld, types: String, user: String) {
+    world.set_subscriber_scope(Some(&user), None);
+    world
+        .open_websocket(&format!(
+            "/api/events/ws?{}",
+            scoped_query(&types, Some(&user), None)
+        ))
+        .await;
+}
+
+#[then(
+    expr = "the WebSocket receives the produced {string} events that its scope admits as JSON text frames"
+)]
+async fn websocket_receives_admitted(world: &mut AppWorld, event_type: String) {
+    for expected in world.take_admitted(&event_type) {
+        assert_eq!(world.next_text().await, websocket_frame(&expected));
     }
 }
 

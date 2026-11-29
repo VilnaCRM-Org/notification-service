@@ -126,8 +126,13 @@ pub(crate) struct Produced {
     /// Its type.
     pub(crate) event_type: String,
     /// The value of its record, which is also the event object the node writes: the members
-    /// `id`, `type`, `occurredAt` and `data` in this order, without white space.
+    /// `id`, `type`, `occurredAt` and `data` in this order, then `userId` and `projectId` when it
+    /// has them, without white space.
     pub(crate) object: String,
+    /// The user it is for, when it has one.
+    pub(crate) user_id: Option<String>,
+    /// The project it is for, when it has one.
+    pub(crate) project_id: Option<String>,
 }
 
 /// The fields of one SSE frame as a client reads them.
@@ -478,6 +483,8 @@ pub(crate) struct AppWorld {
     graphql_sent: Option<Instant>,
     /// The id of the last GraphQL subscription result received, kept across a disconnect.
     graphql_last_id: Option<String>,
+    /// The user id and the project id of the subscriber the scenario opened, when it has them.
+    subscriber_scope: (Option<String>, Option<String>),
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -523,10 +530,18 @@ fn serve_flag(name: &str) -> String {
     format!("--{long}")
 }
 
-/// The record value of the valid event `number` of `event_type`, which is also its event object.
-fn envelope(number: usize, event_type: &str) -> String {
+/// The record value of the valid event `number` of `event_type`, which is also its event object:
+/// the scope members `userId` and `projectId` follow `data` when given, as the node writes them.
+fn envelope(
+    number: usize,
+    event_type: &str,
+    user_id: Option<&str>,
+    project_id: Option<&str>,
+) -> String {
+    let user = user_id.map_or_else(String::new, |id| format!(r#","userId":"{id}""#));
+    let project = project_id.map_or_else(String::new, |id| format!(r#","projectId":"{id}""#));
     format!(
-        r#"{{"id":"00000000-0000-4000-8000-{number:012x}","type":"{event_type}","occurredAt":"2026-11-14T10:00:00Z","data":{{"n":{number}}}}}"#
+        r#"{{"id":"00000000-0000-4000-8000-{number:012x}","type":"{event_type}","occurredAt":"2026-11-14T10:00:00Z","data":{{"n":{number}}}{user}{project}}}"#
     )
 }
 
@@ -773,16 +788,73 @@ impl AppWorld {
         self.written
     }
 
-    /// Writes a valid event of `event_type`.
+    /// Writes a valid event of `event_type` without a scope.
     pub(crate) async fn produce_event(&mut self, event_type: &str) {
+        self.produce_scoped_event(event_type, None, None).await;
+    }
+
+    /// Writes a valid event of `event_type` for `user_id` and `project_id`, each when given.
+    pub(crate) async fn produce_scoped_event(
+        &mut self,
+        event_type: &str,
+        user_id: Option<&str>,
+        project_id: Option<&str>,
+    ) {
         let number = self.produced.len().saturating_add(1);
-        let object = envelope(number, event_type);
+        let object = envelope(number, event_type, user_id, project_id);
         let cursor = self.write(object.clone()).await;
         self.produced.push(Produced {
             cursor,
             event_type: event_type.to_owned(),
             object,
+            user_id: user_id.map(str::to_owned),
+            project_id: project_id.map(str::to_owned),
         });
+    }
+
+    /// Writes a record that is an event in every way but one: its scope member `member`
+    /// (`userId` or `projectId`) is not a UUID. The node rejects it, so it is not an event the
+    /// scenario produced.
+    pub(crate) async fn produce_with_invalid_scope(&mut self, member: &str) {
+        let number = self.produced.len().saturating_add(1);
+        let value = format!(
+            r#"{{"id":"00000000-0000-4000-8000-{number:012x}","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{{"n":{number}}},"{member}":"not-a-uuid"}}"#
+        );
+        self.write(value).await;
+    }
+
+    /// Remembers the scope of the subscriber the scenario opened, for
+    /// [`Self::take_admitted`].
+    pub(crate) fn set_subscriber_scope(&mut self, user_id: Option<&str>, project_id: Option<&str>) {
+        self.subscriber_scope = (user_id.map(str::to_owned), project_id.map(str::to_owned));
+    }
+
+    /// The events of `event_type` written since the last comparison that the scope of the
+    /// subscriber admits, in offset order: an event that carries a user id or a project id is
+    /// admitted only when the subscriber holds the same one. At least one.
+    pub(crate) fn take_admitted(&mut self, event_type: &str) -> Vec<Produced> {
+        let (user, project) = self.subscriber_scope.clone();
+        let admitted: Vec<Produced> = self.produced[self.checked..]
+            .iter()
+            .filter(|event| {
+                event.event_type == event_type
+                    && event
+                        .user_id
+                        .as_ref()
+                        .is_none_or(|id| user.as_ref() == Some(id))
+                    && event
+                        .project_id
+                        .as_ref()
+                        .is_none_or(|id| project.as_ref() == Some(id))
+            })
+            .cloned()
+            .collect();
+        self.checked = self.produced.len();
+        assert!(
+            !admitted.is_empty(),
+            "no {event_type} event the subscriber may receive was written since the last comparison"
+        );
+        admitted
     }
 
     /// Writes a record whose value is not an event.

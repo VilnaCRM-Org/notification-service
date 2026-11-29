@@ -11,10 +11,10 @@ use event_stream_application::{
     EventPublisher as _, Hub, HubSettings, ReplaySettings, StatusSource, Subscriptions, TailState,
     Window,
 };
-use event_stream_domain::{Cursor, TopicReplay};
+use event_stream_domain::{Cursor, Scope, TopicReplay};
 use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
-use test_support::fixture::stored_event;
+use test_support::fixture::scoped_event;
 use test_support::static_topic::StaticTopic;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -166,7 +166,12 @@ pub(crate) fn frame(id: u64, event_type: &str) -> String {
 impl Node {
     /// What the tail does with a valid event: the window first, then the hub.
     pub(crate) fn pass(&self, id: u64, event_type: &str) {
-        let event = stored_event(id, event_type, &event_json(id));
+        self.pass_scoped(id, event_type, Scope::GLOBAL);
+    }
+
+    /// What the tail does with a valid event of `scope`: the window first, then the hub.
+    pub(crate) fn pass_scoped(&self, id: u64, event_type: &str, scope: Scope) {
+        let event = scoped_event(id, event_type, scope, &event_json(id));
         self.window.push(Arc::new(event.clone()));
         self.hub.publish(&event);
     }

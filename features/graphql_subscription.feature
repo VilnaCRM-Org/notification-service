@@ -148,3 +148,19 @@ Feature: GraphQL subscription over an event stream
       | form |
       | POST |
       | GET  |
+
+  Scenario Outline: A GraphQL subscriber of a user receives only the events of that user and the global ones
+    Given a ready node with a topic of its own
+    And a GraphQL subscription of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is open in the <form> form
+    When a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the GraphQL subscriber receives the produced "user.created" events that its scope admits as next blocks with their id
+
+    Examples:
+      | form |
+      | POST |
+      | GET  |
