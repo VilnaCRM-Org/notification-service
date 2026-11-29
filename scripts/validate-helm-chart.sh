@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the Helm chart and the Strimzi examples (gate G32).
+# Check the Helm chart and the Strimzi examples (`make validate-helm-chart` and the job `chart` of helm.yml).
 #
 # Usage: scripts/validate-helm-chart.sh <chart-dir> [<examples-dir>]
 #
@@ -12,8 +12,11 @@
 #   4. kubeconform over the manifests of <examples-dir>, when it is given, and a check that every KafkaTopic there
 #      has `spec.partitions: 1` (ADR 0015).
 # Both directories are relative to the repository root; the repository is mounted read-only.
-# Environment: HELM_UNITTEST_IMAGE, KUBECONFORM_IMAGE, KUBERNETES_SCHEMA_VERSION and CRD_CATALOG_COMMIT (exported by
-# make/service.mk), DOCKER (default docker). kubeconform downloads the schemas, so the step needs network access.
+# Environment, each with the default below: HELM_UNITTEST_IMAGE (helm-unittest ships Helm itself, so one image lints,
+# tests and renders the chart), KUBECONFORM_IMAGE, KUBERNETES_SCHEMA_VERSION, CRD_CATALOG_COMMIT (the commit of
+# datreeio/CRDs-catalog that holds the Strimzi and the Prometheus Operator schemas: a commit, not a branch, so that
+# the check does not change on its own) and DOCKER (default docker). Images carry a tag and a digest.
+# kubeconform downloads the schemas, so the step needs network access.
 # Exit status: 0 the chart is valid; 1 a check failed; 2 usage error or a tool that could not run.
 set -euo pipefail
 
@@ -34,12 +37,10 @@ examples="${2:-}"
 examples="${examples%/}"
 
 docker_cmd="${DOCKER:-docker}"
-for name in HELM_UNITTEST_IMAGE KUBECONFORM_IMAGE KUBERNETES_SCHEMA_VERSION CRD_CATALOG_COMMIT; do
-  if [[ -z "${!name:-}" ]]; then
-    echo "validate-helm-chart: ${name} is not set (make/service.mk exports it)" >&2
-    exit 2
-  fi
-done
+: "${HELM_UNITTEST_IMAGE:=helmunittest/helm-unittest:4.3.2-1.3.0@sha256:417b0cd795f7448a0489d4434997b032074a8c89268abc35f37a334621dd224e}"
+: "${KUBECONFORM_IMAGE:=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e}"
+: "${KUBERNETES_SCHEMA_VERSION:=1.32.0}"
+: "${CRD_CATALOG_COMMIT:=b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa}"
 if ! command -v "${docker_cmd}" > /dev/null 2>&1; then
   echo "validate-helm-chart: ${docker_cmd} is not available" >&2
   exit 2

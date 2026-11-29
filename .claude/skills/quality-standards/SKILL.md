@@ -45,7 +45,6 @@ Every gate target below is a Make target, run as `make <target>`; `make ci-list`
 | G28 | pull-request title matches the commit rule | CI only: needs the pull request | `scripts/check-commit-message.sh` |
 | G29 | every crate builds alone, with each feature | `check-crate-isolation` | `make/gates.mk` |
 | G31 | 0 repository-invariant violations | `validate-invariants` | `scripts/check-invariants.sh` |
-| G32 | the Helm chart lints with `--strict`, passes its unit tests and renders manifests that kubeconform accepts, with the Strimzi examples | `validate-helm-chart` | `scripts/validate-helm-chart.sh` |
 
 ## Rules
 

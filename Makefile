@@ -87,7 +87,7 @@ PRETTIER_REPO_ARGS = --config /repo/.prettierrc.yml --ignore-path /repo/.gitigno
 PNPM_INSTALL = corepack pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
 # The seven stages of `make ci` (DD-02), in order; `ci-list` prints the targets of all of them.
-CI_PREFLIGHT_TARGETS := validate-configuration validate-invariants secrets-scan lint-repo lint-load-tests validate-architecture-model validate-helm-chart
+CI_PREFLIGHT_TARGETS := validate-configuration validate-invariants secrets-scan lint-repo lint-load-tests validate-architecture-model
 CI_STATIC_ANALYSIS_TARGETS := format-check validate-manifest check-crate-isolation static-analysis complexity architecture check-security unused-dependencies check-requirements docs-check
 CI_TESTS_TARGETS := tests-with-coverage doc-tests e2e-tests
 CI_CONTRACTS_TARGETS := validate-contract-snapshots validate-openapi-spec openapi-diff graphql-diff
@@ -510,7 +510,7 @@ ci-sequential: ci ## Alias of ci
 ci-list: ## Print the ordered gate targets of make ci, one per line
 	@printf '%s\n' $(CI_GATES)
 
-ci-preflight: ## Stage 1 of make ci: configuration, invariants, secrets, repository lint, model, Helm chart
+ci-preflight: ## Stage 1 of make ci: configuration, invariants, secrets, repository lint, model
 	$(call STAGE_RECIPE,$(CI_PREFLIGHT_TARGETS))
 
 ci-static-analysis: ## Stage 2 of make ci: formatting, manifest, analysis, complexity, security, docs

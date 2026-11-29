@@ -41,7 +41,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make validate-helm-chart
+      # The script of `make validate-helm-chart`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md).
+      - run: scripts/validate-helm-chart.sh deploy/helm/notification-service deploy/strimzi
 
   smoke:
     name: Helm chart on kind
