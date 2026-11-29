@@ -52,6 +52,7 @@ pub(super) fn settings(security: KafkaSecurity) -> KafkaSettings {
         topic: TOPIC.to_owned(),
         client_id: CLIENT_ID.to_owned(),
         security,
+        tls_ca_file: None,
         request_timeout: REQUEST_TIMEOUT,
         connect_timeout: CONNECT_TIMEOUT,
         fetch_wait: FETCH_WAIT,
@@ -266,8 +267,8 @@ fn the_settings_without_credentials_print_every_field() {
     assert_eq!(
         printed,
         "KafkaSettings { bootstrap_servers: \"localhost:9092\", topic: \"notifications\", \
-         client_id: \"notification-service\", security: Plaintext, request_timeout: 3s, \
-         connect_timeout: 2s, fetch_wait: 1.5s }"
+         client_id: \"notification-service\", security: Plaintext, tls_ca_file: None, \
+         request_timeout: 3s, connect_timeout: 2s, fetch_wait: 1.5s }"
     );
 }
 
@@ -454,9 +455,107 @@ async fn wrong_sasl_credentials_are_unavailable() {
         SaslMechanism::Plain,
     ))));
 
-    let source = unavailable_source(bounded_test(topic.connector.connect()).await);
+    let error = bounded_test(topic.connector.connect()).await.unwrap_err();
 
-    assert!(source.contains("authentication"), "{source}");
+    assert_eq!(error.refusal(), Some(Refusal::Credentials));
+    let chain = chain_of(&error);
+    assert!(chain.contains("authentication"), "{chain}");
+}
+
+/// The chain of an error, outermost first, joined by a colon and a space.
+fn chain_of(error: &TopicError) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut next = std::error::Error::source(error);
+    while let Some(source) = next {
+        parts.push(source.to_string());
+        next = source.source();
+    }
+    parts.join(": ")
+}
+
+fn tls_failure() -> KrafkaError {
+    KrafkaError::auth(
+        "could not connect to any of [broker:9093]: TLS handshake failed: invalid peer certificate: \
+         UnknownIssuer",
+    )
+}
+
+#[test]
+fn a_failed_tls_handshake_is_a_tls_refusal_with_the_client_error_in_the_chain() {
+    let error = failed(tls_failure());
+
+    assert_eq!(error.refusal(), Some(Refusal::Tls));
+    let chain = chain_of(&error);
+    assert!(
+        chain.starts_with("the topic is unavailable: the TLS handshake failed: "),
+        "{chain}"
+    );
+    assert!(chain.contains("UnknownIssuer"), "{chain}");
+}
+
+#[test]
+fn any_other_authentication_error_is_a_rejection_of_the_credentials() {
+    let error = failed(KrafkaError::auth(
+        "SASL authentication failed: bad credentials",
+    ));
+
+    assert_eq!(error.refusal(), Some(Refusal::Credentials));
+    assert!(chain_of(&error).contains("bad credentials"));
+}
+
+#[rstest]
+#[case::network(KrafkaError::network(io::Error::from(io::ErrorKind::ConnectionRefused)))]
+#[case::time_out(KrafkaError::timeout("connect"))]
+#[case::configuration(KrafkaError::config("request_timeout"))]
+fn an_error_that_is_no_authentication_error_is_no_refusal(#[case] error: KrafkaError) {
+    assert_eq!(failed(error).refusal(), None);
+}
+
+#[rstest]
+#[case::unreadable_file(
+    Some("/etc/kafka/ca.crt"),
+    KrafkaError::config("Failed to open CA bundle file"),
+    Some(Refusal::Tls)
+)]
+#[case::no_ca_file(None, KrafkaError::config("Failed to open"), None)]
+#[case::network_with_a_file(Some("/etc/kafka/ca.crt"), KrafkaError::timeout("connect"), None)]
+#[case::handshake_with_a_file(Some("/etc/kafka/ca.crt"), tls_failure(), Some(Refusal::Tls))]
+fn a_failed_connect_is_a_tls_refusal_when_the_ca_file_cannot_be_used(
+    #[case] ca_file: Option<&str>,
+    #[case] error: KrafkaError,
+    #[case] expected: Option<Refusal>,
+) {
+    let settings = KafkaSettings {
+        tls_ca_file: ca_file.map(str::to_owned),
+        ..settings(KafkaSecurity::Ssl)
+    };
+
+    assert_eq!(connect_failed(&settings, error).refusal(), expected);
+}
+
+#[rstest]
+#[case::ssl(KafkaSecurity::Ssl)]
+#[case::sasl_ssl(KafkaSecurity::SaslSsl(credentials(SaslMechanism::ScramSha512)))]
+fn a_tls_protocol_trusts_the_ca_file_alone_and_reads_it_at_connect(
+    #[case] security: KafkaSecurity,
+) {
+    let trusting = auth_config(&security, Some("/etc/kafka/ca.crt"));
+    let public = auth_config(&security, None);
+
+    assert_eq!(
+        trusting.tls_config().and_then(TlsConfig::ca_cert_path),
+        Some("/etc/kafka/ca.crt")
+    );
+    assert_eq!(public.tls_config().and_then(TlsConfig::ca_cert_path), None);
+}
+
+#[rstest]
+#[case::plaintext(KafkaSecurity::Plaintext)]
+#[case::sasl_plaintext(KafkaSecurity::SaslPlaintext(credentials(SaslMechanism::Plain)))]
+fn a_protocol_without_tls_has_no_trust_to_set(#[case] security: KafkaSecurity) {
+    let config = auth_config(&security, Some("/etc/kafka/ca.crt"));
+
+    assert!(config.tls_config().is_none());
 }
 
 #[rstest]
@@ -474,7 +573,7 @@ fn each_security_protocol_has_its_client_protocol(
     #[case] security: KafkaSecurity,
     #[case] expected: SecurityProtocol,
 ) {
-    let config = auth_config(&security);
+    let config = auth_config(&security, None);
 
     assert_eq!(config.security_protocol(), &expected);
     assert_eq!(
@@ -502,7 +601,7 @@ fn each_sasl_mechanism_has_its_client_mechanism_over_both_protocols(
         KafkaSecurity::SaslPlaintext(credentials(mechanism)),
         KafkaSecurity::SaslSsl(credentials(mechanism)),
     ] {
-        let config = auth_config(&security);
+        let config = auth_config(&security, None);
 
         assert_eq!(config.sasl_mechanism(), Some(&expected));
         assert_eq!(
@@ -514,9 +613,10 @@ fn each_sasl_mechanism_has_its_client_mechanism_over_both_protocols(
 
 #[test]
 fn the_plain_credentials_are_the_user_name_and_the_password_of_the_settings() {
-    let config = auth_config(&KafkaSecurity::SaslPlaintext(credentials(
-        SaslMechanism::Plain,
-    )));
+    let config = auth_config(
+        &KafkaSecurity::SaslPlaintext(credentials(SaslMechanism::Plain)),
+        None,
+    );
 
     let bytes = config.plain_credentials().unwrap().to_auth_bytes();
 

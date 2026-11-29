@@ -16,6 +16,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | --- | --- |
 | [Environment variables](environment.md) | every variable with default, consumer and PHP name; the placeholder policy of `.env` and `.env.test` |
 | [Make targets](make-targets.md) | every target with class, needs and help text; the PHP-to-Rust target table; CI-only steps; where each gate's passing run and negative test are; targets without a Bats test |
+| [Producer contract](producer-contract.md) | the one page for services that write events: envelope, ids, scope, type names and versioning, size, privacy, Kafka settings, rejections, the event type registry and the conformance kit |
 | [Request collection](requests.http) | one request for each endpoint, in the plain-text `.http` format |
 | [Architecture](architecture.md) | layers, crates and bounded contexts; request flow; error model; statelessness; deployment assumptions; link to the architecture model |
 | [Decision records](adr/README.md) | the architecture decision records, in the form context, decision, consequences |

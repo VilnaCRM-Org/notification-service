@@ -40,6 +40,7 @@ make architecture
 make check-security
 make unused-dependencies
 make check-requirements
+make check-event-types
 make docs-check
 make tests-with-coverage
 make doc-tests
