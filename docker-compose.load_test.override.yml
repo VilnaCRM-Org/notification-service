@@ -9,6 +9,11 @@ services:
   kafka:
     ports: !reset []
     restart: 'no'
+  # The broker that only the tests use stays out of the load-test stack (the inactive profile local).
+  kafka-tls:
+    profiles: [local]
+  kafka-tls-setup:
+    profiles: [local]
   # The publisher of the K6 scenario `subscriptions` (FR-37): one event of type `load.test` every 100 ms, whose
   # data carries its send time `sentAtMs` in epoch milliseconds. The service has no publishing route; the stack
   # writes the events with the console producer of the broker's own image. `$$` is a literal `$` for the shell.

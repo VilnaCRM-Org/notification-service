@@ -76,7 +76,7 @@ make ensure-kafka
 cargo run -p service -- serve
 ```
 
-The binary loads `.env` itself, so no wrapper is needed. `make start-deps` starts only the services named in `DEPS`; `make ensure-kafka` starts the broker with the host listener that `.env` names (`localhost:9095`). The service has no database, so nothing has to be prepared before `serve`.
+The binary loads `.env` itself, so no wrapper is needed. `make start-deps` starts only the services named in `DEPS`; `make ensure-kafka` starts the broker with the host listener that `.env` names (`localhost:9095`), and the TLS test broker that the private-CA tests use (`localhost:9097`, see [`make-targets-service.md`](make-targets-service.md)). The service has no database, so nothing has to be prepared before `serve`.
 
 ## Container mode
 

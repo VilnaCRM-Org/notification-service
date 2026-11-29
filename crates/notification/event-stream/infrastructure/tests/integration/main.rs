@@ -2,6 +2,8 @@
 //! topic of its own, so the tests run in parallel against one broker.
 
 #[cfg(test)]
+mod private_ca;
+#[cfg(test)]
 mod real_broker;
 #[cfg(test)]
 mod support;
