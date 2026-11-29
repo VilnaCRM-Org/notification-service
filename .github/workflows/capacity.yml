@@ -1,7 +1,7 @@
 name: Capacity
 
 # Measures the capacity of one pod of the service on a Kubernetes cluster (issue #23): the K6 profiles average, stress and
-# spike, the event-rate ceiling, and a rolling restart under load. It is started by hand and never by a pull request.
+# spike, the event-rate ceiling (an upward search), and a rolling restart under continuous K6 load. It is started by hand and never by a pull request.
 # It needs the Helm chart (issue #27) and the K6 Job (issue #28) and fails at once, naming the missing path, until both
 # are on the branch it runs on. docs/load-testing.md, "Target-platform baseline", records the results and shows how
 # to derive MAX_SUBSCRIBERS, the resources and the autoscaler from them.
@@ -17,6 +17,11 @@ on:
         description: Publisher rates in events per second for the event-rate ceiling, separated by spaces
         required: false
         default: 10 100 500 1000
+        type: string
+      ceiling_max_rate:
+        description: Highest publisher rate of the upward search, in events per second (the rate doubles while the delivery p99 stays within 100 ms)
+        required: false
+        default: '4000'
         type: string
 
 permissions:
@@ -59,6 +64,7 @@ jobs:
         env:
           CAPACITY_PROFILES: ${{ inputs.profiles }}
           CAPACITY_CEILING_RATES: ${{ inputs.ceiling_rates }}
+          CAPACITY_CEILING_MAX_RATE: ${{ inputs.ceiling_max_rate }}
           CAPACITY_RESULTS: ${{ github.workspace }}/tests/Load/results/capacity
         run: scripts/ci/capacity.sh
       - name: Summary

@@ -10,9 +10,13 @@
 #      Kubernetes Job (tests/Load/k8s/run-k8s-load-test.sh), while it samples the CPU, the memory and the subscribers
 #      of the pod of the service;
 #   2. runs the `subscriptions` average profile again at each rate of CAPACITY_CEILING_RATES (events per second of the
-#      publisher): the highest rate whose delivery p99 stays within the budget is the event-rate ceiling of one pod;
+#      publisher) and then, while the last rate stays within the budget, at double the rate up to
+#      CAPACITY_CEILING_MAX_RATE: the delivery p99 of each run is read from its K6 log and compared with
+#      CAPACITY_DELIVERY_BUDGET_MS (default 100, the budget of docs/load-testing.md; the thresholds of the profile are
+#      another, looser budget), and the highest rate within the budget is the event-rate ceiling of one pod;
 #   3. restarts the Deployment (two replicas) under load, with a client that resumes through Last-Event-ID, and checks
-#      that every old pod exited with status 0 and that the client lost no event.
+#      that the K6 load overlapped the restart, that every old pod exited with status 0 and that the client lost no
+#      event. The load is the `subscriptions` average profile run back to back until the rollout is over.
 # The results, the samples and a summary go to CAPACITY_RESULTS (default tests/Load/results/capacity).
 # It needs deploy/helm/notification-service, deploy/strimzi and tests/Load/k8s, which arrive with the pull requests of
 # issues #27 and #28, and kubectl, helm, jq, curl and awk on PATH, a disposable cluster as the current context and the
@@ -20,7 +24,9 @@
 # (`kind load docker-image notification-service:capacity`). It changes the cluster and removes nothing: run it on a
 # cluster that is thrown away afterwards.
 # Environment: CAPACITY_PROFILES (default "average stress spike"), CAPACITY_CEILING_RATES (default "10 100 500 1000"),
-# CAPACITY_RESULTS. A step of the run that fails is recorded and the run goes on; the exit status is 1 when any
+# CAPACITY_CEILING_MAX_RATE (default 4000), CAPACITY_DELIVERY_BUDGET_MS (default 100), CAPACITY_RESULTS. The fixed
+# profiles hold at most about 2 250 subscribers and the publisher is a shell producer, so a figure that no step pushed
+# past the budget is written to the summary as a lower bound and not as a limit. A step of the run that fails is recorded and the run goes on; the exit status is 1 when any
 # assertion of the rolling restart failed, 0 when it held, and 2 for a usage error, a missing tool or a missing file.
 # The K6 thresholds of a profile are results, not assertions: a crossed threshold is written to the summary.
 set -euo pipefail
@@ -56,10 +62,14 @@ done
 
 namespace=notification-capacity
 release=notification-service
-strimzi_chart=oci://quay.io/strimzi-helm/strimzi-kafka-operator
+# The operator chart by digest (the manifest of the tag 1.3.1, Helm 3.13 or later), like the other third-party artifacts of
+# the run; the version is for the log only. Raise both together.
 strimzi_version=1.3.1
+strimzi_chart=oci://quay.io/strimzi-helm/strimzi-kafka-operator@sha256:f50e7cc433b2ba5e271798ff41f239b2dbbf1257d610580ff2fa1acd71a6fd80
 profiles="${CAPACITY_PROFILES:-average stress spike}"
 ceiling_rates="${CAPACITY_CEILING_RATES:-10 100 500 1000}"
+ceiling_max_rate="${CAPACITY_CEILING_MAX_RATE:-4000}"
+budget_ms="${CAPACITY_DELIVERY_BUDGET_MS:-100}"
 results="${CAPACITY_RESULTS:-${root}/tests/Load/results/capacity}"
 for profile in ${profiles}; do
   [[ "${profile}" =~ ^(average|stress|spike)$ ]] || { echo "capacity: unknown profile ${profile}" >&2; exit 2; }
@@ -67,6 +77,8 @@ done
 for rate in ${ceiling_rates}; do
   [[ "${rate}" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "capacity: ${rate} is not an event rate" >&2; exit 2; }
 done
+[[ "${ceiling_max_rate}" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "capacity: ${ceiling_max_rate} is not an event rate" >&2; exit 2; }
+[[ "${budget_ms}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "capacity: ${budget_ms} is not a budget in milliseconds" >&2; exit 2; }
 kube=(kubectl --namespace "${namespace}")
 service_path="/api/v1/namespaces/${namespace}/services/${release}:http/proxy"
 
@@ -74,9 +86,11 @@ mkdir -p "${results}"
 samples="${results}/samples.tsv"
 phases="${results}/phases.tsv"
 outcomes="${results}/outcomes.tsv"
+latencies="${results}/delivery-p99.tsv"
 : > "${samples}"
 : > "${phases}"
 : > "${outcomes}"
+: > "${latencies}"
 background_pids=()
 
 step() {
@@ -149,13 +163,39 @@ stop_sampling() {
   wait "${sampler_pid}" 2> /dev/null || true
 }
 
-# Runs one K6 scenario and profile as a Job, copies its log to the results and records the outcome and the phase.
+# The delivery p99 in milliseconds of a K6 log, from the summary line of the metric event_delivery_latency (the
+# statistics avg,min,med,max,p(95),p(99) of the load runners); empty when the log has none.
+delivery_p99_ms() {
+  sed -e 's/\x1b\[[0-9;]*m//g' "$1" 2> /dev/null | awk '
+    /^[^a-z]*event_delivery_latency\.+:/ && !found {
+      if (match($0, /p\(99\)=[0-9.]+[^ ]*/)) {
+        value = substr($0, RSTART + 6, RLENGTH - 6)
+        number = value
+        sub(/[^0-9.].*$/, "", number)
+        unit = substr(value, length(number) + 1)
+        scale = 1
+        if (unit == "s") scale = 1000
+        else if (unit == "µs" || unit == "us") scale = 0.001
+        else if (unit == "ns") scale = 0.000001
+        printf "%.1f\n", number * scale
+        found = 1
+      }
+    }
+  '
+}
+
+# Runs one K6 scenario and profile as a Job, copies its log to the results and records the outcome, the delivery p99 and
+# the phase.
 run_k6() {
-  local scenario=$1 profile=$2 label=$3 started status=0
+  local scenario=$1 profile=$2 label=$3 started status=0 p99
   started="$(date +%s)"
   step "K6 ${scenario} ${profile} (${label})"
   "${runner}" -s "${scenario}" -p "${profile}" -n "${namespace}" -t 1500 > "${results}/k6-${label}.log" 2>&1 || status=$?
   printf '%s\t%s\t%s\n' "${label}" "${started}" "$(date +%s)" >> "${phases}"
+  p99="$(delivery_p99_ms "${results}/k6-${label}.log")"
+  if [[ -n "${p99}" ]]; then
+    printf '%s\t%s\n' "${label}" "${p99}" >> "${latencies}"
+  fi
   if [[ "${status}" -eq 0 ]]; then
     record "${label}" "passed its thresholds"
   else
@@ -166,7 +206,7 @@ run_k6() {
 
 step "creating the namespace and installing the Strimzi operator ${strimzi_version}"
 kubectl create namespace "${namespace}" --dry-run=client --output yaml | kubectl apply --filename -
-helm upgrade --install strimzi "${strimzi_chart}" --version "${strimzi_version}" --namespace "${namespace}" --wait --timeout 5m
+helm upgrade --install strimzi "${strimzi_chart}" --namespace "${namespace}" --wait --timeout 5m
 
 step "creating the Kafka cluster, the topic and the users"
 "${kube[@]}" apply --filename deploy/strimzi/kafka.yaml
@@ -197,12 +237,33 @@ for scenario in health subscriptions; do
   done
 done
 
-for rate in ${ceiling_rates}; do
+# One run of the event-rate ceiling: the publisher at the rate, then the subscriptions average profile.
+ceiling_run() {
+  local rate=$1
   step "publisher at ${rate} events per second"
   "${kube[@]}" set env deployment/capacity-publisher "EVENT_RATE=${rate}"
   "${kube[@]}" rollout status deployment/capacity-publisher --timeout=180s
   retry 120 window_filled || true
   run_k6 subscriptions average "ceiling-${rate}-events-per-second"
+}
+
+# Succeeds when the run of the label has a delivery p99 within the budget.
+within_budget() {
+  local p99
+  p99="$(awk -F'\t' -v l="$1" '$1 == l { print $2 }' "${latencies}" | head -n 1)"
+  [[ -n "${p99}" ]] && awk -v p="${p99}" -v b="${budget_ms}" 'BEGIN { exit !(p <= b) }'
+}
+
+top_rate=0
+for rate in ${ceiling_rates}; do
+  ceiling_run "${rate}"
+  [[ "${rate}" -le "${top_rate}" ]] || top_rate="${rate}"
+done
+# The listed rates may all be within the budget, and then they give a lower bound only: go on with double the rate until
+# a run crosses the budget or the maximum is reached.
+while within_budget "ceiling-${top_rate}-events-per-second" && [[ $((top_rate * 2)) -le "${ceiling_max_rate}" ]]; do
+  top_rate=$((top_rate * 2))
+  ceiling_run "${top_rate}"
 done
 "${kube[@]}" set env deployment/capacity-publisher EVENT_RATE=10
 "${kube[@]}" rollout status deployment/capacity-publisher --timeout=180s
@@ -254,30 +315,69 @@ pods_log="${results}/restart-pods.tsv"
 watch_pid=$!
 background_pids+=("${watch_pid}")
 
-# Load while the pods are replaced: the K6 `subscriptions` average profile, whose own result is not an assertion here.
+# Load while the pods are replaced: the K6 `subscriptions` average profile, run back to back until the rollout is over;
+# its own result is not an assertion here. The restart starts once the subscribers of the first run are connected, and
+# the overlap of the runs with the rollout is asserted below.
+load_stop="${results}/restart-load.stop"
+rm -f "${load_stop}"
+restart_load() {
+  local run=0 started
+  while [[ ! -e "${load_stop}" ]]; do
+    run=$((run + 1))
+    started="$(date +%s)"
+    run_k6 subscriptions average "restart-under-load-${run}"
+    [[ $(($(date +%s) - started)) -ge 5 ]] || sleep 5
+  done
+}
+loaded() {
+  kubectl get --raw "${service_path}/api/events/status" | jq -e '.subscribers >= 10'
+}
 restart_started="$(date +%s)"
-(
-  run_k6 subscriptions average restart-under-load
-) &
+restart_load &
 load_pid=$!
 background_pids+=("${load_pid}")
-sleep 30
+restart_failed=0
+if retry 240 loaded; then
+  sleep 10
+else
+  record "restart-load" "FAILED: no K6 subscribers connected within four minutes, the restart would not run under load"
+  restart_failed=1
+fi
+rollout_begin="$(date +%s)"
 "${kube[@]}" rollout restart "deployment/${release}"
 "${kube[@]}" rollout status "deployment/${release}" --timeout=300s
 no_terminating_pods() {
   [[ -z "$("${kube[@]}" get pods --selector "app.kubernetes.io/name=notification-service" \
     --output 'jsonpath={range .items[*]}{.metadata.deletionTimestamp}{end}')" ]]
 }
-restart_failed=0
 retry 180 no_terminating_pods || { record "restart-pods" "a pod was still terminating three minutes after the rollout"; restart_failed=1; }
+rollout_end="$(date +%s)"
 # The kubelet writes the terminated state of a pod before the pod object is deleted; the watch gets it first.
 sleep 15
-touch "${client_stop}"
+touch "${load_stop}" "${client_stop}"
 wait "${load_pid}" 2> /dev/null || true
 wait "${client_pid}" 2> /dev/null || true
 stop_sampling
 kill "${watch_pid}" 2> /dev/null || true
 printf '%s\t%s\t%s\n' "restart" "${restart_started}" "$(date +%s)" >> "${phases}"
+
+# The K6 runs must have been under way during the rollout: the seconds of the rollout window (from the restart command to
+# the last old pod gone) that the phases of the runs cover, at least 90%.
+window=$((rollout_end - rollout_begin))
+covered="$(awk -F'\t' -v b="${rollout_begin}" -v e="${rollout_end}" '
+  $1 ~ /^restart-under-load-/ {
+    from = $2 > b ? $2 : b
+    to = $3 < e ? $3 : e
+    if (to > from) total += to - from
+  }
+  END { print total + 0 }
+' "${phases}")"
+if [[ "${window}" -le 0 || $((covered * 100)) -lt $((window * 90)) ]]; then
+  record "restart-load" "FAILED: the K6 runs covered ${covered} of the ${window} seconds of the rollout, it did not run under load"
+  restart_failed=1
+else
+  record "restart-load" "the K6 runs covered ${covered} of the ${window} seconds of the rollout"
+fi
 
 exits="$(awk -F '\t' '$3 != "" { print $1, $3 }' "${pods_log}" | sort -u)"
 old_pods="$(awk '{ print $1 }' <<< "${exits}" | grep -c . || true)"
@@ -309,24 +409,61 @@ else
   record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost"
 fi
 
-# The summary: one line for each phase with the peaks of the samples taken during it.
+# The summary: one line for each phase with its delivery p99 and the peaks of the samples taken during it.
 {
-  echo '| Phase | Outcome | Peak CPU (cores) | Peak memory (MiB) | Peak subscribers |'
-  echo '| --- | --- | --- | --- | --- |'
+  echo '| Phase | Outcome | Delivery p99 (ms) | Peak CPU (cores) | Peak memory (MiB) | Peak subscribers |'
+  echo '| --- | --- | --- | --- | --- | --- |'
   while IFS=$'\t' read -r label begin end; do
     outcome="$(awk -F'\t' -v l="${label}" '$1 == l { print $2 }' "${outcomes}" | head -n 1)"
-    awk -F'\t' -v l="${label}" -v b="${begin}" -v e="${end}" -v o="${outcome:-see the restart checks}" '
+    p99="$(awk -F'\t' -v l="${label}" '$1 == l { print $2 }' "${latencies}" | head -n 1)"
+    awk -F'\t' -v l="${label}" -v b="${begin}" -v e="${end}" -v o="${outcome:-see the restart checks}" -v p="${p99:--}" '
       $1 >= b && $1 <= e {
         if ($3 > cpu) cpu = $3
         if ($4 > mem) mem = $4
         if ($5 > subs) subs = $5
       }
-      END { printf "| %s | %s | %.2f | %.0f | %d |\n", l, o, cpu / 1e9, mem / 1048576, subs }
+      END { printf "| %s | %s | %s | %.2f | %.0f | %d |\n", l, o, p, cpu / 1e9, mem / 1048576, subs }
     ' "${samples}"
   done < "${phases}"
   echo
+  echo "Capacity figures (delivery p99 budget ${budget_ms} ms):"
+  # The subscribers of the highest `subscriptions` profile within the budget; a lower bound unless a profile crossed it.
+  awk -F'\t' -v budget="${budget_ms}" '
+    FILENAME == ARGV[1] { p99[$1] = $2; next }
+    FILENAME == ARGV[2] { begin[$1] = $2; end[$1] = $3; next }
+    {
+      for (label in begin) {
+        if (label ~ /^subscriptions-(average|stress|spike)$/ && $1 >= begin[label] && $1 <= end[label] && $5 > peak[label]) peak[label] = $5
+      }
+    }
+    END {
+      best = 0; crossed = 0; seen = 0
+      for (label in begin) {
+        if (label !~ /^subscriptions-(average|stress|spike)$/ || !(label in p99)) continue
+        seen = 1
+        if (p99[label] + 0 <= budget) { if (peak[label] + 0 > best) best = peak[label] + 0 } else crossed = 1
+      }
+      if (!seen) print "- S_max: no delivery p99 was read from the K6 logs"
+      else if (crossed) printf "- S_max: at least %d subscribers within the budget; a profile crossed it (see the p99 column)\n", best
+      else printf "- S_max: at least %d subscribers (LOWER BOUND: no fixed profile crossed the budget; the pod is not saturated, raise the subscribers of the profiles)\n", best
+    }
+  ' "${latencies}" "${phases}" "${samples}"
+  awk -F'\t' -v budget="${budget_ms}" '
+    $1 ~ /^ceiling-[0-9]+-events-per-second$/ {
+      rate = $1; sub(/^ceiling-/, "", rate); sub(/-events-per-second$/, "", rate); rate += 0
+      if (rate > top) top = rate
+      if ($2 + 0 <= budget) { if (rate > best) best = rate } else if (!crossed || rate < first_cross) { crossed = 1; first_cross = rate }
+    }
+    END {
+      if (!top) print "- Event-rate ceiling: no delivery p99 was read from the K6 logs"
+      else if (!best) printf "- Event-rate ceiling: below the lowest rate that ran (%d events per second crossed the budget)\n", first_cross
+      else if (crossed) printf "- Event-rate ceiling: %d events per second (the lowest rate that crossed it is %d)\n", best, first_cross
+      else printf "- Event-rate ceiling: at least %d events per second (LOWER BOUND: no rate crossed the budget, or the shell publisher could not go faster; raise CAPACITY_CEILING_MAX_RATE)\n", best
+    }
+  ' "${latencies}"
+  echo
   echo 'Restart checks:'
-  awk -F'\t' '$1 ~ /^restart-(exit-status|client|pods)$/ { printf "- %s: %s\n", $1, $2 }' "${outcomes}"
+  awk -F'\t' '$1 ~ /^restart-(exit-status|client|pods|load)$/ { printf "- %s: %s\n", $1, $2 }' "${outcomes}"
 } > "${results}/summary.md"
 cat "${results}/summary.md"
 

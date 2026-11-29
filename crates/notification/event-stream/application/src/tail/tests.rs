@@ -1615,6 +1615,26 @@ async fn a_started_node_does_not_read_the_partition_count_before_the_period_is_o
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_partition_check_period_is_counted_from_the_start_and_not_from_the_construction() {
+    let mut harness = Harness::new(0);
+    advance(TailEvents::PARTITIONS_CHECK_EVERY / 2).await;
+    harness.start(0, 0).await;
+
+    advance(
+        TailEvents::PARTITIONS_CHECK_EVERY
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    )
+    .await;
+    harness.fetches(Vec::new(), 0);
+    harness.probe.push_watermarks(Ok(watermarks(0, 0)));
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch", "watermarks"]);
+    assert_eq!(harness.state().fault, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_started_node_with_one_partition_keeps_no_fault_when_it_rereads_the_count() {
     let mut harness = Harness::new(0);
     harness.start(0, 0).await;

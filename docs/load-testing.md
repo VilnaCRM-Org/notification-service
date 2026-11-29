@@ -173,10 +173,12 @@ The workflow needs `deploy/helm/notification-service` and `deploy/strimzi` (issu
 What one run does, in order, with a pod of up to 2 CPU and 2 GiB (`tests/Load/k8s/capacity/values.yaml`; the limits are above the production reference so that the run shows where the pod saturates and not where a limit cuts it):
 
 1. The K6 scenarios `health` and `subscriptions` with the profiles `average`, `stress` and `spike`, each as a Kubernetes Job, while the script samples the CPU, the working set and the subscribers of the pod every five seconds (the stats summary of the kubelet and the status route, no metrics server).
-2. The `subscriptions` average profile at each publisher rate of `ceiling_rates` (10, 100, 500 and 1 000 events per second): the highest rate whose delivery p99 stays within the budget of 100 ms is the event-rate ceiling of one pod.
-3. A rolling restart of two replicas under the `subscriptions` average load, with a client that resumes through `Last-Event-ID`. The run fails when an old pod does not exit with status 0, when fewer than two old pods were seen, when the client did not reconnect, or when the events it received (one `seq` that grows by one for each event) have a gap.
+2. The `subscriptions` average profile at each publisher rate of `ceiling_rates` (10, 100, 500 and 1 000 events per second) and then, while the last rate stays within the budget, at double the rate up to `ceiling_max_rate` (default 4 000, so that the run stays within the 45 minutes the repository allows a job; raise it on a cluster with a longer budget or run the script by hand). The script reads the delivery p99 of every run from its K6 log and compares it with 100 ms (`CAPACITY_DELIVERY_BUDGET_MS`); the pass or fail of the K6 run is not used, because the `subscriptions` average profile has a looser delivery threshold of 130 ms. The highest rate within 100 ms is the event-rate ceiling of one pod.
+3. A rolling restart of two replicas under continuous load: the `subscriptions` average profile runs back to back (one run after the other, no pause) until the rollout is over, and the restart starts once the K6 subscribers are connected, with a client that resumes through `Last-Event-ID`. The run fails when the K6 runs did not cover at least 90% of the seconds of the rollout (the timestamps of `phases.tsv` against the restart command and the last old pod gone), when an old pod does not exit with status 0, when fewer than two old pods were seen, when the client did not reconnect, or when the events it received (one `seq` that grows by one for each event) have a gap.
 
-The artifact `capacity-results` (90 days) holds the K6 logs, `samples.tsv`, `phases.tsv`, the restart evidence and `summary.md`, which the job also writes to its summary. Crossed K6 thresholds are results, not failures of the job.
+The artifact `capacity-results` (90 days) holds the K6 logs, `samples.tsv`, `phases.tsv`, `delivery-p99.tsv`, the restart evidence and `summary.md`, which the job also writes to its summary. Crossed K6 thresholds are results, not failures of the job.
+
+The fixed profiles do not saturate a pod. At their peaks `stress` holds about 1 500 and `spike` about 2 250 subscribers, while the laptop run above held 3 000 on one vCPU, and the publisher is a shell producer with a ceiling of its own. `summary.md` therefore states `S_max` and the event-rate ceiling as a lower bound ("at least", marked LOWER BOUND) whenever no profile and no rate crossed 100 ms. A lower bound is not entered as `S_max` in the table below and no `MAX_SUBSCRIBERS` derives from it: the figure stays `pending` until a run holds a profile that crosses the budget (a `saturation` profile with more subscribers in `tests/Load/config.json.dist`, added with the K6 Job of issue #28 or after it) or a rate that does. The Strimzi operator chart is installed by digest, like the other third-party artifacts of the run.
 
 Results of the first run, to be filled in from the artifact (the cells stay `pending` until then):
 
@@ -187,7 +189,7 @@ Results of the first run, to be filled in from the artifact (the cells stay `pen
 | Idle working set of a pod with a filled window | pending | pending |
 | Memory per connection (`m`) | pending | pending |
 | CPU at `S_max` and at 100 events per second | pending | pending |
-| Event-rate ceiling of one pod (highest `ceiling-N` rate within 100 ms) | pending | pending |
+| Event-rate ceiling of one pod (highest `ceiling-N` rate within 100 ms; a lower bound when no rate crossed it) | pending | pending |
 | Rolling restart: old pods that exited with status 0 | pending | pending |
 | Rolling restart: events lost by the resuming client | pending | pending |
 
