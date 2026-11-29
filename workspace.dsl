@@ -8,9 +8,15 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic." {
             tags "External"
         }
+        prometheus = softwareSystem "Prometheus" "The monitoring system that scrapes the metrics of the node and evaluates the alert rules of deploy/observability." {
+            tags "External"
+        }
+        traceCollector = softwareSystem "OpenTelemetry collector" "Receives the traces of the node over OTLP/HTTP when OTEL_EXPORTER_OTLP_ENDPOINT is set." {
+            tags "External"
+        }
         system = softwareSystem "Service" "A VilnaCRM service built from the Rust service template." {
-            service = container "Service binary" "Serves REST under /api, GraphQL at /api/graphql, with subscriptions over Server-Sent Events, the SSE and WebSocket event streams at /api/events/stream and /api/events/ws, /api/health and /ping; runs the supervised tail of the Kafka topic; also exports the API contracts." "Rust, axum, tokio" {
-                compositionRoot = component "service" "Composition root: CLI, configuration, wiring, router, middleware, OpenAPI document, GraphQL schema and its Server-Sent Events transport, the supervised tail loop and the readiness probe of the event stream." "Rust crate"
+            service = container "Service binary" "Serves REST under /api, GraphQL at /api/graphql, with subscriptions over Server-Sent Events, the SSE and WebSocket event streams at /api/events/stream and /api/events/ws, /api/health, /ping and the Prometheus metrics at /metrics; runs the supervised tail of the Kafka topic; also exports the API contracts." "Rust, axum, tokio" {
+                compositionRoot = component "service" "Composition root: CLI, configuration, wiring, router, middleware, OpenAPI document, GraphQL schema and its Server-Sent Events transport, the supervised tail loop, the readiness probe of the event stream, the metrics route and the OpenTelemetry trace export." "Rust crate"
                 group "Shared" {
                     group "Shared/Domain" {
                         sharedDomain = component "shared-domain" "Aggregate root, domain event, bus ports, technical ports, UUID and page value objects." "Rust crate" {
@@ -47,7 +53,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 }
                 group "Notification/EventStream" {
                     group "Notification/EventStream/Domain" {
-                        eventStreamDomain = component "event-stream-domain" "Event, cursor and offset value objects, the domain errors and the topic ports of the event stream." "Rust crate" {
+                        eventStreamDomain = component "event-stream-domain" "Event, cursor, offset and traceparent value objects, the domain errors, the topic ports and the metrics port of the event stream." "Rust crate" {
                             tags "Domain"
                         }
                     }
@@ -57,7 +63,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                         }
                     }
                     group "Notification/EventStream/Infrastructure" {
-                        eventStreamInfrastructure = component "event-stream-infrastructure" "The Kafka adapter of the topic ports: metadata, watermarks, tail and replay readers, and the Kafka connection settings." "Rust crate" {
+                        eventStreamInfrastructure = component "event-stream-infrastructure" "The Kafka adapter of the topic ports: metadata, watermarks, tail and replay readers, and the Kafka connection settings; the Prometheus registry that implements the metrics port." "Rust crate" {
                             tags "Infrastructure"
                         }
                     }
@@ -89,6 +95,8 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         }
         apiClient -> system.service "Calls the REST and GraphQL API and subscribes to events over SSE, WebSocket and GraphQL subscriptions over SSE" "HTTP, JSON, Server-Sent Events, WebSocket"
         system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
+        prometheus -> system.service "Scrapes the metrics of every node from" "HTTP, Prometheus text exposition format"
+        system.service.compositionRoot -> traceCollector "Exports the spans of the node to" "OTLP/HTTP, protobuf, rustls"
     }
     views {
         systemContext system "SystemContext" "The service, its callers and the systems it depends on." {
