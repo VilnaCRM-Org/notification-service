@@ -172,10 +172,10 @@ else
 fi
 
 step "restarting the Deployment and collecting the exit status of the old pods"
-# One line for each change of a pod: name, deletion time and exit status of the container, tab separated.
+# Every change of a pod as a JSON watch event. JSON, not a jsonpath template: a template stops the
+# watch on a pod that lacks one of its fields, and the errors are kept for the report.
 "${kube[@]}" get pods --selector "app.kubernetes.io/name=notification-service" --watch \
-  --output 'jsonpath={.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}' \
-  > "${work}/pods.tsv" 2> /dev/null &
+  --output-watch-events --output json > "${work}/pods.json" 2> "${work}/watch.err" &
 watch_pid=$!
 sleep 2
 "${kube[@]}" rollout restart "deployment/${deployment}"
@@ -190,8 +190,13 @@ retry 180 no_terminating_pods || fail "a pod is still terminating three minutes 
 sleep 3
 kill "${watch_pid}" 2> /dev/null || true
 watch_pid=''
-exits="$(awk -F '\t' '$3 != "" { print $1, $3 }' "${work}/pods.tsv" | sort -u)"
+# One line for each terminated container seen: the pod name and the exit status.
+exits="$(jq -r '.object as $pod | ($pod.status.containerStatuses // [])[]
+  | select(.state.terminated != null) | "\($pod.metadata.name) \(.state.terminated.exitCode)"' \
+  "${work}/pods.json" | sort -u)"
 if [[ -z "${exits}" ]]; then
+  echo "helm-smoke: the watch recorded $(grep -c '"type"' "${work}/pods.json" || true) event(s); its errors:" >&2
+  cat "${work}/watch.err" >&2
   fail "the watch saw no terminated pod: nothing proves that the old pods exited with status 0"
 fi
 echo "${exits}"
