@@ -46,6 +46,7 @@ fn batch_from(position: Cursor) -> Result<Batch, TopicError> {
         records: vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            traceparent: None,
         }],
         next: WATERMARKS.end,
     })
@@ -115,6 +116,7 @@ fn the_replay_is_used_as_a_shared_trait_object() {
         vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            traceparent: None,
         }]
     );
 }
@@ -167,6 +169,7 @@ fn a_record_may_have_no_value() {
     let record = TopicRecord {
         offset: Offset::new(0),
         value: None,
+        traceparent: None,
     };
 
     assert_eq!(record.clone(), record);

@@ -30,3 +30,5 @@ mod serve;
 mod serve_stream;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod tracing;

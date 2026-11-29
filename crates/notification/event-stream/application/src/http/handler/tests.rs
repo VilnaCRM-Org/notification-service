@@ -771,6 +771,7 @@ fn multi_line_record() -> TopicRecord {
     TopicRecord {
         offset: Offset::new(0),
         value: Some(value.as_bytes().to_vec()),
+        traceparent: None,
     }
 }
 

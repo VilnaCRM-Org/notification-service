@@ -20,6 +20,7 @@ use tokio::task::{JoinError, JoinHandle};
 use crate::background::Running;
 use crate::bootstrap::{self, Adapters, Application};
 use crate::config::{AppEnv, Config, ConfigErrors, ConfigProblem, StreamConfig};
+use crate::otel::Tracing;
 use crate::telemetry;
 
 /// Time the runtime gets to drop what is left after a forced shutdown.
@@ -252,10 +253,34 @@ fn serve_on<F: Future>(runtime: Runtime, serving: F) -> F::Output {
     outcome
 }
 
+/// Installs the logging and, with `OTEL_EXPORTER_OTLP_ENDPOINT`, the trace export. This runs
+/// before the runtime exists: the exporter builds a blocking HTTP client.
+fn install_telemetry(config: &Config) -> Result<Option<Tracing>, BoxError> {
+    config.tracing.as_ref().map_or_else(
+        || telemetry::init(&config.log_level, std::io::stdout).map(|()| None),
+        |tracing| telemetry::init_traced(&config.log_level, std::io::stdout, tracing).map(Some),
+    )
+}
+
+fn log_flush_failed(error: &BoxError) {
+    tracing::warn!(error = %error, "trace export did not flush");
+}
+
+/// Sends the spans still buffered once the runtime has ended, so that the last requests and
+/// deliveries of the node reach the collector; a failure is logged and never changes the exit
+/// status.
+fn flush(tracing: Option<Tracing>) {
+    if let Some(Err(error)) = tracing.map(Tracing::shutdown) {
+        log_flush_failed(&error);
+    }
+}
+
 fn start(config: &Config) -> Result<Shutdown, BoxError> {
-    telemetry::init(&config.log_level, std::io::stdout)?;
+    let tracing = install_telemetry(config)?;
     log_file_limit(&raise_file_limit());
-    serve_on(serving_runtime()?, serve(config))
+    let outcome = serve_on(serving_runtime()?, serve(config));
+    flush(tracing);
+    outcome
 }
 
 fn failed(error: &BoxError) -> ExitCode {

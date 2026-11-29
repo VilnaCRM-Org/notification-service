@@ -28,6 +28,7 @@ fn batch(offsets: &[u64], next: u64) -> Batch {
             .map(|&offset| TopicRecord {
                 offset: Offset::new(offset),
                 value: Some(offset.to_string().into_bytes()),
+                traceparent: None,
             })
             .collect(),
         next: Cursor::new(next),

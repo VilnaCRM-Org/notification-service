@@ -10,13 +10,14 @@ use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
     Batch, Cursor, NoMetrics, Offset, ReadOperation, StoredEvent, StreamMetrics, TopicError,
-    TopicProbe, TopicRecord, TopicTail, Watermarks,
+    TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::{Clock, error_chain};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::envelope::{RejectReason, parse_event};
+use crate::trace::{NoTraceLink, TraceLink, delivery_span};
 use crate::window::Window;
 
 /// The receiver of the events the tail reads: the hub of this node.
@@ -199,6 +200,7 @@ pub struct TailEvents {
     state: TailState,
     settings: TailSettings,
     metrics: Arc<dyn StreamMetrics>,
+    trace_link: Arc<dyn TraceLink>,
     goal: Cursor,
     last_attempt: Instant,
     health: Health,
@@ -228,6 +230,7 @@ impl TailEvents {
             state: TailState::default(),
             settings,
             metrics: Arc::new(NoMetrics),
+            trace_link: Arc::new(NoTraceLink),
             goal: Cursor::START,
             last_attempt: Instant::now(),
             health: Health::Unproven,
@@ -241,6 +244,15 @@ impl TailEvents {
     #[must_use]
     pub fn with_metrics(mut self, metrics: Arc<dyn StreamMetrics>) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    /// The tail whose delivery spans are children of the producer's trace through `link`: an event
+    /// whose record carries a valid `traceparent` is held and published inside the span
+    /// `event.deliver`.
+    #[must_use]
+    pub fn with_trace_link(mut self, link: Arc<dyn TraceLink>) -> Self {
+        self.trace_link = link;
         self
     }
 
@@ -372,7 +384,7 @@ impl TailEvents {
         match parse_event(record.offset, value, self.settings.max_data_bytes) {
             Ok(event) => {
                 self.metrics.event_in(&event.event_type);
-                self.hold(event)
+                self.hold(event, record.traceparent.as_ref())
             }
             Err(reason) => {
                 self.reject(record.offset, reason);
@@ -381,15 +393,20 @@ impl TailEvents {
         }
     }
 
-    /// Pushes the event to the window first and then, once started, publishes it.
-    fn hold(&self, event: StoredEvent) -> usize {
+    /// Pushes the event to the window first and then, once started, publishes it; all inside the
+    /// span of its delivery when the record carried a trace.
+    fn hold(&self, event: StoredEvent, traceparent: Option<&TraceParent>) -> usize {
+        let span = delivery_span(&event, traceparent, self.trace_link.as_ref());
+        let _delivery = span.enter();
         let event = Arc::new(event);
         self.window.push(Arc::clone(&event));
-        if self.state.started {
+        let behind = if self.state.started {
             self.publisher.publish(&event)
         } else {
             0
-        }
+        };
+        span.record("subscribers.behind", behind);
+        behind
     }
 
     fn reject(&mut self, offset: Offset, reason: RejectReason) {

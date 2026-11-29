@@ -80,6 +80,18 @@ pub struct Config {
     pub streams: StreamConfig,
     /// The browser origins whose pages may use the service (`CORS_ALLOWED_ORIGINS`).
     pub allowed_origins: AllowedOrigins,
+    /// The trace export, `None` while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
+    pub tracing: Option<TracingConfig>,
+}
+
+/// Where and how much of the traces of this node are exported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TracingConfig {
+    /// The base URL of the OTLP/HTTP collector (`OTEL_EXPORTER_OTLP_ENDPOINT`), without a trailing
+    /// slash.
+    pub endpoint: String,
+    /// The share of the traces this node starts that is exported (`OTEL_TRACES_SAMPLER_ARG`).
+    pub sample_ratio: f64,
 }
 
 /// Settings of the event stream.
@@ -151,6 +163,7 @@ impl Config {
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
         let allowed_origins = allowed_origins(&mut collector, &args);
+        let tracing = tracing_config(&mut collector, &args);
         collector.cross_field_rules(
             limits.as_ref().map(|limits| limits.health_probe_timeout),
             limits.as_ref().map(|limits| limits.request_timeout),
@@ -161,6 +174,7 @@ impl Config {
             limits,
             streams,
             allowed_origins,
+            tracing,
         };
         match parts.complete() {
             Some(config) if collector.problems.is_empty() => Ok(config),
@@ -176,6 +190,7 @@ struct Parts {
     kafka: Option<KafkaSettings>,
     streams: Option<StreamConfig>,
     allowed_origins: Option<AllowedOrigins>,
+    tracing: Option<Export>,
 }
 
 impl Parts {
@@ -194,6 +209,7 @@ impl Parts {
             kafka: self.kafka?,
             streams: self.streams?,
             allowed_origins: self.allowed_origins?,
+            tracing: self.tracing?.into_config(),
         })
     }
 }
@@ -579,6 +595,89 @@ fn subscriber_limits(collector: &mut Collector, args: &StreamArgs) -> Option<Sub
         max_subscribers: max_subscribers?,
         keep_alive: keep_alive?,
     })
+}
+
+/// Whether the trace export is configured.
+enum Export {
+    /// No endpoint: nothing is exported.
+    Off,
+    /// An endpoint: the spans are exported.
+    On(TracingConfig),
+}
+
+impl Export {
+    fn into_config(self) -> Option<TracingConfig> {
+        match self {
+            Self::Off => None,
+            Self::On(config) => Some(config),
+        }
+    }
+}
+
+/// The trace export: both variables are checked, the export exists only with an endpoint.
+fn tracing_config(collector: &mut Collector, args: &ServeArgs) -> Option<Export> {
+    let endpoint = collector.collect(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        collector_endpoint(args.otel_exporter_otlp_endpoint.as_deref()),
+    );
+    let ratio = collector.collect(
+        "OTEL_TRACES_SAMPLER_ARG",
+        sample_ratio(args.otel_traces_sampler_arg.as_deref()),
+    );
+    let (endpoint, sample_ratio) = (endpoint?, ratio?);
+    Some(endpoint.map_or(Export::Off, |endpoint| {
+        Export::On(TracingConfig {
+            endpoint,
+            sample_ratio,
+        })
+    }))
+}
+
+/// The longest collector URL.
+const MAX_ENDPOINT_CHARS: usize = 2_048;
+
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`: unset disables the export; a value is an `http` or `https` URL
+/// with a host, without credentials, query or fragment, of at most 2 048 characters; a trailing
+/// slash is dropped.
+fn collector_endpoint(value: Option<&str>) -> Parsed<Option<String>> {
+    const REASON: &str = "must be an http or https URL with a host, without credentials, query or fragment, of at most 2048 characters";
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let uri = value
+        .parse::<axum::http::Uri>()
+        .ok()
+        .filter(|_uri| value.chars().count() <= MAX_ENDPOINT_CHARS)
+        .ok_or_else(|| REASON.to_owned())?;
+    let scheme_ok = matches!(uri.scheme_str(), Some("http" | "https"));
+    let authority_ok = uri.authority().is_some_and(|authority| {
+        !authority.as_str().contains('@') && !authority.host().is_empty() && port_fits(authority)
+    });
+    if scheme_ok && authority_ok && uri.query().is_none() && !value.contains('#') {
+        Ok(Some(value.trim_end_matches('/').to_owned()))
+    } else {
+        Err(REASON.to_owned())
+    }
+}
+
+/// A port written after the host must fit in 16 bits.
+fn port_fits(authority: &Authority) -> bool {
+    match authority.as_str().rsplit_once(':') {
+        Some((_host, port)) if !port.contains(']') => authority.port_u16().is_some(),
+        _ => true,
+    }
+}
+
+/// `OTEL_TRACES_SAMPLER_ARG`: a number from 0 to 1, default 1.
+fn sample_ratio(value: Option<&str>) -> Parsed<f64> {
+    let Some(value) = value else {
+        return Ok(1.0);
+    };
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|ratio| (0.0..=1.0).contains(ratio))
+        .ok_or_else(|| "must be a number from 0 to 1".to_owned())
 }
 
 fn allowed_origins(collector: &mut Collector, args: &ServeArgs) -> Option<AllowedOrigins> {

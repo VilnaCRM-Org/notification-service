@@ -31,6 +31,7 @@ fn mixed_topic() -> StaticTopic {
     let record_at = |offset: u64, value: Option<Vec<u8>>| TopicRecord {
         offset: Offset::new(offset),
         value,
+        traceparent: None,
     };
     StaticTopic::new(
         vec![
@@ -264,4 +265,20 @@ async fn failed_reads_of_the_topic_are_counted_by_operation() {
         .as_deref(),
         Some("0")
     );
+}
+
+#[test]
+fn the_delivery_spans_link_to_the_producer_only_with_a_trace_export() {
+    use crate::config::TracingConfig;
+
+    let without = format!("{:?}", super::super::trace_link(&config("test")));
+    let mut exporting = config("test");
+    exporting.tracing = Some(TracingConfig {
+        endpoint: "http://collector:4318".to_owned(),
+        sample_ratio: 1.0,
+    });
+    let with = format!("{:?}", super::super::trace_link(&exporting));
+
+    assert_eq!(without, "NoTraceLink");
+    assert_eq!(with, "OtelTraceLink");
 }

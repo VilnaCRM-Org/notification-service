@@ -8,13 +8,14 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use event_stream_domain::{
     Batch, Cursor, EventType, Offset, PageLimit, ReadOperation, Sequence, StoredEvent, TopicError,
-    TopicProbe, TopicRecord, TopicTail, Watermarks,
+    TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::Clock;
 use test_support::clock::FixedClock;
 use test_support::fixture::stored_event;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::metrics::{MetricCall, RecordingMetrics};
+use test_support::span::SpanRecorder;
 use test_support::static_topic::StaticTopic;
 use test_support::topic::{ScriptedTopicProbe, ScriptedTopicTail};
 use tokio::sync::watch;
@@ -28,6 +29,7 @@ use super::{
     EventPublisher, RoundError, RoundFailed, TailEvents, TailPorts, TailSettings, TailState,
     TopicFault,
 };
+use crate::trace::TraceLink;
 use crate::window::{Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
@@ -302,6 +304,7 @@ fn valid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, "{}")),
+        traceparent: None,
     }
 }
 
@@ -313,6 +316,7 @@ fn invalid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(b"not json".to_vec()),
+        traceparent: None,
     }
 }
 
@@ -320,6 +324,7 @@ fn without_value(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: None,
+        traceparent: None,
     }
 }
 
@@ -328,6 +333,7 @@ fn too_large(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, &data)),
+        traceparent: None,
     }
 }
 
@@ -1778,4 +1784,127 @@ async fn a_round_that_reads_everything_counts_no_failed_read() {
             .iter()
             .all(|call| !matches!(call, MetricCall::KafkaReadFailed(_)))
     );
+}
+
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+/// A valid record that carries the trace context [`PARENT`].
+fn traced(offset: u64) -> TopicRecord {
+    TopicRecord {
+        traceparent: TraceParent::parse(PARENT.as_bytes()),
+        ..valid(offset)
+    }
+}
+
+/// Remembers every parent it adopted and the name of the span it adopted it for.
+#[derive(Debug, Default)]
+struct Adopted(Mutex<Vec<(String, String)>>);
+
+impl TraceLink for Adopted {
+    fn adopt(&self, span: &tracing::Span, parent: &TraceParent) {
+        let name = span.metadata().map_or("", |metadata| metadata.name());
+        self.0
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), parent.to_string()));
+    }
+}
+
+/// Remembers the spans that were entered when each event was published.
+#[derive(Debug)]
+struct SpanAtPublish {
+    spans: SpanRecorder,
+    seen: Mutex<Vec<Vec<String>>>,
+}
+
+impl EventPublisher for SpanAtPublish {
+    fn started(&self, _position: Cursor) {}
+
+    fn publish(&self, _event: &StoredEvent) -> usize {
+        self.seen.lock().unwrap().push(self.spans.open());
+        3
+    }
+
+    fn advance(&self, _position: Cursor) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_whose_record_carries_a_trace_is_published_inside_its_delivery_span() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(0);
+    let link = Arc::new(Adopted::default());
+    let publisher = Arc::new(SpanAtPublish {
+        spans: spans.clone(),
+        seen: Mutex::default(),
+    });
+    harness.events = {
+        let (events, _state) = TailEvents::new(
+            TailPorts {
+                probe: Arc::new(JournaledProbe {
+                    inner: harness.probe.clone(),
+                    journal: harness.journal.clone(),
+                }),
+                tail: Box::new(JournaledTail {
+                    inner: harness.tail.clone(),
+                    journal: harness.journal.clone(),
+                }),
+                clock: Arc::new(harness.clock.clone()),
+            },
+            Arc::clone(&harness.window),
+            Arc::<SpanAtPublish>::clone(&publisher),
+            TailSettings {
+                max_data_bytes: MAX_BYTES,
+                start_events: 0,
+            },
+        );
+        events.with_trace_link(Arc::<Adopted>::clone(&link))
+    };
+    harness.start(0, 0).await;
+    harness.fetches(vec![traced(0), valid(1)], 2);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(
+        *publisher.seen.lock().unwrap(),
+        vec![vec!["event.deliver".to_owned()], Vec::<String>::new()]
+    );
+    assert_eq!(
+        *link.0.lock().unwrap(),
+        vec![("event.deliver".to_owned(), PARENT.to_owned())]
+    );
+    let recorded = spans.spans();
+    assert_eq!(recorded.len(), 1, "a record without a trace opens no span");
+    assert_eq!(recorded[0].field("event.sequence"), Some("1"));
+    assert_eq!(recorded[0].field("subscribers.behind"), Some("3"));
+    assert_eq!(recorded[0].entered, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_trace_is_adopted_for_an_event_held_before_the_node_started_too() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(100_000);
+    harness.start(0, 50).await;
+    harness.fetches(vec![traced(0)], 1);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let recorded = spans.spans();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].field("subscribers.behind"), Some("0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_that_is_not_an_event_opens_no_delivery_span() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let record = TopicRecord {
+        traceparent: TraceParent::parse(PARENT.as_bytes()),
+        ..invalid(0)
+    };
+    harness.fetches(vec![record], 1);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(spans.spans().len(), 0);
 }

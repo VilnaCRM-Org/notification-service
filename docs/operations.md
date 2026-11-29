@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Logs and request ids](#logs-and-request-ids)
 - [Shutdown sequence](#shutdown-sequence)
 - [Event stream](#event-stream)
+- [Observability](#observability)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
 - [First measurements](#first-measurements)
@@ -104,6 +105,7 @@ Fixed messages:
 | `subscribers fell behind` | WARN | `count` | once per batch of the tail in which subscribers fell more than `SUBSCRIBER_BUFFER` events behind; they catch up on their own connections |
 | `subscriber evicted` | WARN | `transport` (`ws`), `types` (the number of event types of the connection), `last_id` | a WebSocket write missed its deadline of `STREAM_KEEP_ALIVE`; best effort, because the send bound of the operating system usually ends such a connection first, without an entry |
 | `subscription rejected` | WARN | `detail` | a subscription request of any transport, a GraphQL subscription included, got a 503: `the node is starting`, `the node is at its subscriber capacity` or `the node is shutting down` |
+| `trace export did not flush` | WARN | `error` | at shutdown, the spans still buffered could not be sent to the collector within 3 seconds; the exit status does not change (see [Tracing](#tracing)) |
 | `shutdown signal received` | INFO | `signal` | start of the shutdown sequence |
 | `background task failed` | ERROR | `task` (`tail`) | the tail loop died; the shutdown sequence runs and `serve` then logs `serve failed` and exits with status 1 |
 | `grace period elapsed, forcing shutdown` | WARN | `grace_period` | `serve` then exits with status 1 |
@@ -287,6 +289,33 @@ A client that resumes with a cursor receives the events above it from the node's
 Events below that floor are not delivered and the client is not told; a replay that was raised by the second limit is counted in `replayCapped` and logged as `replay capped`. Offsets are not events: transaction markers, aborted records, invalid records and events of other types take offsets too. For a topic that receives 100 records per second, the default reaches back about 2.8 hours (1 000 000 / 100 seconds); this is arithmetic, not a measurement. To reach further, raise the topic's retention and `EVENT_REPLAY_MAX_EVENTS` (at most 100 000 000) together; each replay then reads more pages from Kafka, still under the `EVENT_REPLAY_PERMITS` permits of its node.
 
 A resume within the memory window reads nothing from Kafka. The window starts at `EVENT_WINDOW_START_EVENTS` offsets below the end of the topic when the node starts and keeps the newest `EVENT_WINDOW_MAX_EVENTS` events within `EVENT_WINDOW_MAX_BYTES`; `windowFirst` of the status route shows where it starts.
+
+## Observability
+
+The node reports on itself in three ways: JSON logs (see [Logs and request ids](#logs-and-request-ids)), Prometheus metrics and OpenTelemetry traces. The decision is [ADR 0027](adr/0027-metrics-tracing-and-alerts-as-code.md).
+
+### Tracing
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the base URL of an OTLP/HTTP collector, for example `http://otel-collector.observability:4318`, and the node exports its spans there as protobuf to `<endpoint>/v1/traces`. Unset, it builds no exporter and costs nothing. The exporter speaks HTTP over rustls and never writes to standard output or standard error; an `https` collector is verified against the root certificates of the system.
+
+Two spans are exported, and nothing else:
+
+| Span | Opened | Attributes |
+| --- | --- | --- |
+| `http.request` | for every request that reaches the router | `http.request.method`, `http.route`, `url.path`, `request_id` |
+| `event.deliver` | while the tail holds an event and hands it to the subscribers, for a record that carries a valid `traceparent` header | `event.type`, `event.id`, `event.sequence`, `subscribers.behind` |
+
+One trace spans the producer, Kafka and the delivery:
+
+1. A producer puts the W3C `traceparent` of its own span into the headers of the Kafka record it writes. The node reads that header of every record and no other header and no key. A value that is not a valid `traceparent` of version `00` is ignored.
+2. When the tail reads the record, `event.deliver` is a child of the producer's span: it shows in the producer's trace with the time the event spent in the node. A record without a `traceparent` opens no span, so the node starts no trace of its own for it.
+3. A request that carries the `traceparent` header of the gateway makes `http.request` a child of the gateway's span, so a trace of a subscription starts at the gateway and shows the request here.
+
+A trace that a producer or the gateway started keeps their sampling decision; of the traces the node starts itself, the share `OTEL_TRACES_SAMPLER_ARG` (default `1`, so all) is exported. The request spans of the monitoring system's scrapes of `/metrics` and of the probes are traces of the node's own: lower the ratio, or have the collector drop spans whose `http.route` is `/metrics` or `/ping`, when they are too many.
+
+No request or response body, no header but the request id and the trace context, no value of an event and no log entry becomes an attribute or an event of a span. The level of `LOG_LEVEL` does not change what is exported.
+
+At shutdown the node sends the spans still in its buffer after the server drained, for at most 3 seconds, and then exits; a collector that does not answer costs those 3 seconds and one `trace export did not flush` entry, never the exit status. Allow `SHUTDOWN_GRACE_PERIOD` plus 5 seconds in the termination grace period of the container.
 
 ## Toolchain update procedure
 

@@ -42,12 +42,14 @@ const DEFAULTED: [&str; 18] = [
 ];
 
 /// The FR-29 variables without a default.
-const UNSET: [&str; 5] = [
+const UNSET: [&str; 7] = [
     "EVENT_TYPES",
     "KAFKA_SASL_MECHANISM",
     "KAFKA_SASL_USERNAME",
     "KAFKA_SASL_PASSWORD",
     "CORS_ALLOWED_ORIGINS",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_TRACES_SAMPLER_ARG",
 ];
 
 /// The variables an env file sets, read as `dotenvy` reads them: a later line wins.

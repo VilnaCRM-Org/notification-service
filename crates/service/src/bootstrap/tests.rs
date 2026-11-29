@@ -206,6 +206,7 @@ fn three_events() -> Batch {
             .map(|(offset, id)| TopicRecord {
                 offset: Offset::new(offset),
                 value: Some(record(id, TYPE, 0)),
+                traceparent: None,
             })
             .collect(),
         next: Cursor::new(3),
@@ -515,6 +516,7 @@ async fn the_window_keeps_the_newest_events_that_fit_its_byte_bound() {
             .map(|(offset, n)| TopicRecord {
                 offset: Offset::new(offset),
                 value: Some(padded(n)),
+                traceparent: None,
             })
             .collect(),
         next: Cursor::new(3),

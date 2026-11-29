@@ -163,6 +163,26 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// Produces `value` as one record of partition 0 with the header `traceparent`, `acks` all.
+    pub(crate) async fn produce_traced(&self, value: &[u8], traceparent: &str) {
+        let producer = bounded(
+            self.kafka
+                .producer()
+                .acks(Acks::All)
+                .linger(Duration::ZERO)
+                .build(),
+        )
+        .await
+        .unwrap();
+        let record = Record::new(self.name.as_str(), value.to_vec())
+            .partition(0)
+            .header("traceparent", traceparent.as_bytes().to_vec());
+        let delivery = bounded(producer.enqueue(record)).await.unwrap();
+        assert_eq!(bounded(delivery).await.unwrap().partition, 0);
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
     /// Produces `values` (at least one) in one transaction of id `id`, then commits it or aborts
     /// it, and waits until the end of partition 0 passes the transaction marker.
     pub(crate) async fn produce_in_transaction(&self, id: &str, values: &[Vec<u8>], commit: bool) {

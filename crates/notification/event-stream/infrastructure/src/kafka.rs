@@ -16,10 +16,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use event_stream_domain::{Batch, Cursor, Offset, TopicError, TopicRecord, Watermarks};
+use event_stream_domain::{
+    Batch, Cursor, Offset, TopicError, TopicRecord, TraceParent, Watermarks,
+};
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
-use krafka::{ConsumerRecord, Kafka, KafkaBuilder, KrafkaError};
+use krafka::{ConsumerRecord, Headers, Kafka, KafkaBuilder, KrafkaError};
 use shared_domain::BoxError;
 
 pub use probe::KafkaProbe;
@@ -417,8 +419,19 @@ fn to_position(offset: i64) -> Result<u64, TopicError> {
         .ok_or_else(|| unavailable(NegativeOffset(offset)))
 }
 
+/// The first `traceparent` header of a record, when it is a valid one of version `00`. No other
+/// header is read.
+fn traceparent_of(headers: &Headers) -> Option<TraceParent> {
+    headers
+        .iter()
+        .find(|(name, _value)| name == "traceparent")
+        .and_then(|(_name, value)| value.as_deref())
+        .and_then(TraceParent::parse)
+}
+
 /// The batch of a poll that read from `from`: the records at or above `from`, in the order of the
-/// client, without key and headers, and the reader position after them, which is at least `from`,
+/// client, with their `traceparent` header and without their key and other headers, and the reader
+/// position after them, which is at least `from`,
 /// at least the last offset plus 1 and at least the client's `position`.
 fn batch(
     from: Cursor,
@@ -433,6 +446,7 @@ fn batch(
             next = next.max(Cursor::new(offset).advanced_by(1));
             kept.push(TopicRecord {
                 offset: Offset::new(offset),
+                traceparent: traceparent_of(&record.headers),
                 // Takes the allocation over when the record owns it alone, else copies it.
                 value: record.value.map(Vec::from),
             });

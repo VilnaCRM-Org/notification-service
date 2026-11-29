@@ -71,6 +71,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        traceparent: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn invalid(id: u64, value: Option<&str>) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: value.map(|text| text.as_bytes().to_vec()),
+        traceparent: None,
     }
 }
 
