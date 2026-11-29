@@ -1,7 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::{Context, Poll, Waker};
 
-use health_check_domain::{Dependency, HealthProbe as _};
+use health_check_domain::{Dependency, FailureReason, HealthProbe as _, ProbeFailureCause};
 
 use super::StubProbe;
 use crate::block_on;
@@ -32,6 +32,19 @@ fn the_failing_probe_returns_an_error() {
     assert_eq!(
         block_on(probe.check()).unwrap_err().to_string(),
         "stub probe failure"
+    );
+}
+
+#[test]
+fn the_refused_probe_returns_an_error_that_names_its_reason() {
+    let probe = StubProbe::refused(Dependency::EventStream, FailureReason::TlsHandshake);
+
+    let error = block_on(probe.check()).unwrap_err();
+
+    assert_eq!(error.to_string(), "stub probe refusal");
+    assert_eq!(
+        ProbeFailureCause::Failed(error).reason(),
+        Some(FailureReason::TlsHandshake)
     );
 }
 

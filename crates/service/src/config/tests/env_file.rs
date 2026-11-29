@@ -42,11 +42,12 @@ const DEFAULTED: [&str; 18] = [
 ];
 
 /// The FR-29 variables without a default.
-const UNSET: [&str; 5] = [
+const UNSET: [&str; 6] = [
     "EVENT_TYPES",
     "KAFKA_SASL_MECHANISM",
     "KAFKA_SASL_USERNAME",
     "KAFKA_SASL_PASSWORD",
+    "KAFKA_TLS_CA_FILE",
     "CORS_ALLOWED_ORIGINS",
 ];
 
@@ -126,6 +127,7 @@ fn the_env_file_holds_every_default_the_local_broker_and_no_unset_variable() {
 #[case::a_sasl_mechanism_line(None, "KAFKA_SASL_MECHANISM=PLAIN", &["KAFKA_SASL_MECHANISM"])]
 #[case::a_sasl_username_line(None, "KAFKA_SASL_USERNAME=reader", &["KAFKA_SASL_USERNAME"])]
 #[case::a_sasl_password_line(None, "KAFKA_SASL_PASSWORD=x", &["KAFKA_SASL_PASSWORD"])]
+#[case::a_tls_ca_file_line(None, "KAFKA_TLS_CA_FILE=/etc/ca.pem", &["KAFKA_TLS_CA_FILE"])]
 #[case::a_cors_line(None, "CORS_ALLOWED_ORIGINS=*", &["CORS_ALLOWED_ORIGINS"])]
 fn a_drifted_env_file_names_the_drifted_variable(
     #[case] removed: Option<&str>,

@@ -169,12 +169,37 @@ fn entry_mode(entry: &[u8]) -> Option<Mode> {
     Some(Mode::from_git(mode))
 }
 
+/// The variables that git exports to a hook and that name a repository other than the one in the
+/// directory the command runs in.
+const REPOSITORY_VARIABLES: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+];
+
+/// A git command that acts on the repository of `root`: the repository-location variables that a
+/// git hook exports are removed, or the command would act on the hook's repository instead.
+fn git_in(root: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.args(arguments).current_dir(root);
+    scrub_git_location(&mut command);
+    command
+}
+
+/// Removes the repository-location variables from the environment of `command`.
+fn scrub_git_location(command: &mut Command) {
+    for variable in REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+}
+
 /// Runs git in `root`: its standard output, or `None` when it exits with a failure status.
 fn run(root: &Path, arguments: &[&str]) -> Result<Option<Vec<u8>>, Failure> {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .output()?;
+    let output = git_in(root, arguments).output()?;
     Ok(output.status.success().then_some(output.stdout))
 }
 
