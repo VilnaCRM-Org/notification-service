@@ -7,8 +7,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use async_graphql::{
-    Context, EmptyMutation, EmptySubscription, Json, Object, OutputType, Request, Response,
-    SDLExportOptions, Schema, Variables,
+    Context, EmptyMutation, EmptySubscription, InputType, Json, Object, OutputType, Pos, Request,
+    Response, SDLExportOptions, Schema, Value as GraphqlValue, Variables,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{Cursor, Offset, Scope, Sequence, TopicError, TopicRecord, TopicReplay};
@@ -26,7 +26,9 @@ use tokio::time::timeout;
 use tracing::Level;
 use uuid::Uuid;
 
-use super::{EventData, EventObject, EventStreamSubscription, StreamLink, StreamPhase};
+use super::{
+    EventData, EventObject, EventScopeInput, EventStreamSubscription, StreamLink, StreamPhase,
+};
 use crate::graphql::EventStreamQuery;
 use crate::http::frame::Frame;
 use crate::http::hub::{Delivery, Hub, HubError, HubSettings};
@@ -1507,4 +1509,97 @@ async fn the_types_are_checked_before_the_scope() {
         .unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0]["propertyPath"], "types");
+}
+
+fn scope_value(value: Value) -> GraphqlValue {
+    GraphqlValue::from_json(value).unwrap()
+}
+
+fn parsed_scope(value: Value) -> EventScopeInput {
+    <EventScopeInput as InputType>::parse(Some(scope_value(value))).unwrap()
+}
+
+fn refusal_of(value: Option<Value>) -> String {
+    <EventScopeInput as InputType>::parse(value.map(scope_value))
+        .unwrap_err()
+        .into_server_error(Pos::default())
+        .message
+}
+
+#[test]
+fn a_scope_input_with_a_user_and_a_project_keeps_both() {
+    let input = parsed_scope(json!({"userId": ALICE, "projectId": PROJECT}));
+
+    assert_eq!(input.user_id.as_deref(), Some(ALICE));
+    assert_eq!(input.project_id.as_deref(), Some(PROJECT));
+}
+
+#[test]
+fn a_scope_input_without_members_or_with_null_members_holds_nothing() {
+    for value in [json!({}), json!({"userId": null, "projectId": null})] {
+        let input = parsed_scope(value);
+
+        assert_eq!(input.user_id, None);
+        assert_eq!(input.project_id, None);
+    }
+}
+
+#[test]
+fn a_scope_input_keeps_one_member_and_leaves_the_other_empty() {
+    let user = parsed_scope(json!({"userId": ALICE}));
+    let project = parsed_scope(json!({"projectId": PROJECT}));
+
+    assert_eq!(
+        (user.user_id.as_deref(), user.project_id.as_deref()),
+        (Some(ALICE), None)
+    );
+    assert_eq!(
+        (project.user_id.as_deref(), project.project_id.as_deref()),
+        (None, Some(PROJECT))
+    );
+}
+
+#[rstest]
+#[case::a_string(json!("alice"))]
+#[case::a_list(json!([ALICE]))]
+#[case::a_number(json!(7))]
+fn a_scope_input_that_is_not_an_object_is_refused(#[case] value: Value) {
+    let message = refusal_of(Some(value));
+
+    assert!(
+        message.starts_with(r#"Expected input type "EventScopeInput""#),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_missing_scope_input_is_refused() {
+    let message = refusal_of(None);
+
+    assert!(
+        message.starts_with(r#"Expected input type "EventScopeInput""#),
+        "{message}"
+    );
+}
+
+#[rstest]
+#[case::user(json!({"userId": 7}))]
+#[case::project(json!({"projectId": true}))]
+fn a_scope_member_that_is_not_a_string_is_refused(#[case] value: Value) {
+    let message = refusal_of(Some(value));
+
+    assert!(message.contains("Expected input type"), "{message}");
+}
+
+#[test]
+fn a_scope_input_writes_back_the_members_it_holds() {
+    let input = parsed_scope(json!({"userId": ALICE}));
+
+    assert_eq!(
+        input.to_value().into_json().unwrap(),
+        json!({"userId": ALICE, "projectId": null})
+    );
+    let raw = input.as_raw_value().unwrap();
+    assert_eq!(raw.user_id.as_deref(), Some(ALICE));
+    assert_eq!(raw.project_id, None);
 }

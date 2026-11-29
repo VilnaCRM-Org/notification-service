@@ -12,10 +12,13 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use async_graphql::indexmap::IndexMap;
 use async_graphql::parser::types::Field;
 use async_graphql::registry::Registry;
+use async_graphql::registry::{Deprecation, MetaInputValue, MetaType, MetaTypeId};
 use async_graphql::{
-    Context, ContextSelectionSet, InputObject, Json, Object, OutputType, Positioned, ServerResult,
+    Context, ContextSelectionSet, InputType, InputValueError, InputValueResult, Json, Name, Object,
+    OutputType, Positioned, ServerResult, Value,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::Sequence;
@@ -181,26 +184,26 @@ impl EventObject {
     }
 }
 
-/// The event object of a frame as the `JSON` scalar: the type of `Json<async_graphql::Value>`,
+/// The event object of a frame as the `JSON` scalar: the type of `Json<Value>`,
 /// resolved by a clone of the value the frame read once, where `Json` would encode its value
 /// again for every subscriber.
 #[derive(Debug)]
-struct EventData<'frame>(&'frame async_graphql::Value);
+struct EventData<'frame>(&'frame Value);
 
 impl OutputType for EventData<'_> {
     fn type_name() -> Cow<'static, str> {
-        <Json<async_graphql::Value> as OutputType>::type_name()
+        <Json<Value> as OutputType>::type_name()
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
-        <Json<async_graphql::Value> as OutputType>::create_type_info(registry)
+        <Json<Value> as OutputType>::create_type_info(registry)
     }
 
     fn resolve(
         &self,
         _ctx: &ContextSelectionSet<'_>,
         _field: &Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<async_graphql::Value>> + Send {
+    ) -> impl Future<Output = ServerResult<Value>> + Send {
         std::future::ready(Ok(self.0.clone()))
     }
 }
@@ -217,12 +220,106 @@ fn link<'ctx>(ctx: &Context<'ctx>) -> async_graphql::Result<&'ctx StreamLink> {
 }
 
 /// The scope argument of the field: the user and the project the subscription is for, both optional.
-#[derive(Debug, Clone, Default, InputObject)]
+///
+/// The `InputType` is written by hand: the code that `#[derive(InputObject)]` generates for
+/// `parse` carries no coverage counters, so no test could ever cover it.
+#[derive(Debug, Default)]
 pub(super) struct EventScopeInput {
     /// The user the subscription is for, a UUID in lower case.
     user_id: Option<String>,
     /// The project the subscription is for, a UUID in lower case.
     project_id: Option<String>,
+}
+
+const SCOPE_TYPE: &str = "EventScopeInput";
+const USER_ID: &str = "userId";
+const PROJECT_ID: &str = "projectId";
+
+impl EventScopeInput {
+    /// The member `name` of the object the client sent, absent or null when it was left out.
+    fn member(
+        members: &IndexMap<Name, Value>,
+        name: &str,
+    ) -> Result<Option<String>, InputValueError<Self>> {
+        <Option<String> as InputType>::parse(members.get(name).cloned())
+            .map_err(InputValueError::propagate)
+    }
+
+    /// The metadata of one optional string member.
+    fn meta(name: &str, description: &str) -> MetaInputValue {
+        MetaInputValue {
+            name: name.to_owned(),
+            description: Some(description.to_owned()),
+            ty: "String".to_owned(),
+            deprecation: Deprecation::NoDeprecated,
+            default_value: None,
+            visible: None,
+            inaccessible: false,
+            tags: Vec::new(),
+            is_secret: false,
+            directive_invocations: Vec::new(),
+        }
+    }
+}
+
+impl InputType for EventScopeInput {
+    type RawValueType = Self;
+
+    fn type_name() -> Cow<'static, str> {
+        Cow::Borrowed(SCOPE_TYPE)
+    }
+
+    fn create_type_info(registry: &mut Registry) -> String {
+        registry.create_input_type::<Self, _>(MetaTypeId::InputObject, |_registry| {
+            MetaType::InputObject {
+                name: SCOPE_TYPE.to_owned(),
+                description: Some(
+                    "The scope argument of the field: the user and the project the subscription is for, both optional."
+                        .to_owned(),
+                ),
+                input_fields: IndexMap::from([
+                    (
+                        USER_ID.to_owned(),
+                        Self::meta(USER_ID, "The user the subscription is for, a UUID in lower case."),
+                    ),
+                    (
+                        PROJECT_ID.to_owned(),
+                        Self::meta(
+                            PROJECT_ID,
+                            "The project the subscription is for, a UUID in lower case.",
+                        ),
+                    ),
+                ]),
+                visible: None,
+                inaccessible: false,
+                tags: Vec::new(),
+                rust_typename: Some(std::any::type_name::<Self>()),
+                oneof: false,
+                directive_invocations: Vec::new(),
+            }
+        })
+    }
+
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        let Some(Value::Object(members)) = value else {
+            return Err(InputValueError::expected_type(value.unwrap_or_default()));
+        };
+        Ok(Self {
+            user_id: Self::member(&members, USER_ID)?,
+            project_id: Self::member(&members, PROJECT_ID)?,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Object(IndexMap::from([
+            (Name::new(USER_ID), InputType::to_value(&self.user_id)),
+            (Name::new(PROJECT_ID), InputType::to_value(&self.project_id)),
+        ]))
+    }
+
+    fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+        Some(self)
+    }
 }
 
 /// The subscription the arguments ask for: the types first, then the scope, then the cursor of
