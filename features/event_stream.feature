@@ -99,3 +99,103 @@ Feature: Event stream
     Then the response status code should be 503
     And the response header "content-type" should contain "application/problem+json"
     And the response body should contain "the node is starting"
+
+  Scenario: Two SSE subscribers of one type receive only the events of their user
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55"
+    # The events of the other user and of the project sit between the expected ones, so a delivered
+    # one would arrive before the next expected frame and break the comparison.
+    When these events are produced:
+      | type         |
+      | user.created |
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" in the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
+  Scenario: Two SSE subscribers of different users open at the same time each receive only their own events
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55"
+    And a second SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66"
+    # Both streams stay open while the events are produced, so a frame of the other user's scope
+    # would arrive before the next expected frame of its subscriber and break the comparison.
+    When these events are produced:
+      | type         |
+      | user.created |
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the first SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+    And the second SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
+  Scenario: An SSE subscriber of a project receives only the events of that project and the global ones
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created" for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90"
+    When a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d91" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
+  Scenario: A subscriber without a scope never receives an event of a user or a project
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created"
+    When a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the project "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
+  Scenario: A client resumes with its scope and never replays the events of another user
+    Given a ready node with a topic of its own
+    When a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" is produced
+    And a "user.created" event for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66" is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    And the node has read every produced event
+    And an SSE subscriber of "user.created" for the user "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55" resumes from the id "0" in the query parameter lastEventId
+    Then the SSE subscriber receives the produced "user.created" events that its scope admits with their id, event and data fields
+
+  Scenario Outline: An invalid scope is refused with the validation problem
+    Given a ready node with a topic of its own
+    And the status of the node reports 0 subscribers
+    When GET request is sent to "<path>"
+    Then the response status code should be 422
+    And the response body should contain '"propertyPath":"<member>"'
+    And the response body should contain '"code":"format"'
+    And the status of the node reports 0 subscribers
+
+    Examples:
+      | path                                                                                | member    |
+      | /api/events/stream?types=user.created&userId=not-a-uuid                             | userId    |
+      | /api/events/stream?types=user.created&userId=0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55   | userId    |
+      | /api/events/stream?types=user.created&projectId=                                    | projectId |
+      | /api/events/ws?types=user.created&projectId=project-1                               | projectId |
+
+  Scenario Outline: A record with an invalid scope is rejected, counted and never delivered
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created"
+    When a record with an invalid <member> is produced
+    And these events are produced:
+      | type         |
+      | user.created |
+    Then the SSE subscriber receives the produced "user.created" events with their id, event and data fields
+    And the status of the node reports 1 rejected record
+
+    Examples:
+      | member    |
+      | userId    |
+      | projectId |

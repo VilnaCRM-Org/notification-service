@@ -18,6 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use event_stream_domain::Scope;
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -25,8 +26,9 @@ use shared_domain::InvalidPageRequest;
 use super::EventStreamState;
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
-    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams, SseFrame,
-    StreamParams, TypesError, WsParams, parse_cursor, parse_types, types_problem,
+    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams,
+    ScopeFault, SseFrame, StreamParams, TypesError, WsParams, parse_cursor, parse_scope,
+    parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
@@ -90,7 +92,10 @@ const WS_BAD_REQUEST: &str = "The query string cannot be read (a parameter given
 /// The description of the 422 problem of both streaming routes.
 const TYPES_INVALID: &str = "`types` is empty or holds an empty name (`required`), a name that \
     is not an event type name (`length` or `pattern`), or more than 100 distinct names \
-    (`max_items`): one violation on `types`, which never echoes a name of the request.";
+    (`max_items`): one violation on `types`, which never echoes a name of the request. A \
+    `userId` or `projectId` that is not a UUID in the 36-character hyphenated form in lower case \
+    is the same 422 problem with one violation per faulty member, code `format`, on that \
+    parameter, which never echoes its value; the types are checked first.";
 
 /// The description of the 503 problem of both streaming routes.
 const NODE_UNAVAILABLE: &str = "The node is shutting down, starting, or at its subscriber \
@@ -207,7 +212,7 @@ pub async fn event_stream_status(
     operation_id = "api_events_stream_get",
     tag = "EventStream",
     summary = "Opens an event stream of the listed event types.",
-    description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
+    description = "Opens a Server-Sent Events stream that delivers every event of the listed types that the scope of `userId` and `projectId` admits as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. An event that carries a `userId` or a `projectId` reaches only a subscription that holds the same one; an event without them reaches every subscription of its type. The checks run in this order: the query string (400), the types (422), the scope (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
     params(StreamParams, CursorHeader),
     responses(
         (status = 200, description = STREAM_OPENED, body = SseFrame, content_type = "text/event-stream",
@@ -232,10 +237,13 @@ pub async fn stream(
     ValidatedQuery(params): ValidatedQuery<StreamParams>,
 ) -> Result<Response, Problem> {
     let types = parse_types(&params.types)?;
+    let scope = scope_of(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        scope,
+        cursor,
+    })?;
     let chunks = with_keep_alive(
         stream::unfold(subscription, next_chunk),
         state.settings.keep_alive,
@@ -270,7 +278,7 @@ pub async fn stream(
     operation_id = "api_events_ws_get",
     tag = "EventStream",
     summary = "Upgrades to a WebSocket subscription of the listed event types.",
-    description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
+    description = "Upgrades the connection to a WebSocket that delivers every event of its types that the scope of `userId` and `projectId` admits as one text frame, in increasing id order; the client adds and removes types at run time with commands, and the scope stays as the request set it. An event that carries a `userId` or a `projectId` reaches only a subscription that holds the same one; an event without them reaches every subscription of its type. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
     params(WsParams, HandshakeHeaders, CursorHeader),
     responses(
         (status = 101, description = WS_UPGRADED,
@@ -303,10 +311,13 @@ pub async fn ws(
         .types
         .as_deref()
         .map_or_else(|| Ok(BTreeSet::new()), parse_types)?;
+    let scope = scope_of(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        scope,
+        cursor,
+    })?;
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
     let keep_alive = state.settings.keep_alive;
     Ok(upgrade
@@ -318,6 +329,15 @@ pub async fn ws(
         .on_upgrade(move |connection| {
             socket::serve(connection, Session::new(subscription), keep_alive)
         }))
+}
+
+/// The scope of the request, from its `userId` and `projectId` parameters.
+///
+/// # Errors
+///
+/// The 422 problem with one violation on each parameter that is not a lower-case UUID.
+fn scope_of(user_id: Option<&str>, project_id: Option<&str>) -> Result<Scope, Problem> {
+    parse_scope(user_id, project_id).map_err(ScopeFault::violation)
 }
 
 /// The problem of a request that is not a valid WebSocket upgrade: the status and the text of the

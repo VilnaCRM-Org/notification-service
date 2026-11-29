@@ -3,14 +3,17 @@
 use uuid::Uuid;
 
 use crate::value_object::event_type::EventType;
+use crate::value_object::scope::Scope;
 use crate::value_object::sequence::Sequence;
 
 /// The memory a held event costs beyond its json and its type, in bytes (FR-13).
 const EVENT_OVERHEAD_BYTES: usize = 128;
 
-/// A valid event as the node holds it. `json` is the compact event object of FR-18
-/// (`{"id":..,"type":..,"occurredAt":..,"data":..}`), built once by the application from the
-/// record value.
+/// A valid event as the node holds it.
+///
+/// `json` is the compact event object of FR-18 (`{"id":..,"type":..,"occurredAt":..,"data":..}`,
+/// then `userId` and `projectId` when the envelope carried them), built once by the application
+/// from the record value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     /// The wire id: the offset of the record plus 1.
@@ -19,6 +22,8 @@ pub struct StoredEvent {
     pub id: Uuid,
     /// The type of the event.
     pub event_type: EventType,
+    /// The user and the project the event is for; [`Scope::GLOBAL`] for an event of neither.
+    pub scope: Scope,
     /// The encoded event object.
     pub json: String,
 }

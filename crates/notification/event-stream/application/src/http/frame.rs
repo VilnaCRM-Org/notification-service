@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use axum::body::Bytes;
 use axum::extract::ws::Utf8Bytes;
-use event_stream_domain::{EventType, Sequence, StoredEvent};
+use event_stream_domain::{EventType, Scope, Sequence, StoredEvent};
 use serde::Deserialize;
 
 /// What the WebSocket text holds before the sequence: `{"id":"`.
@@ -39,6 +39,7 @@ const SSE_END: &str = "\n\n";
 pub struct Frame {
     sequence: Sequence,
     event_type: EventType,
+    scope: Scope,
     sse: Bytes,
     json: Utf8Bytes,
     graphql: OnceLock<async_graphql::Value>,
@@ -53,6 +54,7 @@ impl Frame {
         Self {
             sequence: event.sequence,
             event_type: event.event_type.clone(),
+            scope: event.scope,
             sse: Bytes::from(sse_block(event)),
             json: Utf8Bytes::from(ws_json(event)),
             graphql: OnceLock::new(),
@@ -69,6 +71,12 @@ impl Frame {
     #[must_use]
     pub const fn event_type(&self) -> &EventType {
         &self.event_type
+    }
+
+    /// The scope of the event: the user and the project it is for.
+    #[must_use]
+    pub const fn scope(&self) -> &Scope {
+        &self.scope
     }
 
     /// The finished SSE block: `id: <sequence>`, `event: <type>`, the event json as its one

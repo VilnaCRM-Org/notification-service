@@ -1,14 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use event_stream_domain::{Cursor, EventType, Sequence, StoredEvent};
+use event_stream_domain::{Cursor, EventType, Scope, Sequence, StoredEvent};
 use rstest::rstest;
 use shared_application::http::{Problem, TYPE_BLANK};
-use test_support::fixture::stored_event;
+use test_support::fixture::{scoped_event, stored_event};
 use test_support::log::LogRecorder;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::Level;
+use uuid::Uuid;
 
 use super::{Delivery, Hub, HubError, HubSettings, Subscriber};
 use crate::http::frame::Frame;
@@ -41,12 +43,12 @@ fn started(settings: HubSettings, position: u64) -> Arc<Hub> {
 }
 
 fn register(hub: &Arc<Hub>, names: &[&str]) -> Subscriber {
-    hub.register(&types(names)).unwrap()
+    hub.register(&types(names), Scope::GLOBAL).unwrap()
 }
 
 /// The hub position, read as the position a new subscriber gets.
 fn position_of(hub: &Arc<Hub>) -> Result<Cursor, HubError> {
-    hub.register(&BTreeSet::new())
+    hub.register(&BTreeSet::new(), Scope::GLOBAL)
         .map(|subscriber| subscriber.position())
 }
 
@@ -74,7 +76,7 @@ fn published_count(hub: &Hub) -> usize {
 fn a_new_hub_refuses_a_subscriber_as_not_ready_and_registers_nothing() {
     let hub = Hub::new(SETTINGS);
 
-    let refused = hub.register(&types(&["a"]));
+    let refused = hub.register(&types(&["a"]), Scope::GLOBAL);
 
     assert_eq!(refused.unwrap_err(), HubError::NotReady);
     assert_eq!(hub.subscriber_count(), 0);
@@ -110,7 +112,7 @@ fn the_subscriber_below_the_cap_is_registered_and_the_one_at_the_cap_is_refused(
     let _first = register(&hub, &["a"]);
     let _second = register(&hub, &["a"]);
 
-    let refused = hub.register(&types(&["a"]));
+    let refused = hub.register(&types(&["a"]), Scope::GLOBAL);
 
     assert_eq!(refused.unwrap_err(), HubError::AtCapacity);
     assert_eq!(hub.subscriber_count(), 2);
@@ -122,7 +124,10 @@ fn a_closed_hub_refuses_a_subscriber_as_closed() {
     let hub = started(SETTINGS, 0);
     hub.close();
 
-    assert_eq!(hub.register(&types(&["a"])).unwrap_err(), HubError::Closed);
+    assert_eq!(
+        hub.register(&types(&["a"]), Scope::GLOBAL).unwrap_err(),
+        HubError::Closed
+    );
     assert_eq!(hub.subscriber_count(), 0);
 }
 
@@ -149,7 +154,10 @@ fn the_refusals_apply_in_the_order_closed_not_ready_at_capacity(
         hub.close();
     }
 
-    assert_eq!(hub.register(&types(&["a"])).unwrap_err(), expected);
+    assert_eq!(
+        hub.register(&types(&["a"]), Scope::GLOBAL).unwrap_err(),
+        expected
+    );
 }
 
 // ----- problems --------------------------------------------------------------------------------
@@ -264,7 +272,9 @@ async fn a_full_queue_makes_the_subscriber_fall_behind_and_resume_rearms_it() {
     assert_eq!(published_count(&hub), 2);
     assert_eq!(hub.lock().subscribers[&slow.id].types, types(&["a"]));
     assert_eq!(
-        hub.lock().by_type[&types(&["a"]).pop_first().unwrap()].len(),
+        hub.lock().by_type[&types(&["a"]).pop_first().unwrap()]
+            .everyone
+            .len(),
         1
     );
     assert_eq!(next(&mut slow).await.unwrap().sequence(), sequence(1));
@@ -276,7 +286,9 @@ async fn a_full_queue_makes_the_subscriber_fall_behind_and_resume_rearms_it() {
     assert_eq!(slow.resume(), Ok(Cursor::new(7)));
     assert_eq!(slow.position(), Cursor::new(7));
     assert_eq!(
-        hub.lock().by_type[&types(&["a"]).pop_first().unwrap()].len(),
+        hub.lock().by_type[&types(&["a"]).pop_first().unwrap()]
+            .everyone
+            .len(),
         2
     );
 
@@ -605,7 +617,7 @@ async fn one_event_reaches_ten_thousand_queues_of_its_type_as_one_frame_encoded_
     let mut subscribers: Vec<Subscriber> =
         (0..SUBSCRIBERS).map(|_| register(&hub, &["a"])).collect();
     assert_eq!(
-        hub.register(&types(&["a"])).unwrap_err(),
+        hub.register(&types(&["a"]), Scope::GLOBAL).unwrap_err(),
         HubError::AtCapacity
     );
 
@@ -649,4 +661,267 @@ async fn a_poisoned_registry_is_taken_over() {
     assert!(hub.is_closed());
     drop(subscriber);
     assert!(timeout(WAIT, hub.drained()).await.is_ok());
+}
+
+// ----- scope -----------------------------------------------------------------------------------
+
+/// No frame at all.
+const NONE: [u64; 0] = [];
+
+fn id(value: u128) -> Uuid {
+    Uuid::from_u128(value)
+}
+
+fn scope(user: Option<u128>, project: Option<u128>) -> Scope {
+    Scope::new(user.map(id), project.map(id))
+}
+
+fn scoped(sequence: u64, event_type: &str, scope: Scope) -> StoredEvent {
+    scoped_event(sequence, event_type, scope, r#"{"n":1}"#)
+}
+
+fn register_scoped(hub: &Arc<Hub>, names: &[&str], scope: Scope) -> Subscriber {
+    hub.register(&types(names), scope).unwrap()
+}
+
+/// The sequences of the frames queued for `subscriber` without waiting.
+fn queued(subscriber: &mut Subscriber) -> Vec<u64> {
+    std::iter::from_fn(|| subscriber.try_recv())
+        .map(|frame| frame.sequence().value())
+        .collect()
+}
+
+#[test]
+fn two_subscribers_of_one_type_receive_only_the_events_of_their_user() {
+    let hub = started(SETTINGS, 0);
+    let mut first = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let mut second = register_scoped(&hub, &["a"], scope(Some(2), None));
+
+    let delivered_first = hub.deliver(&scoped(1, "a", scope(Some(1), None)));
+    let delivered_second = hub.deliver(&scoped(2, "a", scope(Some(2), None)));
+
+    let one = Some(Delivery {
+        delivered: 1,
+        behind: 0,
+    });
+    assert_eq!(delivered_first, one);
+    assert_eq!(delivered_second, one);
+    assert_eq!(queued(&mut first), [1]);
+    assert_eq!(queued(&mut second), [2]);
+}
+
+#[test]
+fn two_subscribers_of_one_type_receive_only_the_events_of_their_project() {
+    let hub = started(SETTINGS, 0);
+    let mut first = register_scoped(&hub, &["a"], scope(None, Some(10)));
+    let mut second = register_scoped(&hub, &["a"], scope(None, Some(20)));
+
+    hub.deliver(&scoped(1, "a", scope(None, Some(10))));
+    hub.deliver(&scoped(2, "a", scope(None, Some(20))));
+    hub.deliver(&scoped(3, "a", scope(None, Some(30))));
+
+    assert_eq!(queued(&mut first), [1]);
+    assert_eq!(queued(&mut second), [2]);
+}
+
+#[test]
+fn an_event_of_a_user_never_reaches_a_subscriber_without_a_scope_or_of_another_user() {
+    let hub = started(SETTINGS, 0);
+    let mut unscoped = register(&hub, &["a"]);
+    let mut project_only = register_scoped(&hub, &["a"], scope(None, Some(10)));
+    let mut stranger = register_scoped(&hub, &["a"], scope(Some(9), Some(10)));
+
+    let delivery = hub.deliver(&scoped(1, "a", scope(Some(1), None)));
+
+    assert_eq!(delivery, None);
+    assert_eq!(queued(&mut unscoped), NONE);
+    assert_eq!(queued(&mut project_only), NONE);
+    assert_eq!(queued(&mut stranger), NONE);
+    assert_eq!(hub.lock().position, Some(Cursor::new(1)));
+}
+
+#[test]
+fn an_event_of_a_project_never_reaches_a_subscriber_without_that_project() {
+    let hub = started(SETTINGS, 0);
+    let mut unscoped = register(&hub, &["a"]);
+    let mut user_only = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let mut member = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let mut other = register_scoped(&hub, &["a"], scope(None, Some(11)));
+
+    hub.deliver(&scoped(1, "a", scope(None, Some(10))));
+
+    assert_eq!(queued(&mut unscoped), NONE);
+    assert_eq!(queued(&mut user_only), NONE);
+    assert_eq!(queued(&mut member), [1]);
+    assert_eq!(queued(&mut other), NONE);
+}
+
+#[test]
+fn an_event_of_a_user_and_a_project_needs_a_subscriber_that_holds_both() {
+    let hub = started(SETTINGS, 0);
+    let mut both = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let mut user_only = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let mut project_only = register_scoped(&hub, &["a"], scope(None, Some(10)));
+    let mut other_project = register_scoped(&hub, &["a"], scope(Some(1), Some(11)));
+
+    hub.deliver(&scoped(1, "a", scope(Some(1), Some(10))));
+
+    assert_eq!(queued(&mut both), [1]);
+    assert_eq!(queued(&mut user_only), NONE);
+    assert_eq!(queued(&mut project_only), NONE);
+    assert_eq!(queued(&mut other_project), NONE);
+}
+
+#[test]
+fn a_global_event_reaches_every_subscriber_of_its_type_scoped_or_not() {
+    let hub = started(SETTINGS, 0);
+    let mut unscoped = register(&hub, &["a"]);
+    let mut user = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let mut project = register_scoped(&hub, &["a"], scope(None, Some(10)));
+    let mut both = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let mut other_type = register_scoped(&hub, &["b"], scope(Some(1), None));
+
+    let delivery = hub.deliver(&event(1, "a"));
+
+    assert_eq!(
+        delivery,
+        Some(Delivery {
+            delivered: 4,
+            behind: 0
+        })
+    );
+    for subscriber in [&mut unscoped, &mut user, &mut project, &mut both] {
+        assert_eq!(queued(subscriber), [1]);
+    }
+    assert_eq!(queued(&mut other_type), NONE);
+}
+
+#[test]
+fn a_scoped_subscriber_that_falls_behind_is_indexed_again_under_its_scope_when_it_resumes() {
+    let hub = started(
+        HubSettings {
+            max_subscribers: 10,
+            buffer: 1,
+        },
+        0,
+    );
+    let mut slow = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let mut other = register_scoped(&hub, &["a"], scope(Some(2), None));
+
+    hub.deliver(&scoped(1, "a", scope(Some(1), Some(10))));
+    let behind = hub.deliver(&scoped(2, "a", scope(Some(1), Some(10))));
+    let untouched = hub.deliver(&scoped(3, "a", scope(Some(2), None)));
+
+    assert_eq!(
+        behind,
+        Some(Delivery {
+            delivered: 0,
+            behind: 1
+        })
+    );
+    assert_eq!(untouched.map(|delivery| delivery.behind), Some(0));
+    assert_eq!(queued(&mut other), [3]);
+    assert_eq!(queued(&mut slow), [1]);
+    assert_eq!(hub.deliver(&scoped(4, "a", scope(Some(1), Some(10)))), None);
+
+    assert!(slow.resume().is_ok());
+    hub.deliver(&scoped(5, "a", scope(Some(1), Some(10))));
+    hub.deliver(&scoped(6, "a", scope(Some(2), None)));
+
+    assert_eq!(queued(&mut slow), [5]);
+    assert_eq!(queued(&mut other), [6]);
+}
+
+#[test]
+fn a_type_subscribed_at_run_time_is_indexed_under_the_scope_of_the_subscriber() {
+    let hub = started(SETTINGS, 0);
+    let subscriber = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let mut other = register_scoped(&hub, &["b"], scope(Some(2), None));
+
+    let position = subscriber.subscribe(&types(&["b"]));
+
+    assert_eq!(position, Cursor::new(0));
+    assert_eq!(
+        hub.deliver(&scoped(1, "b", scope(Some(1), Some(10)))),
+        Some(Delivery {
+            delivered: 1,
+            behind: 0
+        })
+    );
+    assert_eq!(hub.deliver(&scoped(2, "b", scope(Some(3), None))), None);
+    assert_eq!(queued(&mut other), Vec::<u64>::new());
+}
+
+#[test]
+fn unsubscribing_a_type_removes_the_subscriber_from_every_map_of_its_index() {
+    let hub = started(SETTINGS, 0);
+    let subscriber = register_scoped(&hub, &["a", "b"], scope(Some(1), Some(10)));
+
+    subscriber.unsubscribe(&types(&["a"]));
+
+    assert_eq!(hub.type_count(), 1);
+    assert_eq!(hub.deliver(&scoped(1, "a", scope(Some(1), Some(10)))), None);
+    assert_eq!(
+        hub.deliver(&scoped(2, "b", scope(Some(1), Some(10))))
+            .map(|delivery| delivery.delivered),
+        Some(1)
+    );
+}
+
+#[test]
+fn dropping_a_scoped_subscriber_leaves_no_map_behind() {
+    let hub = started(SETTINGS, 0);
+    let first = register_scoped(&hub, &["a"], scope(Some(1), Some(10)));
+    let second = register_scoped(&hub, &["a"], scope(Some(1), None));
+    drop(first);
+
+    let key = types(&["a"]).pop_first().unwrap();
+    let everyone = hub.lock().by_type[&key].everyone.len();
+    let users = hub.lock().by_type[&key].users.len();
+    let projects = hub.lock().by_type[&key].projects.len();
+    let pairs = hub.lock().by_type[&key].pairs.len();
+    assert_eq!((everyone, users, projects, pairs), (1, 1, 0, 0));
+
+    drop(second);
+
+    assert_eq!(hub.type_count(), 0);
+    assert_eq!(hub.subscriber_count(), 0);
+}
+
+#[rstest]
+#[case::user(scope(Some(1), None))]
+#[case::project(scope(None, Some(10)))]
+#[case::both(scope(Some(1), Some(10)))]
+fn the_hub_encodes_nothing_for_an_event_that_no_queue_admits(#[case] event_scope: Scope) {
+    let hub = started(SETTINGS, 0);
+    let _stranger = register_scoped(&hub, &["a"], scope(Some(7), Some(70)));
+
+    assert_eq!(hub.deliver(&scoped(1, "a", event_scope)), None);
+}
+
+#[test]
+fn an_unsubscribe_of_a_subscriber_without_an_entry_changes_nothing() {
+    let hub = started(SETTINGS, 0);
+    let subscriber = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let entry = hub.lock().subscribers.remove(&subscriber.id);
+
+    subscriber.unsubscribe(&types(&["a"]));
+
+    assert_eq!(hub.type_count(), 1);
+    drop(entry);
+}
+
+#[test]
+fn taking_a_queue_from_a_map_that_is_not_there_changes_nothing() {
+    let mut maps: HashMap<Uuid, BTreeMap<u64, _>> = HashMap::new();
+    let (sender, _receiver) = mpsc::channel::<Arc<Frame>>(1);
+    maps.entry(id(1)).or_default().insert(7, sender);
+
+    super::take_from(&mut maps, &id(2), 7);
+    assert_eq!(maps.len(), 1);
+    super::take_from(&mut maps, &id(1), 8);
+    assert_eq!(maps.len(), 1);
+    super::take_from(&mut maps, &id(1), 7);
+
+    assert!(maps.is_empty());
 }

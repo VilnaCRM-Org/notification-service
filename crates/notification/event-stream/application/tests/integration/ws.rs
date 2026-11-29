@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use event_stream_domain::TopicError;
+use event_stream_domain::{Scope, TopicError};
 use serde_json::{Value, json};
 use test_support::topic::ScriptedTopicReplay;
 use tokio::io::AsyncWriteExt as _;
@@ -11,6 +11,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
+use uuid::Uuid;
 
 use crate::support::{
     BODY_LIMIT, Client, Settings, barrier, bounded, frame, next, node, node_with, send, text, texts,
@@ -348,4 +349,107 @@ async fn a_client_close_frame_is_answered_and_ends_the_subscription() {
     }
     assert!(next(&mut client).await.is_none());
     bounded(node.hub.drained()).await;
+}
+
+const ALICE: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55";
+const BOB: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66";
+const PROJECT: &str = "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90";
+
+fn user(text: &str) -> Scope {
+    Scope::new(Some(Uuid::try_parse(text).unwrap()), None)
+}
+
+fn project(text: &str) -> Scope {
+    Scope::new(None, Some(Uuid::try_parse(text).unwrap()))
+}
+
+#[tokio::test]
+async fn two_sockets_of_one_type_for_different_users_receive_only_their_own_events() {
+    let node = node(Settings::default()).await;
+    let (mut alice, status) = node
+        .connect(&format!("?types=user.created&userId={ALICE}"), None)
+        .await;
+    let (mut bob, _status) = node
+        .connect(&format!("?types=user.created&userId={BOB}"), None)
+        .await;
+    let (mut anyone, _status) = node.connect("?types=user.created", None).await;
+    assert_eq!(status, 101);
+
+    node.pass_scoped(901, "user.created", user(ALICE));
+    node.pass_scoped(902, "user.created", user(BOB));
+    node.pass_scoped(903, "user.created", project(PROJECT));
+    node.pass(904, "user.created");
+
+    assert_eq!(
+        texts(&mut alice, 2).await,
+        [frame(901, "user.created"), frame(904, "user.created")]
+    );
+    assert_eq!(
+        texts(&mut bob, 2).await,
+        [frame(902, "user.created"), frame(904, "user.created")]
+    );
+    assert_eq!(text(&mut anyone).await, frame(904, "user.created"));
+}
+
+#[tokio::test]
+async fn a_socket_of_a_project_receives_the_events_of_that_project_only() {
+    let node = node(Settings::default()).await;
+    let (mut member, _status) = node
+        .connect(&format!("?types=a&projectId={PROJECT}"), None)
+        .await;
+
+    node.pass_scoped(901, "a", user(ALICE));
+    node.pass_scoped(902, "a", project(PROJECT));
+    node.pass_scoped(
+        903,
+        "a",
+        Scope::new(
+            Some(Uuid::try_parse(ALICE).unwrap()),
+            Some(Uuid::try_parse(PROJECT).unwrap()),
+        ),
+    );
+    node.pass(904, "a");
+
+    assert_eq!(
+        texts(&mut member, 2).await,
+        [frame(902, "a"), frame(904, "a")]
+    );
+}
+
+#[tokio::test]
+async fn a_reconnect_with_last_event_id_replays_only_the_events_of_its_scope() {
+    let node = node(Settings::default()).await;
+    node.pass_scoped(901, "a", user(ALICE));
+    node.pass_scoped(902, "a", user(BOB));
+    node.pass_scoped(903, "a", user(ALICE));
+    node.pass(904, "a");
+
+    let (mut alice, _status) = node
+        .connect(&format!("?types=a&userId={ALICE}"), Some("900"))
+        .await;
+    node.pass_scoped(905, "a", user(BOB));
+    node.pass_scoped(906, "a", user(ALICE));
+
+    assert_eq!(
+        texts(&mut alice, 4).await,
+        [
+            frame(901, "a"),
+            frame(903, "a"),
+            frame(904, "a"),
+            frame(906, "a")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_scope_of_a_socket_stays_as_the_request_set_it_when_a_type_is_added() {
+    let node = node(Settings::default()).await;
+    let (mut alice, _status) = node.connect(&format!("?userId={ALICE}"), None).await;
+
+    send(&mut alice, subscribe(&["a"])).await;
+    barrier(&mut alice).await;
+    node.pass_scoped(901, "a", user(BOB));
+    node.pass_scoped(902, "a", user(ALICE));
+
+    assert_eq!(text(&mut alice).await, frame(902, "a"));
 }

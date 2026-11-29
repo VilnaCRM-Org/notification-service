@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::http::StatusCode;
-use event_stream_domain::{Cursor, EventType, StoredEvent};
+use event_stream_domain::{Cursor, EventType, Scope, StoredEvent};
 use shared_application::http::Problem;
 use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
 
 use crate::http::frame::Frame;
 use crate::status::SubscriberCount;
@@ -72,25 +73,113 @@ pub struct Delivery {
 
 type FrameSender = mpsc::Sender<Arc<Frame>>;
 
-/// One connection: its queue (`None` while it is behind or after the hub closed) and its types.
+/// One connection: its queue (`None` while it is behind or after the hub closed), its types and
+/// its scope, which never changes.
 #[derive(Debug)]
 struct Entry {
     sender: Option<FrameSender>,
     types: BTreeSet<EventType>,
+    scope: Scope,
+}
+
+/// The queues that subscribe to one event type, indexed so that an event reaches exactly the
+/// queues whose scope admits it, without looking at the others ([`Scope::admits`]).
+///
+/// A queue is under `everyone`, and under `users` when its scope has a user id, under `projects`
+/// when it has a project id and under `pairs` when it has both. An event without scope members
+/// reads `everyone`; an event of a user, `users`; of a project, `projects`; of both, `pairs`. A map
+/// that runs empty is removed, so an absent key means no queue.
+#[derive(Debug, Default)]
+struct TypeIndex {
+    everyone: BTreeMap<u64, FrameSender>,
+    users: HashMap<Uuid, BTreeMap<u64, FrameSender>>,
+    projects: HashMap<Uuid, BTreeMap<u64, FrameSender>>,
+    pairs: HashMap<(Uuid, Uuid), BTreeMap<u64, FrameSender>>,
+}
+
+impl TypeIndex {
+    fn insert(&mut self, id: u64, scope: Scope, sender: &FrameSender) {
+        self.everyone.insert(id, sender.clone());
+        if let Some(user) = scope.user_id() {
+            self.users
+                .entry(user)
+                .or_default()
+                .insert(id, sender.clone());
+        }
+        if let Some(project) = scope.project_id() {
+            self.projects
+                .entry(project)
+                .or_default()
+                .insert(id, sender.clone());
+        }
+        if let Some(pair) = pair(scope) {
+            self.pairs
+                .entry(pair)
+                .or_default()
+                .insert(id, sender.clone());
+        }
+    }
+
+    fn remove(&mut self, id: u64, scope: Scope) {
+        self.everyone.remove(&id);
+        if let Some(user) = scope.user_id() {
+            take_from(&mut self.users, &user, id);
+        }
+        if let Some(project) = scope.project_id() {
+            take_from(&mut self.projects, &project, id);
+        }
+        if let Some(pair) = pair(scope) {
+            take_from(&mut self.pairs, &pair, id);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.everyone.is_empty()
+    }
+
+    /// The queues whose scope admits an event of `scope`; `None` when there is none.
+    fn admitted(&self, scope: &Scope) -> Option<&BTreeMap<u64, FrameSender>> {
+        match (scope.user_id(), scope.project_id()) {
+            (None, None) => Some(&self.everyone),
+            (Some(user), None) => self.users.get(&user),
+            (None, Some(project)) => self.projects.get(&project),
+            (Some(user), Some(project)) => self.pairs.get(&(user, project)),
+        }
+        .filter(|queues| !queues.is_empty())
+    }
+}
+
+/// The user id and the project id of a scope that has both.
+fn pair(scope: Scope) -> Option<(Uuid, Uuid)> {
+    scope.user_id().zip(scope.project_id())
+}
+
+/// Takes the queue `id` from the map under `key`; a map left empty goes.
+fn take_from<K: std::hash::Hash + Eq>(
+    maps: &mut HashMap<K, BTreeMap<u64, FrameSender>>,
+    key: &K,
+    id: u64,
+) {
+    if let Some(queues) = maps.get_mut(key) {
+        queues.remove(&id);
+        if queues.is_empty() {
+            maps.remove(key);
+        }
+    }
 }
 
 /// The state behind the mutex of [`Hub`].
 ///
-/// `by_type` holds one clone of an entry's sender under each of the entry's types and under no
-/// other key, only while the entry has a sender; it has no empty map. It is only read and written
-/// by key.
+/// `by_type` holds one clone of an entry's sender under each of the entry's types, in the
+/// [`TypeIndex`] of the type, and under no other key, only while the entry has a sender; it has no
+/// empty index. It is only read and written by key.
 #[derive(Debug, Default)]
 struct Registry {
     closed: bool,
     position: Option<Cursor>,
     next_id: u64,
     subscribers: BTreeMap<u64, Entry>,
-    by_type: HashMap<EventType, BTreeMap<u64, FrameSender>>,
+    by_type: HashMap<EventType, TypeIndex>,
 }
 
 impl Registry {
@@ -106,34 +195,36 @@ impl Registry {
         Ok(position)
     }
 
-    /// Puts a clone of `sender` under each of `types`.
-    fn index(&mut self, id: u64, types: &BTreeSet<EventType>, sender: &FrameSender) {
+    /// Puts a clone of `sender` under each of `types`, for a subscriber of `scope`.
+    fn index(&mut self, id: u64, types: &BTreeSet<EventType>, scope: Scope, sender: &FrameSender) {
         for event_type in types {
             self.by_type
                 .entry(event_type.clone())
                 .or_default()
-                .insert(id, sender.clone());
+                .insert(id, scope, sender);
         }
     }
 
-    /// Takes the clones of subscriber `id` from under each of `types`; a map left empty goes.
-    fn unindex(&mut self, id: u64, types: &BTreeSet<EventType>) {
+    /// Takes the clones of subscriber `id` of `scope` from under each of `types`; an index left
+    /// empty goes.
+    fn unindex(&mut self, id: u64, types: &BTreeSet<EventType>, scope: Scope) {
         for event_type in types {
-            if let Some(senders) = self.by_type.get_mut(event_type) {
-                senders.remove(&id);
-                if senders.is_empty() {
+            if let Some(index) = self.by_type.get_mut(event_type) {
+                index.remove(id, scope);
+                if index.is_empty() {
                     self.by_type.remove(event_type);
                 }
             }
         }
     }
 
-    /// The subscriber fell behind: its sender goes, its entry and its types stay.
+    /// The subscriber fell behind: its sender goes, its entry, its types and its scope stay.
     fn fall_behind(&mut self, id: u64) {
         if let Some(entry) = self.subscribers.get_mut(&id) {
             entry.sender = None;
             let types = entry.types.clone();
-            self.unindex(id, &types);
+            let scope = entry.scope;
+            self.unindex(id, &types, scope);
         }
     }
 }
@@ -163,23 +254,29 @@ impl Hub {
     }
 
     /// Under one lock, in this order: `Closed`, `NotReady`, `AtCapacity` (FR-25's precedence),
-    /// then registers a subscriber of `types` at the hub position and publishes the new count.
+    /// then registers a subscriber of `types` and `scope` at the hub position and publishes the new
+    /// count. The subscriber receives the events of its types that `scope` admits.
     ///
     /// # Errors
     ///
     /// The first of `Closed`, `NotReady` and `AtCapacity` that applies; nothing is registered.
-    pub fn register(self: &Arc<Self>, types: &BTreeSet<EventType>) -> Result<Subscriber, HubError> {
+    pub fn register(
+        self: &Arc<Self>,
+        types: &BTreeSet<EventType>,
+        scope: Scope,
+    ) -> Result<Subscriber, HubError> {
         let mut registry = self.lock();
         let position = registry.admit(self.settings.max_subscribers)?;
         let id = registry.next_id;
         registry.next_id = id.wrapping_add(1);
         let (sender, receiver) = mpsc::channel(self.buffer());
-        registry.index(id, types, &sender);
+        registry.index(id, types, scope, &sender);
         registry.subscribers.insert(
             id,
             Entry {
                 sender: Some(sender),
                 types: types.clone(),
+                scope,
             },
         );
         self.count.send_replace(registry.subscribers.len());
@@ -197,16 +294,20 @@ impl Hub {
         self.lock().position.get_or_insert(position);
     }
 
-    /// Sets the position to the event's sequence, also when the type has no subscriber; then
-    /// queues one shared frame for every subscriber of its type with `try_send`. `None` when the
-    /// type has no subscriber: nothing is encoded, and the position has still moved. Before
-    /// [`Hub::start`] the position stays unset.
+    /// Sets the position to the event's sequence, also when no subscriber wants the event; then
+    /// queues one shared frame for every subscriber of its type whose scope admits the event's
+    /// scope with `try_send` (an event with a user id or a project id never reaches a subscriber
+    /// without that member or with another one). `None` when no subscriber is admitted: nothing is
+    /// encoded, and the position has still moved. Before [`Hub::start`] the position stays unset.
     pub fn deliver(&self, event: &StoredEvent) -> Option<Delivery> {
         let mut registry = self.lock();
         if let Some(position) = registry.position.as_mut() {
             *position = Cursor::from(event.sequence);
         }
-        let senders = registry.by_type.get(&event.event_type)?;
+        let senders = registry
+            .by_type
+            .get(&event.event_type)?
+            .admitted(&event.scope)?;
         let frame = Arc::new(Frame::encode(event));
         let behind: Vec<u64> = senders
             .iter()
@@ -350,7 +451,8 @@ impl Subscriber {
         if let Some(entry) = registry.subscribers.get_mut(&self.id) {
             entry.sender = Some(sender.clone());
             let types = entry.types.clone();
-            registry.index(self.id, &types, &sender);
+            let scope = entry.scope;
+            registry.index(self.id, &types, scope, &sender);
         }
         drop(registry);
         self.receiver = receiver;
@@ -366,10 +468,10 @@ impl Subscriber {
         let position = registry.position.unwrap_or(self.position);
         let armed = registry.subscribers.get_mut(&self.id).and_then(|entry| {
             entry.types.extend(types.iter().cloned());
-            entry.sender.clone()
+            entry.sender.clone().map(|sender| (sender, entry.scope))
         });
-        if let Some(sender) = armed {
-            registry.index(self.id, types, &sender);
+        if let Some((sender, scope)) = armed {
+            registry.index(self.id, types, scope, &sender);
         }
         drop(registry);
         position
@@ -378,11 +480,11 @@ impl Subscriber {
     /// Removes the types; a type left without a subscriber leaves the index.
     pub fn unsubscribe(&self, types: &BTreeSet<EventType>) {
         let mut registry = self.hub.lock();
-        registry
-            .subscribers
-            .entry(self.id)
-            .and_modify(|entry| entry.types.retain(|event_type| !types.contains(event_type)));
-        registry.unindex(self.id, types);
+        if let Some(entry) = registry.subscribers.get_mut(&self.id) {
+            entry.types.retain(|event_type| !types.contains(event_type));
+            let scope = entry.scope;
+            registry.unindex(self.id, types, scope);
+        }
         drop(registry);
     }
 
@@ -403,7 +505,7 @@ impl Drop for Subscriber {
     fn drop(&mut self) {
         let mut registry = self.hub.lock();
         if let Some(entry) = registry.subscribers.remove(&self.id) {
-            registry.unindex(self.id, &entry.types);
+            registry.unindex(self.id, &entry.types, entry.scope);
         }
         self.hub.count.send_replace(registry.subscribers.len());
         drop(registry);
