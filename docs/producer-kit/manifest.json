@@ -10,11 +10,35 @@
     { "file": "invalid/id-without-hyphens.json", "accepted": false, "reason": "invalid id" },
     { "file": "invalid/type-uppercase.json", "accepted": false, "reason": "invalid type" },
     { "file": "invalid/type-trailing-separator.json", "accepted": false, "reason": "invalid type" },
-    { "file": "invalid/occurred-at-local-offset.json", "accepted": false, "reason": "invalid occurredAt" },
-    { "file": "invalid/occurred-at-without-zone.json", "accepted": false, "reason": "invalid occurredAt" },
-    { "file": "invalid/missing-data.json", "accepted": false, "reason": "not a JSON object with the envelope members" },
-    { "file": "invalid/not-an-object.json", "accepted": false, "reason": "not a JSON object with the envelope members" },
-    { "file": "invalid/duplicate-member.json", "accepted": false, "reason": "not a JSON object with the envelope members" },
-    { "file": "invalid/not-json.json", "accepted": false, "reason": "not a JSON object with the envelope members" }
+    {
+      "file": "invalid/occurred-at-local-offset.json",
+      "accepted": false,
+      "reason": "invalid occurredAt"
+    },
+    {
+      "file": "invalid/occurred-at-without-zone.json",
+      "accepted": false,
+      "reason": "invalid occurredAt"
+    },
+    {
+      "file": "invalid/missing-data.json",
+      "accepted": false,
+      "reason": "not a JSON object with the envelope members"
+    },
+    {
+      "file": "invalid/not-an-object.json",
+      "accepted": false,
+      "reason": "not a JSON object with the envelope members"
+    },
+    {
+      "file": "invalid/duplicate-member.json",
+      "accepted": false,
+      "reason": "not a JSON object with the envelope members"
+    },
+    {
+      "file": "invalid/not-json.txt",
+      "accepted": false,
+      "reason": "not a JSON object with the envelope members"
+    }
   ]
 }

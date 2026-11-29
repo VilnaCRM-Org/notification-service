@@ -127,7 +127,7 @@ The log does not name the producer, because the record carries no producer membe
 [`docs/producer-kit/`](producer-kit/) holds sample envelopes that producer repositories can run in their own CI:
 
 - `valid/*.json`: envelopes the service accepts, among them scoped events with `userId` and `projectId`, a UUID v7 and a fractional `occurredAt`.
-- `invalid/*.json`: envelopes the service rejects, one rule each, among them the `prefix + hex` id that core-service builds today.
+- `invalid/*`: envelopes the service rejects (one is deliberately not JSON, so it has a `.txt` name), one rule each, among them the `prefix + hex` id that core-service builds today.
 - `manifest.json`: for each sample whether it is accepted and the `reason` of a rejection (the texts of the table above), and `maxDataBytes`.
 
 A producer repository copies the directory (or reads it from a pinned tag of this repository), builds each envelope with its own code for the valid samples, and checks that its own validator accepts exactly the valid samples and rejects each invalid sample with the matching rule. This repository runs the same files through the real envelope parser in the test `crates/notification/event-stream/application/tests/producer_kit.rs`, so the samples and the code cannot drift apart: a rule that changes in the parser fails that test until the kit and this page change with it.
