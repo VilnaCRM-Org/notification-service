@@ -62,8 +62,8 @@ type Query {
 
 "Subscription root."
 type Subscription {
-  "Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, types: [String!]!): Event!
+  "Streams every event of the listed types (1 to 100 names) that the scope of userId and projectId admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 
 "Directs the executor to include this field or fragment only when the `if` argument is true."
@@ -88,7 +88,9 @@ fn the_sdl_has_the_two_queries_the_one_subscription_and_no_mutation() {
     assert!(text.contains("eventStreamStatus: EventStreamStatus!"));
     assert!(text.contains("eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!"));
     assert!(text.contains("type Subscription {"));
-    assert!(text.contains("events(lastEventId: String, types: [String!]!): Event!"));
+    assert!(text.contains(
+        "events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!"
+    ));
     assert!(text.contains("schema {\n  query: Query\n  subscription: Subscription\n}\n"));
     for absent in [
         "node",

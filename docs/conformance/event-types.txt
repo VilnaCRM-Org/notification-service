@@ -1,0 +1,1 @@
+user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled

@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use super::StoredEvent;
 use crate::value_object::event_type::EventType;
+use crate::value_object::scope::Scope;
 use crate::value_object::sequence::Sequence;
 
 fn event(type_length: usize, json_length: usize) -> StoredEvent {
@@ -10,6 +11,7 @@ fn event(type_length: usize, json_length: usize) -> StoredEvent {
         sequence: Sequence::new(7).unwrap(),
         id: Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0001),
         event_type: EventType::new("a".repeat(type_length)).unwrap(),
+        scope: Scope::GLOBAL,
         json: "x".repeat(json_length),
     }
 }

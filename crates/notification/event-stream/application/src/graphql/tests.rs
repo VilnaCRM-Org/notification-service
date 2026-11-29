@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
-use event_stream_domain::{Cursor, EventType};
+use event_stream_domain::{Cursor, EventType, Scope};
 use rstest::rstest;
 use serde_json::{Value, json};
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
@@ -263,7 +263,7 @@ async fn event_stream_status_returns_the_values_of_the_rest_answer() {
     let hub = Hub::new(SETTINGS);
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _subscriber = hub.register(&types).unwrap();
+    let _subscriber = hub.register(&types, Scope::GLOBAL).unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,

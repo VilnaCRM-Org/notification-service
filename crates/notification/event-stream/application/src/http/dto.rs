@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use event_stream_domain::{Cursor, EventType, InvalidEvent};
+use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shared_application::http::{Problem, Violation};
@@ -33,6 +33,22 @@ const CURSOR_HEADER: &str = "Last-Event-ID";
 
 /// The query parameter that carries the cursor of a resume.
 const CURSOR_PARAMETER: &str = "lastEventId";
+
+/// The query parameter, the GraphQL argument and the envelope member of the user id.
+const USER_ID_PARAMETER: &str = "userId";
+
+/// The query parameter, the GraphQL argument and the envelope member of the project id.
+const PROJECT_ID_PARAMETER: &str = "projectId";
+
+/// The grammar of a scope id: a UUID in the 36-character hyphenated form, in lower case; the rule
+/// of [`Scope::parse_id`].
+const SCOPE_ID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+/// The user id of the examples.
+pub(crate) const EXAMPLE_USER_ID: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55";
+
+/// The project id of the examples.
+pub(crate) const EXAMPLE_PROJECT_ID: &str = "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90";
 
 /// The defaults of the shared kernel, signed like the parameters; both fit in an `i32`.
 const DEFAULT_PAGE: i32 = PageRequest::DEFAULT_PAGE.cast_signed();
@@ -166,15 +182,21 @@ impl From<NodeStatus> for EventStreamStatusResponse {
 pub struct StreamParams {
     /// Comma-separated event type names.
     pub types: String,
+    /// The user the subscription is for; parsed by the handler.
+    pub user_id: Option<String>,
+    /// The project the subscription is for; parsed by the handler.
+    pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
 }
 
 impl IntoParams for StreamParams {
-    /// `types`, required, then `lastEventId`.
+    /// `types`, required, then `userId`, `projectId` and `lastEventId`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::True, STREAM_TYPES),
+            scope_parameter(USER_ID_PARAMETER, USER_ID_TEXT, EXAMPLE_USER_ID),
+            scope_parameter(PROJECT_ID_PARAMETER, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
         ]
     }
@@ -191,15 +213,21 @@ impl IntoParams for StreamParams {
 pub struct WsParams {
     /// Comma-separated event type names.
     pub types: Option<String>,
+    /// The user the subscription is for; parsed by the handler.
+    pub user_id: Option<String>,
+    /// The project the subscription is for; parsed by the handler.
+    pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
 }
 
 impl IntoParams for WsParams {
-    /// `types`, optional, then `lastEventId`.
+    /// `types`, optional, then `userId`, `projectId` and `lastEventId`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::False, WS_TYPES),
+            scope_parameter(USER_ID_PARAMETER, USER_ID_TEXT, EXAMPLE_USER_ID),
+            scope_parameter(PROJECT_ID_PARAMETER, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
         ]
     }
@@ -347,6 +375,23 @@ const WS_TYPES: &str = "The event types to deliver from the start, as on the SSE
     too, which the schema, counting every name, cannot express. A parameter given twice is the \
     400 problem, an invalid list the 422 problem with one violation on `types`.";
 
+/// The description of `userId`.
+const USER_ID_TEXT: &str = "The user the subscription is for: a UUID in the 36-character \
+    hyphenated form, in lower case. The subscription then receives the events of its types that \
+    carry no `userId` and those that carry this one, and no event of another user. Without it the \
+    subscription receives no event that carries a `userId`. The service does not check that the \
+    caller may subscribe for this user: the API gateway does. Any other value is the 422 problem \
+    with one violation on `userId`.";
+
+/// The description of `projectId`.
+const PROJECT_ID_TEXT: &str = "The project the subscription is for: a UUID in the 36-character \
+    hyphenated form, in lower case. The subscription then receives the events of its types that \
+    carry no `projectId` and those that carry this one, and no event of another project. Without \
+    it the subscription receives no event that carries a `projectId`. An event that carries both \
+    ids reaches only a subscription that holds both. The service does not check that the caller \
+    may subscribe for this project: the API gateway does. Any other value is the 422 problem with \
+    one violation on `projectId`.";
+
 /// The description of `lastEventId`.
 const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last event \
     received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, \
@@ -410,6 +455,18 @@ fn cursor_parameter() -> Parameter {
         .build()
 }
 
+/// A scope parameter: a lower-case hyphenated UUID.
+fn scope_parameter(name: &str, description: &str, example: &str) -> Parameter {
+    ParameterBuilder::new()
+        .name(name)
+        .parameter_in(ParameterIn::Query)
+        .required(Required::False)
+        .description(Some(description))
+        .schema(Some(scope_id_schema()))
+        .example(Some(json!(example)))
+        .build()
+}
+
 /// A required handshake header.
 fn handshake_header(name: &str, schema: Object, example: &str, description: &str) -> Parameter {
     ParameterBuilder::new()
@@ -433,6 +490,21 @@ fn text_schema(pattern: Option<&str>) -> Object {
 /// The schema of a cursor, in the parameter and in the header.
 fn cursor_schema() -> Object {
     text_schema(Some(CURSOR_PATTERN))
+}
+
+/// The schema of a scope id, in the parameters and in the event object.
+fn scope_id_schema() -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .pattern(Some(SCOPE_ID_PATTERN))
+}
+
+/// A scope member of the event object: the user or the project (`owner`) the event is for.
+fn event_scope_schema(owner: &str) -> ObjectBuilder {
+    scope_id_schema().description(Some(format!(
+        "The {owner} the event is for, as the producer wrote it; absent for an event of no \
+         {owner}. Only subscriptions for this {owner} receive the event."
+    )))
 }
 
 /// The schema of `Sec-WebSocket-Version`: the one version accepted.
@@ -478,7 +550,7 @@ fn frame_data() -> Object {
         .schema_type(Type::String)
         .description(Some(
             "The event object as one line of compact JSON: `id`, `type`, `occurredAt` and \
-             `data`, in this order.",
+             `data`, in this order, then `userId` and `projectId` when the event has them.",
         ))
         .content_media_type("application/json")
         .content_schema(Some(event_object()))
@@ -528,6 +600,8 @@ fn event_object() -> Object {
                 .description(Some("The producer's data, any JSON value.")),
         )
         .required("data")
+        .property(USER_ID_PARAMETER, event_scope_schema("user"))
+        .property(PROJECT_ID_PARAMETER, event_scope_schema("project"))
         .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
         .build()
 }
@@ -639,6 +713,58 @@ pub(crate) fn types_problem(error: TypesError) -> Problem {
         message: error.message(),
         code: error.code().to_owned(),
     }])
+}
+
+/// The members of a subscription's scope that are not lower-case hyphenated UUIDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScopeFault {
+    user_id: bool,
+    project_id: bool,
+}
+
+impl ScopeFault {
+    /// The 422 problem of the fault: one violation, with the code `format`, on each member that is
+    /// not a lower-case hyphenated UUID, sorted by property path like every validation problem; it
+    /// never holds a value of the request.
+    pub(crate) fn violation(self) -> Problem {
+        let members = [
+            (self.user_id, USER_ID_PARAMETER),
+            (self.project_id, PROJECT_ID_PARAMETER),
+        ];
+        Problem::validation_failed(
+            members
+                .into_iter()
+                .filter(|(faulty, _name)| *faulty)
+                .map(|(_faulty, name)| Violation {
+                    property_path: name.to_owned(),
+                    message: format!("{name} must be a UUID in lower case"),
+                    code: "format".to_owned(),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The scope of a subscription: each member that is present must be a lower-case hyphenated UUID
+/// ([`Scope::parse_id`]); a member that is absent is no member.
+///
+/// # Errors
+///
+/// The [`ScopeFault`] naming every member that is present and invalid.
+pub(crate) fn parse_scope(
+    user_id: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Scope, ScopeFault> {
+    let user = user_id.map(Scope::parse_id);
+    let project = project_id.map(Scope::parse_id);
+    let fault = ScopeFault {
+        user_id: user == Some(None),
+        project_id: project == Some(None),
+    };
+    if fault.user_id || fault.project_id {
+        return Err(fault);
+    }
+    Ok(Scope::new(user.flatten(), project.flatten()))
 }
 
 /// A cursor carrier whose value is not a decimal unsigned 64-bit integer.

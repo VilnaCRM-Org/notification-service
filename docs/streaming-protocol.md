@@ -12,7 +12,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 - [Clients that accept no data](#clients-that-accept-no-data)
 - [Delivery guarantee](#delivery-guarantee)
 - [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)
-- [No subscriber authorization](#no-subscriber-authorization)
+- [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway)
 - [Browser access](#browser-access)
 - [Reconnecting](#reconnecting)
 - [GraphQL subscriptions over Server-Sent Events](#graphql-subscriptions-over-server-sent-events)
@@ -26,14 +26,14 @@ This document specifies the two streaming routes of the service, `GET /api/event
   - [Error results inside a GraphQL stream](#error-results-inside-a-graphql-stream)
   - [The cursor of a GraphQL subscription](#the-cursor-of-a-graphql-subscription)
   - [Keep-alive and the end of a GraphQL stream](#keep-alive-and-the-end-of-a-graphql-stream)
-  - [Delivery and authorization](#delivery-and-authorization)
+  - [Delivery and scope](#delivery-and-scope)
   - [Reconnecting a GraphQL subscription](#reconnecting-a-graphql-subscription)
   - [Connections per browser](#connections-per-browser)
 - [Limits](#limits)
 
 ## Events, ids and cursors
 
-Producers write events to one Kafka topic with exactly one partition, under the rules of the [producer contract](producer-contract.md), which is the one place that defines the record, the envelope, the ids, the size limit, the event types and their versioning. This document describes what the service does with those records and what clients see. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
+Producers write events to one Kafka topic with exactly one partition, under the rules of the [producer contract](producer-contract.md), which is the one place that defines the record, the envelope, the ids, the size limit, the event types and their versioning. This document describes what the service does with those records and what clients see. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type whose scope admits it (see [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway)).
 
 **Event type names.** A name has 1 to 128 characters and matches `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`, for example `user.created` or `order-paid`; the registered names are in [`event-types.json`](event-types.json) (see the [producer contract](producer-contract.md#event-types-and-the-registry)). The catalog of `GET /api/event-types` lists the names the deployment announces (`EVENT_TYPES`). It is informative: a client may subscribe to any well-formed name, and an event of a type that is not in the catalog still reaches the subscribers of that type.
 
@@ -44,7 +44,7 @@ Producers write events to one Kafka topic with exactly one partition, under the 
 **The event object.** Each event reaches the client as one compact JSON object, the same object on every transport: the `data` line of the SSE route, the `data` member of a WebSocket frame and the field `data` of the GraphQL `Event`:
 
 ```json
-{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{"userId":"5f2c"}}
+{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{"code":"created"},"userId":"0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55"}
 ```
 
 | Member | Content |
@@ -53,24 +53,27 @@ Producers write events to one Kafka topic with exactly one partition, under the 
 | `type` | the event type name |
 | `occurredAt` | the time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged |
 | `data` | the producer's data, any JSON value; equal as a JSON value to what the producer wrote (member order inside it and the spelling of numbers may change, white space outside strings is removed) |
+| `userId` | optional: the user the event is for, a UUID in the 36-character hyphenated form, in lower case. Present only when the producer wrote it |
+| `projectId` | optional: the project the event is for, written like `userId`. Present only when the producer wrote it |
 
-The members appear in this order. Members other than these four, the record key and the record headers never reach a client. A record whose value is not a valid envelope, or is larger than `EVENT_MAX_DATA_BYTES` (the whole record value, not `data` alone: see [Size](producer-contract.md#size)), is skipped by every node and never reaches a client; it only leaves a gap in the ids.
+The members appear in this order. Members other than these six, the record key and the record headers never reach a client. A record whose value is not a valid envelope, or is larger than `EVENT_MAX_DATA_BYTES` (the whole record value, not `data` alone: see [Size](producer-contract.md#size)), is skipped by every node and never reaches a client; it only leaves a gap in the ids. That includes a record whose `userId` or `projectId` is present and is not a lower-case hyphenated UUID string (`null`, a number, an upper-case UUID and every other spelling are refused): the node counts it in `rejectedRecords`, and it is never delivered, not even to a subscription without a scope.
 
 ## Opening a stream
 
 | Route | Transport | `types` |
 | --- | --- | --- |
-| `GET /api/events/stream?types=<a,b,...>` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
-| `GET /api/events/ws[?types=<a,b,...>]` | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
+| `GET /api/events/stream?types=<a,b,...>[&userId=<uuid>][&projectId=<uuid>]` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
+| `GET /api/events/ws[?types=<a,b,...>][&userId=<uuid>][&projectId=<uuid>]` | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
 
 Parameters, on both routes:
 
-- `types`: comma-separated event type names. A repeated name counts once; the limit of 100 counts distinct names. The stream delivers every event of a listed type and no event of another type.
+- `types`: comma-separated event type names. A repeated name counts once; the limit of 100 counts distinct names. The stream delivers every event of a listed type that the scope admits and no event of another type.
+- `userId` and `projectId`: the optional scope of the subscription, each a UUID in the 36-character hyphenated form in lower case. They are fixed for the connection: a WebSocket command never changes them. See [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway) for what a scope admits. An invalid value is the 422 problem with one violation, code `format`, on each faulty parameter, which never echoes the value; the checks run in the order types, scope, cursor.
 - The cursor, in the request header `Last-Event-ID` or the query parameter `lastEventId`. Each carrier that is present must hold a cursor, also when the other one does: a malformed `lastEventId` beside a valid header is refused (see [Answers before a stream opens](#answers-before-a-stream-opens)). When both hold a cursor the header wins: the stream resumes after the cursor of the header. A browser `EventSource` sends the header by itself when it reconnects after a stream ended, beside the `lastEventId` of its URL; a browser `WebSocket` cannot set headers and uses the parameter.
 
 A request without a cursor receives live events only: those with an id above the position the node had read when it registered the subscription. A request with a cursor receives every retained event of its types above the cursor, in id order, then live events, with no gap and no duplicate between the phases. The replay runs inside the stream after it opened: no answer before the stream opens depends on a read from Kafka (see [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)).
 
-A cursor replays only the types of the opening request. A WebSocket request without `types` therefore starts live: its cursor replays nothing and only keeps ids at or below it from being written, and the types the client adds later by command never replay (see [WebSocket](#websocket)). A client that resumes names every type it wants replayed in `types` (see [Reconnecting](#reconnecting)).
+A cursor replays only the types and the scope of the opening request. A WebSocket request without `types` therefore starts live: its cursor replays nothing and only keeps ids at or below it from being written, and the types the client adds later by command never replay (see [WebSocket](#websocket)). A client that resumes names every type it wants replayed in `types` (see [Reconnecting](#reconnecting)).
 
 A cursor ahead of the node's position is accepted. The stream then waits until the node has read the end of the topic twice after the stream began (the node reads it at least once per second while it can reach Kafka; keep-alives continue during the wait). A cursor at or below that end receives ids above the cursor. A cursor above the end of the topic is clamped to the end, never refused: the stream continues as if the cursor were the end and receives every later event.
 
@@ -182,11 +185,12 @@ An SSE stream on an HTTP/2 connection that is stalled by its own flow control wh
 
 ## Delivery guarantee
 
-- **At least once, in id order, per subscription.** Every retained event of the subscription's types with an id above the cursor is delivered, in id order, across reconnects to any node, when every reconnect names those types in `types` (see [Reconnecting](#reconnecting)).
+- **At least once, in id order, per subscription.** Every retained event of the subscription's types and scope with an id above the cursor is delivered, in id order, across reconnects to any node, when every reconnect names those types in `types` (see [Reconnecting](#reconnecting)).
 - **No duplicate on one connection.** The service never writes the same event id twice on one connection and never writes an id at or below the cursor of the request (a cursor above the end of the topic counts as the end).
 - **Duplicates across reconnects and producers are the client's to remove.** The service removes no duplicates. An event a producer wrote twice arrives twice, with the same envelope `id` and two event ids. A client that reconnected with an older id than the last one it processed receives events again. The client deduplicates by the envelope `id` of the [event object](#events-ids-and-cursors). No fixed amount of memory covers both cases; size the memory of handled envelope ids by this rule: it must reach back over the producers' retry horizon (the longest time after which a producer can write an event again, for example an outbox relay after an outage) and over the distance between the cursor the client resumes with and the last event it processed (up to `EVENT_REPLAY_MAX_EVENTS` offsets). Keeping the ids of the last few minutes, or of the last few thousand events, is enough only when the producers retry quickly and the client always resumes with the last id it received.
 - **Only committed records.** The service reads with isolation level read-committed: no record of an aborted transaction is delivered, and a record of an open transaction waits until its transaction ends.
 - **Types.** An event of a type the subscription does not hold is never sent.
+- **Scope.** An event that carries a `userId` or a `projectId` is sent only to a subscription that holds the same one, live and in every replay (see [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway)).
 - **Below the replay floor, nothing and no signal.** An event below the replay floor (next section) is not delivered to a resuming client, and the client is not told. A client that suspects a loss reloads its state through the service that owns the data.
 
 ## Resume, the window and the replay floor
@@ -211,11 +215,45 @@ Replays from Kafka are limited per node: at most `EVENT_REPLAY_PERMITS` replays 
 
 **A recreated topic.** Cursors belong to one topic. When the topic is deleted and created again under the same name, its offsets start again from zero, and the cursors clients hold no longer name the same events. A cursor above the end of the new topic is clamped to that end, so such a client receives every later event of the new topic and none of the events it missed. Operators restart every node after they recreate the topic (see [`operations.md`](operations.md)); clients reload their state through the owning service.
 
-## No subscriber authorization
+## Scoped subscriptions and the gateway
 
-The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog. `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)).
+A subscription has a **scope**: an optional user id and an optional project id, given as the parameters `userId` and `projectId` of the two routes and as the arguments of the GraphQL field `events`. An event has a scope too: the members `userId` and `projectId` of its envelope (see [Events, ids and cursors](#events-ids-and-cursors)), which the producer decides. One rule decides every delivery:
 
-Every event written to the topic can therefore reach every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant. The scope members `userId` and `projectId` of the [producer contract](producer-contract.md#scope-userid-and-projectid) are ignored until scoped subscriptions ([issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16)) ship, so a scoped event is still delivered to every subscriber of its type, and producers keep such events switched off until then. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
+> A subscription receives an event of a subscribed type when, for **each** member the event carries, the subscription holds the **same** member.
+
+An event member that is absent passes, so the rule never lets an event with a member reach a subscription that lacks it:
+
+| The event carries | A subscription receives it when it holds |
+| --- | --- |
+| no `userId` and no `projectId` (a global event) | any scope, or none |
+| `userId` U | `userId` U, with or without a project |
+| `projectId` P | `projectId` P, with or without a user |
+| `userId` U and `projectId` P | `userId` U **and** `projectId` P |
+
+What follows:
+
+- **Global events reach everyone.** An event without scope members reaches every subscription of its type, scoped or not, as every event did before scopes existed.
+- **A subscription without a scope never receives a user or project event.** It receives global events only. A client that wants the events of a user subscribes with that user's id.
+- **A subscription for a user does not receive the events of that user in a project it did not name.** An event with both ids goes only to a subscription that holds both; a producer that wants a user's subscription to see an event writes it with the `userId` alone.
+- **Two subscribers of one type with different ids each receive only their own events**, and the same holds on SSE, WebSocket and the GraphQL subscription, which share one rule and one index.
+- **A resume applies the same rule.** A reconnect with `Last-Event-ID` or `lastEventId` replays, from the window and from Kafka, only the events the subscription's scope admits, so a reconnect never replays another user's or project's events. The reconnecting client sends its scope again, as it sends its types.
+- **An invalid scope never widens a subscription.** A malformed `userId` or `projectId` on a request is refused (422) and no subscriber is registered; a malformed one on a record rejects the record (see above). Neither falls back to unscoped delivery.
+- **The scope does not change at run time.** A WebSocket command adds and removes types only.
+
+### Who authorizes a scope
+
+**The service authenticates nobody and authorizes nobody.** It reads no token, no session and no user identity on any route. It filters by the scope a request names, and it takes that scope as given: a client that reaches the service can name any user id or project id and receive the events of that user or project.
+
+The API gateway and its IAM decide who may subscribe for which user or project. The gateway checks that the frontend may subscribe for the `userId` and the `projectId` of the request, and only then proxies the request to the service. A deployment therefore needs two things, and neither is in this repository:
+
+- the gateway checks the scope of every subscription request (REST, WebSocket upgrade and GraphQL) before it forwards it, and forwards the query string and the GraphQL arguments unchanged;
+- the pods of the service are reachable only from the gateway, for example by a Kubernetes NetworkPolicy in the Helm chart. A client that reaches a pod directly bypasses the check.
+
+The service does not limit the rate of requests or of connections per client either; that is the gateway's job as well ([`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not).
+
+### What a producer must still do
+
+The scope keeps an event away from the subscriptions of other users and projects. It does not hide the event from every subscription of its scope, and a global event reaches everyone: a global event carries nothing meant for one user or one tenant. Every event reaches its subscribers whole: its envelope `id`, `type`, `occurredAt`, `userId`, `projectId` and the whole `data` member. The record key and the record headers are never forwarded. A producer writes `userId` or `projectId` on every event that is meant for one user or one project, and never writes personal data, a secret or anything meant for one user or tenant into an event without them.
 
 ## Browser access
 
@@ -231,14 +269,14 @@ The responses without these headers are those that the HTTP server answers itsel
 
 With a list or `*` the service answers every preflight `OPTIONS` request itself with 200, the methods `GET` and `POST`, the request headers `Content-Type` and `Last-Event-ID` and a maximum age of 600 seconds. No credentials are allowed and no response header is exposed, so a page creates its `EventSource` without `withCredentials`. An entry is compared byte for byte with the `Origin` header, which a browser sends in lower case, with the scheme, the host and a port other than the default one.
 
-A request without an `Origin` header is never restricted, on any route. The list is a rule for browsers, not an authorization: any client that does not run in a browser can subscribe to every type (see [No subscriber authorization](#no-subscriber-authorization)).
+A request without an `Origin` header is never restricted, on any route. The list is a rule for browsers, not an authorization: any client that does not run in a browser can subscribe to every type and name any scope (see [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway)).
 
 ## Reconnecting
 
 A stream can end for reasons that are not the client's fault: a node shuts down for a deployment, a replay could not read Kafka, the network drops the connection. The client then reconnects:
 
 1. **To any node.** Ids are the same on every node; the load balancer may send the new request anywhere.
-2. **With the last id it received**, in `Last-Event-ID` or `lastEventId`, **and with every type it holds in `types`**, because a cursor replays only the types of the request that carries it. A client that has not received an event yet reconnects without a cursor, or with the cursor it started with. A client that sends both carriers puts a cursor in each: the header decides where the stream resumes, and a malformed `lastEventId` is refused with 400 even beside a valid header.
+2. **With the last id it received**, in `Last-Event-ID` or `lastEventId`, **and with every type it holds in `types` and the scope it holds in `userId` and `projectId`**, because a cursor replays only the types and the scope of the request that carries it; a reconnect without its scope receives global events only. A client that has not received an event yet reconnects without a cursor, or with the cursor it started with. A client that sends both carriers puts a cursor in each: the header decides where the stream resumes, and a malformed `lastEventId` is refused with 400 even beside a valid header.
 3. **After a delay that grows with each failed attempt and has a random part**, so that the clients of a node that went away do not all return at the same moment. For example: wait a random time between half and all of `min(30 s, 1 s × 2^attempt)`, and reset `attempt` after a stream opened.
 4. **Not after 400, 403 or 422.** These answers report a fault of the request (a malformed type list or cursor, an origin that is not allowed); repeating the request gives the same answer. **Retry after 503** (`the node is starting`, `the node is at its subscriber capacity`, `the node is shutting down`): another node, or the same node a little later, accepts the stream.
 
@@ -282,7 +320,7 @@ function connect() {
 connect();
 ```
 
-A WebSocket client follows the same rules: it reconnects after close code 1001 or 1011 and after a lost connection, to any node, with the growing delay. Because a cursor replays only the types of the opening request and a run-time subscribe never replays, the reconnecting client puts its whole current set of types in the `types` parameter together with the `id` of the last frame it received in `lastEventId`, for example `/api/events/ws?types=user.created,order.paid&lastEventId=1043`, and uses commands only for the changes it makes after the socket opened. A client that reconnects without `types` and sends its subscriptions again as commands loses, without a signal, every event of those types between its last id and its new subscriptions.
+A WebSocket client follows the same rules: it reconnects after close code 1001 or 1011 and after a lost connection, to any node, with the growing delay. Because a cursor replays only the types of the opening request and a run-time subscribe never replays, the reconnecting client puts its whole current set of types in the `types` parameter together with the `id` of the last frame it received in `lastEventId`, for example `/api/events/ws?types=user.created,order.paid&userId=0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55&lastEventId=1043`, and uses commands only for the changes it makes after the socket opened. A client that reconnects without `types` and sends its subscriptions again as commands loses, without a signal, every event of those types between its last id and its new subscriptions.
 
 ## GraphQL subscriptions over Server-Sent Events
 
@@ -294,7 +332,7 @@ The schema has a subscription root with one field and no mutation root; the quer
 
 ```graphql
 type Subscription {
-  events(lastEventId: String, types: [String!]!): Event!
+  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 
 type Event {
@@ -306,7 +344,8 @@ type Event {
 scalar JSON
 ```
 
-- `types` lists 1 to 100 event type names, by the rules of [Events, ids and cursors](#events-ids-and-cursors); a repeated name counts once. The subscription delivers every event of a listed type and no event of another type. Its types are fixed for its lifetime: no command adds or removes one.
+- `types` lists 1 to 100 event type names, by the rules of [Events, ids and cursors](#events-ids-and-cursors); a repeated name counts once. The subscription delivers every event of a listed type that its scope admits and no event of another type. Its types and its scope are fixed for its lifetime: no command adds or removes one.
+- `userId` and `projectId` are the optional scope of the subscription, each a UUID in the 36-character hyphenated form in lower case, with the rule of [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway). An invalid value is the error `VALIDATION_FAILED` with one violation, code `format`, on each faulty argument (its `propertyPath` is `userId` or `projectId`); the arguments are checked after `types` and before the cursor.
 - `lastEventId` is the optional cursor of a resume (see [The cursor of a GraphQL subscription](#the-cursor-of-a-graphql-subscription)).
 - `Event.id` is the event id in decimal, the value of the `id` field of the SSE route and of the WebSocket frame for the same event, and the cursor of a resume. It is a `String`, because an id can exceed both the GraphQL `Int` and the integers a JavaScript number holds exactly.
 - `Event.type` is the event type name.
@@ -502,15 +541,15 @@ A subscription with the cursor `c` receives every retained event of its types wi
 
 In the last three cases the client reconnects, to any node, with its last id (see [Reconnecting a GraphQL subscription](#reconnecting-a-graphql-subscription)). A client therefore reads `complete` as "the operation has finished, do not send it again", and the end of a subscription stream without `complete` as "resume".
 
-### Delivery and authorization
+### Delivery and scope
 
 The GraphQL subscription has the [delivery guarantee](#delivery-guarantee) of the streaming routes: at least once, in id order, for the types of the subscription, across reconnects to any node, for retained events. The service removes no duplicates. The client deduplicates by `Event.data.id`, the envelope id, and not by `Event.id`, which is the position of the event: an event that a producer wrote twice has one envelope id and two event ids.
 
-The GraphQL subscription has no subscriber authorization either: any client that reaches the service can subscribe through GraphQL to any well-formed event type, and every event on the topic can reach every subscriber of its type (see [No subscriber authorization](#no-subscriber-authorization)). `CORS_ALLOWED_ORIGINS` governs both forms unchanged (see [Browser access](#browser-access)): the preflight of the POST form, which sends `Content-Type: application/json` and may add `Last-Event-ID`, is answered for an allowed origin, and the GET form, as an `EventSource` sends it, needs no preflight. No credentials are allowed, so the graphql-sse client keeps its default `credentials: 'same-origin'` and a page creates its `EventSource` without `withCredentials`.
+The GraphQL subscription has the scoping model of the other transports and the same trust in the gateway: it filters by the `userId` and `projectId` it is given and authorizes nobody, so the gateway checks them before it proxies the request (see [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway)). `CORS_ALLOWED_ORIGINS` governs both forms unchanged (see [Browser access](#browser-access)): the preflight of the POST form, which sends `Content-Type: application/json` and may add `Last-Event-ID`, is answered for an allowed origin, and the GET form, as an `EventSource` sends it, needs no preflight. No credentials are allowed, so the graphql-sse client keeps its default `credentials: 'same-origin'` and a page creates its `EventSource` without `withCredentials`.
 
 ### Reconnecting a GraphQL subscription
 
-Rules 1 to 3 of [Reconnecting](#reconnecting) hold: reconnect to any node, with the last id received, after a delay that grows with each failed attempt and has a random part. The last id is the `id:` line of the last subscription result, which is also `Event.id` when the selection holds `id`. Rule 4 reads, for the GraphQL forms: an error result followed by `complete` is a fault of the request and is not sent again unchanged, nor is a request that got a 400, 413, 414, 415 or 422 problem; a 503 and a subscription stream that ended without `complete` are retried.
+Rules 1 to 3 of [Reconnecting](#reconnecting) hold: reconnect to any node, with the last id received and the same `userId` and `projectId` arguments, after a delay that grows with each failed attempt and has a random part. The last id is the `id:` line of the last subscription result, which is also `Event.id` when the selection holds `id`. Rule 4 reads, for the GraphQL forms: an error result followed by `complete` is a fault of the request and is not sent again unchanged, nor is a request that got a 400, 413, 414, 415 or 422 problem; a 503 and a subscription stream that ended without `complete` are retried.
 
 **The graphql-sse client.** Keep its default distinct connections mode, `singleConnection: false`. Give it a `headers` function that adds `Last-Event-ID` with the last id: the client calls the function on every attempt and sends its first body again, so a retry resumes after the last event, because the header wins over a `lastEventId` that the first body may hold. The client retries an answer other than 200 and a stream that ended without `complete`, with its randomised exponential backoff (the option `retry`), up to `retryAttempts` failed attempts in a row (5 by default); then it calls `error`, and the application subscribes again later. After an error result it calls `complete` and does not retry.
 

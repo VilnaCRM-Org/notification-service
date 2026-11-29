@@ -25,3 +25,7 @@ QUICK. The change adds documents, two JSON data files and one test module, and e
 - The registry is JSON, not YAML: the test reads it with `serde_json`, which the crate already uses, so no dependency is added.
 - All seven user-service types are renamed `user.account.*` (two collide with internal domain event names, and one topic has one namespace).
 - `crm.broadcast` is not registered: no schema for it exists in this repository.
+- The scope is enforced as #16 defines it: `userId` and `projectId` must be lower-case hyphenated UUIDs, anything else drops the record; the kit holds those cases.
+- "Adding a type without a registry entry fails CI" is met by `docs/conformance/event-types.txt` (the generated `EVENT_TYPES` line, checked against the registry in both directions) and by a scan for unregistered `user.account.*` names in `docs/`.
+- The registry may carry `deprecated` and `replacedBy` for the versioning rule; the test validates them.
+- Deferred: YAML registry format (`event-types.yaml`), a generated `EVENT_TYPES` constant in code, the `crm.broadcast` schema, and the per-producer-type rejection counter (#21).

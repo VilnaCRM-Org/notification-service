@@ -1,6 +1,6 @@
 //! Tests of the envelope parser: the event object of FR-18 and the reject reasons of FR-19.
 
-use event_stream_domain::{EventType, Offset, Sequence, StoredEvent};
+use event_stream_domain::{EventType, Offset, Scope, Sequence, StoredEvent};
 use rstest::rstest;
 use serde::Serialize;
 use serde::de::Expected;
@@ -62,6 +62,7 @@ fn a_valid_value_becomes_the_event_object_with_the_sequence_after_its_offset() {
             sequence: Sequence::new(1043).unwrap(),
             id: Uuid::try_parse(LOWER_ID).unwrap(),
             event_type: EventType::new(TYPE.to_owned()).unwrap(),
+            scope: Scope::GLOBAL,
             json: expected,
         }
     );
@@ -373,6 +374,8 @@ fn an_occurred_at_outside_the_calendar_or_its_layout_is_rejected(#[case] occurre
 #[case::id(RejectReason::Id, "invalid id")]
 #[case::event_type(RejectReason::Type, "invalid type")]
 #[case::occurred_at(RejectReason::OccurredAt, "invalid occurredAt")]
+#[case::user_id(RejectReason::UserId, "invalid userId")]
+#[case::project_id(RejectReason::ProjectId, "invalid projectId")]
 fn every_reason_is_a_fixed_text_that_holds_no_member_value(
     #[case] reason: RejectReason,
     #[case] text: &str,
@@ -385,4 +388,109 @@ fn the_reader_of_the_envelope_names_what_it_expects() {
     let expected: &dyn Expected = &EnvelopeVisitor;
 
     assert_eq!(expected.to_string(), "an envelope object");
+}
+
+const USER: &str = "0193aaaa-0000-7000-8000-000000000001";
+const PROJECT: &str = "0193bbbb-0000-7000-8000-0000000000a1";
+
+/// A record value with the four members and the given extra members, written compactly.
+fn scoped(extra: &str) -> String {
+    format!(r#"{{"id":"{ID}","type":"{TYPE}","occurredAt":"{AT}",{extra}"data":{{"code":"x"}}}}"#)
+}
+
+fn uuid(text: &str) -> Uuid {
+    Uuid::try_parse(text).unwrap()
+}
+
+#[test]
+fn an_envelope_without_scope_members_has_the_global_scope_and_the_four_member_object() {
+    let event = parse(&envelope(ID, TYPE, AT, "1")).unwrap();
+
+    assert_eq!(event.scope, Scope::GLOBAL);
+    assert!(!event.json.contains("userId"));
+    assert!(!event.json.contains("projectId"));
+}
+
+#[rstest]
+#[case::user(
+    format!(r#""userId":"{USER}","#),
+    Scope::new(Some(uuid(USER)), None),
+    format!(r#","userId":"{USER}"}}"#)
+)]
+#[case::project(
+    format!(r#""projectId":"{PROJECT}","#),
+    Scope::new(None, Some(uuid(PROJECT))),
+    format!(r#","projectId":"{PROJECT}"}}"#)
+)]
+#[case::both_in_the_other_order(
+    format!(r#""projectId":"{PROJECT}","userId":"{USER}","#),
+    Scope::new(Some(uuid(USER)), Some(uuid(PROJECT))),
+    format!(r#","userId":"{USER}","projectId":"{PROJECT}"}}"#)
+)]
+fn the_scope_members_are_read_and_written_after_data_in_a_fixed_order(
+    #[case] extra: String,
+    #[case] scope: Scope,
+    #[case] tail: String,
+) {
+    let event = parse(&scoped(&extra)).unwrap();
+
+    assert_eq!(event.scope, scope);
+    let expected = format!(
+        r#"{{"id":"{LOWER_ID}","type":"{TYPE}","occurredAt":"{AT}","data":{{"code":"x"}}{tail}"#
+    );
+    assert_eq!(event.json, expected);
+}
+
+#[rstest]
+#[case::null(r#""userId":null,"#)]
+#[case::number(r#""userId":1,"#)]
+#[case::object(r#""userId":{},"#)]
+#[case::empty(r#""userId":"","#)]
+#[case::upper_case(r#""userId":"0193AAAA-0000-7000-8000-000000000001","#)]
+#[case::simple_form(r#""userId":"0193aaaa00007000800000000000000001","#)]
+#[case::braced(r#""userId":"{0193aaaa-0000-7000-8000-000000000001}","#)]
+#[case::not_a_uuid(r#""userId":"5f2c","#)]
+fn a_user_id_that_is_not_a_lower_case_uuid_string_rejects_the_record(#[case] extra: &str) {
+    assert_eq!(parse(&scoped(extra)), Err(RejectReason::UserId));
+}
+
+#[rstest]
+#[case::null(r#""projectId":null,"#)]
+#[case::boolean(r#""projectId":true,"#)]
+#[case::array(r#""projectId":[],"#)]
+#[case::empty(r#""projectId":"","#)]
+#[case::upper_case(r#""projectId":"0193BBBB-0000-7000-8000-0000000000A1","#)]
+#[case::not_a_uuid(r#""projectId":"project","#)]
+fn a_project_id_that_is_not_a_lower_case_uuid_string_rejects_the_record(#[case] extra: &str) {
+    assert_eq!(parse(&scoped(extra)), Err(RejectReason::ProjectId));
+}
+
+#[test]
+fn a_valid_user_id_does_not_save_an_invalid_project_id() {
+    let extra = format!(r#""userId":"{USER}","projectId":"nope","#);
+
+    assert_eq!(parse(&scoped(&extra)), Err(RejectReason::ProjectId));
+}
+
+#[test]
+fn the_user_id_is_checked_before_the_project_id() {
+    let extra = r#""userId":"nope","projectId":"nope","#;
+
+    assert_eq!(parse(&scoped(extra)), Err(RejectReason::UserId));
+}
+
+#[test]
+fn the_scope_is_checked_after_the_four_members() {
+    let value = format!(
+        r#"{{"id":"{ID}","type":"{TYPE}","occurredAt":"yesterday","userId":"nope","data":1}}"#
+    );
+
+    assert_eq!(parse(&value), Err(RejectReason::OccurredAt));
+}
+
+#[rstest]
+#[case::user(format!(r#""userId":"{USER}","userId":"{USER}","#))]
+#[case::project(format!(r#""projectId":"{PROJECT}","projectId":"{PROJECT}","#))]
+fn a_scope_member_written_twice_is_a_shape_fault(#[case] extra: String) {
+    assert_eq!(parse(&scoped(&extra)), Err(RejectReason::Shape));
 }

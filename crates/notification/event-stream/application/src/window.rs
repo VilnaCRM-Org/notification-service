@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use event_stream_domain::{Cursor, EventType, PageLimit, Sequence, StoredEvent};
+use event_stream_domain::{Cursor, EventType, PageLimit, Scope, Sequence, StoredEvent};
 
 /// The events held and their floor, behind the lock of [`Window`].
 #[derive(Debug)]
@@ -22,6 +22,30 @@ pub struct Window {
     inner: RwLock<Inner>,
     max_events: usize,
     max_bytes: usize,
+}
+
+/// What a connection wants: its event types, each with the since below which events are skipped,
+/// and its scope. One definition of the rule for every path that writes a frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<'a> {
+    types: &'a BTreeMap<EventType, Cursor>,
+    scope: &'a Scope,
+}
+
+impl<'a> Wanted<'a> {
+    /// What the connection of `types` and `scope` wants.
+    #[must_use]
+    pub const fn new(types: &'a BTreeMap<EventType, Cursor>, scope: &'a Scope) -> Self {
+        Self { types, scope }
+    }
+
+    /// True when the event type is held with a since below the id and the scope admits the
+    /// event's scope.
+    #[must_use]
+    pub fn admits(&self, event_type: &EventType, event_scope: &Scope, id: Cursor) -> bool {
+        self.scope.admits(event_scope)
+            && self.types.get(event_type).is_some_and(|since| *since < id)
+    }
 }
 
 /// The answer of [`Window::read`].
@@ -97,28 +121,28 @@ impl Window {
         self.shared().bytes
     }
 
-    /// Collects, in id order, the events with an id in `(after, up_to]` whose type is in `types`
-    /// with a since below the id, until `limit` is reached or [`Self::SCAN`] entries were
-    /// examined.
+    /// Collects, in id order, the events with an id in `(after, up_to]` that `wanted` admits (a
+    /// type with a since below the id, a scope that admits the event's), until `limit` is reached
+    /// or [`Self::SCAN`] entries were examined.
     #[must_use]
     pub fn read(
         &self,
         after: Cursor,
         up_to: Cursor,
-        types: &BTreeMap<EventType, Cursor>,
+        wanted: Wanted<'_>,
         limit: PageLimit,
     ) -> WindowRead {
         let inner = self.shared();
         if after < inner.start {
             return WindowRead::Evicted;
         }
-        if types.is_empty() {
+        if wanted.types.is_empty() {
             return WindowRead::Page {
                 events: Vec::new(),
                 settled: up_to,
             };
         }
-        collect(&inner.events, after, up_to, types, limit)
+        collect(&inner.events, after, up_to, wanted, limit)
     }
 
     fn exceeded(&self, inner: &Inner) -> bool {
@@ -139,7 +163,7 @@ fn collect(
     held: &VecDeque<Arc<StoredEvent>>,
     after: Cursor,
     up_to: Cursor,
-    types: &BTreeMap<EventType, Cursor>,
+    wanted: Wanted<'_>,
     limit: PageLimit,
 ) -> WindowRead {
     let mut events = Vec::new();
@@ -158,7 +182,7 @@ fn collect(
         }
         let id = Cursor::from(event.sequence);
         last_examined = id;
-        if !wanted(types, event, id) {
+        if !wanted.admits(&event.event_type, &event.scope, id) {
             continue;
         }
         bytes = bytes.saturating_add(event.json.len());
@@ -174,13 +198,6 @@ fn collect(
         events,
         settled: up_to,
     }
-}
-
-/// True when the event's type is in `types` with a since below the event's id.
-fn wanted(types: &BTreeMap<EventType, Cursor>, event: &StoredEvent, id: Cursor) -> bool {
-    types
-        .get(&event.event_type)
-        .is_some_and(|since| *since < id)
 }
 
 #[cfg(test)]

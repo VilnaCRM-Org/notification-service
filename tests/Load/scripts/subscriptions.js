@@ -11,9 +11,17 @@ import Utils from '../utils/utils.js';
 // Each iteration requests the catalog, then holds one SSE, one GraphQL and one WebSocket subscriber of the type
 // that the publisher of the load-test stack writes (`load-test-publisher`, one event every 100 ms) for `hold`
 // seconds, so a profile holds `rps` x `hold` subscribers of each kind once it has ramped up (smoke: 10 x 5 = 50 of
-// each kind, 150 in all).
+// each kind). Every subscriber holds the scope of the events the publisher writes (the user `loadUserId` and the
+// project `loadProjectId`, issue #16), so each delivery goes through the scope index of the hub. A fourth
+// subscriber, a WebSocket for another user, is held beside them and must receive no event at all (smoke: 50 more,
+// 200 in all).
 const scenarioName = 'subscriptions';
 const eventType = 'load.test';
+// The scope that the publisher of the load-test stack writes on every event (docker-compose.load_test.override.yml).
+const loadUserId = '00000000-0000-4000-8000-0000000000a1';
+const loadProjectId = '00000000-0000-4000-8000-0000000000b1';
+// A user whom no event is for: its subscriber must receive nothing.
+const otherUserId = '00000000-0000-4000-8000-0000000000a2';
 // setup asks the status route once a second, within the setup timeout of the kit (60 s).
 const readinessAttempts = 25;
 
@@ -21,12 +29,14 @@ const utils = new Utils();
 const scenarioUtils = new ScenarioUtils(utils, scenarioName);
 const profiles = utils.getConfig().endpoints[scenarioName];
 const baseUrl = utils.getBaseHttpUrl();
-const streamUrl = `${baseUrl}/events/stream?types=${eventType}`;
-const socketUrl = `${baseUrl.replace(/^http/, 'ws')}/events/ws?types=${eventType}`;
+const scope = `userId=${loadUserId}&projectId=${loadProjectId}`;
+const streamUrl = `${baseUrl}/events/stream?types=${eventType}&${scope}`;
+const socketUrl = `${baseUrl.replace(/^http/, 'ws')}/events/ws?types=${eventType}&${scope}`;
+const otherSocketUrl = `${baseUrl.replace(/^http/, 'ws')}/events/ws?types=${eventType}&userId=${otherUserId}&projectId=${loadProjectId}`;
 // The helper's base URL already ends in `/api`, so this is `/api/graphql`.
 const graphQlUrl = `${baseUrl}/graphql`;
 const graphQlSubscription = JSON.stringify({
-  query: `subscription { events(types: ["${eventType}"]) { id type data } }`,
+  query: `subscription { events(types: ["${eventType}"], userId: "${loadUserId}", projectId: "${loadProjectId}") { id type data } }`,
 });
 
 // From the `sentAtMs` the publisher wrote to the receipt of the event on a WebSocket of this scenario.
@@ -91,21 +101,24 @@ function recordDelivery(text) {
 }
 
 /**
- * Holds one WebSocket subscriber for `holdMilliseconds`, then closes it.
+ * Holds one WebSocket subscriber of `url` for `holdMilliseconds`, then closes it. `events` counts the events of the
+ * publisher; `messages` counts every text frame, so a subscriber that must receive nothing shows any frame.
  *
+ * @param {string} url
  * @param {number} holdMilliseconds
- * @returns {Promise<{opened: boolean, events: number}>}
+ * @returns {Promise<{opened: boolean, events: number, messages: number}>}
  */
-function holdWebSocket(holdMilliseconds) {
+function holdWebSocket(url, holdMilliseconds) {
   return new Promise(resolve => {
-    const result = { opened: false, events: 0 };
-    const socket = new WebSocket(socketUrl);
+    const result = { opened: false, events: 0, messages: 0 };
+    const socket = new WebSocket(url);
     const finish = () => resolve(result);
     // The open event follows the server's 101 answer only.
     socket.onopen = () => {
       result.opened = true;
     };
     socket.onmessage = message => {
+      result.messages += 1;
       if (recordDelivery(message.data)) {
         result.events += 1;
       }
@@ -188,14 +201,19 @@ export default async function subscriptions() {
   const catalog = http.get(`${baseUrl}/event-types`);
   utils.checkResponse(catalog, 'catalog is status 200', res => res.status === 200);
 
-  const [socket, stream, subscription] = await Promise.all([
-    holdWebSocket(hold * 1000),
+  const [socket, stream, subscription, stranger] = await Promise.all([
+    holdWebSocket(socketUrl, hold * 1000),
     holdSse(hold),
     holdGraphQl(hold),
+    holdWebSocket(otherSocketUrl, hold * 1000),
   ]);
   check(socket, {
     'WebSocket opened (101)': result => result.opened,
     'WebSocket received an event': result => result.events > 0,
+  });
+  check(stranger, {
+    'WebSocket of another user opened (101)': result => result.opened,
+    'WebSocket of another user received no event': result => result.messages === 0,
   });
   utils.checkResponse(
     stream,

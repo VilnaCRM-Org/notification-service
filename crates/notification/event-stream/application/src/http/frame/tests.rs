@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::extract::ws::Utf8Bytes;
 use axum::response::IntoResponse as _;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use event_stream_domain::{EventType, Sequence};
+use event_stream_domain::{EventType, Scope, Sequence};
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use serde::Serialize;
@@ -162,6 +162,7 @@ fn hand_built(json: &'static str) -> Frame {
     Frame {
         sequence: Sequence::new(5).unwrap(),
         event_type: EventType::new("order.paid".to_owned()).unwrap(),
+        scope: Scope::GLOBAL,
         sse: axum::body::Bytes::new(),
         json: Utf8Bytes::from_static(json),
         graphql: std::sync::OnceLock::new(),

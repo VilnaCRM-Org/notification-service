@@ -9,14 +9,16 @@ use shared_domain::PageRequest;
 use utoipa::{IntoParams, PartialSchema as _, ToSchema as _};
 use validator::Validate as _;
 
-use event_stream_domain::{Cursor, EventType, InvalidEvent, Sequence};
+use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, Sequence};
 
 use super::{
     CONNECTION_TEXT, CURSOR_HEADER_TEXT, CURSOR_PARAMETER_TEXT, CURSOR_PATTERN, Command,
-    CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
-    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, KEY_TEXT, ListEventTypesParams,
-    NAME_PATTERN, STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT, VERSION_TEXT,
-    WS_TYPES, WsParams, parse_cursor, parse_names, parse_types, read_cursor, types_problem,
+    CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_PROJECT_ID, EXAMPLE_TYPE,
+    EXAMPLE_USER_ID, EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, KEY_TEXT,
+    ListEventTypesParams, NAME_PATTERN, PROJECT_ID_TEXT, SCOPE_ID_PATTERN, STREAM_TYPES,
+    ScopeFault, SseFrame, StreamParams, TypesError, UPGRADE_TEXT, USER_ID_TEXT, VERSION_TEXT,
+    WS_TYPES, WsParams, parse_cursor, parse_names, parse_scope, parse_types, read_cursor,
+    types_problem,
 };
 use crate::http::subscription::Subscription;
 use crate::query::EventTypeView;
@@ -855,6 +857,17 @@ fn documented_types(required: bool, description: &str) -> Value {
     })
 }
 
+fn documented_scope(name: &str, description: &str, example: &str) -> Value {
+    json!({
+        "name": name,
+        "in": "query",
+        "description": description,
+        "required": false,
+        "schema": {"type": "string", "pattern": SCOPE_ID_PATTERN},
+        "example": example,
+    })
+}
+
 fn documented_cursor(name: &str, location: &str, description: &str) -> Value {
     json!({
         "name": name,
@@ -872,6 +885,8 @@ fn the_stream_parameters_document_the_required_names_and_the_cursor() {
         parameters::<StreamParams>(),
         json!([
             documented_types(true, STREAM_TYPES),
+            documented_scope("userId", USER_ID_TEXT, EXAMPLE_USER_ID),
+            documented_scope("projectId", PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
         ])
     );
@@ -883,6 +898,8 @@ fn the_websocket_parameters_document_the_optional_names_and_the_cursor() {
         parameters::<WsParams>(),
         json!([
             documented_types(false, WS_TYPES),
+            documented_scope("userId", USER_ID_TEXT, EXAMPLE_USER_ID),
+            documented_scope("projectId", PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
         ])
     );
@@ -1031,6 +1048,16 @@ fn event_object() -> Value {
                 "description": "The time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged.",
             },
             "data": {"description": "The producer's data, any JSON value."},
+            "userId": {
+                "type": "string",
+                "pattern": SCOPE_ID_PATTERN,
+                "description": "The user the event is for, as the producer wrote it; absent for an event of no user. Only subscriptions for this user receive the event.",
+            },
+            "projectId": {
+                "type": "string",
+                "pattern": SCOPE_ID_PATTERN,
+                "description": "The project the event is for, as the producer wrote it; absent for an event of no project. Only subscriptions for this project receive the event.",
+            },
         },
         "additionalProperties": false,
     })
@@ -1111,7 +1138,7 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
         properties["data"],
         json!({
             "type": "string",
-            "description": "The event object as one line of compact JSON: `id`, `type`, `occurredAt` and `data`, in this order.",
+            "description": "The event object as one line of compact JSON: `id`, `type`, `occurredAt` and `data`, in this order, then `userId` and `projectId` when the event has them.",
             "contentMediaType": "application/json",
             "contentSchema": event_object(),
             "examples": [EXAMPLE_EVENT],
@@ -1132,4 +1159,67 @@ fn the_example_event_is_an_event_object_of_the_load_test_type() {
         serde_json::to_string(&example).unwrap().len(),
         EXAMPLE_EVENT.len()
     );
+}
+
+const USER_ID: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55";
+const PROJECT_ID: &str = "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90";
+
+#[test]
+fn no_scope_member_is_the_global_scope() {
+    assert_eq!(parse_scope(None, None), Ok(Scope::GLOBAL));
+}
+
+#[rstest]
+#[case::user(Some(USER_ID), None)]
+#[case::project(None, Some(PROJECT_ID))]
+#[case::both(Some(USER_ID), Some(PROJECT_ID))]
+fn valid_members_are_the_scope(#[case] user: Option<&str>, #[case] project: Option<&str>) {
+    let scope = parse_scope(user, project).unwrap();
+
+    assert_eq!(scope.user_id().map(|id| id.to_string()).as_deref(), user);
+    assert_eq!(
+        scope.project_id().map(|id| id.to_string()).as_deref(),
+        project
+    );
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::not_a_uuid("5f2c")]
+#[case::upper_case("0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55")]
+#[case::simple("0195a5c27d527a119c3e5b6d1f0a2e55")]
+#[case::braced("{0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55}")]
+fn an_invalid_member_is_named_in_the_fault(#[case] text: &str) {
+    let user = parse_scope(Some(text), Some(PROJECT_ID)).unwrap_err();
+    let project = parse_scope(Some(USER_ID), Some(text)).unwrap_err();
+    let both = parse_scope(Some(text), Some(text)).unwrap_err();
+
+    assert_eq!(violation_paths(user), ["userId"]);
+    assert_eq!(violation_paths(project), ["projectId"]);
+    assert_eq!(violation_paths(both), ["projectId", "userId"]);
+}
+
+/// The `propertyPath` of each violation of the 422 problem of a fault, in order.
+fn violation_paths(fault: ScopeFault) -> Vec<String> {
+    let problem = serde_json::to_value(fault.violation()).unwrap();
+    assert_eq!(problem["status"], 422);
+    problem["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|violation| {
+            assert_eq!(violation["code"], "format");
+            violation["propertyPath"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_violation_of_a_scope_fault_names_the_member_and_never_holds_the_value() {
+    let fault = parse_scope(Some("secret-value"), None).unwrap_err();
+
+    let problem = serde_json::to_string(&fault.violation()).unwrap();
+
+    assert!(problem.contains("userId must be a UUID in lower case"));
+    assert!(!problem.contains("secret-value"));
 }

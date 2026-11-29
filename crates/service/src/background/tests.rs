@@ -8,7 +8,7 @@ use event_stream_application::{
     EventPublisher, Hub, HubError, HubSettings, TailPorts, TailSettings, TailState, Window,
 };
 use event_stream_domain::{
-    Batch, Cursor, EventType, TopicError, TopicProbe, TopicTail, Watermarks,
+    Batch, Cursor, EventType, Scope, TopicError, TopicProbe, TopicTail, Watermarks,
 };
 use test_support::clock::FixedClock;
 use test_support::log::{LogLine, LogRecorder};
@@ -439,14 +439,17 @@ async fn the_shutdown_closes_the_hub_and_waits_for_the_streams_at_most_the_drain
     let fakes = Fakes::new();
     let node = node(fakes.ports());
     node.hub.start(Cursor::START);
-    let mut stalled = node.hub.register(&types()).unwrap();
+    let mut stalled = node.hub.register(&types(), Scope::GLOBAL).unwrap();
     let running = node.background.spawn();
 
     let took = timed_shutdown(running).await;
 
     assert_eq!(took, STREAM_DRAIN_TIMEOUT);
     assert!(node.hub.is_closed());
-    assert_eq!(node.hub.register(&types()).unwrap_err(), HubError::Closed);
+    assert_eq!(
+        node.hub.register(&types(), Scope::GLOBAL).unwrap_err(),
+        HubError::Closed
+    );
     assert!(timeout(LIMIT, stalled.recv()).await.unwrap().is_none());
 }
 
@@ -455,7 +458,7 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
     let fakes = Fakes::new();
     let node = node(fakes.ports());
     node.hub.start(Cursor::START);
-    let subscriber = node.hub.register(&types()).unwrap();
+    let subscriber = node.hub.register(&types(), Scope::GLOBAL).unwrap();
     let running = node.background.spawn();
     let ending = Duration::from_millis(500);
     let stream = tokio::spawn(async move {

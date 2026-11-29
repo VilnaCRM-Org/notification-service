@@ -44,10 +44,10 @@ Every event is one Kafka record on the one topic of the deployment (`KAFKA_TOPIC
 | `type` | yes | a registered event type name, 1 to 128 characters matching `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$` (see [Event types and the registry](#event-types-and-the-registry)) |
 | `occurredAt` | yes | the time the event happened, an RFC 3339 time in UTC from 1970 to 9999 that ends with `Z` (`2026-11-28T10:15:30Z`, a fraction is allowed). `+00:00` is accepted; any other offset is not. It is the time of the event, not of the write: it is what clients sort by. |
 | `data` | yes | a JSON object that matches the `dataSchema` of the type in the registry. The service accepts any JSON value, but the contract is an object, so that members can be added later. |
-| `userId` | when the scope is `user` | the audience: a string, see [Scope](#scope-userid-and-projectid) |
-| `projectId` | when the scope is `project` | the audience: a string, see [Scope](#scope-userid-and-projectid) |
+| `userId` | when the scope is `user` | the audience: a lower-case hyphenated 36-character UUID string, see [Scope](#scope-userid-and-projectid) |
+| `projectId` | when the scope is `project` | the audience: a lower-case hyphenated 36-character UUID string, see [Scope](#scope-userid-and-projectid) |
 
-A member name must not occur twice in the object (the record is skipped). Other members are ignored by the service and never reach a client, so a producer cannot use them to carry data.
+A member name must not occur twice in the object (the record is skipped). `userId` and `projectId`, when present, must be a lower-case hyphenated 36-character UUID string: `null`, a number, an upper-case UUID and every other spelling drop the whole record (counted as `invalid userId` or `invalid projectId`). Members other than the six of this table are ignored by the service and never reach a client, so a producer cannot use them to carry data.
 
 ## Scope: `userId` and `projectId`
 
@@ -70,7 +70,7 @@ Each type in the registry has a scope that says who may see its events:
 
 A producer therefore **omits `userId` on a project-wide event**. It sets `userId` on a `project` event only to mean "only this user, in this project".
 
-The frontend passes the user or project id of a subscription, and the gateway and IAM authorise it ([issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16)). **Until that scoping is deployed, notification-service reads and ignores `userId` and `projectId`**, checks no token, and delivers every event to every subscriber of its type; [`streaming-protocol.md`](streaming-protocol.md) describes what the reading side does today. A producer therefore keeps its `user` and `project` events switched off in a deployment until the scoping is deployed there, as user-service does with `ACCOUNT_NOTIFICATIONS_ENABLED`.
+The frontend passes the user or project id of a subscription, and the gateway and IAM authorise it. notification-service **enforces** the scope as [`streaming-protocol.md`](streaming-protocol.md#scoped-subscriptions-and-the-gateway) describes (scoped subscriptions, [issue #16](https://github.com/VilnaCRM-Org/notification-service/issues/16)): it checks no token itself, but it delivers a `user` or `project` event only to subscriptions that hold the matching id, and a subscription without a scope receives global events only. A malformed `userId` or `projectId` is never ignored and never widens the audience: the record is dropped.
 
 ## Size
 
@@ -78,7 +78,7 @@ The limit is on **the whole record value**, the complete envelope with all its m
 
 ## Event types and the registry
 
-A type name is lower case, matches the pattern above, and starts with the owning service's namespace: `user.…` for user-service, `crm.…` for core-service, `iam.…` for IAM. [`event-types.json`](event-types.json) is the registry. For each type it holds:
+A type name is lower case, matches the pattern above, and starts with the owning service's namespace (the test holds the mapping from owner to prefix in one place and fails when an entry's name does not start with its owner's prefix): `user.…` for user-service, `crm.…` for core-service, `iam.…` for IAM. [`event-types.json`](event-types.json) is the registry. For each type it holds:
 
 | Member | Content |
 | --- | --- |
@@ -89,6 +89,8 @@ A type name is lower case, matches the pattern above, and starts with the owning
 | `dataSchema` | the JSON Schema of `data` (the subset named in the file's `description`) |
 | `samples` | valid `data` values, at least one |
 | `invalidSamples` | `data` values that the schema must refuse |
+| `deprecated` | optional boolean, `true` while the type is being retired (see [Versioning](#versioning)) |
+| `replacedBy` | optional string, the registered name that replaces a deprecated type; allowed only with `deprecated: true`, it must name another registered type |
 
 Only the owner writes a type. A service writes only registered types. The registry is the list that the API gateway and IAM read to know which types exist and how they are scoped; the catalog of `GET /api/event-types` (`EVENT_TYPES`) is the comma-separated list of the registry's names, which `jq -r '[.types[].name] | join(",")' docs/event-types.json` prints.
 
@@ -99,7 +101,7 @@ A producer must not use the name of one of its internal domain events as a type 
 ## Versioning
 
 - A registered type evolves **additively**: a new optional member of `data`, a new value of an open string such as `params.reason`. A client ignores members it does not know.
-- Anything else is **breaking**: removing or renaming a member, changing a type or a meaning, making an optional member required, narrowing a value, changing the scope. A breaking change gets a **new type name** (for example a `.v2` suffix, `user.account.password_changed.v2`). The producer writes both names until the consumers have left the old one, then retires the old one in the registry.
+- Anything else is **breaking**: removing or renaming a member, changing a type or a meaning, making an optional member required, narrowing a value, changing the scope. A breaking change gets a **new type name** (for example a `.v2` suffix, `user.account.password_changed.v2`). The producer writes both names until the consumers have left the old one, then retires the old one in the registry. While both are written, the old entry carries `deprecated: true` and `replacedBy` with the new name, so that consumers and the gateway can see the migration; the entry is removed when the producer stops writing the type.
 - A new member is added to `dataSchema` in the same change that starts writing it, and the registry's `registryVersion` rises only when the registry file's own format changes.
 - The envelope itself (`id`, `type`, `occurredAt`, `data`, the scope members) follows the same rule. A new envelope member is additive.
 
@@ -128,13 +130,15 @@ The kit is in the repository, so that producer repositories can run it in their 
 - [`event-types.json`](event-types.json): for each type, valid `samples` and `invalidSamples` of `data`. Build one envelope per sample (a fresh `id`, the `type`, an `occurredAt`, the scope member) and compare it with what your serializer writes.
 - [`conformance/invalid-envelopes.json`](conformance/invalid-envelopes.json): record values that the service skips, each with its reason. Your serializer must never produce one.
 
-The service checks the kit against its own parser: the test `producer_contract` in `crates/notification/event-stream/application/tests/integration/` fails when the registry is malformed (a name that breaks the pattern, a duplicate, an unknown scope or owner, a type without a sample, a sample the schema refuses, an invalid sample that the schema accepts) or when `parse_event`, the parser the service uses, accepts or refuses a sample differently from the file. It runs with `make tests-with-coverage`. Adding a type to the topic without a registry entry is a producer-side check: the producer's CI checks that every type it writes is in the registry, with the file it copied from here.
+The service checks the kit against its own parser: the test `producer_contract` in `crates/notification/event-stream/application/tests/integration/` fails when the registry is malformed (a name that breaks the pattern, a duplicate, an unknown scope or owner, a name outside its owner's namespace, a bad `deprecated` or `replacedBy`, a type without a sample, a sample the schema refuses, an invalid sample that the schema accepts) or when `parse_event`, the parser the service uses, accepts or refuses a sample or an invalid envelope differently from the file (including a malformed `userId` or `projectId`). It runs with `make integration-tests` and `make tests-with-coverage`.
+
+**Adding a type without a registry entry fails CI.** [`conformance/event-types.txt`](conformance/event-types.txt) holds the `EVENT_TYPES` line of the repository, generated from the registry (`jq -r '[.types[].name] | sort | join(",")' event-types.json`). The test fails when the line and the registry differ in either direction, and when a `docs/` file or kit file uses a name of the reserved `user.account.` family that has no registry entry. A producer repository does the same check on the types it writes with the files it copied from here.
 
 ## Adding an event type
 
 1. Name it `<namespace>.<domain>.<event>` (all lower case) and check that no internal domain event of the owner has that name.
 2. Add it to [`event-types.json`](event-types.json) with owner, scope, `dataSchema`, at least one sample and one invalid sample.
-3. Run `make tests-with-coverage` (the `producer_contract` test).
+3. Add the name to [`conformance/event-types.txt`](conformance/event-types.txt) and run `make integration-tests` (the `producer_contract` test).
 4. Add the type to `EVENT_TYPES` in the deployments that should announce it.
 5. In the producer, validate every envelope against the registry before writing, and keep the type switched off in a deployment until its scope is enforced (see [Scope](#scope-userid-and-projectid)).
 
