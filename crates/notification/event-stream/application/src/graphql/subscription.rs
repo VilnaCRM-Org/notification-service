@@ -246,11 +246,11 @@ impl EventScopeInput {
     }
 
     /// The metadata of one optional string member.
-    fn meta(name: &str, description: &str) -> MetaInputValue {
+    fn meta(name: &str, description: &str, ty: &str) -> MetaInputValue {
         MetaInputValue {
             name: name.to_owned(),
             description: Some(description.to_owned()),
-            ty: "String".to_owned(),
+            ty: ty.to_owned(),
             deprecation: Deprecation::NoDeprecated,
             default_value: None,
             visible: None,
@@ -270,7 +270,8 @@ impl InputType for EventScopeInput {
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
-        registry.create_input_type::<Self, _>(MetaTypeId::InputObject, |_registry| {
+        registry.create_input_type::<Self, _>(MetaTypeId::InputObject, |registry| {
+            let member = <Option<String> as InputType>::create_type_info(registry);
             MetaType::InputObject {
                 name: SCOPE_TYPE.to_owned(),
                 description: Some(
@@ -280,13 +281,14 @@ impl InputType for EventScopeInput {
                 input_fields: IndexMap::from([
                     (
                         USER_ID.to_owned(),
-                        Self::meta(USER_ID, "The user the subscription is for, a UUID in lower case."),
+                        Self::meta(USER_ID, "The user the subscription is for, a UUID in lower case.", &member),
                     ),
                     (
                         PROJECT_ID.to_owned(),
                         Self::meta(
                             PROJECT_ID,
                             "The project the subscription is for, a UUID in lower case.",
+                            &member,
                         ),
                     ),
                 ]),
