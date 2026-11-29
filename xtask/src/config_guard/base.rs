@@ -186,10 +186,15 @@ const REPOSITORY_VARIABLES: [&str; 7] = [
 fn git_in(root: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.args(arguments).current_dir(root);
+    scrub_git_location(&mut command);
+    command
+}
+
+/// Removes the repository-location variables from the environment of `command`.
+fn scrub_git_location(command: &mut Command) {
     for variable in REPOSITORY_VARIABLES {
         command.env_remove(variable);
     }
-    command
 }
 
 /// Runs git in `root`: its standard output, or `None` when it exits with a failure status.
