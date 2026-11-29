@@ -1,0 +1,288 @@
+suite: deployment
+templates:
+  - templates/deployment.yaml.txt
+  - templates/configmap.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: runs as the non-root user of the image with a read-only root file system
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: pins the image by digest
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/vilnacrm-org/notification-service@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+  - it: keeps the tag next to the digest for the reader
+    template: templates/deployment.yaml.txt
+    set:
+      image.tag: 1.2.3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/vilnacrm-org/notification-service:1.2.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+  - it: refuses an image without a digest
+    template: templates/deployment.yaml.txt
+    set:
+      image.digest: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: image.digest is required
+
+  - it: refuses a tag without a digest unless unpinned images are allowed
+    template: templates/deployment.yaml.txt
+    set:
+      image.digest: ''
+      image.tag: smoke
+    asserts:
+      - failedTemplate:
+          errorPattern: image.digest is required
+
+  - it: accepts a tag alone for a throw-away cluster
+    template: templates/deployment.yaml.txt
+    set:
+      image.repository: notification-service
+      image.digest: ''
+      image.tag: smoke
+      image.allowUnpinned: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: notification-service:smoke
+
+  - it: rejects a malformed digest through the values schema
+    template: templates/deployment.yaml.txt
+    set:
+      image.digest: sha256:abc
+    asserts:
+      - failedTemplate:
+          errorPattern: digest
+
+  - it: probes liveness on /ping and readiness and startup on /api/health
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /ping
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /api/health
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.httpGet
+          value:
+            path: /api/health
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.failureThreshold
+          value: 60
+
+  - it: waits in the preStop hook with the sleep action, because the image has no shell
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop
+          value:
+            sleep:
+              seconds: 10
+
+  - it: gives the pod more time than the preStop sleep, the drain and the stream send bound together
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+
+  - it: adds the margin to a changed shutdown budget
+    template: templates/deployment.yaml.txt
+    set:
+      lifecycle.preStopSleepSeconds: 5
+      lifecycle.shutdownGracePeriodSeconds: 20
+      lifecycle.streamKeepAliveSeconds: 10
+      lifecycle.terminationMarginSeconds: 3
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 38
+
+  - it: accepts an explicit termination period above the budget
+    template: templates/deployment.yaml.txt
+    set:
+      lifecycle.terminationGracePeriodSeconds: 90
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+
+  - it: refuses an explicit termination period that does not exceed the budget
+    template: templates/deployment.yaml.txt
+    set:
+      lifecycle.terminationGracePeriodSeconds: 55
+    asserts:
+      - failedTemplate:
+          errorPattern: must exceed preStopSleepSeconds
+
+  - it: refuses a stream keep-alive that is not below the grace period, because the drain could then exit with status 1
+    template: templates/deployment.yaml.txt
+    set:
+      lifecycle.streamKeepAliveSeconds: 30
+    asserts:
+      - failedTemplate:
+          errorPattern: streamKeepAliveSeconds must be below
+
+  - it: carries the sizing of the production reference
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: '1'
+              memory: 256Mi
+
+  - it: starts a pod before it stops one
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+
+  - it: injects the SCRAM password from the secret of the KafkaUser and never as a value
+    template: templates/deployment.yaml.txt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: notification-service
+                  key: password
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[0].value
+          pattern: .+
+
+  - it: reads the username from the secret when a key is named
+    template: templates/deployment.yaml.txt
+    set:
+      kafka.sasl.usernameKey: username
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KAFKA_SASL_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: notification-service
+                key: username
+
+  - it: mounts the cluster CA as a directory with the one certificate and no subPath
+    template: templates/deployment.yaml.txt
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: kafka-ca
+            mountPath: /etc/kafka-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: kafka-ca
+            secret:
+              secretName: kafka-cluster-ca-cert
+              items:
+                - key: ca.crt
+                  path: ca.crt
+
+  - it: mounts no CA without a CA secret
+    template: templates/deployment.yaml.txt
+    set:
+      kafka.tls.caSecret: ''
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: kafka-ca
+            secret:
+              secretName: kafka-cluster-ca-cert
+              items:
+                - key: ca.crt
+                  path: ca.crt
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+
+  - it: spreads the pods over the nodes and the zones
+    template: templates/deployment.yaml.txt
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.topologySpreadConstraints
+          count: 2
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0]
+          value:
+            maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: notification-service
+                app.kubernetes.io/instance: RELEASE-NAME
+
+  - it: leaves the replica count to the autoscaler
+    template: templates/deployment.yaml.txt
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: sets the replica count without an autoscaler
+    template: templates/deployment.yaml.txt
+    set:
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: rolls the pods when the ConfigMap changes
+    template: templates/deployment.yaml.txt
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: ^[0-9a-f]{64}$

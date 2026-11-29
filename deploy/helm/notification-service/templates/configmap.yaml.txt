@@ -1,0 +1,37 @@
+{{- include "notification-service.kafkaChecks" . -}}
+{{- $k := .Values.kafka -}}
+{{- $reserved := splitList " " (include "notification-service.reservedEnv" .) -}}
+{{- range $name, $value := .Values.config -}}
+{{- if has $name $reserved -}}
+{{- fail (printf "config.%s is set by the chart from its own values (see values.yaml); remove it from config" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $env := dict -}}
+{{- $_ := set $env "APP_PORT" (toString .Values.containerPort) -}}
+{{- $_ := set $env "KAFKA_BOOTSTRAP_SERVERS" $k.bootstrapServers -}}
+{{- $_ := set $env "KAFKA_TOPIC" $k.topic -}}
+{{- $_ := set $env "KAFKA_SECURITY_PROTOCOL" $k.securityProtocol -}}
+{{- if hasPrefix "sasl" $k.securityProtocol -}}
+{{- $_ := set $env "KAFKA_SASL_MECHANISM" $k.sasl.mechanism -}}
+{{- if and $k.sasl.username (not $k.sasl.usernameKey) -}}
+{{- $_ := set $env "KAFKA_SASL_USERNAME" $k.sasl.username -}}
+{{- end -}}
+{{- end -}}
+{{- if $k.tls.caSecret -}}
+{{- $_ := set $env "KAFKA_TLS_CA_FILE" (include "notification-service.caFile" .) -}}
+{{- end -}}
+{{- $_ := set $env "SHUTDOWN_GRACE_PERIOD" (printf "%ds" (int .Values.lifecycle.shutdownGracePeriodSeconds)) -}}
+{{- $_ := set $env "STREAM_KEEP_ALIVE" (printf "%ds" (int .Values.lifecycle.streamKeepAliveSeconds)) -}}
+{{- range $name, $value := .Values.config -}}
+{{- $_ := set $env $name (toString $value) -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "notification-service.fullname" . }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+data:
+  {{- range $name, $value := $env }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}

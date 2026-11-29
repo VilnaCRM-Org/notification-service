@@ -111,6 +111,8 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `BATS_PATH` | `tests/CLI/bats` | test hook: the suite `bats` runs | none |
 | `BATS_ARGS` | empty | extra arguments of `bats`, for example a tag filter | none |
 | `DOCKERFILES` | `Dockerfile` | test hook: the files `lint-docker` checks | none |
+| `HELM_CHART_DIR` | `deploy/helm/notification-service` | the chart that `validate-helm-chart` checks; the negative tests point it at a copy | none |
+| `HELM_EXAMPLES_DIR` | `deploy/strimzi` | the directory of Strimzi manifests that `validate-helm-chart` checks with kubeconform | none |
 | `IMAGE_TO_SCAN` | empty | test hook: the image `image-scan` scans instead of the production image | none |
 | `OPENAPI_DIFF_IMAGE` | the pinned oasdiff image | overrides the image of `openapi-diff`; the PHP variable name is kept | `OPENAPI_DIFF_IMAGE` |
 | `CI_STAGES` | the seven stages of `make ci` | stages run by `ci`; lets Bats test the aggregate without running it | none |

@@ -1,0 +1,237 @@
+# Default values of the notification-service chart. The sizing is the production reference of
+# docker-compose.prod.yml (NFR-9): one CPU, 256 MiB, 5000 subscribers a node.
+#
+# Required, with no default: image.digest, kafka.bootstrapServers and, for the default protocol, the SASL
+# username and the Secret of the KafkaUser. `helm template` fails with a message that names the missing value.
+
+nameOverride: ''
+fullnameOverride: ''
+
+# Every node reads Kafka on its own and holds its own subscribers (ADR 0013), so replicas are independent. The
+# value is ignored when autoscaling.enabled is true.
+replicaCount: 2
+
+image:
+  repository: ghcr.io/vilnacrm-org/notification-service
+  # Digest of the release image (sha256:<64 hex digits>). The publish workflow prints it and signs the image by it.
+  digest: ''
+  # Optional and for the reader: rendered as repository:tag@digest. The digest decides which image runs.
+  tag: ''
+  pullPolicy: IfNotPresent
+  # Accept a tag without a digest. For a throw-away cluster only (the kind smoke test of CI); never in production.
+  allowUnpinned: false
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ''
+  annotations:
+
+# The port the container listens on (APP_PORT). The image default is 8081.
+containerPort: 8081
+
+service:
+  type: ClusterIP
+  port: 8081
+  annotations:
+  # Left to the cluster by default; set for a dual-stack Service, for example PreferDualStack with [IPv4, IPv6].
+  ipFamilyPolicy: ''
+  ipFamilies: []
+
+kafka:
+  # Comma-separated host:port of the listener the service uses. With Strimzi: the bootstrap Service of the TLS
+  # listener, <cluster>-kafka-bootstrap.<namespace>.svc:9093.
+  bootstrapServers: ''
+  # The topic has exactly one partition (ADR 0015).
+  topic: notifications
+  # plaintext, ssl, sasl_plaintext or sasl_ssl. The Strimzi listener of the company cluster is TLS with SCRAM.
+  securityProtocol: sasl_ssl
+  sasl:
+    mechanism: SCRAM-SHA-512
+    # The name of the KafkaUser (Strimzi names the SCRAM user after it).
+    username: ''
+    # Read the username from this key of the Secret instead (usernameKey wins over username when both are set).
+    usernameKey: ''
+    # The Secret that Strimzi writes for the KafkaUser. The password is injected with secretKeyRef: it is never a
+    # value of this chart and never lands in the ConfigMap.
+    existingSecret: ''
+    passwordKey: password
+  tls:
+    # The Secret that holds the cluster CA certificate, <cluster>-cluster-ca-cert with Strimzi. Empty trusts the
+    # public roots only. Mounted as a directory with the one key below (a subPath mount is never updated by the
+    # kubelet); KAFKA_TLS_CA_FILE points at the file and a renewed CA needs no restart.
+    caSecret: ''
+    caKey: ca.crt
+    mountPath: /etc/kafka-ca
+
+# Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are
+# strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE) are refused here.
+config:
+  LOG_LEVEL: info
+  MAX_SUBSCRIBERS: '5000'
+  # A 16 MiB replay window: the 64 MiB default would take a quarter of the 256 MiB memory limit.
+  EVENT_WINDOW_MAX_BYTES: '16777216'
+  EVENT_WINDOW_MAX_EVENTS: '20000'
+  EVENT_WINDOW_START_EVENTS: '20000'
+
+# The shutdown sequence (docs/operations.md): the preStop sleep lets the gateway drop the pod from its endpoints,
+# then SIGTERM starts the drain, which ends within shutdownGracePeriodSeconds. A stream whose client stalled ends
+# about streamKeepAliveSeconds after it stalled, so that value stays below the grace period for exit status 0.
+lifecycle:
+  preStopSleepSeconds: 10
+  shutdownGracePeriodSeconds: 30
+  streamKeepAliveSeconds: 15
+  terminationMarginSeconds: 5
+  # Empty: preStop + grace + keep-alive + margin (60 seconds with the defaults). A value must exceed the first three.
+  terminationGracePeriodSeconds: ''
+
+# The paths are fixed by the service: /ping is liveness and touches no dependency, /api/health is readiness.
+# The startup probe gives the tail time to catch up with the topic: five seconds times failureThreshold.
+probes:
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 3
+  startup:
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 60
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: '1'
+    memory: 256Mi
+
+# A rolling update starts a pod before it stops one, so the capacity never drops.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+podAnnotations:
+podLabels:
+priorityClassName: ''
+nodeSelector:
+tolerations: []
+affinity:
+
+# One constraint for each topology key, over the pods of this release.
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  whenUnsatisfiable: ScheduleAnyway
+  topologyKeys:
+    - kubernetes.io/hostname
+    - topology.kubernetes.io/zone
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+  # Set to use minAvailable instead of maxUnavailable.
+  minAvailable: ''
+
+# The load is the number of open streams, so scale-down is slow: every pod removed drops its subscribers, who reconnect.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: ''
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 300
+
+# The service trusts the subscription scope that the API gateway authorized (#16), so only the gateway may reach it.
+networkPolicy:
+  enabled: true
+  ingress:
+    # The pods of the API gateway. Both selectors may be set (a pod must match both); with a namespaceSelector alone
+    # every pod of the namespace may connect. A selector is required: an unrestricted policy is never rendered.
+    gateway:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: api-gateway-service
+      namespaceSelector:
+    # Prometheus, when a ServiceMonitor scrapes the service.
+    prometheus:
+      enabled: false
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+    # Further NetworkPolicyPeer entries (podSelector, namespaceSelector or ipBlock).
+    additionalFrom: []
+  egress:
+    # The Strimzi brokers. An empty namespaceSelector is the namespace of the release.
+    kafka:
+      podSelector:
+        matchLabels:
+          strimzi.io/kind: Kafka
+      namespaceSelector:
+      ports:
+        - 9092
+        - 9093
+    dns:
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    # Further NetworkPolicyEgressRule entries, for example an external broker or a collector.
+    additionalTo: []
+
+# Needs the Prometheus Operator CRDs. The service exports metrics from #21; port and path follow it.
+serviceMonitor:
+  enabled: false
+  namespace: ''
+  labels:
+  port: http
+  path: /metrics
+  interval: 30s
+  scrapeTimeout: 10s
+  relabelings: []
+  metricRelabelings: []
+
+prometheusRule:
+  enabled: false
+  namespace: ''
+  labels:
+  # Alerts of the chart: availability and restarts of the Deployment (kube-state-metrics) and, with a
+  # ServiceMonitor, a down scrape target.
+  defaultRules: true
+  # Further rules (alert objects of the Prometheus Operator), appended to the group.
+  additionalRules: []
+
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []

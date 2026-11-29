@@ -1,0 +1,15 @@
+notification-service {{ .Chart.AppVersion }} is installed as {{ include "notification-service.fullname" . }} in {{ .Release.Namespace }}.
+
+The service answers in the cluster at
+  http://{{ include "notification-service.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+  liveness   GET /ping
+  readiness  GET /api/health   (204 when the event stream is current)
+
+Check it:
+  kubectl --namespace {{ .Release.Namespace }} rollout status deployment/{{ include "notification-service.fullname" . }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "notification-service.fullname" . }} 8081:{{ .Values.service.port }}
+{{- if .Values.networkPolicy.enabled }}
+
+A NetworkPolicy admits only the API gateway to the service port; a port-forward is not blocked by it.
+{{- end }}
