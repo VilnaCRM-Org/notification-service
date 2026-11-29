@@ -14,7 +14,7 @@ use event_stream_application::{
 use event_stream_domain::{Cursor, TopicReplay};
 use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
-use test_support::fixture::stored_event;
+use test_support::fixture::{scoped_event, stored_event};
 use test_support::static_topic::StaticTopic;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -169,6 +169,46 @@ impl Node {
         let event = stored_event(id, event_type, &event_json(id));
         self.window.push(Arc::new(event.clone()));
         self.hub.publish(&event);
+    }
+
+    /// [`Node::pass`] for an event of the user `user` and the project `project`.
+    pub(crate) fn pass_scoped(
+        &self,
+        id: u64,
+        event_type: &str,
+        user: Option<&str>,
+        project: Option<&str>,
+    ) {
+        let event = event_stream_domain::StoredEvent {
+            json: event_json(id),
+            ..scoped_event(id, event_type, user, project)
+        };
+        self.window.push(Arc::new(event.clone()));
+        self.hub.publish(&event);
+    }
+
+    /// Sends the handshake on `/events/ws` with `query`, which the node must refuse; returns the
+    /// status, the content type and the body of its answer.
+    pub(crate) async fn connect_refused(&self, query: &str) -> (u16, String, String) {
+        let request = format!("ws://{}/events/ws{query}", self.address)
+            .into_client_request()
+            .unwrap();
+        let stream = dial(self.address).await;
+        match bounded(client_async(request, stream)).await {
+            Err(WsError::Http(response)) => {
+                let content_type = response.headers()["content-type"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let body = response.body().clone().unwrap_or_default();
+                (
+                    response.status().as_u16(),
+                    content_type,
+                    String::from_utf8(body).unwrap(),
+                )
+            }
+            other => panic!("the handshake was not refused: {other:?}"),
+        }
     }
 
     /// Opens a WebSocket on `/events/ws` with `query` (empty or starting with `?`) and, when

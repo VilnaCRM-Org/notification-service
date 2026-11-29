@@ -349,3 +349,80 @@ async fn a_client_close_frame_is_answered_and_ends_the_subscription() {
     assert!(next(&mut client).await.is_none());
     bounded(node.hub.drained()).await;
 }
+
+#[tokio::test]
+async fn two_sockets_of_one_type_receive_only_the_events_of_their_project() {
+    let node = node(Settings::default()).await;
+    let (mut first, first_status) = node.connect("?types=user.created&projectId=p1", None).await;
+    let (mut second, second_status) = node.connect("?types=user.created&projectId=p2", None).await;
+    let (mut unscoped, _status) = node.connect("?types=user.created", None).await;
+
+    node.pass_scoped(901, "user.created", None, Some("p1"));
+    node.pass_scoped(902, "user.created", None, Some("p2"));
+    node.pass(903, "user.created");
+
+    assert_eq!((first_status, second_status), (101, 101));
+    assert_eq!(
+        texts(&mut first, 2).await,
+        [frame(901, "user.created"), frame(903, "user.created")]
+    );
+    assert_eq!(
+        texts(&mut second, 2).await,
+        [frame(902, "user.created"), frame(903, "user.created")]
+    );
+    assert_eq!(texts(&mut unscoped, 1).await, [frame(903, "user.created")]);
+    barrier(&mut first).await;
+    barrier(&mut second).await;
+}
+
+#[tokio::test]
+async fn a_type_subscribed_by_a_command_keeps_the_scope_of_the_connection() {
+    let node = node(Settings::default()).await;
+    let (mut client, _status) = node.connect("?userId=u1", None).await;
+
+    send(&mut client, subscribe(&["order.paid"])).await;
+    barrier(&mut client).await;
+    node.pass_scoped(901, "order.paid", Some("u2"), None);
+    node.pass_scoped(902, "order.paid", Some("u1"), None);
+
+    assert_eq!(text(&mut client).await, frame(902, "order.paid"));
+}
+
+#[tokio::test]
+async fn a_cursor_replays_only_the_events_of_the_scope_in_id_order() {
+    let node = node(Settings::default()).await;
+    for id in 901..=910 {
+        let user = if id % 2 == 0 { "u1" } else { "u2" };
+        node.pass_scoped(id, "user.created", Some(user), None);
+    }
+
+    let (mut client, _status) = node
+        .connect("?types=user.created&userId=u1&lastEventId=902", None)
+        .await;
+
+    let resumed: Vec<u64> = texts(&mut client, 4)
+        .await
+        .iter()
+        .map(|text| id_of(text))
+        .collect();
+    assert_eq!(resumed, [904, 906, 908, 910]);
+    node.pass_scoped(911, "user.created", Some("u2"), None);
+    node.pass_scoped(912, "user.created", Some("u1"), None);
+    assert_eq!(id_of(&text(&mut client).await), 912);
+}
+
+#[tokio::test]
+async fn an_invalid_scope_is_a_422_problem_and_opens_no_socket() {
+    let node = node(Settings::default()).await;
+
+    let (status, content_type, body) = node
+        .connect_refused("?types=user.created&projectId=a%20b")
+        .await;
+
+    assert_eq!(status, 422);
+    assert_eq!(content_type, "application/problem+json");
+    let problem: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["violations"][0]["propertyPath"], "projectId");
+    assert_eq!(problem["violations"][0]["code"], "pattern");
+    assert_eq!(node.hub.subscriber_count(), 0);
+}
