@@ -32,9 +32,6 @@ pub(crate) const DEAD_BOOTSTRAP_SERVERS: &str = "127.0.0.1:1";
 /// The SCRAM user of the TLS test broker, created by its health check.
 const TLS_USER: &str = "notification-service";
 
-/// Its password.
-pub(crate) const TLS_PASSWORD: &str = "local-dev-only";
-
 /// The brokers of the test stack: the plaintext one, and the one with a `SASL_SSL` listener whose
 /// certificate a private authority signed.
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +47,11 @@ pub(crate) enum Cluster {
 fn variable(name: &str) -> String {
     std::env::var(name)
         .unwrap_or_else(|_| panic!("{name} is not set; run the tests through `make`"))
+}
+
+/// The password of the SCRAM user of the TLS test broker (`KAFKA_TLS_TEST_PASSWORD`, set by `make`).
+pub(crate) fn tls_password() -> String {
+    variable("KAFKA_TLS_TEST_PASSWORD")
 }
 
 /// The PEM file of a certificate authority of the TLS test broker: `ca.pem` signed its
@@ -77,7 +79,7 @@ impl Cluster {
     fn client_security(self) -> AuthConfig {
         match self {
             Self::Plain => AuthConfig::plaintext(),
-            Self::PrivateCa => AuthConfig::sasl_scram_sha512(TLS_USER, TLS_PASSWORD)
+            Self::PrivateCa => AuthConfig::sasl_scram_sha512(TLS_USER, tls_password())
                 .with_tls(TlsConfig::new().with_ca_cert(certificate("ca.pem").to_str().unwrap())),
         }
     }
@@ -88,7 +90,7 @@ impl Cluster {
         let (security, tls_ca_file) = match self {
             Self::Plain => (KafkaSecurity::Plaintext, None),
             Self::PrivateCa => (
-                KafkaSecurity::SaslSsl(credentials(TLS_PASSWORD)),
+                KafkaSecurity::SaslSsl(credentials(&tls_password())),
                 Some(certificate("ca.pem").to_str().unwrap().to_owned()),
             ),
         };

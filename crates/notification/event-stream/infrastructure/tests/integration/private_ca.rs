@@ -10,7 +10,7 @@ use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, KafkaTopic};
 use rstest::rstest;
 
 use crate::support::{
-    Cluster, TLS_PASSWORD, TestTopic, bounded, certificate, credentials, numbered, unique_name,
+    Cluster, TestTopic, bounded, certificate, credentials, numbered, tls_password, unique_name,
     values,
 };
 
@@ -138,14 +138,15 @@ async fn a_file_without_a_certificate_is_a_tls_refusal() {
 }
 
 #[rstest]
-#[case::wrong_password("not-the-password", "notification-service")]
-#[case::unknown_user(TLS_PASSWORD, "no-such-user")]
+#[case::wrong_password(Some("not-the-password"), "notification-service")]
+#[case::unknown_user(None, "no-such-user")]
 #[tokio::test]
 async fn wrong_credentials_are_a_credentials_refusal_and_never_a_tls_one(
-    #[case] password: &str,
+    // `None` is the password of the test user.
+    #[case] password: Option<&str>,
     #[case] username: &str,
 ) {
-    let mut login = credentials(password);
+    let mut login = credentials(&password.map_or_else(tls_password, str::to_owned));
     username.clone_into(&mut login.username);
     let settings = KafkaSettings {
         security: KafkaSecurity::SaslSsl(login),

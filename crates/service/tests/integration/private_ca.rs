@@ -11,8 +11,6 @@ use tokio::time::Instant;
 
 use crate::support::{Scratch, Server, serve, stack_variable};
 
-const PASSWORD: &str = "local-dev-only";
-
 /// How long a test waits for the node to read the topic after its CA file was replaced.
 const RECOVERY_LIMIT: Duration = Duration::from_secs(30);
 
@@ -83,7 +81,7 @@ fn wait_for_health(server: &Server) {
 async fn the_node_reads_the_topic_over_sasl_ssl_with_scram_and_a_private_ca() {
     let scratch = Scratch::new();
     let ca = ca_file(&scratch, "ca.pem");
-    let server = secure_server(&scratch, &ca, PASSWORD);
+    let server = secure_server(&scratch, &ca, &stack_variable("KAFKA_TLS_TEST_PASSWORD"));
 
     server.wait_until_ready().await;
     let health = server.get("/api/health");
@@ -99,7 +97,7 @@ async fn the_node_reads_the_topic_over_sasl_ssl_with_scram_and_a_private_ca() {
 async fn a_wrong_ca_fails_the_health_check_with_the_tls_reason_and_a_replaced_file_recovers() {
     let scratch = Scratch::new();
     let ca = ca_file(&scratch, "other-ca.pem");
-    let mut server = secure_server(&scratch, &ca, PASSWORD);
+    let mut server = secure_server(&scratch, &ca, &stack_variable("KAFKA_TLS_TEST_PASSWORD"));
 
     let unreachable = server.read_until("event topic unreachable");
     let failing = server.get("/api/health");

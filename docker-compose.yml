@@ -135,7 +135,7 @@ services:
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --create --if-not-exists
           --topic notifications --partitions 1 --replication-factor 1 > /dev/null
           && /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9094 --alter
-          --add-config 'SCRAM-SHA-512=[password=local-dev-only]'
+          --add-config 'SCRAM-SHA-512=[password=${KAFKA_TLS_TEST_PASSWORD:-local-dev-only}]'
           --entity-type users --entity-name notification-service > /dev/null
           && /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --describe --topic notifications
           | grep -Eq 'PartitionCount:[[:space:]]*1[[:space:]]'

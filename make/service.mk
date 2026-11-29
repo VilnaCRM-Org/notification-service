@@ -6,6 +6,9 @@
 # Where the tests read the certificates of the TLS test broker. Absolute, so that a test run in a copy of the tree
 # (cargo-mutants) finds them; the development container sets its own value (docker-compose.override.yml).
 export KAFKA_TLS_TEST_DIR ?= $(CURDIR)/target/kafka-tls
+# The password of the SCRAM user `notification-service` of the TLS test broker: a local-only value that the broker
+# (docker-compose.yml) and the tests read from here, so that no source file holds it.
+export KAFKA_TLS_TEST_PASSWORD ?= local-dev-only
 
 kafka-tls-dir: ## Create target/kafka-tls, where the TLS test broker writes its certificates and the tests read them
 	mkdir -p target/kafka-tls
