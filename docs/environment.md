@@ -51,6 +51,7 @@ Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIME
 | --- | --- | --- | --- | --- | --- |
 | `STRUCTURIZR_PORT` | integer | `8080` | no | compose | `STRUCTURIZR_PORT` |
 | `KAFKA_TLS_TEST_DIR` | directory | `$(CURDIR)/target/kafka-tls` from `make/service.mk` (absolute, so that a test run in a copy of the tree, as cargo-mutants makes, finds it); `/app/target/kafka-tls` in the development container (`docker-compose.override.yml`) | no | the integration tests (not the service): where the TLS test broker's setup service wrote `ca.pem` and `other-ca.pem` | none |
+| `KAFKA_TLS_TEST_PASSWORD` | string | `local-dev-only` from `make/service.mk` | no | the integration tests and the TLS test broker (not the service): the password of the SCRAM-SHA-512 user `notification-service` that the broker's health check in `docker-compose.yml` creates; a local-only value | none |
 | `KAFKA_TLS_TEST_BOOTSTRAP_SERVERS` | `host:port` | `localhost:9097` in `.env`; `kafka-tls:9096` in the development container (`docker-compose.override.yml`) | no | the integration tests (not the service): the SASL_SSL listener of the TLS test broker `kafka-tls`, whose certificate a private authority signed, started by `make ensure-kafka`; the tests read the authority from `target/kafka-tls/ca.pem` | none |
 | `GITHUB_TOKEN` | token | unset | no | compose: the source of the build secret `github_token` of the development image; raises the rate limit of the tool downloads | none |
 
