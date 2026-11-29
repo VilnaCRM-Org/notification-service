@@ -55,8 +55,15 @@ impl EventStreamProbe {
         }
     }
 
+    /// Whether the readiness rule holds now, for the gauge of the metrics route.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.readiness().is_ok()
+    }
+
     /// The readiness rule: the first reason that holds, in the order fault, starting, unreachable,
-    /// behind; [`Self::probe`] is its only caller outside the tests of this module.
+    /// behind; [`Self::probe`] and [`Self::is_ready`] are its only callers outside the tests of
+    /// this module.
     fn readiness(&self) -> Result<(), EventStreamNotReady> {
         // Copies the four fields the rule reads inside the borrow, so the whole state is never
         // cloned and the read lock of the channel is released before the clock is asked.

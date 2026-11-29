@@ -1,3 +1,4 @@
+mod metrics;
 pub(crate) mod wiring;
 
 use std::sync::{Arc, Mutex};

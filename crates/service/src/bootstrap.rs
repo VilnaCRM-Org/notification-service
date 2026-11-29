@@ -10,11 +10,12 @@ use axum::Router;
 use event_stream_application::http::EventStreamState;
 use event_stream_application::tail::TailEvents;
 use event_stream_application::{
-    EventCatalog, EventPublisher, Hub, HubSettings, ListEventTypesHandler, ReplaySettings,
-    StatusSource, StreamSettings, Subscriptions, TailPorts, TailSettings, TailState, Window,
+    EventCatalog, EventPublisher, Hub, HubSettings, ListEventTypesHandler, RejectReason,
+    ReplaySettings, StatusSource, StreamSettings, Subscriptions, TailPorts, TailSettings,
+    TailState, Window,
 };
-use event_stream_domain::{TopicProbe, TopicReplay, TopicTail};
-use event_stream_infrastructure::KafkaTopic;
+use event_stream_domain::{EventType, StreamMetrics, TopicProbe, TopicReplay, TopicTail};
+use event_stream_infrastructure::{KafkaTopic, PrometheusMetrics};
 use health_check_application::HealthCheckState;
 use health_check_application::HealthService;
 use health_check_domain::HealthProbe;
@@ -32,6 +33,7 @@ use crate::event_stream_probe::EventStreamProbe;
 use crate::graphql::handler::ExplorerPage;
 use crate::graphql::{QueryStringLimit, schema};
 use crate::http::AppState;
+use crate::http::metrics::{MetricsPorts, MetricsSource, MetricsState};
 use crate::http::router::assemble;
 
 /// Every driven port of the application.
@@ -121,6 +123,14 @@ struct EventStream {
     background: Background,
 }
 
+/// The registry of the node: a series for each event type of the catalog and for each reason a
+/// record is rejected, and none for any value a client chooses.
+fn metrics_registry(catalog: &EventCatalog) -> Arc<PrometheusMetrics> {
+    let types: Vec<EventType> = catalog.iter().cloned().collect();
+    let reasons = RejectReason::ALL.map(RejectReason::label);
+    Arc::new(PrometheusMetrics::new(&types, &reasons))
+}
+
 /// The tail on `ports`, which feeds `window` and `hub`, and the receiver of its state.
 fn tail_events(
     streams: &StreamConfig,
@@ -143,19 +153,19 @@ fn subscriptions(
     window: &Arc<Window>,
     replay: Arc<dyn TopicReplay>,
     tail_state: &watch::Receiver<TailState>,
-) -> Arc<Subscriptions> {
+) -> Subscriptions {
     let settings = ReplaySettings {
         max_events: streams.replay_max_events,
         max_data_bytes: streams.max_data_bytes,
         permits: streams.replay_permits,
     };
-    Arc::new(Subscriptions::new(
+    Subscriptions::new(
         Arc::<Hub>::clone(hub),
         Arc::clone(window),
         replay,
         tail_state.clone(),
         settings,
-    ))
+    )
 }
 
 /// Wires the window, the hub, the tail on `ports`, the subscriptions on `replay`, the status and
@@ -165,17 +175,25 @@ fn event_stream(
     streams: &StreamConfig,
     ports: TailPorts,
     replay: Arc<dyn TopicReplay>,
+    metrics: &Arc<PrometheusMetrics>,
 ) -> EventStream {
+    let recorder: Arc<dyn StreamMetrics> = Arc::<PrometheusMetrics>::clone(metrics);
     let window = Arc::new(Window::new(
         streams.window_max_events,
         streams.window_max_bytes,
     ));
-    let hub = Hub::new(HubSettings {
-        max_subscribers: streams.max_subscribers,
-        buffer: streams.buffer,
-    });
+    let hub = Hub::with_metrics(
+        HubSettings {
+            max_subscribers: streams.max_subscribers,
+            buffer: streams.buffer,
+        },
+        Arc::clone(&recorder),
+    );
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
-    let subscriptions = subscriptions(streams, &hub, &window, replay, &tail_state);
+    let tail = tail.with_metrics(Arc::clone(&recorder));
+    let subscriptions =
+        subscriptions(streams, &hub, &window, replay, &tail_state).with_metrics(recorder);
+    let subscriptions = Arc::new(subscriptions);
     let status = Arc::new(StatusSource::new(
         tail_state.clone(),
         window,
@@ -227,13 +245,34 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         tail: adapters.topic_tail,
         clock: Arc::clone(&adapters.clock),
     };
-    let stream = event_stream(queries, &config.streams, ports, adapters.topic_replay);
-    let readiness = EventStreamProbe::new(
-        stream.tail_state,
-        adapters.clock,
-        config.streams.stale_after,
+    let registry = metrics_registry(&config.streams.catalog);
+    let stream = event_stream(
+        queries,
+        &config.streams,
+        ports,
+        adapters.topic_replay,
+        &registry,
     );
-    let router = assemble_router(stream.state, adapters.probes, readiness, config);
+    let probe = || {
+        EventStreamProbe::new(
+            stream.tail_state.clone(),
+            Arc::clone(&adapters.clock),
+            config.streams.stale_after,
+        )
+    };
+    let metrics = MetricsState {
+        source: Arc::new(MetricsSource::new(
+            MetricsPorts {
+                registry,
+                status: Arc::clone(&stream.state.status),
+                tail: stream.tail_state.clone(),
+                clock: Arc::clone(&adapters.clock),
+                readiness: probe(),
+            },
+            config.streams.max_subscribers,
+        )),
+    };
+    let router = assemble_router(stream.state, adapters.probes, probe(), metrics, config);
     Ok(Application {
         router,
         background: stream.background,
@@ -249,6 +288,7 @@ fn assemble_router(
     event_stream: EventStreamState,
     mut probes: Vec<Arc<dyn HealthProbe>>,
     readiness: EventStreamProbe,
+    metrics: MetricsState,
     config: &Config,
 ) -> Router {
     probes.push(Arc::new(readiness));
@@ -266,6 +306,7 @@ fn assemble_router(
     let state = AppState {
         health_check,
         event_stream,
+        metrics,
     };
     assemble(state, schema, config)
 }

@@ -28,9 +28,9 @@ const SNAPSHOT: &str = include_str!("../../../../.github/openapi-spec/spec.yaml"
 /// The bound of every request of these tests.
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// The eleven operations of FR-26: method, path, operation id and tag, in the order of the
-/// document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 11] = [
+/// The twelve operations of FR-26 and ADR 0027: method, path, operation id and tag, in the order of
+/// the document (paths sorted, then methods).
+const OPERATIONS: [(&str, &str, &str, &str); 12] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -66,6 +66,7 @@ const OPERATIONS: [(&str, &str, &str, &str); 11] = [
     ("get", "/api/graphql", "api_graphql_get", "GraphQL"),
     ("post", "/api/graphql", "api_graphql_post", "GraphQL"),
     ("get", "/api/health", "api_health_get", "HealthCheck"),
+    ("get", "/metrics", "metrics_get", "Metrics"),
     ("get", "/ping", "ping_get", "HealthCheck"),
 ];
 
@@ -143,6 +144,13 @@ fn json_document() -> Value {
     "api_graphql_get",
     "GraphQL",
     ("Runs the GraphQL operation of the query string as an event stream.", GET_TEXT, "200 400 405 414 422 503 default")
+)]
+#[case(
+    "/metrics",
+    "get",
+    "metrics_get",
+    "Metrics",
+    ("Serves the Prometheus metrics of this node.", "Serves the metrics of this node in the Prometheus text exposition format: subscribers by transport, events in and delivered by type, the fan-out latency histogram, the lag of the tail, rejected records by reason, retention losses, slow-client disconnects, the replay queue depth and failed Kafka reads. The gauges are read from the state of the node when the route is scraped; a scrape never reads the broker. No label holds a value that a client chose. The route is for the monitoring system: the gateway must not route it to clients (docs/operations.md, section \"Metrics\").", "200 default")
 )]
 #[case(
     "/ping",
@@ -334,7 +342,7 @@ fn documentation_faults(operation: &Value) -> Vec<String> {
 }
 
 #[test]
-fn documents_exactly_the_eleven_operations() {
+fn documents_exactly_the_twelve_operations() {
     let json = json_document();
 
     let found: Vec<(String, String, String, Value)> = operations(&json)
@@ -815,7 +823,7 @@ fn carries_the_service_identity_and_the_contract_version() {
             env!("CARGO_PKG_DESCRIPTION")
         )
     );
-    assert_eq!(info["version"], "2.1.0");
+    assert_eq!(info["version"], "2.2.0");
     assert_eq!(info["version"], API_VERSION);
     assert_eq!(
         info["contact"],
@@ -855,6 +863,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
             { "name": "EventStream", "description": "Event catalog and event stream status endpoints." },
             { "name": "GraphQL", "description": "GraphQL queries and subscriptions over Server-Sent Events." },
             { "name": "HealthCheck", "description": "Runtime health-check endpoints." },
+            { "name": "Metrics", "description": "The Prometheus metrics of the node, for the monitoring system." },
         ])
     );
     assert!(json["components"].get("securitySchemes").is_none());

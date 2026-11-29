@@ -30,4 +30,5 @@ Feature: API documentation
       | GET    | /api/graphql           | api_graphql_get           | GraphQL       |
       | POST   | /api/graphql           | api_graphql_post          | GraphQL       |
       | GET    | /api/health            | api_health_get            | HealthCheck   |
+      | GET    | /metrics               | metrics_get               | Metrics       |
       | GET    | /ping                  | ping_get                  | HealthCheck   |
