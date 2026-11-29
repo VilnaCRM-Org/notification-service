@@ -138,7 +138,11 @@ async fn a_wrong_ca_fails_the_health_check_with_the_tls_reason_and_a_replaced_fi
 async fn wrong_credentials_fail_the_health_check_with_the_credentials_reason_and_ping_stays_up() {
     let scratch = Scratch::new();
     let ca = ca_file(&scratch, "ca.pem");
-    let mut server = secure_server(&scratch, &ca, "not-the-password");
+    // A password the broker does not know: the real one, reversed (it is not a palindrome).
+    let password = stack_variable("KAFKA_TLS_TEST_PASSWORD");
+    let wrong: String = password.chars().rev().collect();
+    assert_ne!(wrong, password);
+    let mut server = secure_server(&scratch, &ca, &wrong);
 
     let unreachable = server.read_until("event topic unreachable");
     let failing = server.get("/api/health");
