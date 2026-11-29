@@ -54,7 +54,7 @@ The hub keeps the queues of the subscribers of a type. The goal is to let an eve
 
 ## Transports
 
-`StreamParams` and `WsParams` gain `userId` and `projectId`; `parse_scope` returns a `ScopeFault`, whose `violation` is the 422 problem (one violation per faulty member, code `format`, message without the value). The handlers check types, then scope, then cursor. The GraphQL field `events` gains the arguments `userId` and `projectId` and the same order of checks. The OpenAPI parameters, the event object schema and the descriptions are updated; both snapshots are regenerated.
+`StreamParams` and `WsParams` gain `userId` and `projectId`; `parse_scope` returns a `ScopeFault`, whose `violation` is the 422 problem (one violation per faulty member, code `format`, message without the value). The handlers check types, then scope, then cursor. The GraphQL field `events` gains the argument `scope: EventScopeInput`, an input object with the optional members `userId` and `projectId`, and the same order of checks. The OpenAPI parameters, the event object schema and the descriptions are updated; both snapshots are regenerated.
 
 ## Matching table
 

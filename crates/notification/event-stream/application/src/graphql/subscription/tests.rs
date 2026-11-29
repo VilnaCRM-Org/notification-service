@@ -370,6 +370,17 @@ type EventStreamSubscription {
 }
 "#;
 
+/// The input object of the `scope` argument as the sorted SDL prints it.
+const SCOPE_SDL: &str = r#"
+"The scope argument of the field: the user and the project the subscription is for, both optional."
+input EventScopeInput {
+  "The project the subscription is for, a UUID in lower case."
+  projectId: String
+  "The user the subscription is for, a UUID in lower case."
+  userId: String
+}
+"#;
+
 #[test]
 fn the_sdl_has_the_events_field_with_its_one_line_description_and_its_signature() {
     let text = Schema::build(EventStreamQuery, EmptyMutation, EventStreamSubscription)
@@ -385,6 +396,7 @@ fn the_sdl_has_the_events_field_with_its_one_line_description_and_its_signature(
 
     assert!(text.contains(SUBSCRIPTION_SDL), "{text}");
     assert!(text.contains(EVENT_SDL), "{text}");
+    assert!(text.contains(SCOPE_SDL), "{text}");
     for forbidden in ["node", "Connection", "update", "delete", "input "] {
         assert!(!SUBSCRIPTION_SDL.contains(forbidden), "{forbidden}");
     }
@@ -1589,6 +1601,7 @@ fn a_scope_member_that_is_not_a_string_is_refused(#[case] value: Value) {
     let message = refusal_of(Some(value));
 
     assert!(message.contains("Expected input type"), "{message}");
+    assert!(message.contains("EventScopeInput"), "{message}");
 }
 
 #[test]
