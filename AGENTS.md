@@ -31,6 +31,7 @@ make secrets-scan
 make lint-repo
 make lint-load-tests
 make validate-architecture-model
+make validate-helm-chart
 make format-check
 make validate-manifest
 make check-crate-isolation

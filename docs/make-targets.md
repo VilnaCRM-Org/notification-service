@@ -10,7 +10,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 - **HOST** targets drive Docker themselves (lifecycle, image-based tools, load tests, Bats) or are plain host commands. They always run where Make runs and print nothing special in container mode. A HOST target that calls the container engine exits with status 2 and `This target needs a reachable container engine (docker).` when `docker info` fails; `aws-load-tests` and `aws-load-tests-cleanup` skip that check in the dry run (`LOCAL_MODE_ENV=true`), which needs no Docker.
 - **Needs** names the compose services that must be healthy: `kafka` is the Kafka broker, `app` is the development container. Targets that need services start them through their prerequisite `ensure-deps` with `docker compose up --no-recreate`, so a service that already runs is never stopped or altered; `ensure-deps` starts the broker through `ensure-kafka` (see [`make-targets-service.md`](make-targets-service.md)). "The isolated environment" means the target starts and removes the production-image environment of the load tests itself.
 - **The test configuration.** The targets that run tests against the backing services (`integration-tests`, `e2e-tests`, the coverage and mutation targets) run behind `scripts/with-env.sh .env .env.test --`, so they read the values of `.env.test` on top of those of `.env`; a variable of the caller still wins over the two files. The service has no database, so no target prepares one.
-- **In `make ci`** says whether the aggregate runs the target; the gate in brackets is the gate it passes (G1 to G31; there is no G30 any more, because the gate of the query metadata went with the database).
+- **In `make ci`** says whether the aggregate runs the target; the gate in brackets is the gate it passes (G1 to G32; there is no G30 any more, because the gate of the query metadata went with the database).
 
 ## All targets
 
@@ -42,7 +42,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 | `ci-delivery` | TOOL + HOST | as the targets it runs | yes | Stage 6 of make ci: production image, image scan, Schemathesis, smoke load tests |
 | `ci-list` | HOST | none | no | Print the ordered gate targets of make ci, one per line |
 | `ci-mutation` | TOOL + HOST | as the targets it runs | yes | Stage 5 of make ci: mutation testing of the changed code |
-| `ci-preflight` | TOOL + HOST | as the targets it runs | yes | Stage 1 of make ci: configuration, invariants, secrets, repository lint, model |
+| `ci-preflight` | TOOL + HOST | as the targets it runs | yes | Stage 1 of make ci: configuration, invariants, secrets, repository lint, model, Helm chart |
 | `ci-sequential` | TOOL + HOST | as the targets it runs (all services) | the aggregate itself | Alias of ci |
 | `ci-static-analysis` | TOOL + HOST | as the targets it runs | yes | Stage 2 of make ci: formatting, manifest, analysis, complexity, security, docs |
 | `ci-tests` | TOOL + HOST | as the targets it runs | yes | Stage 3 of make ci: coverage, doc tests, end-to-end tests |
@@ -174,6 +174,7 @@ These steps of the hosted pipeline have no place in `make ci`. Each has a reason
 | The Codecov upload and the artifact uploads | publication, not verification |
 | The full sharded mutation run | `make mutation-tests` exists locally but is not part of `make ci`: it takes up to an hour, so CI runs it on `main` and on a schedule, and `make ci` runs `mutation-tests-diff` for the changed code |
 | The build of the development container definition and the checks run in it (scheduled workflow) | it needs the devcontainers CLI through npx and builds an image for several minutes; FR95 and FR118 ask for it on a schedule only and no gate of `make ci` covers it. The local commands are those of the workflow: `npx --yes @devcontainers/cli@<version> build --workspace-folder .`, then `up --workspace-folder .` and `exec --workspace-folder .` with `docker info`, `make format-check` and `make start-deps`, with the version `DEVCONTAINER_CLI_VERSION` of `make/tool-versions.mk` |
+| The smoke test of the Helm chart on a kind cluster (job `smoke` of `helm.yml`) | it needs a Kubernetes cluster with the Strimzi operator, builds the production image and runs for several minutes, so it is a pull-request job and no gate of `make ci`. It has no Make target: `scripts/ci/helm-smoke.sh` runs it against any disposable cluster that has the image `notification-service:smoke` loaded (`kind load docker-image`), and its header lists the checks |
 | The stop and the timed start of the development stack (scheduled clean-clone job) | the measurement of the `make start` budget of NFR35 (60 s, images and build output present) on a hosted runner; no gate of `make ci` measures it. Locally `make stop` and `make start` |
 
 ## Gate targets: passing run and negative test
@@ -212,6 +213,7 @@ A gate target has its negative test in the Bats suite and no second passing run 
 | G28 | `check-commit-message` | CI only (pull-request job `title`) | `make_hooks_and_commits.bats` (each rejected example) |
 | G29 | `check-crate-isolation` | stage 2 | `make_quality_gates.bats` (a function that breaks the build of one crate alone) |
 | G31 | `validate-invariants` | stage 1 | `make_repository.bats` and `check_invariants.bats` (one test per rule) |
+| G32 | `validate-helm-chart` | stage 1 | `make_helm_chart.bats` (a Deployment that runs as root; an image without a digest; a Strimzi example that the schema rejects; an unknown value) |
 
 ## Targets without a Bats test
 
