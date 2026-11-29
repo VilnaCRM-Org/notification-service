@@ -138,6 +138,7 @@ The service checks the kit against its own parser: the test `producer_contract` 
 
 1. Name it `<namespace>.<domain>.<event>` (all lower case) and check that no internal domain event of the owner has that name.
 2. Add it to [`event-types.json`](event-types.json) with owner, scope, `dataSchema`, at least one sample and one invalid sample.
+   A type of a new owner (for example a `core-service` type under `crm.`) also needs that owner registered in `OWNER_PREFIXES` in `crates/notification/event-stream/application/tests/integration/producer_contract.rs`, with its namespace prefix; the test refuses an unknown owner. New `user-service` types need no mapping change.
 3. Add the name to [`conformance/event-types.txt`](conformance/event-types.txt) and run `make integration-tests` (the `producer_contract` test).
 4. Add the type to `EVENT_TYPES` in the deployments that should announce it.
 5. In the producer, validate every envelope against the registry before writing, and keep the type switched off in a deployment until its scope is enforced (see [Scope](#scope-userid-and-projectid)).

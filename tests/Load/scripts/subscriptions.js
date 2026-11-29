@@ -103,16 +103,21 @@ function recordDelivery(text) {
 /**
  * Holds one WebSocket subscriber of `url` for `holdMilliseconds`, then closes it. `events` counts the events of the
  * publisher; `messages` counts every text frame, so a subscriber that must receive nothing shows any frame.
+ * `closedEarly` is true when the socket closed or failed before the scheduled close.
  *
  * @param {string} url
  * @param {number} holdMilliseconds
- * @returns {Promise<{opened: boolean, events: number, messages: number}>}
+ * @returns {Promise<{opened: boolean, closedEarly: boolean, events: number, messages: number}>}
  */
 function holdWebSocket(url, holdMilliseconds) {
   return new Promise(resolve => {
-    const result = { opened: false, events: 0, messages: 0 };
+    const result = { opened: false, closedEarly: false, events: 0, messages: 0 };
+    let closing = false;
     const socket = new WebSocket(url);
-    const finish = () => resolve(result);
+    const finish = () => {
+      result.closedEarly = !closing;
+      resolve(result);
+    };
     // The open event follows the server's 101 answer only.
     socket.onopen = () => {
       result.opened = true;
@@ -125,7 +130,10 @@ function holdWebSocket(url, holdMilliseconds) {
     };
     socket.onerror = finish;
     socket.onclose = finish;
-    setTimeout(() => socket.close(), holdMilliseconds);
+    setTimeout(() => {
+      closing = true;
+      socket.close();
+    }, holdMilliseconds);
   });
 }
 
@@ -213,6 +221,7 @@ export default async function subscriptions() {
   });
   check(stranger, {
     'WebSocket of another user opened (101)': result => result.opened,
+    'WebSocket of another user stayed open for the hold': result => !result.closedEarly,
     'WebSocket of another user received no event': result => result.messages === 0,
   });
   utils.checkResponse(
