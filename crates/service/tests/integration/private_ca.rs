@@ -118,7 +118,13 @@ async fn a_wrong_ca_fails_the_health_check_with_the_tls_reason_and_a_replaced_fi
         "{chain}"
     );
     assert_eq!(failing.status, 500);
-    assert!(failing.body.contains("Event stream is not ready"));
+    assert!(
+        failing
+            .body
+            .contains(r#""message":"Event stream is not ready: the TLS handshake failed""#),
+        "{}",
+        failing.body
+    );
     assert_eq!(ping.status, 200);
     assert!(
         field_of(&probe, "health probe failed", "cause")
@@ -149,6 +155,18 @@ async fn wrong_credentials_fail_the_health_check_with_the_credentials_reason_and
     );
     assert!(!chain.contains("not-the-password"), "{chain}");
     assert_eq!(failing.status, 500);
+    assert!(
+        failing
+            .body
+            .contains(r#""message":"Event stream is not ready: authentication failed""#),
+        "{}",
+        failing.body
+    );
+    assert!(
+        !failing.body.contains("not-the-password"),
+        "{}",
+        failing.body
+    );
     assert_eq!(ping.status, 200);
     assert!(
         field_of(&probe, "health probe failed", "cause")

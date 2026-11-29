@@ -8,4 +8,6 @@ pub mod value_object;
 
 pub use port::HealthProbe;
 pub use value_object::dependency::Dependency;
-pub use value_object::report::{HealthReport, ProbeFailure, ProbeFailureCause};
+pub use value_object::report::{
+    FailureReason, HealthReport, ProbeFailure, ProbeFailureCause, ReasonedFailure,
+};

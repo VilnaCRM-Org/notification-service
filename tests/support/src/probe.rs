@@ -1,13 +1,14 @@
 //! Health probe double.
 
 use async_trait::async_trait;
-use health_check_domain::{Dependency, HealthProbe};
+use health_check_domain::{Dependency, FailureReason, HealthProbe, ReasonedFailure};
 use shared_domain::BoxError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behaviour {
     Healthy,
     Failing,
+    Refused(FailureReason),
     Hanging,
     Panicking,
 }
@@ -39,6 +40,12 @@ impl StubProbe {
         Self::with(dependency, Behaviour::Failing)
     }
 
+    /// A probe that returns an error that names `reason`.
+    #[must_use]
+    pub const fn refused(dependency: Dependency, reason: FailureReason) -> Self {
+        Self::with(dependency, Behaviour::Refused(reason))
+    }
+
     /// A probe that never completes.
     #[must_use]
     pub const fn hanging(dependency: Dependency) -> Self {
@@ -63,6 +70,9 @@ impl HealthProbe for StubProbe {
         match self.behaviour {
             Behaviour::Healthy => Ok(()),
             Behaviour::Failing => Err("stub probe failure".into()),
+            Behaviour::Refused(reason) => {
+                Err(ReasonedFailure::new(reason, "stub probe refusal".into()).into())
+            }
             Behaviour::Hanging => std::future::pending().await,
             Behaviour::Panicking => panic!("stub probe panic"),
         }

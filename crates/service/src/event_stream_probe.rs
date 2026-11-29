@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use event_stream_application::{TailState, TopicFault};
 use event_stream_domain::Refusal;
-use health_check_domain::{Dependency, HealthProbe};
+use health_check_domain::{Dependency, FailureReason, HealthProbe, ReasonedFailure};
 use shared_domain::{BoxError, Clock};
 use tokio::sync::watch;
 
@@ -53,6 +53,23 @@ impl EventStreamNotReady {
             Refusal::Tls => Self::TlsRefused,
             Refusal::Credentials => Self::CredentialsRejected,
         }
+    }
+
+    /// The reason the health answer names, for the two refusals of the broker.
+    const fn reason(self) -> Option<FailureReason> {
+        match self {
+            Self::TlsRefused => Some(FailureReason::TlsHandshake),
+            Self::CredentialsRejected => Some(FailureReason::Authentication),
+            Self::Fault(_) | Self::Starting | Self::Unreachable | Self::Behind => None,
+        }
+    }
+
+    /// The error of the probe: the reason wraps the not-ready text without changing it.
+    fn into_error(self) -> BoxError {
+        self.reason().map_or_else(
+            || self.into(),
+            |reason| ReasonedFailure::new(reason, Box::new(self)).into(),
+        )
     }
 }
 
@@ -127,7 +144,7 @@ impl EventStreamProbe {
     /// [`Self::readiness`] as the answer of [`HealthProbe::check`], which delegates to it.
     async fn probe(&self) -> Result<(), BoxError> {
         // The rule reads a watch channel and the clock port: its answer is ready at once.
-        std::future::ready(self.readiness().map_err(BoxError::from)).await
+        std::future::ready(self.readiness().map_err(EventStreamNotReady::into_error)).await
     }
 }
 

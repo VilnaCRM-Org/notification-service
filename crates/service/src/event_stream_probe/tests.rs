@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use event_stream_application::{TailState, TopicFault};
 use event_stream_domain::Refusal;
-use health_check_domain::{Dependency, HealthProbe as _};
+use health_check_domain::{Dependency, FailureReason, HealthProbe as _, ProbeFailureCause};
 use rstest::rstest;
 use shared_domain::error_chain;
 use test_support::clock::FixedClock;
@@ -287,4 +287,41 @@ fn a_tail_behind_is_reported_as_behind_whatever_the_refusal() {
     });
 
     assert_eq!(probe.readiness(), Err(EventStreamNotReady::Behind));
+}
+
+#[rstest]
+#[case::tls(Refusal::Tls, FailureReason::TlsHandshake, TLS_TEXT)]
+#[case::credentials(Refusal::Credentials, FailureReason::Authentication, CREDENTIALS_TEXT)]
+#[tokio::test]
+async fn a_refusal_names_its_reason_to_the_health_answer_and_keeps_its_text_in_the_log(
+    #[case] refusal: Refusal,
+    #[case] reason: FailureReason,
+    #[case] text: &str,
+) {
+    let (probe, _sender) = probe(TailState {
+        fault: Some(TopicFault::Unreachable),
+        refusal: Some(refusal),
+        ..TailState::default()
+    });
+
+    let error = probe.check().await.unwrap_err();
+
+    assert_eq!(error.to_string(), text);
+    assert_eq!(error_chain(error.as_ref()), text);
+    assert_eq!(ProbeFailureCause::Failed(error).reason(), Some(reason));
+}
+
+#[rstest]
+#[case::unreachable(started(just_over()))]
+#[case::starting(TailState::default())]
+#[case::behind(TailState { caught_up_at: ago(just_over()), ..started(Duration::ZERO) })]
+#[case::missing(TailState { fault: Some(TopicFault::Missing), ..TailState::default() })]
+#[case::unreachable_fault(TailState { fault: Some(TopicFault::Unreachable), ..TailState::default() })]
+#[tokio::test]
+async fn every_other_reason_names_nothing_to_the_health_answer(#[case] state: TailState) {
+    let (probe, _sender) = probe(state);
+
+    let error = probe.check().await.unwrap_err();
+
+    assert_eq!(ProbeFailureCause::Failed(error).reason(), None);
 }
