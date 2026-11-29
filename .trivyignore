@@ -7,3 +7,7 @@
 # The service binary does not link libssl (it needs only libgcc_s, libm, libc and the loader; TLS goes through rustls)
 # and uses no QUIC, so the vulnerable code is never loaded. Review by 2027-02-21.
 CVE-2026-124709
+# 2026-11-29: libssl3t64 3.5.7-1~deb13u3 in the distroless cc-debian13 runtime layer; Debian status fix_deferred, no fixed package exists yet.
+# The service binary does not link libssl (it needs only libgcc_s, libm, libc and the loader; TLS goes through rustls)
+# and uses no QUIC, so the vulnerable code is never loaded. Review by 2027-02-28.
+CVE-2026-107494
