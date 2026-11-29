@@ -16,5 +16,6 @@ pub use value_object::cursor::Cursor;
 pub use value_object::event_type::EventType;
 pub use value_object::offset::Offset;
 pub use value_object::page_limit::PageLimit;
+pub use value_object::scope::Scope;
 pub use value_object::sequence::Sequence;
 pub use value_object::watermarks::Watermarks;
