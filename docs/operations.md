@@ -611,7 +611,8 @@ Every release publishes `ghcr.io/vilnacrm-org/notification-service:<version>` (s
 
 ```bash
 IMAGE=ghcr.io/vilnacrm-org/notification-service
-DIGEST=$(docker buildx imagetools inspect "$IMAGE:1.0.0" --format '{{ .Manifest.Digest }}')
+VERSION=1.2.3 # the release to verify, without the leading v
+DIGEST=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{ .Manifest.Digest }}')
 
 # Signature: only the publish workflow of this repository, run from main or from a release tag, may have signed it.
 cosign verify \
