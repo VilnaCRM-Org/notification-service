@@ -21,7 +21,7 @@ teardown() {
   { cat .env.test; printf 'EVENT_TYPES=crm.broadcast,planted.unregistered\n'; } >"${tmp}/env"
   plant_replace .env.test "${tmp}/env"
   run make --no-print-directory check-event-types
-  assert_failure 1
+  assert_failure 2
   assert_output --partial 'planted.unregistered'
   assert_output --partial 'is not in the registry'
 }
@@ -32,6 +32,6 @@ teardown() {
   run ! cmp -s "${tmp}/contract.md" docs/producer-contract.md
   plant_replace docs/producer-contract.md "${tmp}/contract.md"
   run make --no-print-directory check-event-types
-  assert_failure 1
+  assert_failure 2
   assert_output --partial 'differs from the registry'
 }
