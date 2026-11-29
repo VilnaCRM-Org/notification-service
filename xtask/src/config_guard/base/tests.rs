@@ -5,11 +5,33 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 
-use super::{BaseTree as _, Failure, Git, Mode, entry_mode, names, run};
+use super::{BaseTree as _, Failure, Git, Mode, entry_mode, git_in, names, run};
 
 /// A directory that is not inside a git repository.
 fn outside_a_repository() -> PathBuf {
     std::env::temp_dir()
+}
+
+#[test]
+fn git_acts_on_the_directory_and_not_on_the_repository_a_hook_exports() {
+    let command = git_in(&outside_a_repository(), &["rev-parse"]);
+
+    let cleared: Vec<_> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ] {
+        assert!(cleared.iter().any(|name| name == variable), "{variable}");
+    }
 }
 
 #[test]
