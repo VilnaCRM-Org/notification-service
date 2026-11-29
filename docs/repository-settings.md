@@ -109,7 +109,7 @@ The jobs that are not required have a reason:
 - `bats-group` is one of six groups of the Bats suite; its aggregator `bats` fails when any group fails.
 - `clippy-sarif-upload` and `codeql` publish findings to code scanning. They are not gates, and they are skipped where code scanning is not available (see [Code scanning](#code-scanning)).
 
-The workflows `release.yml`, `template-sync-app.yml`, `template-sync-pat.yml` and `scheduled.yml` do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
+The workflows `release.yml`, `template-sync-app.yml`, `template-sync-pat.yml`, `scheduled.yml` and `capacity.yml` (started by hand to measure capacity) do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
 
 ## Merging
 

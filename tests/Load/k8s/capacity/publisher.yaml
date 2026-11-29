@@ -1,0 +1,113 @@
+# The publisher of the capacity run, for the Strimzi cluster `kafka` in the namespace of the run: one event of type
+# `load.test` at the rate EVENT_RATE (events per second, default 10), written to the topic `notifications` with the
+# console producer of the broker's own image. The data carries `seq` (a number that grows by one for each event, so a
+# client can prove that it lost none) and `sentAtMs` (its send time in epoch milliseconds, which the K6 scenario
+# `subscriptions` turns into a delivery latency). The service has no publishing route.
+#
+# The user is not the user of the service: the service only reads, and this one only writes.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: capacity-publisher
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: notifications
+          patternType: literal
+        operations:
+          - Write
+          - Describe
+        host: '*'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capacity-publisher
+  labels:
+    app.kubernetes.io/name: capacity-publisher
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capacity-publisher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capacity-publisher
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: publisher
+          image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
+          command: ['bash', '-c']
+          args:
+            - |
+              set -eu
+              # The user's Secret holds the JAAS line of the SCRAM login (key sasl.jaas.config).
+              {
+                echo 'security.protocol=SASL_PLAINTEXT'
+                echo 'sasl.mechanism=SCRAM-SHA-512'
+                echo "sasl.jaas.config=${SASL_JAAS_CONFIG}"
+                echo 'linger.ms=0'
+                echo 'acks=all'
+              } > /tmp/producer.properties
+              prefix="$(cat /proc/sys/kernel/random/uuid | cut -c1-24)"
+              per_tick=$(( EVENT_RATE / 10 ))
+              [ "${per_tick}" -ge 1 ] || per_tick=1
+              pause="0.1"
+              [ "${EVENT_RATE}" -ge 10 ] || pause="$(awk -v r="${EVENT_RATE}" 'BEGIN { printf "%.3f", 1 / r }')"
+              seq=0
+              while true; do
+                now="$(date +%s%3N)"
+                stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                awk -v n="${per_tick}" -v first="${seq}" -v prefix="${prefix}" -v now="${now}" -v stamp="${stamp}" 'BEGIN {
+                  for (i = 1; i <= n; i++) {
+                    printf "{\"id\":\"%s%012d\",\"type\":\"load.test\",\"occurredAt\":\"%s\",\"data\":{\"seq\":%d,\"sentAtMs\":%s}}\n", prefix, first + i, stamp, first + i, now
+                  }
+                }'
+                seq=$(( seq + per_tick ))
+                sleep "${pause}"
+              done | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka-kafka-bootstrap:9092 --topic notifications --producer.config /tmp/producer.properties
+          env:
+            - name: EVENT_RATE
+              value: '10'
+            - name: LOG_DIR
+              value: /tmp
+            - name: SASL_JAAS_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: capacity-publisher
+                  key: sasl.jaas.config
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
