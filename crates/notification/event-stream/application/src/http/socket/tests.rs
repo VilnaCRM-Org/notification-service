@@ -6,9 +6,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
-use event_stream_domain::{Batch, Cursor, TopicError, TopicReplay};
+use event_stream_domain::{Batch, Cursor, TopicError, TopicReplay, Transport};
 use test_support::fixture::stored_event;
 use test_support::log::{LogLine, LogRecorder};
+use test_support::metrics::MetricCall;
 use test_support::topic::ScriptedTopicReplay;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -1120,4 +1121,48 @@ async fn a_window_evicted_after_the_check_of_a_live_turn_leaves_the_kafka_read_t
         [error("binary frames are not supported")]
     );
     assert_eq!(replay.calls(), [Cursor::new(POSITION)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_evicted_subscriber_is_counted_as_a_slow_client_disconnect_of_the_websocket_transport() {
+    let node = node();
+    let pump = spawn_with(node.session(&["user.created"], None), &[Write::Stall]).await;
+    node.pass(1_001, "user.created");
+    settle().await;
+
+    pass_time(KEEP_ALIVE).await;
+
+    assert!(pump.ended().await);
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::SlowClientDisconnected(Transport::Ws)),
+        1
+    );
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::ConnectionClosed(Transport::Ws)),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_leaves_by_itself_is_not_counted_as_a_slow_client() {
+    let node = node();
+    let mut pump = spawn(node.session(&["user.created"], None)).await;
+
+    pump.send(Message::Close(None));
+    settle().await;
+    pump.hang_up();
+
+    assert!(pump.ended().await);
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::SlowClientDisconnected(Transport::Ws)),
+        0
+    );
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::ConnectionClosed(Transport::Ws)),
+        1
+    );
 }

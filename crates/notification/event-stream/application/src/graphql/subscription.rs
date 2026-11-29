@@ -18,7 +18,7 @@ use async_graphql::{
     Context, ContextSelectionSet, Json, Object, OutputType, Positioned, ServerResult,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::Sequence;
+use event_stream_domain::{Sequence, Transport};
 use futures_util::stream::{self, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
@@ -228,7 +228,11 @@ fn request(
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
     let cursor =
         read_cursor(link.last_event_id(), last_event_id).map_err(CursorFault::violation)?;
-    Ok(SubscriptionRequest { types, cursor })
+    Ok(SubscriptionRequest {
+        types,
+        cursor,
+        transport: Transport::GraphqlSse,
+    })
 }
 
 /// Registers the hub subscriber and reports the outcome through the link. A refusal is not

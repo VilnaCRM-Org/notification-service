@@ -103,6 +103,11 @@ impl Session {
         }))
     }
 
+    /// Counts the connection as closed because the client did not take its data in time.
+    pub(crate) fn note_slow_disconnect(&self) {
+        self.subscription.note_slow_disconnect();
+    }
+
     /// The number of event types the connection holds.
     pub(crate) fn type_count(&self) -> usize {
         self.subscription.type_count()

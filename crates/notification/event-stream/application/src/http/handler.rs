@@ -18,6 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use event_stream_domain::Transport;
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -233,9 +234,11 @@ pub async fn stream(
 ) -> Result<Response, Problem> {
     let types = parse_types(&params.types)?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        cursor,
+        transport: Transport::Sse,
+    })?;
     let chunks = with_keep_alive(
         stream::unfold(subscription, next_chunk),
         state.settings.keep_alive,
@@ -304,9 +307,11 @@ pub async fn ws(
         .as_deref()
         .map_or_else(|| Ok(BTreeSet::new()), parse_types)?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        cursor,
+        transport: Transport::Ws,
+    })?;
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
     let keep_alive = state.settings.keep_alive;
     Ok(upgrade

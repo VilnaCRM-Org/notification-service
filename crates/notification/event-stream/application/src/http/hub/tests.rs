@@ -7,6 +7,7 @@ use rstest::rstest;
 use shared_application::http::{Problem, TYPE_BLANK};
 use test_support::fixture::stored_event;
 use test_support::log::LogRecorder;
+use test_support::metrics::{MetricCall, RecordingMetrics};
 use tokio::time::timeout;
 use tracing::Level;
 
@@ -649,4 +650,71 @@ async fn a_poisoned_registry_is_taken_over() {
     assert!(hub.is_closed());
     drop(subscriber);
     assert!(timeout(WAIT, hub.drained()).await.is_ok());
+}
+
+fn started_with_metrics(settings: HubSettings, metrics: &RecordingMetrics) -> Arc<Hub> {
+    let hub = Hub::with_metrics(settings, Arc::new(metrics.clone()));
+    hub.start(Cursor::new(0));
+    hub
+}
+
+#[test]
+fn a_delivery_counts_the_frames_queued_by_event_type_and_times_the_fan_out() {
+    let metrics = RecordingMetrics::new();
+    let hub = started_with_metrics(SETTINGS, &metrics);
+    let _first = register(&hub, &["a"]);
+    let _second = register(&hub, &["a", "b"]);
+
+    hub.deliver(&event(1, "a"));
+    hub.deliver(&event(2, "b"));
+
+    assert_eq!(
+        metrics.calls(),
+        vec![
+            MetricCall::EventDelivered("a".to_owned(), 2),
+            MetricCall::SubscribersBehind(0),
+            MetricCall::FanOut,
+            MetricCall::EventDelivered("b".to_owned(), 1),
+            MetricCall::SubscribersBehind(0),
+            MetricCall::FanOut,
+        ]
+    );
+}
+
+#[test]
+fn a_subscriber_that_falls_behind_is_counted_and_not_delivered_to() {
+    let metrics = RecordingMetrics::new();
+    let hub = started_with_metrics(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 1,
+        },
+        &metrics,
+    );
+    let _slow = register(&hub, &["a"]);
+    let _fast_enough = register(&hub, &["b"]);
+
+    hub.deliver(&event(1, "a"));
+    hub.deliver(&event(2, "a"));
+
+    assert_eq!(
+        metrics.count(&MetricCall::EventDelivered("a".to_owned(), 1)),
+        1
+    );
+    assert_eq!(
+        metrics.count(&MetricCall::EventDelivered("a".to_owned(), 0)),
+        1
+    );
+    assert_eq!(metrics.count(&MetricCall::SubscribersBehind(1)), 1);
+}
+
+#[test]
+fn an_event_nobody_subscribed_to_records_nothing() {
+    let metrics = RecordingMetrics::new();
+    let hub = started_with_metrics(SETTINGS, &metrics);
+    let _other = register(&hub, &["b"]);
+
+    assert_eq!(hub.deliver(&event(1, "a")), None);
+
+    assert_eq!(metrics.calls(), Vec::new());
 }

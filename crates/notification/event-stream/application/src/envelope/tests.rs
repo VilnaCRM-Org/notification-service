@@ -386,3 +386,23 @@ fn the_reader_of_the_envelope_names_what_it_expects() {
 
     assert_eq!(expected.to_string(), "an envelope object");
 }
+
+#[test]
+fn every_reject_reason_has_its_own_fixed_snake_case_label() {
+    let labels: Vec<&str> = RejectReason::ALL
+        .iter()
+        .map(|reason| reason.label())
+        .collect();
+
+    assert_eq!(
+        labels,
+        [
+            "missing_value",
+            "value_too_large",
+            "shape",
+            "invalid_id",
+            "invalid_type",
+            "invalid_occurred_at"
+        ]
+    );
+}
