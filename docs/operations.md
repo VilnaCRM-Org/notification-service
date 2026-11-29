@@ -130,7 +130,7 @@ A client that reports a problem should quote the `x-request-id` of the response;
 2. The tail loop stops at once; a broker call in flight is cut.
 3. The hub closes: every SSE response ends after its queued events, every WebSocket gets its queued frames and the close code 1001, and a subscription request answers the 503 problem `the node is shutting down`. The process waits at most 2 seconds for the streams to end; a WebSocket client that takes no data is then left behind and cut without its close frame when the process exits.
 4. When the last in-flight request has completed, the process logs `stopped` and exits with status 0. An idle service exits within 2 seconds, also with the broker down.
-5. At t = `SHUTDOWN_GRACE_PERIOD` (default 10 seconds) with a connection still open, the process logs `grace period elapsed, forcing shutdown` at `WARN`, drops the remaining connections and exits with status 1 within 2 seconds.
+5. At t = `SHUTDOWN_GRACE_PERIOD` (default 30 seconds) with a connection still open, the process logs `grace period elapsed, forcing shutdown` at `WARN`, drops the remaining connections and exits with status 1 within 2 seconds.
 
 A tail loop that dies (`background task failed`) runs the same sequence from step 2 and ends with `serve failed` and exit status 1.
 
@@ -146,9 +146,24 @@ Exit statuses of `serve`:
 | 1 | the socket could not be bound, or the runtime failed | `serve failed` |
 | 2 | the configuration is invalid; nothing was started | one `invalid configuration` per problem |
 
-An SSE client that stopped taking data shortly before the signal keeps the HTTP drain open until the send bound ends its connection, about `STREAM_KEEP_ALIVE` after it stalled (see [The send bound and HTTP/2](#the-send-bound-and-http2)). A deployment in which exit status 0 matters in that case too keeps `STREAM_KEEP_ALIVE` (default 15 seconds) below `SHUTDOWN_GRACE_PERIOD`. With the defaults it is not, and such a shutdown can end with status 1.
+An SSE client that stopped taking data shortly before the signal keeps the HTTP drain open until the send bound ends its connection, about `STREAM_KEEP_ALIVE` after it stalled (see [The send bound and HTTP/2](#the-send-bound-and-http2)). That is why `SHUTDOWN_GRACE_PERIOD` must be longer than `STREAM_KEEP_ALIVE`: the defaults are 30 and 15 seconds, and a configuration whose grace period is not longer is invalid (`invalid configuration` for `SHUTDOWN_GRACE_PERIOD`, exit status 2, also from `check-config`), so a clean shutdown cannot end with status 1 because of a stalled stream.
 
-Set the orchestrator's termination timeout to at least 15 seconds, so that SIGKILL does not arrive before the grace period ends. The container healthcheck runs `["/app/service", "healthcheck"]` (the image has no shell) every 10 seconds with a timeout of 3 seconds and 3 retries; it probes `/ping` on the address in `APP_HOST` (the loopback address when `APP_HOST` is `0.0.0.0` or `::`, as in the image), so a service bound to one specific address is probed on that address.
+### Termination timeout and preStop delay
+
+The orchestrator's termination timeout, `terminationGracePeriodSeconds` on Kubernetes (`stop_grace_period` in Compose), must outlast the whole sequence, or SIGKILL ends the process before it can exit. The recommended value is the sum of four parts:
+
+```text
+terminationGracePeriodSeconds = preStop + SHUTDOWN_GRACE_PERIOD + STREAM_KEEP_ALIVE + margin
+                              =     10 +                    30 +                  15 +      5 = 60
+```
+
+- `preStop` is a sleep before SIGTERM (10 seconds). The pod is removed from the endpoints of its Service and from the API gateway's upstream list at the same moment the preStop hook starts, but the gateway learns of it a little later; the sleep keeps the process accepting connections until the gateway has stopped sending new ones. The image has no shell, so the hook is the `sleep` action of the kubelet (Kubernetes 1.30 or later). Without the sleep the first new clients after the signal get a refused connection.
+- `SHUTDOWN_GRACE_PERIOD` (30 seconds) is the drain of the process itself.
+- `STREAM_KEEP_ALIVE` (15 seconds) is the longest a stalled stream can still hold the drain open after the grace period began; the margin is for the kubelet's own latency. The Helm chart (`deploy/helm/notification-service`) computes the sum from its `lifecycle` values and refuses to render when the keep-alive is not below the grace period or an explicit `terminationGracePeriodSeconds` does not exceed the three parts. The Compose files of this repository keep `stop_grace_period: 15s`, a value a protected test pins: it covers an idle service, which exits within 2 seconds, but not a drain that waits for a stalled stream, so a Compose deployment that needs exit status 0 there sets `stop_grace_period: 60s` in its own override file.
+
+When `SHUTDOWN_GRACE_PERIOD` or `STREAM_KEEP_ALIVE` changes, change the termination timeout with them.
+
+The container healthcheck runs `["/app/service", "healthcheck"]` (the image has no shell) every 10 seconds with a timeout of 3 seconds and 3 retries; it probes `/ping` on the address in `APP_HOST` (the loopback address when `APP_HOST` is `0.0.0.0` or `::`, as in the image), so a service bound to one specific address is probed on that address.
 
 ## Event stream
 
