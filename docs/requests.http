@@ -72,8 +72,8 @@ Accept: text/event-stream
   "variables": { "types": ["user.created", "order.paid"] }
 }
 
-### GraphQL subscription over SSE (POST) of one user and one project: the arguments userId and projectId are optional UUIDs in lower case
-# The subscription receives the events of its types that its scope admits, as on the REST routes (docs/streaming-protocol.md, section "Scoped subscriptions and the gateway"): events without userId and projectId, the events of this user and the events of this project; an event that carries both ids reaches only a subscription that holds both. An invalid argument arrives inside the stream as the error VALIDATION_FAILED with one violation, code "format", on userId or projectId.
+### GraphQL subscription over SSE (POST) of one user and one project: the single argument `scope: EventScopeInput { userId, projectId }` has two optional members, UUIDs in lower case
+# The subscription receives the events of its types that its scope admits, as on the REST routes (docs/streaming-protocol.md, section "Scoped subscriptions and the gateway"): events without userId and projectId, the events of this user and the events of this project; an event that carries both ids reaches only a subscription that holds both. An invalid member arrives inside the stream as the error VALIDATION_FAILED with one violation, code "format", for each faulty member of the scope (userId or projectId).
 POST {{baseUrl}}/api/graphql
 Content-Type: application/json
 Accept: text/event-stream

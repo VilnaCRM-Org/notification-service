@@ -94,8 +94,8 @@ const TYPES_INVALID: &str = "`types` is empty or holds an empty name (`required`
     is not an event type name (`length` or `pattern`), or more than 100 distinct names \
     (`max_items`): one violation on `types`, which never echoes a name of the request. A \
     `userId` or `projectId` that is not a UUID in the 36-character hyphenated form in lower case \
-    is the same 422 problem with one violation, code `format`, on that parameter, which never \
-    echoes its value; the types are checked first.";
+    is the same 422 problem with one violation per faulty member, code `format`, on that \
+    parameter, which never echoes its value; the types are checked first.";
 
 /// The description of the 503 problem of both streaming routes.
 const NODE_UNAVAILABLE: &str = "The node is shutting down, starting, or at its subscriber \
