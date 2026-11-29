@@ -117,7 +117,7 @@ A producer must not use the name of one of its internal domain events as a type 
 - **At least once.** A producer may write an event twice (a retry after a late acknowledgement, a relay, a redrive); every copy has the same `id`.
 - **No deduplication in notification-service.** Both copies reach the client. **Clients deduplicate by `id`**, for at least the producer's retry horizon.
 - **No ordering guarantee.** Producers have several workers and retries, so records are not written in `occurredAt` order. **Clients sort by `occurredAt`** (equal times by `id`).
-- A producer does not rely on the service for anything else: no acknowledgement, no feedback, no replay by the service.
+- A producer does not rely on the service for anything else: no acknowledgement and no feedback reach the producer. Clients can replay: a client that resumes with a cursor receives the retained events of its types and scope above that cursor, back to the replay floor ([`streaming-protocol.md`](streaming-protocol.md#resume-the-window-and-the-replay-floor)). An event below the floor, or a record the service skipped, is never replayed, so a producer cannot count on replay to repair a lost or rejected event.
 
 ## When a record is rejected
 
@@ -132,7 +132,7 @@ The kit is in the repository, so that producer repositories can run it in their 
 
 The service checks the kit against its own parser: the test `producer_contract` in `crates/notification/event-stream/application/tests/integration/` fails when the registry is malformed (a name that breaks the pattern, a duplicate, an unknown scope or owner, a name outside its owner's namespace, a bad `deprecated` or `replacedBy`, a type without a sample, a sample the schema refuses, an invalid sample that the schema accepts) or when `parse_event`, the parser the service uses, accepts or refuses a sample or an invalid envelope differently from the file (including a malformed `userId` or `projectId`). It runs with `make integration-tests` and `make tests-with-coverage`.
 
-**Adding a type without a registry entry fails CI.** [`conformance/event-types.txt`](conformance/event-types.txt) holds the `EVENT_TYPES` line of the repository, generated from the registry (`jq -r '[.types[].name] | sort | join(",")' event-types.json`). The test fails when the line and the registry differ in either direction, and when a `docs/` file or kit file uses a name of the reserved `user.account.` family that has no registry entry. A producer repository does the same check on the types it writes with the files it copied from here.
+**This repository's CI checks registry parity and reserved names in `docs/` and kit files; each producer repository must run the same check on the types it writes.** [`conformance/event-types.txt`](conformance/event-types.txt) holds the `EVENT_TYPES` line of the repository, generated from the registry (`jq -r '[.types[].name] | sort | join(",")' event-types.json`). The test fails when the line and the registry differ in either direction, and when a `docs/` file or kit file uses a name of the reserved `user.account.` family that has no registry entry. A producer repository does the same check on the types it writes with the files it copied from here.
 
 ## Adding an event type
 

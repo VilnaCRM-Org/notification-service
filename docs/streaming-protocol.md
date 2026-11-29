@@ -493,7 +493,7 @@ At any point before the head, the request budget may expire; the answer is then 
 
 Faults of the operation travel through an accepted event stream, as the graphql-sse protocol requires: a page can read them, which a refused `EventSource` request would hide from it, and the graphql-sse client does not retry them. Each is answered with one single result `{"data":null,"errors":[...]}`, then `complete`, then the end of the body. No subscriber is registered, `subscribers` does not change, and no log entry is written.
 
-**Invalid arguments.** The one error has the `message` `The request failed validation.`, `extensions.code` `VALIDATION_FAILED` and `extensions.violations` with exactly one entry:
+**Invalid arguments.** The one error has the `message` `The request failed validation.`, `extensions.code` `VALIDATION_FAILED` and `extensions.violations` holding the violations of the first faulty argument. The arguments are checked in the order `types`, `scope`, cursor, and checking stops at the first that fails, so no violation of a later argument is included. A faulty `types` or cursor gives exactly one entry; a faulty `scope` gives one entry per malformed member, so a `scope` with a malformed `userId` and a malformed `projectId` gives two:
 
 | Input | `propertyPath` | `code` | `message` |
 | --- | --- | --- | --- |
@@ -502,10 +502,12 @@ Faults of the operation travel through an accepted event stream, as the graphql-
 | a name longer than 128 characters | `types` | `length` | `An event type must contain between 1 and 128 characters.` |
 | a name that breaks the pattern | `types` | `pattern` | `An event type must match ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$.` |
 | more than 100 distinct names | `types` | `max_items` | `types must hold 1 to 100 event type names` |
+| a `scope.userId` that is not a lower-case UUID | `userId` | `format` | `userId must be a UUID in lower case` |
+| a `scope.projectId` that is not a lower-case UUID | `projectId` | `format` | `projectId must be a UUID in lower case` |
 | a `Last-Event-ID` header that is not a cursor (text, a sign, blank, overflow) | `Last-Event-ID` | `format` | `Last-Event-ID must be a decimal unsigned 64-bit integer` |
 | a `lastEventId` argument that is not a cursor, also beside a valid header | `lastEventId` | `format` | `lastEventId must be a decimal unsigned 64-bit integer` |
 
-The names are checked in list order, and the first fault answers; a repeated name counts once. The types are checked before the cursor and the header before the argument, and only the first failing check answers. No message echoes a value of the request. For example, `subscription { events(types: []) { id type data } }` is answered with these blocks after the head and the comment:
+The names are checked in list order, and the first fault answers; a repeated name counts once. The types are checked before the scope, the scope before the cursor and the header before the argument, and only the first failing argument answers. No message echoes a value of the request. For example, `subscription { events(types: []) { id type data } }` is answered with these blocks after the head and the comment:
 
 ```text
 event: next
