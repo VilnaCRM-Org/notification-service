@@ -16,7 +16,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 
 ## Health-probe runbook
 
-`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment. The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency` and `cause` (the whole error chain, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
+`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment: the fixed message of the dependency, which for a failure that the service can tell apart ends with a fixed reason, a closed set of texts (`Event stream is not ready: the TLS handshake failed`, `Event stream is not ready: authentication failed`). The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency` and `cause` (the whole error chain, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
 
 `GET /ping` is the liveness check. It touches no dependency, so a dependency outage never restarts a healthy process. Use `/ping` for container and process liveness and `/api/health` for readiness behind a load balancer.
 
@@ -52,11 +52,24 @@ Wire identifier: `dependency` is `event_stream`. The probe reads no broker: it r
 The `cause` of the `health probe failed` line names the first reason that holds:
 
 - `the topic is unreachable`, `the topic does not exist` or `the topic must have exactly one partition`: the start-up fault of the tail (see the entries `event topic unreachable` and `event topic invalid`);
+- `the TLS handshake with the broker failed: check that KAFKA_TLS_CA_FILE holds the authority that signed the certificate of the broker` (the health answer reads `Event stream is not ready: the TLS handshake failed`): the broker answers, but its certificate does not chain to the trusted authorities (the file of `KAFKA_TLS_CA_FILE`, or the public roots when it is unset), the file cannot be read any more or holds no certificate, or the broker refused the handshake. It replaces `the topic is unreachable`, in the start-up fault and in the stale observation alike. See [the TLS entries](#the-tls-handshake-with-the-broker-failed);
+- `the broker rejected the SASL credentials: check KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD and KAFKA_SASL_MECHANISM` (the health answer reads `Event stream is not ready: authentication failed`): the TLS handshake passed and the SASL exchange failed. It replaces `the topic is unreachable` in the same way. See [the credentials entry](#the-broker-rejected-the-sasl-credentials);
 - `the node is starting`: the tail has not reached its start goal yet;
 - `the topic is unreachable`: the watermark reads of a started node have failed for longer than `EVENT_TAIL_STALE_AFTER`;
 - `the event tail is behind`: the position of a started node has stayed below the end of the topic for longer than `EVENT_TAIL_STALE_AFTER`.
 
-A started node whose probe fails still accepts subscriptions. Check `GET /api/events/status` (`state`, `reason`, `brokerReachable`, `lag`) and the reachability of `KAFKA_BOOTSTRAP_SERVERS` from the service's network.
+A started node whose probe fails still accepts subscriptions. Check `GET /api/events/status` (`state`, `reason`, `brokerReachable`, `lag`) and the reachability of `KAFKA_BOOTSTRAP_SERVERS` from the service's network. The response of `GET /api/health` says `Event stream is not ready` for every cause, and adds `: the TLS handshake failed` when the broker refused the TLS handshake and `: authentication failed` when it rejected the SASL credentials; both reasons are fixed texts and never carry the error. The full cause is the log line `health probe failed`, and the line `event topic unreachable` (start-up) or `event tail failed` carries the error chain of the first failure, whose second part names a TLS or a SASL failure (`the TLS handshake failed: ...`, `the SASL credentials were rejected: ...`). `GET /ping` stays up throughout.
+
+#### The TLS handshake with the broker failed
+
+1. Read the error chain of `event topic unreachable` or `event tail failed`. `UnknownIssuer` or `invalid peer certificate` means the certificate of the broker does not chain to the trusted authorities; `no certificates found` or `Failed to open CA bundle` means the file of `KAFKA_TLS_CA_FILE` is empty, not PEM or gone; `NotValidForName` means the host in `KAFKA_BOOTSTRAP_SERVERS` is not a name of the broker certificate.
+2. With Strimzi, `KAFKA_TLS_CA_FILE` must hold the `ca.crt` of the secret `<cluster>-cluster-ca-cert`, mounted as a directory (not with `subPath`, which the kubelet never updates), and `KAFKA_BOOTSTRAP_SERVERS` must be an address of the TLS listener, for example `<cluster>-kafka-bootstrap.<namespace>.svc:9093`.
+3. Compare the file with the cluster: `kubectl get secret <cluster>-cluster-ca-cert -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject -enddate`. Replace the file or the secret; the next connection of the node reads it, no restart is needed, and the probe passes again within seconds of the first successful read.
+4. Without `KAFKA_TLS_CA_FILE` the node trusts the public roots only, which never include a private authority.
+
+#### The broker rejected the SASL credentials
+
+The TLS handshake passed, so the CA is right. Check `KAFKA_SASL_USERNAME`, `KAFKA_SASL_MECHANISM` (a Strimzi `KafkaUser` of type `scram-sha-512` needs `SCRAM-SHA-512`) and `KAFKA_SASL_PASSWORD`, which comes from the key `password` of the secret that Strimzi writes for the user. The value of the password is never logged. The user needs the `Describe` and `Read` operations on the topic; a missing ACL is not a credentials failure and shows as an unavailable topic with a broker error in the chain.
 
 ### Several failures at once
 
@@ -187,7 +200,29 @@ The service only reads: it produces nothing, joins no consumer group and commits
 | transactions | producers | keep them short | the service reads with read-committed isolation: a record of an open transaction, and every record after it, waits until the transaction ends |
 | access rights | broker | `Describe` and `Read` on the topic for the service's principal | the service reads metadata, watermarks and records, and nothing else |
 
-The connection settings of the service are the `KAFKA_*` variables of `docs/environment.md`: the security protocol (`KAFKA_SECURITY_PROTOCOL`, plaintext, TLS or SASL), the client id and the time-outs. Each node holds one Kafka connection for its tail, one for its watermark reads, and up to `EVENT_REPLAY_PERMITS` readers for replays, which stay open for the next replay. Every call to a broker is bounded by `KAFKA_REQUEST_TIMEOUT` (the tail's fetch also by `KAFKA_FETCH_MAX_WAIT`), so a broker that does not answer can never hang a node.
+The connection settings of the service are the `KAFKA_*` variables of `docs/environment.md`: the security protocol (`KAFKA_SECURITY_PROTOCOL`, plaintext, TLS or SASL), the certificate authorities for TLS (`KAFKA_TLS_CA_FILE`, see [Connecting to a cluster with a private certificate authority](#connecting-to-a-cluster-with-a-private-certificate-authority)), the client id and the time-outs. Each node holds one Kafka connection for its tail, one for its watermark reads, and up to `EVENT_REPLAY_PERMITS` readers for replays, which stay open for the next replay. Every call to a broker is bounded by `KAFKA_REQUEST_TIMEOUT` (the tail's fetch also by `KAFKA_FETCH_MAX_WAIT`), so a broker that does not answer can never hang a node.
+
+#### Connecting to a cluster with a private certificate authority
+
+The company cluster is Strimzi on Kubernetes. Its brokers present certificates that the Strimzi cluster CA signed, a private authority, so the service must trust that authority and log in as a SCRAM user. Both come from secrets that Strimzi writes:
+
+| Setting | Value | Source |
+| --- | --- | --- |
+| `KAFKA_SECURITY_PROTOCOL` | `sasl_ssl` | the listener of the cluster has `tls: true` and `authentication: scram-sha-512` |
+| `KAFKA_BOOTSTRAP_SERVERS` | `<cluster>-kafka-bootstrap.<namespace>.svc:9093` | the service of the TLS listener; the name must be one the broker certificates carry |
+| `KAFKA_TLS_CA_FILE` | `/etc/kafka-ca/ca.crt` | the key `ca.crt` of the secret `<cluster>-cluster-ca-cert`, mounted as a volume |
+| `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` | `SCRAM-SHA-512`, the name of the `KafkaUser` | the `KafkaUser` of the service, with `Describe` and `Read` on the topic |
+| `KAFKA_SASL_PASSWORD` | the key `password` of the secret that has the name of the `KafkaUser` | `secretKeyRef` of the pod; never a plain value in a manifest |
+
+`KAFKA_TLS_CA_FILE` replaces the public roots: the node trusts exactly the certificates in the file, and a file with several certificates (a bundle) trusts all of them. `check-config` and `serve` refuse a file that cannot be read or holds no PEM certificate, and refuse the variable with a protocol that has no TLS.
+
+The file is read again each time the node opens a Kafka connection. The tail, the watermark reads and each replay reader open a new one at their first call and again after any failed call, and keep a connection that works. A renewal of the cluster CA therefore needs no restart:
+
+1. Strimzi adds the new certificate to `ca.crt` next to the old one and the kubelet updates the mounted file (up to a minute or two);
+2. the brokers are rolled and present certificates of the new authority; their old connections end, and each node reconnects, reading the bundle that now holds the new certificate;
+3. after the old certificate has left the secret, the bundle holds the new one only, which is the authority of the brokers by then.
+
+A connection that is still open keeps the trust it was made with, and never drops by itself because the file changed. A file that was replaced by one that does not match the brokers is noticed at the next reconnection, as `the TLS handshake with the broker failed` in the readiness probe; restore the file and the next connection passes. Client certificates (the Strimzi `tls` user type) and OAUTHBEARER are not supported.
 
 #### Oversized records
 
@@ -195,7 +230,7 @@ The limit is that of the [producer contract](producer-contract.md#size). Every n
 
 ### Readiness and the status route
 
-A node accepts subscriptions from the first time its position reached the end of the topic (it is then `started`, and writes `event tail ready`). Its readiness probe, the `event_stream` entry of `GET /api/health`, is stricter: it passes only while the last successful watermark read and the last time the position reached the end are each at most `EVENT_TAIL_STALE_AFTER` old (default 10 seconds). A load balancer that routes new clients by `GET /api/health` therefore stops sending them to a node that is cut off from Kafka, or whose tail is stuck, while the other nodes deliver. The probe fails with the first of four reasons that holds, which the log line `health probe failed` carries as its `cause`; the [runbook entry `Event stream is not ready`](#event-stream-is-not-ready) explains each:
+A node accepts subscriptions from the first time its position reached the end of the topic (it is then `started`, and writes `event tail ready`). Its readiness probe, the `event_stream` entry of `GET /api/health`, is stricter: it passes only while the last successful watermark read and the last time the position reached the end are each at most `EVENT_TAIL_STALE_AFTER` old (default 10 seconds). A load balancer that routes new clients by `GET /api/health` therefore stops sending them to a node that is cut off from Kafka, or whose tail is stuck, while the other nodes deliver. The probe fails with the first of four reasons that holds (the first and the third are replaced by a TLS or a credentials reason when the broker refused the connection for its security), which the log line `health probe failed` carries as its `cause`; the [runbook entry `Event stream is not ready`](#event-stream-is-not-ready) explains each:
 
 1. the start-up fault of the topic: `the topic is unreachable`, `the topic does not exist` or `the topic must have exactly one partition`;
 2. `the node is starting`;

@@ -477,6 +477,7 @@ fn no_problem_line_prints_a_value() {
             sasl_mechanism: some("mechanism-value"),
             sasl_username: some("username-value"),
             sasl_password: some("s3cret-value"),
+            tls_ca_file: some("ca-value"),
             client_id: some(""),
             request_timeout: some("request-value"),
             connect_timeout: some("connect-value"),
@@ -492,4 +493,105 @@ fn no_problem_line_prints_a_value() {
     for (variable, reason) in reported {
         assert!(!reason.contains("value"), "{variable}: {reason}");
     }
+}
+
+const CA_FORBIDDEN: &str = "must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl";
+const CA_UNREADABLE: &str = "must name a file that the service can read";
+const CA_WITHOUT_CERTIFICATE: &str = "must name a PEM file with at least one certificate";
+
+/// The arguments of a TLS protocol with the CA file `path`; a SASL protocol gets credentials.
+fn with_ca_file(protocol: &str, path: &str) -> ServeArgs {
+    let mut args = if protocol.starts_with("sasl") {
+        sasl(protocol, "SCRAM-SHA-512")
+    } else {
+        with_kafka(|a| a.security_protocol = some(protocol))
+    };
+    args.kafka.tls_ca_file = some(path);
+    args
+}
+
+#[test]
+fn without_the_variable_no_ca_file_is_trusted() {
+    assert_eq!(kafka(valid()).tls_ca_file, None);
+}
+
+#[rstest]
+#[case::ssl("ssl")]
+#[case::sasl_ssl("sasl_ssl")]
+fn a_tls_protocol_trusts_a_readable_ca_file(#[case] protocol: &str) {
+    let file = TempFile::with(&format!("trusted-{protocol}.pem"), CA_PEM);
+
+    let settings = kafka(with_ca_file(protocol, file.path()));
+
+    assert_eq!(settings.tls_ca_file.as_deref(), Some(file.path()));
+}
+
+#[test]
+fn a_bundle_of_two_certificates_is_accepted() {
+    let bundle = format!("# the old CA\n{CA_PEM}# the new CA\n{CA_PEM}");
+    let file = TempFile::with("bundle.pem", &bundle);
+
+    let settings = kafka(with_ca_file("ssl", file.path()));
+
+    assert_eq!(settings.tls_ca_file.as_deref(), Some(file.path()));
+}
+
+#[rstest]
+#[case::plaintext("plaintext")]
+#[case::sasl_plaintext("sasl_plaintext")]
+fn a_protocol_without_tls_forbids_the_ca_file_even_when_it_is_readable(#[case] protocol: &str) {
+    let file = TempFile::with(&format!("forbidden-{protocol}.pem"), CA_PEM);
+
+    let reported = problems(with_ca_file(protocol, file.path()));
+
+    assert_eq!(reported, [("KAFKA_TLS_CA_FILE", CA_FORBIDDEN.to_owned())]);
+}
+
+#[test]
+fn the_default_protocol_forbids_the_ca_file() {
+    let args = with_kafka(|a| a.tls_ca_file = some("/etc/kafka/ca.crt"));
+
+    assert_eq!(
+        problems(args),
+        [("KAFKA_TLS_CA_FILE", CA_FORBIDDEN.to_owned())]
+    );
+}
+
+#[rstest]
+#[case::missing("/nonexistent/service-config-ca.pem")]
+#[case::a_directory("/")]
+#[case::empty("")]
+fn a_ca_file_that_cannot_be_read_is_rejected_without_its_path(#[case] path: &str) {
+    let reported = problems(with_ca_file("ssl", path));
+
+    assert_eq!(reported, [("KAFKA_TLS_CA_FILE", CA_UNREADABLE.to_owned())]);
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::text("not a certificate\n")]
+#[case::a_key_only("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n")]
+fn a_ca_file_without_a_certificate_is_rejected(#[case] contents: &str) {
+    let file = TempFile::with("no-certificate.pem", contents);
+
+    let reported = problems(with_ca_file("sasl_ssl", file.path()));
+
+    assert_eq!(
+        reported,
+        [("KAFKA_TLS_CA_FILE", CA_WITHOUT_CERTIFICATE.to_owned())]
+    );
+}
+
+#[test]
+fn an_invalid_protocol_hides_the_ca_file_problems() {
+    let args = ServeArgs {
+        kafka: KafkaArgs {
+            security_protocol: some("tls"),
+            tls_ca_file: some("/nonexistent/service-config-ca.pem"),
+            ..valid().kafka
+        },
+        ..valid()
+    };
+
+    assert_eq!(variables(args), ["KAFKA_SECURITY_PROTOCOL"]);
 }

@@ -209,7 +209,7 @@ fn the_debug_output_of_the_kafka_arguments_changes_only_the_password() {
         format!("{args:?}"),
         "KafkaArgs { bootstrap_servers: Some(\"a:9092\"), topic: None, security_protocol: None, \
          sasl_mechanism: None, sasl_username: Some(\"reader\"), sasl_password: Some(<redacted>), \
-         client_id: None, request_timeout: None, connect_timeout: None, fetch_max_wait: None, \
+         tls_ca_file: None, client_id: None, request_timeout: None, connect_timeout: None, fetch_max_wait: None, \
          retry_delay: Some(\"2s\") }"
     );
 }
@@ -397,6 +397,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "KAFKA_SASL_PASSWORD",
         "KAFKA_SASL_USERNAME",
         "KAFKA_SECURITY_PROTOCOL",
+        "KAFKA_TLS_CA_FILE",
         "KAFKA_TOPIC",
         "LOG_LEVEL",
         "MAX_SUBSCRIBERS",
