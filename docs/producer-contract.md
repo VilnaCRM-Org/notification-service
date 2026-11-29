@@ -30,11 +30,11 @@ A producer writes one Kafka record per event to the one topic of the deployment 
 | `id` | yes | a UUID in the 36-character hyphenated form. Write it in lower case; the service accepts either case and lowers it. Use UUID version 7. Not a prefix with hex digits, not the 32-character form without hyphens: both are rejected as `invalid id`. Writing the same event twice (a retry) must reuse the same `id`: clients deduplicate by it. |
 | `type` | yes | a registered event type name, see [Event types and versioning](#event-types-and-versioning) |
 | `occurredAt` | yes | an RFC 3339 time in UTC, ending with `Z` or `+00:00`, from 1970 to 9999, with an optional fraction of seconds: the time the event happened. Any other offset is rejected as `invalid occurredAt`. |
-| `data` | yes | any JSON value that follows the schema of the type in the registry, within the [size](#size) limit |
+| `data` | yes | a JSON object that follows the schema of the type in the registry, within the [size](#size) limit. The service itself accepts any JSON value and does not check the schema, so the producer does. |
 | `userId` | when the type's scope says so | the user the event is about, see [Scope](#scope-userid-and-projectid) |
 | `projectId` | when the type's scope says so | the project the event is about |
 
-Members outside this table are ignored by the service and never reach a client. A member name that occurs twice anywhere in the object makes the record invalid. A producer may also set the Kafka header `traceparent` (W3C Trace Context) to link its trace to the delivery; the service does not forward it today.
+Members outside this table are ignored by the service and never reach a client. A member name that occurs twice among the top-level members of the envelope makes the record invalid. Inside `data` a repeated name is not rejected and the last value wins, so a producer never writes one: another JSON reader may keep the first value instead. A producer may also set the Kafka header `traceparent` (W3C Trace Context) to link its trace to the delivery; the service does not forward it today.
 
 ## Scope: userId and projectId
 
@@ -73,7 +73,7 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 | `crm.broadcast` | `core-service` | none | A short message for every subscriber of the type, such as an announcement or a maintenance notice |
 <!-- event-types:end -->
 
-`make check-event-types` (gate G32, stage 2 of `make ci`) fails when the registry has a type name that breaks the naming rule, a duplicate, an unknown scope, a data schema that is not an object schema that states `additionalProperties`, when the table above differs from the registry, or when a configuration file of this repository (`.env`, `.env.test`, the compose files) sets `EVENT_TYPES` to a name that the registry does not list. A type therefore cannot be added to a deployment or to this page without a registry entry.
+`make check-event-types` (gate G32, stage 2 of `make ci`) fails when the registry does not parse (an unknown scope or member, a missing `data`), has a type name that breaks the naming rule, a duplicate, an owner that is not a service name, or a data schema that is not an object schema that states `additionalProperties`, when the table above differs from the registry, or when a configuration file of this repository (`.env`, `.env.test`, the compose files) sets `EVENT_TYPES` to a name that the registry does not list. The gate does not check a data schema against the JSON Schema meta-schema: a malformed keyword value (for example `required: message`) is found by the validator library that the producer uses on its own samples. A type therefore cannot be added to a deployment or to this page without a registry entry. The job runs on every pull request, also when only documentation changes.
 
 **To add a type,** a producer team opens a pull request here that adds the entry to `event-types.yaml`, pastes the output of `table` between the markers, and, when the type is scoped, adds a sample to the [conformance kit](#conformance-kit). Adding a type to the registry does not make the service validate `data` against its schema: the service checks the envelope only (the registry's schema is for producers and for the gateway), so a producer validates `data` itself.
 
@@ -124,13 +124,13 @@ The log does not name the producer, because the record carries no producer membe
 
 ## Conformance kit
 
-[`docs/producer-kit/`](producer-kit/) holds sample envelopes that producer repositories can run in their own CI:
+[`producer-kit/`](../producer-kit/) holds sample envelopes that producer repositories can run in their own CI. The kit is at the top level of the repository, not under `docs/`, so that a change to it counts as a code change and runs the parser test. The kit tests the envelope: the type names of the scoped samples are illustrations, not registered types, and `registeredType` in the manifest says which is which (a test compares the flag with the registry).
 
-- `valid/*.json`: envelopes the service accepts, among them scoped events with `userId` and `projectId`, a UUID v7 and a fractional `occurredAt`.
+- `valid/*.json`: envelopes the service accepts, among them scoped events with `userId` and `projectId`, a UUID v7 and a fractional `occurredAt`. A sample with a registered type has an object as `data` that follows the schema of the type.
 - `invalid/*`: envelopes the service rejects (one is deliberately not JSON, so it has a `.txt` name), one rule each, among them the `prefix + hex` id that core-service builds today.
-- `manifest.json`: for each sample whether it is accepted and the `reason` of a rejection (the texts of the table above), and `maxDataBytes`.
+- `manifest.json`: for each sample whether it is accepted and the `reason` of a rejection (the texts of the table above), and `maxDataBytes` and, for a valid sample, `registeredType`.
 
-A producer repository copies the directory (or reads it from a pinned tag of this repository), builds each envelope with its own code for the valid samples, and checks that its own validator accepts exactly the valid samples and rejects each invalid sample with the matching rule. This repository runs the same files through the real envelope parser in the test `crates/notification/event-stream/application/tests/producer_kit.rs`, so the samples and the code cannot drift apart: a rule that changes in the parser fails that test until the kit and this page change with it.
+A producer repository copies the directory (or reads it from a pinned tag of this repository), builds each envelope with its own code for the valid samples, and checks that its own envelope validator accepts exactly the valid samples and rejects each invalid sample with the matching rule. This repository runs the same files through the real envelope parser in the test `crates/notification/event-stream/application/tests/producer_kit.rs`, so the samples and the code cannot drift apart: a rule that changes in the parser fails that test until the kit and this page change with it.
 
 ## Checklist for a new producer
 

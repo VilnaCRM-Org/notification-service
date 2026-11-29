@@ -129,7 +129,11 @@ fn load(path: &std::path::Path) -> Result<Registry, String> {
 
 /// The report text and whether the check passed.
 fn check(args: &CheckArgs) -> Result<(String, bool), String> {
-    let registry = load(&args.registry.registry)?;
+    let registry = match registry::parse(&read(&args.registry.registry)?) {
+        Ok(registry) => registry,
+        // A registry that does not parse (an unknown scope, a misspelt member) is a registry problem.
+        Err(reason) => return Ok((format!("error: {reason}"), false)),
+    };
     let mut problems = registry::check(&registry);
     let contract = read(&args.contract)?;
     match registry::between_markers(&contract) {

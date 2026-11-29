@@ -1,4 +1,4 @@
-//! The producer conformance kit (`docs/producer-kit/`) against the real envelope parser, so that the
+//! The producer conformance kit (`producer-kit/`) against the real envelope parser, so that the
 //! documentation samples and the code cannot drift apart.
 
 use std::collections::BTreeSet;
@@ -25,10 +25,12 @@ mod kit {
         file: String,
         accepted: bool,
         reason: Option<String>,
+        #[serde(rename = "registeredType")]
+        registered_type: Option<bool>,
     }
 
     fn kit() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../docs/producer-kit")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../producer-kit")
     }
 
     fn manifest() -> Manifest {
@@ -80,6 +82,45 @@ mod kit {
                 sample.file
             );
         }
+    }
+
+    /// The names listed in `event-types.yaml` (the lines `  - name: <type>`).
+    fn registered_types() -> BTreeSet<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../event-types.yaml");
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("  - name: "))
+            .map(|name| name.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_valid_sample_says_whether_its_type_is_registered_and_the_registry_agrees() {
+        let registered = registered_types();
+        assert!(!registered.is_empty());
+        let manifest = manifest();
+        for sample in manifest.samples.iter().filter(|sample| sample.accepted) {
+            let claimed = sample
+                .registered_type
+                .unwrap_or_else(|| panic!("{} lacks registeredType", sample.file));
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(kit().join(&sample.file)).unwrap()).unwrap();
+            let name = value["type"].as_str().unwrap();
+            assert_eq!(registered.contains(name), claimed, "{}", sample.file);
+            // A registered type is written with an object as `data`, as its registry schema says.
+            if claimed {
+                assert!(value["data"].is_object(), "{}", sample.file);
+            }
+        }
+        assert!(
+            manifest
+                .samples
+                .iter()
+                .filter(|sample| !sample.accepted)
+                .all(|sample| sample.registered_type.is_none()),
+            "registeredType belongs to the valid samples"
+        );
     }
 
     #[test]

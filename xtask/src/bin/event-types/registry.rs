@@ -76,7 +76,7 @@ pub(crate) fn is_type_name(name: &str) -> bool {
     let mut previous_separator = true;
     for (position, byte) in name.bytes().enumerate() {
         let alphanumeric = byte.is_ascii_lowercase() || (byte.is_ascii_digit() && position > 0);
-        let separator = position > 0 && matches!(byte, b'.' | b'_' | b'-');
+        let separator = matches!(byte, b'.' | b'_' | b'-');
         if separator && previous_separator {
             return false;
         }

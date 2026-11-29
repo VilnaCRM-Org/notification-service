@@ -225,10 +225,9 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make check-requirements
 
+  # No change filter: a documentation-only change (the table of the producer contract) must fail here.
   check-event-types:
     name: Event type registry
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

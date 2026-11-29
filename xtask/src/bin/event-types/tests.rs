@@ -133,6 +133,49 @@ fn an_empty_or_oversized_registry_is_refused() {
 }
 
 #[test]
+fn owners_are_lowercase_words_joined_by_single_hyphens() {
+    let owner_problems = |owner: &str| {
+        registry::check(
+            &registry::parse(&VALID.replace("owner: core-service", &format!("owner: {owner}")))
+                .unwrap(),
+        )
+        .into_iter()
+        .filter(|problem| problem.contains("is not a service name"))
+        .count()
+    };
+    for good in ["core-service", "svc", "a1", "user-service-2"] {
+        assert_eq!(owner_problems(good), 0, "{good}");
+    }
+    for bad in [
+        "core_Service",
+        "9svc",
+        "core--service",
+        "a_b",
+        "-core",
+        "core-",
+        "Core",
+    ] {
+        assert_eq!(owner_problems(bad), 1, "{bad}");
+    }
+}
+
+#[test]
+fn a_registry_with_exactly_the_most_types_is_accepted() {
+    let rows = |count: usize| -> String {
+        let rows: Vec<String> = (0..count)
+            .map(|index| {
+                format!("  - {{name: t{index}, owner: svc, scope: none, description: d, data: {{type: object, additionalProperties: true}}}}")
+            })
+            .collect();
+        format!("version: 1\ntypes:\n{}\n", rows.join("\n"))
+    };
+    let at_the_limit = registry::check(&registry::parse(&rows(1_000)).unwrap());
+    assert_eq!(at_the_limit, Vec::<String>::new());
+    let over = registry::check(&registry::parse(&rows(1_001)).unwrap());
+    assert_eq!(over, ["more than 1000 types"]);
+}
+
+#[test]
 fn unknown_members_and_scopes_do_not_parse() {
     assert!(registry::parse("version: 1\ntypes: []\nextra: 1\n").is_err());
     assert!(registry::parse(&VALID.replace("scope: none", "scope: team")).is_err());
@@ -267,8 +310,23 @@ fn the_command_checks_prints_and_reports() {
     assert_eq!(code, ExitCode::FAILURE);
     assert!(out.contains("lacks the markers"));
 
+    fs::write(&registry_path, VALID.replace("scope: none", "scope: team")).unwrap();
+    let (code, out, err) = command(&[
+        "check",
+        "--registry",
+        registry_arg,
+        "--contract",
+        contract_arg,
+    ]);
+    assert_eq!(code, ExitCode::FAILURE);
+    assert!(out.starts_with("error: event-types.yaml is not valid") && out.contains("team"));
+    assert_eq!(err, "");
+
     let missing = dir.join("missing");
     let (code, _, err) = command(&["value", "--registry", missing.to_str().unwrap()]);
+    assert_eq!(code, ExitCode::from(2));
+    assert!(err.contains("could not run: cannot read"));
+    let (code, _, err) = command(&["check", "--registry", missing.to_str().unwrap()]);
     assert_eq!(code, ExitCode::from(2));
     assert!(err.contains("could not run: cannot read"));
     fs::write(&registry_path, "not: [valid").unwrap();
