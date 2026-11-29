@@ -6,8 +6,11 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use event_stream_domain::{Batch, Cursor, EventType, Offset, TopicError, TopicRecord, TopicReplay};
+use event_stream_domain::{
+    Batch, Cursor, EventType, Offset, Scope, TopicError, TopicRecord, TopicReplay,
+};
 use rstest::rstest;
+use test_support::fixture::scoped_event;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
@@ -16,11 +19,13 @@ use tokio::task::JoinHandle;
 use tokio::task::coop::{consume_budget, has_budget_remaining};
 use tokio::time::timeout;
 use tracing::Level;
+use uuid::Uuid;
 
 use super::{
     EndReason, ReplaySettings, Step, Subscription, SubscriptionRequest, Subscriptions,
     TooManyTypes, log_replay_failed,
 };
+use crate::http::frame::Frame;
 use crate::http::hub::{Hub, HubError, HubSettings};
 use crate::http::test_node::{Node, REPLAY, names};
 use crate::status::SubscriberCount as _;
@@ -424,6 +429,7 @@ fn open_answers_the_refusal_of_the_hub_and_registers_nothing() {
     let (node, _replay) = quiet_node(0);
     let request = SubscriptionRequest {
         types: names(&["a"]),
+        scope: Scope::GLOBAL,
         cursor: None,
     };
     let not_started = Subscriptions::new(
@@ -1621,4 +1627,212 @@ async fn a_live_step_serves_the_window_and_the_live_queue_like_a_step() {
     assert_eq!(frames, [997, 999, 1_001]);
     assert_eq!(replay.calls(), Vec::<Cursor>::new());
     assert_eq!(subscription.position(), Cursor::new(1_001));
+}
+
+// ----- scope -----------------------------------------------------------------------------------
+
+const ALICE: u128 = 0x0193_0000_0000_7000_8000_0000_0000_0001;
+const BOB: u128 = 0x0193_0000_0000_7000_8000_0000_0000_0002;
+const PROJECT: u128 = 0x0193_0000_0000_7000_8000_0000_0000_00a1;
+const OTHER_PROJECT: u128 = 0x0193_0000_0000_7000_8000_0000_0000_00a2;
+
+fn user(value: u128) -> Scope {
+    Scope::new(Some(Uuid::from_u128(value)), None)
+}
+
+fn project(value: u128) -> Scope {
+    Scope::new(None, Some(Uuid::from_u128(value)))
+}
+
+fn both(user: u128, project: u128) -> Scope {
+    Scope::new(Some(Uuid::from_u128(user)), Some(Uuid::from_u128(project)))
+}
+
+/// Whose event `id` is: 1 mod 5 Alice, 2 mod 5 Bob, 3 mod 5 the project, 4 mod 5 Alice in the
+/// project, 0 mod 5 nobody (a global event).
+fn scope_of(id: u64) -> Scope {
+    match id % 5 {
+        1 => user(ALICE),
+        2 => user(BOB),
+        3 => project(PROJECT),
+        4 => both(ALICE, PROJECT),
+        _ => Scope::GLOBAL,
+    }
+}
+
+/// The ids of `ids` that a subscription of `scope` receives.
+fn admitted(ids: RangeInclusive<u64>, scope: Scope) -> Vec<u64> {
+    ids.filter(|id| scope.admits(&scope_of(*id))).collect()
+}
+
+fn scoped_json(id: u64) -> String {
+    let scope = scope_of(id);
+    let members: String = [
+        scope
+            .user_id()
+            .map(|member| format!(r#","userId":"{member}""#)),
+        scope
+            .project_id()
+            .map(|member| format!(r#","projectId":"{member}""#)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        r#"{{"id":"00000000-0000-0000-0000-{id:012x}","type":"a","occurredAt":"2026-01-01T00:00:00Z","data":{{"n":{id}}}{members}}}"#
+    )
+}
+
+/// The record at the offset of the event `id`, carrying the scope of [`scope_of`].
+fn scoped_record(id: u64) -> TopicRecord {
+    TopicRecord {
+        offset: Offset::new(id.saturating_sub(1)),
+        value: Some(scoped_json(id).into_bytes()),
+    }
+}
+
+fn scoped_page(ids: RangeInclusive<u64>, next: u64) -> Batch {
+    Batch {
+        records: ids.map(scoped_record).collect(),
+        next: Cursor::new(next),
+    }
+}
+
+/// What the tail does with each valid event of `ids`, of the type `a` and the scope of
+/// [`scope_of`].
+fn pass_scoped(node: &Node, ids: RangeInclusive<u64>) {
+    for id in ids {
+        node.pass_scoped(id, "a", scope_of(id));
+    }
+}
+
+#[rstest]
+#[case::alice(user(ALICE))]
+#[case::bob(user(BOB))]
+#[case::the_project(project(PROJECT))]
+#[case::another_project(project(OTHER_PROJECT))]
+#[case::alice_in_the_project(both(ALICE, PROJECT))]
+#[case::no_scope(Scope::GLOBAL)]
+#[tokio::test(start_paused = true)]
+async fn a_live_subscription_receives_only_the_events_its_scope_admits(#[case] scope: Scope) {
+    let (node, _replay) = quiet_node(1_000);
+    let mut subscription = node.open_scoped(&["a"], scope, None);
+
+    pass_scoped(&node, 1_001..=1_020);
+
+    let expected = admitted(1_001..=1_020, scope);
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
+}
+
+#[rstest]
+#[case::alice(user(ALICE))]
+#[case::the_project(project(PROJECT))]
+#[case::alice_in_the_project(both(ALICE, PROJECT))]
+#[case::no_scope(Scope::GLOBAL)]
+#[tokio::test(start_paused = true)]
+async fn a_resume_inside_the_window_replays_only_the_events_its_scope_admits(#[case] scope: Scope) {
+    let (node, _replay) = quiet_node(1_000);
+    pass_scoped(&node, 1_001..=1_040);
+    let mut subscription = node.open_scoped(&["a"], scope, Some(1_000));
+
+    let expected = admitted(1_001..=1_040, scope);
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
+}
+
+#[rstest]
+#[case::bob(user(BOB))]
+#[case::another_project(project(OTHER_PROJECT))]
+#[case::no_scope(Scope::GLOBAL)]
+#[tokio::test(start_paused = true)]
+async fn a_resume_below_the_window_reads_only_the_events_its_scope_admits_from_kafka(
+    #[case] scope: Scope,
+) {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(scoped_page(1..=60, 60)));
+    replay.push_page(Ok(scoped_page(61..=100, 100)));
+    let node = node(100, Arc::new(replay), REPLAY);
+    pass_scoped(&node, 101..=120);
+    let mut subscription = node.open_scoped(&["a"], scope, Some(0));
+
+    let expected = admitted(1..=120, scope);
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_fell_behind_catches_up_without_an_event_of_another_scope() {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(scoped_page(1..=30, 30)));
+    let node = Node::started(
+        0,
+        Arc::new(replay),
+        REPLAY,
+        HubSettings {
+            max_subscribers: 100,
+            buffer: 1,
+        },
+        4,
+    );
+    let mut subscription = node.open_scoped(&["a"], user(ALICE), None);
+
+    pass_scoped(&node, 1..=30);
+
+    let expected = admitted(1..=30, user(ALICE));
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
+}
+
+#[test]
+fn the_rest_of_a_page_and_a_queued_frame_are_filtered_by_scope_again() {
+    let (node, _replay) = quiet_node(0);
+    let mut subscription = node.open_scoped(&["a"], user(ALICE), None);
+    let stranger = scoped_event(2, "a", user(BOB), "{}");
+    let own = scoped_event(3, "a", user(ALICE), "{}");
+
+    subscription.pending.push_back(Arc::new(stranger.clone()));
+    subscription.pending.push_back(Arc::new(own));
+    let first = subscription.try_next();
+
+    assert_eq!(first.map(|frame| frame.sequence().value()), Some(3));
+    assert!(matches!(
+        subscription.take_frame(Arc::new(Frame::encode(&stranger))),
+        Step::Idle
+    ));
+    assert_eq!(subscription.position(), Cursor::new(2));
+    assert!(matches!(
+        subscription.take_frame(Arc::new(Frame::encode(&scoped_event(
+            4,
+            "a",
+            user(ALICE),
+            "{}"
+        )))),
+        Step::Frame(_)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_without_a_scope_never_receives_an_event_with_a_user_or_a_project() {
+    let (node, _replay) = quiet_node(1_000);
+    pass_scoped(&node, 1_001..=1_010);
+    let mut subscription = node.open_scoped(&["a"], Scope::GLOBAL, Some(1_000));
+    pass_scoped(&node, 1_011..=1_020);
+
+    let expected: Vec<u64> = (1_001..=1_020).filter(|id| id % 5 == 0).collect();
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_scope_of_a_subscription_does_not_change_when_a_type_is_added() {
+    let (node, _replay) = quiet_node(1_000);
+    let mut subscription = node.open_scoped(&["b"], user(ALICE), None);
+
+    subscription.subscribe(names(&["a"])).unwrap();
+    pass_scoped(&node, 1_001..=1_010);
+
+    let expected = admitted(1_001..=1_010, user(ALICE));
+    assert_eq!(ids(&mut subscription, expected.len()).await, expected);
+    assert!(waits(&mut subscription).await);
 }

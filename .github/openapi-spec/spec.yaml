@@ -258,7 +258,7 @@ paths:
       tags:
       - EventStream
       summary: Opens an event stream of the listed event types.
-      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
+      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types that the scope of `userId` and `projectId` admits as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. An event that carries a `userId` or a `projectId` reaches only a subscription that holds the same one; an event without them reaches every subscription of its type. The checks run in this order: the query string (400), the types (422), the scope (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_stream_get
       parameters:
       - name: types
@@ -278,6 +278,22 @@ paths:
         explode: false
         example:
         - load.test
+      - name: userId
+        in: query
+        description: 'The user the subscription is for: a UUID in the 36-character hyphenated form, in lower case. The subscription then receives the events of its types that carry no `userId` and those that carry this one, and no event of another user. Without it the subscription receives no event that carries a `userId`. The service does not check that the caller may subscribe for this user: the API gateway does. Any other value is the 422 problem with one violation on `userId`.'
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55
+      - name: projectId
+        in: query
+        description: 'The project the subscription is for: a UUID in the 36-character hyphenated form, in lower case. The subscription then receives the events of its types that carry no `projectId` and those that carry this one, and no event of another project. Without it the subscription receives no event that carries a `projectId`. An event that carries both ids reaches only a subscription that holds both. The service does not check that the caller may subscribe for this project: the API gateway does. Any other value is the 422 problem with one violation on `projectId`.'
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90
       - name: lastEventId
         in: query
         description: 'The cursor of a resume: the id of the last event received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, leading zeros accepted). The stream first delivers the retained events of the types of the request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, also beside a valid `Last-Event-ID` header.'
@@ -326,7 +342,7 @@ paths:
                 title: Bad Request
                 type: about:blank
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request. A `userId` or `projectId` that is not a UUID in the 36-character hyphenated form in lower case is the same 422 problem with one violation, code `format`, on that parameter, which never echoes its value; the types are checked first.'
           content:
             application/problem+json:
               schema:
@@ -366,7 +382,7 @@ paths:
       tags:
       - EventStream
       summary: Upgrades to a WebSocket subscription of the listed event types.
-      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
+      description: 'Upgrades the connection to a WebSocket that delivers every event of its types that the scope of `userId` and `projectId` admits as one text frame, in increasing id order; the client adds and removes types at run time with commands, and the scope stays as the request set it. An event that carries a `userId` or a `projectId` reaches only a subscription that holds the same one; an event without them reaches every subscription of its type. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_ws_get
       parameters:
       - name: types
@@ -386,6 +402,22 @@ paths:
         explode: false
         example:
         - load.test
+      - name: userId
+        in: query
+        description: 'The user the subscription is for: a UUID in the 36-character hyphenated form, in lower case. The subscription then receives the events of its types that carry no `userId` and those that carry this one, and no event of another user. Without it the subscription receives no event that carries a `userId`. The service does not check that the caller may subscribe for this user: the API gateway does. Any other value is the 422 problem with one violation on `userId`.'
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55
+      - name: projectId
+        in: query
+        description: 'The project the subscription is for: a UUID in the 36-character hyphenated form, in lower case. The subscription then receives the events of its types that carry no `projectId` and those that carry this one, and no event of another project. Without it the subscription receives no event that carries a `projectId`. An event that carries both ids reaches only a subscription that holds both. The service does not check that the caller may subscribe for this project: the API gateway does. Any other value is the 422 problem with one violation on `projectId`.'
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90
       - name: lastEventId
         in: query
         description: 'The cursor of a resume: the id of the last event received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, leading zeros accepted). The stream first delivers the retained events of the types of the request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, also beside a valid `Last-Event-ID` header.'
@@ -486,7 +518,7 @@ paths:
                 title: Forbidden
                 type: about:blank
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`, which never echoes a name of the request. A `userId` or `projectId` that is not a UUID in the 36-character hyphenated form in lower case is the same 422 problem with one violation, code `format`, on that parameter, which never echoes its value; the types are checked first.'
           content:
             application/problem+json:
               schema:
@@ -1124,7 +1156,7 @@ components:
       properties:
         data:
           type: string
-          description: 'The event object as one line of compact JSON: `id`, `type`, `occurredAt` and `data`, in this order.'
+          description: 'The event object as one line of compact JSON: `id`, `type`, `occurredAt` and `data`, in this order, then `userId` and `projectId` when the event has them.'
           examples:
           - '{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}'
           contentMediaType: application/json
@@ -1147,12 +1179,20 @@ components:
                 type: string
                 format: date-time
                 description: The time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged.
+              projectId:
+                type: string
+                description: The project the event is for, as the producer wrote it; absent for an event of no project. Only subscriptions for this project receive the event.
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
               type:
                 type: string
                 description: The event type name.
                 maxLength: 128
                 minLength: 1
                 pattern: ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$
+              userId:
+                type: string
+                description: The user the event is for, as the producer wrote it; absent for an event of no user. Only subscriptions for this user receive the event.
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
             additionalProperties: false
         event:
           type: string

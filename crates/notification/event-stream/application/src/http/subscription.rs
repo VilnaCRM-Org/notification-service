@@ -11,14 +11,18 @@
 //! below it is dropped, so ids on a connection strictly increase, no offset is written twice and
 //! no id at or below the cursor is written. Run-time `subscribe` gives a new type the hub position
 //! as its since, so no replay writes an older event of that type.
+//!
+//! The scope of a connection is fixed when it opens. The hub queues only the live events its scope
+//! admits, and every other path (the rest of a page, the window, a Kafka page, a queued frame)
+//! applies the same rule again, so a connection that resumes or catches up never writes an event of
+//! another user or project.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::iter;
 use std::sync::Arc;
 
 use event_stream_domain::{
-    Batch, Cursor, EventType, PageLimit, Sequence, StoredEvent, TopicError, TopicRecord,
-    TopicReplay,
+    Batch, Cursor, EventType, PageLimit, Scope, StoredEvent, TopicError, TopicRecord, TopicReplay,
 };
 use shared_domain::error_chain;
 use tokio::sync::{Semaphore, watch};
@@ -28,13 +32,16 @@ use crate::envelope::parse_event;
 use crate::http::frame::Frame;
 use crate::http::hub::{Hub, HubError, Subscriber};
 use crate::tail::TailState;
-use crate::window::{Window, WindowRead};
+use crate::window::{Wanted, Window, WindowRead};
 
 /// What a streaming request asks for, on both routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionRequest {
     /// The event types of the subscription.
     pub types: BTreeSet<EventType>,
+    /// The user and the project of the subscription, fixed for the connection: the subscription
+    /// receives the events of its types that this scope admits, live and in every replay.
+    pub scope: Scope,
     /// The cursor of a resume; `None` asks for live events only.
     pub cursor: Option<Cursor>,
 }
@@ -90,7 +97,7 @@ impl Subscriptions {
     ///
     /// The refusal of the hub: `Closed`, `NotReady` or `AtCapacity`.
     pub fn open(&self, request: SubscriptionRequest) -> Result<Subscription, HubError> {
-        let subscriber = self.hub.register(&request.types)?;
+        let subscriber = self.hub.register(&request.types, request.scope)?;
         let position = subscriber.position();
         let (floor, target) = request
             .cursor
@@ -102,6 +109,7 @@ impl Subscriptions {
             tail: self.tail.clone(),
             permits: Arc::clone(&self.permits),
             settings: self.settings,
+            scope: request.scope,
             types: request
                 .types
                 .into_iter()
@@ -171,6 +179,8 @@ pub struct Subscription {
     tail: watch::Receiver<TailState>,
     permits: Arc<Semaphore>,
     settings: ReplaySettings,
+    /// The scope of the connection; an event it does not admit is never written.
+    scope: Scope,
     /// Type -> since: only events above it are written.
     types: BTreeMap<EventType, Cursor>,
     /// Everything at or below it is settled for this connection.
@@ -317,11 +327,17 @@ impl Subscription {
     /// Takes events from the front of the last page until one is wanted; a page that ran empty
     /// is replaced by a new deque, so its memory goes.
     fn drain(&mut self, first: Arc<StoredEvent>) -> Step {
-        let types = &self.types;
+        let wanted = Wanted::new(&self.types, &self.scope);
         let pending = &mut self.pending;
         let found = iter::once(first)
             .chain(iter::from_fn(|| pending.pop_front()))
-            .find(|event| wanted(types, &event.event_type, event.sequence));
+            .find(|event| {
+                wanted.admits(
+                    &event.event_type,
+                    &event.scope,
+                    Cursor::from(event.sequence),
+                )
+            });
         if self.pending.is_empty() {
             self.pending = VecDeque::new();
         }
@@ -387,10 +403,12 @@ impl Subscription {
         if self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
-        match self
-            .window
-            .read(self.floor, target, &self.types, Self::REPLAY_PAGE)
-        {
+        match self.window.read(
+            self.floor,
+            target,
+            Wanted::new(&self.types, &self.scope),
+            Self::REPLAY_PAGE,
+        ) {
             WindowRead::Page { events, settled } => self.window_page(events, settled).await,
             WindowRead::Evicted => match kafka {
                 KafkaRead::Allowed => self.kafka_page(target).await,
@@ -465,7 +483,13 @@ impl Subscription {
                 )
                 .ok()
             })
-            .filter(|event| wanted(&self.types, &event.event_type, event.sequence))
+            .filter(|event| {
+                Wanted::new(&self.types, &self.scope).admits(
+                    &event.event_type,
+                    &event.scope,
+                    Cursor::from(event.sequence),
+                )
+            })
             .map(Arc::new)
             .collect()
     }
@@ -500,7 +524,11 @@ impl Subscription {
             return Step::Idle;
         }
         self.floor = id;
-        if wanted(&self.types, frame.event_type(), frame.sequence()) {
+        if Wanted::new(&self.types, &self.scope).admits(
+            frame.event_type(),
+            frame.scope(),
+            Cursor::from(frame.sequence()),
+        ) {
             Step::Frame(frame)
         } else {
             Step::Idle
@@ -525,13 +553,6 @@ fn page_end(batch: &Batch) -> Cursor {
         .records
         .get(Subscription::REPLAY_PAGE.rows)
         .map_or(batch.next, |left| Cursor::new(left.offset.value()))
-}
-
-/// True when the type is held with a since below the id.
-fn wanted(types: &BTreeMap<EventType, Cursor>, event_type: &EventType, id: Sequence) -> bool {
-    types
-        .get(event_type)
-        .is_some_and(|since| *since < Cursor::from(id))
 }
 
 fn log_replay_capped(from: Cursor, to: Cursor) {

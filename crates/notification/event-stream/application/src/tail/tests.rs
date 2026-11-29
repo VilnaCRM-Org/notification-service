@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, PageLimit, Sequence, StoredEvent, TopicError, TopicProbe,
-    TopicRecord, TopicTail, Watermarks,
+    Batch, Cursor, EventType, Offset, PageLimit, Scope, Sequence, StoredEvent, TopicError,
+    TopicProbe, TopicRecord, TopicTail, Watermarks,
 };
 use shared_domain::Clock;
 use test_support::clock::FixedClock;
@@ -27,7 +27,7 @@ use super::{
     EventPublisher, RoundError, RoundFailed, TailEvents, TailPorts, TailSettings, TailState,
     TopicFault,
 };
-use crate::window::{Window, WindowRead};
+use crate::window::{Wanted, Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -336,7 +336,12 @@ fn held(window: &Window) -> Vec<u64> {
         rows: usize::MAX,
         bytes: usize::MAX,
     };
-    match window.read(window.start(), Cursor::new(u64::MAX), &types, limit) {
+    match window.read(
+        window.start(),
+        Cursor::new(u64::MAX),
+        Wanted::new(&types, &Scope::GLOBAL),
+        limit,
+    ) {
         WindowRead::Page { events, .. } => {
             events.iter().map(|event| event.sequence.value()).collect()
         }
