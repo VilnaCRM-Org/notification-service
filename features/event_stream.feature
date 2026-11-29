@@ -93,8 +93,8 @@ Feature: Event stream
   Scenario: An SSE subscriber receives only the events of its user and the events without a user
     Given a ready node with a topic of its own
     And an SSE subscriber of "user.created" for the user "u1"
-    # The last two events are for u1, so a delivered event of u2 would arrive before them and break
-    # the comparison, and an extra event after the expected ones would be caught by the receive step.
+    # The last two events are for u1, so a delivered event of u2, or any extra frame, would arrive
+    # before them and break the comparison; frames after the last expected event are not read.
     When these scoped events are produced:
       | type         | userId | projectId |
       | user.created | u2     |           |
