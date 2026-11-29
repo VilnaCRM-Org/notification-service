@@ -15,6 +15,14 @@ type Event {
   type: String!
 }
 
+"The scope argument of the field: the user and the project the subscription is for, both optional."
+input EventScopeInput {
+  "The project the subscription is for, a UUID in lower case."
+  projectId: String
+  "The user the subscription is for, a UUID in lower case."
+  userId: String
+}
+
 "The status of the event stream on the answering instance; 64-bit values are decimal strings."
 type EventStreamStatus {
   "Whether the last read of the topic watermarks succeeded."
@@ -62,8 +70,8 @@ type Query {
 
 "Subscription root."
 type Subscription {
-  "Streams every event of the listed types (1 to 100 names) that the scope of userId and projectId admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!
 }
 
 "Directs the executor to include this field or fragment only when the `if` argument is true."
@@ -89,15 +97,16 @@ fn the_sdl_has_the_two_queries_the_one_subscription_and_no_mutation() {
     assert!(text.contains("eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!"));
     assert!(text.contains("type Subscription {"));
     assert!(text.contains(
-        "events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!"
+        "events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!"
     ));
+    assert_eq!(text.matches("input ").count(), 1);
+    assert!(text.contains("input EventScopeInput {"));
     assert!(text.contains("schema {\n  query: Query\n  subscription: Subscription\n}\n"));
     for absent in [
         "node",
         "Connection",
         "update",
         "delete",
-        "input ",
         "type Mutation",
         "mutation:",
     ] {
@@ -114,7 +123,7 @@ fn every_description_is_one_line_and_no_argument_carries_one() {
         .lines()
         .filter(|line| line.trim_start().starts_with('"'))
         .collect();
-    assert_eq!(descriptions.len(), 27);
+    assert_eq!(descriptions.len(), 30);
     for line in descriptions {
         let quoted = line.trim_start();
         assert!(

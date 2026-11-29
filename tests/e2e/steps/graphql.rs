@@ -29,7 +29,7 @@ fn subscription(event_type: &str, last_event_id: Option<&str>) -> String {
 /// `{ id type data }`.
 fn subscription_of_a_user(event_type: &str, user_id: &str) -> String {
     format!(
-        "subscription {{ events(types: [\"{event_type}\"], userId: \"{user_id}\") {{ id type data }} }}"
+        "subscription {{ events(types: [\"{event_type}\"], scope: {{ userId: \"{user_id}\" }}) {{ id type data }} }}"
     )
 }
 

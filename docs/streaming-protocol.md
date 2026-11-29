@@ -217,7 +217,7 @@ Replays from Kafka are limited per node: at most `EVENT_REPLAY_PERMITS` replays 
 
 ## Scoped subscriptions and the gateway
 
-A subscription has a **scope**: an optional user id and an optional project id, given as the parameters `userId` and `projectId` of the two routes and as the arguments of the GraphQL field `events`. An event has a scope too: the members `userId` and `projectId` of its envelope (see [Events, ids and cursors](#events-ids-and-cursors)), which the producer decides. One rule decides every delivery:
+A subscription has a **scope**: an optional user id and an optional project id, given as the parameters `userId` and `projectId` of the two routes and as the members `userId` and `projectId` of the argument `scope` of the GraphQL field `events`. An event has a scope too: the members `userId` and `projectId` of its envelope (see [Events, ids and cursors](#events-ids-and-cursors)), which the producer decides. One rule decides every delivery:
 
 > A subscription receives an event of a subscribed type when, for **each** member the event carries, the subscription holds the **same** member.
 
@@ -276,7 +276,7 @@ A request without an `Origin` header is never restricted, on any route. The list
 A stream can end for reasons that are not the client's fault: a node shuts down for a deployment, a replay could not read Kafka, the network drops the connection. The client then reconnects:
 
 1. **To any node.** Ids are the same on every node; the load balancer may send the new request anywhere.
-2. **With the last id it received**, in `Last-Event-ID` or `lastEventId`, **and with every type it holds in `types` and the scope it holds in `userId` and `projectId`**, because a cursor replays only the types and the scope of the request that carries it; a reconnect without its scope receives global events only. A client that has not received an event yet reconnects without a cursor, or with the cursor it started with. A client that sends both carriers puts a cursor in each: the header decides where the stream resumes, and a malformed `lastEventId` is refused with 400 even beside a valid header.
+2. **With the last id it received**, in `Last-Event-ID` or `lastEventId`, **and with every type it holds in `types` and the scope it holds in `userId` and `projectId` (`scope` for GraphQL)**, because a cursor replays only the types and the scope of the request that carries it; a reconnect without its scope receives global events only. A client that has not received an event yet reconnects without a cursor, or with the cursor it started with. A client that sends both carriers puts a cursor in each: the header decides where the stream resumes, and a malformed `lastEventId` is refused with 400 even beside a valid header.
 3. **After a delay that grows with each failed attempt and has a random part**, so that the clients of a node that went away do not all return at the same moment. For example: wait a random time between half and all of `min(30 s, 1 s × 2^attempt)`, and reset `attempt` after a stream opened.
 4. **Not after 400, 403 or 422.** These answers report a fault of the request (a malformed type list or cursor, an origin that is not allowed); repeating the request gives the same answer. **Retry after 503** (`the node is starting`, `the node is at its subscriber capacity`, `the node is shutting down`): another node, or the same node a little later, accepts the stream.
 
@@ -332,7 +332,12 @@ The schema has a subscription root with one field and no mutation root; the quer
 
 ```graphql
 type Subscription {
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!
+}
+
+input EventScopeInput {
+  projectId: String
+  userId: String
 }
 
 type Event {
@@ -345,7 +350,7 @@ scalar JSON
 ```
 
 - `types` lists 1 to 100 event type names, by the rules of [Events, ids and cursors](#events-ids-and-cursors); a repeated name counts once. The subscription delivers every event of a listed type that its scope admits and no event of another type. Its types and its scope are fixed for its lifetime: no command adds or removes one.
-- `userId` and `projectId` are the optional scope of the subscription, each a UUID in the 36-character hyphenated form in lower case, with the rule of [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway). An invalid value is the error `VALIDATION_FAILED` with one violation, code `format`, on each faulty argument (its `propertyPath` is `userId` or `projectId`); the arguments are checked after `types` and before the cursor.
+- `scope` is the optional scope of the subscription, an input object `EventScopeInput` with the optional members `userId` and `projectId`, each a UUID in the 36-character hyphenated form in lower case, with the rule of [Scoped subscriptions and the gateway](#scoped-subscriptions-and-the-gateway). An invalid value is the error `VALIDATION_FAILED` with one violation, code `format`, on each faulty member (its `propertyPath` is `userId` or `projectId`); the arguments are checked after `types` and before the cursor.
 - `lastEventId` is the optional cursor of a resume (see [The cursor of a GraphQL subscription](#the-cursor-of-a-graphql-subscription)).
 - `Event.id` is the event id in decimal, the value of the `id` field of the SSE route and of the WebSocket frame for the same event, and the cursor of a resume. It is a `String`, because an id can exceed both the GraphQL `Int` and the integers a JavaScript number holds exactly.
 - `Event.type` is the event type name.
@@ -549,7 +554,7 @@ The GraphQL subscription has the scoping model of the other transports and the s
 
 ### Reconnecting a GraphQL subscription
 
-Rules 1 to 3 of [Reconnecting](#reconnecting) hold: reconnect to any node, with the last id received and the same `userId` and `projectId` arguments, after a delay that grows with each failed attempt and has a random part. The last id is the `id:` line of the last subscription result, which is also `Event.id` when the selection holds `id`. Rule 4 reads, for the GraphQL forms: an error result followed by `complete` is a fault of the request and is not sent again unchanged, nor is a request that got a 400, 413, 414, 415 or 422 problem; a 503 and a subscription stream that ended without `complete` are retried.
+Rules 1 to 3 of [Reconnecting](#reconnecting) hold: reconnect to any node, with the last id received and the same `scope` argument, after a delay that grows with each failed attempt and has a random part. The last id is the `id:` line of the last subscription result, which is also `Event.id` when the selection holds `id`. Rule 4 reads, for the GraphQL forms: an error result followed by `complete` is a fault of the request and is not sent again unchanged, nor is a request that got a 400, 413, 414, 415 or 422 problem; a 503 and a subscription stream that ended without `complete` are retried.
 
 **The graphql-sse client.** Keep its default distinct connections mode, `singleConnection: false`. Give it a `headers` function that adds `Last-Event-ID` with the last id: the client calls the function on every attempt and sends its first body again, so a retry resumes after the last event, because the header wins over a `lastEventId` that the first body may hold. The client retries an answer other than 200 and a stream that ended without `complete`, with its randomised exponential backoff (the option `retry`), up to `retryAttempts` failed attempts in a row (5 by default); then it calls `error`, and the application subscribes again later. After an error result it calls `complete` and does not retry.
 

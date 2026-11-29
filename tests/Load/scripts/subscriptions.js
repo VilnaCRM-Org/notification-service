@@ -36,7 +36,7 @@ const otherSocketUrl = `${baseUrl.replace(/^http/, 'ws')}/events/ws?types=${even
 // The helper's base URL already ends in `/api`, so this is `/api/graphql`.
 const graphQlUrl = `${baseUrl}/graphql`;
 const graphQlSubscription = JSON.stringify({
-  query: `subscription { events(types: ["${eventType}"], userId: "${loadUserId}", projectId: "${loadProjectId}") { id type data } }`,
+  query: `subscription { events(types: ["${eventType}"], scope: { userId: "${loadUserId}", projectId: "${loadProjectId}" }) { id type data } }`,
 });
 
 // From the `sentAtMs` the publisher wrote to the receipt of the event on a WebSocket of this scenario.

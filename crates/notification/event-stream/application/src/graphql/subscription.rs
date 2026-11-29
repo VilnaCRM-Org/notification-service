@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_graphql::parser::types::Field;
 use async_graphql::registry::Registry;
 use async_graphql::{
-    Context, ContextSelectionSet, Json, Object, OutputType, Positioned, ServerResult,
+    Context, ContextSelectionSet, InputObject, Json, Object, OutputType, Positioned, ServerResult,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::Sequence;
@@ -216,11 +216,13 @@ fn link<'ctx>(ctx: &Context<'ctx>) -> async_graphql::Result<&'ctx StreamLink> {
         .map_err(|_error| problem_to_error(Problem::internal(&MissingLink)))
 }
 
-/// The scope arguments of the field: the user and the project the subscription is for.
-#[derive(Debug, Clone, Copy)]
-struct ScopeArguments<'a> {
-    user_id: Option<&'a str>,
-    project_id: Option<&'a str>,
+/// The scope argument of the field: the user and the project the subscription is for, both optional.
+#[derive(Debug, Clone, Default, InputObject)]
+pub(super) struct EventScopeInput {
+    /// The user the subscription is for, a UUID in lower case.
+    user_id: Option<String>,
+    /// The project the subscription is for, a UUID in lower case.
+    project_id: Option<String>,
 }
 
 /// The subscription the arguments ask for: the types first, then the scope, then the cursor of
@@ -232,12 +234,13 @@ struct ScopeArguments<'a> {
 /// per faulty member for the scope.
 fn request(
     types: &[String],
-    scope: ScopeArguments<'_>,
+    scope: &EventScopeInput,
     link: &StreamLink,
     last_event_id: Option<&str>,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
-    let scope = parse_scope(scope.user_id, scope.project_id).map_err(ScopeFault::violation)?;
+    let scope = parse_scope(scope.user_id.as_deref(), scope.project_id.as_deref())
+        .map_err(ScopeFault::violation)?;
     let cursor =
         read_cursor(link.last_event_id(), last_event_id).map_err(CursorFault::violation)?;
     Ok(SubscriptionRequest {
@@ -302,27 +305,19 @@ pub struct EventStreamSubscription;
 
 #[async_graphql::Subscription]
 impl EventStreamSubscription {
-    /// Streams every event of the listed types (1 to 100 names) that the scope of userId and projectId admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the contract names the four arguments of the field: types, userId, projectId and lastEventId"
-    )]
+    /// Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first.
     async fn events(
         &self,
         ctx: &Context<'_>,
         types: Vec<String>,
-        user_id: Option<String>,
-        project_id: Option<String>,
+        scope: Option<EventScopeInput>,
         last_event_id: Option<String>,
     ) -> async_graphql::Result<impl Stream<Item = EventObject>> {
         let state = state(ctx)?;
         let link = link(ctx)?;
-        let scope = ScopeArguments {
-            user_id: user_id.as_deref(),
-            project_id: project_id.as_deref(),
-        };
+        let scope = scope.unwrap_or_default();
         let request =
-            request(&types, scope, link, last_event_id.as_deref()).map_err(problem_to_error)?;
+            request(&types, &scope, link, last_event_id.as_deref()).map_err(problem_to_error)?;
         let subscription = open(state, link, request)?;
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
         std::future::ready(Ok(events(subscription, link.clone()))).await

@@ -363,8 +363,8 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names) that the scope of userId and projectId admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that the scope argument (userId and projectId) admits: an event that carries a userId or a projectId reaches only a subscription that holds the same one, and an event without them reaches every subscription of its type. Both ids are UUIDs in lower case. With lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, scope: EventScopeInput, types: [String!]!): Event!
 }
 "#;
 
@@ -1353,7 +1353,7 @@ const BOB: &str = "0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e66";
 const PROJECT: &str = "0195a5c2-9a40-7b2d-8e11-3c4f6a7b8d90";
 
 /// A subscription of `a` whose scope arguments are variables.
-const WITH_SCOPE: &str = "subscription($userId: String, $projectId: String, $lastEventId: String) { events(types: [\"a\"], userId: $userId, projectId: $projectId, lastEventId: $lastEventId) { id } }";
+const WITH_SCOPE: &str = "subscription($scope: EventScopeInput, $lastEventId: String) { events(types: [\"a\"], scope: $scope, lastEventId: $lastEventId) { id } }";
 
 fn scope_of(user: Option<&str>, project: Option<&str>) -> Scope {
     Scope::new(
@@ -1368,9 +1368,15 @@ fn id_result(id: u64) -> Value {
 }
 
 fn scoped_subscription(user: Option<&str>, project: Option<&str>) -> String {
-    let user = user.map_or_else(String::new, |value| format!(r#", userId: "{value}""#));
-    let project = project.map_or_else(String::new, |value| format!(r#", projectId: "{value}""#));
-    format!(r#"subscription {{ events(types: ["a"]{user}{project}) {{ id }} }}"#)
+    let user = user.map(|value| format!(r#"userId: "{value}""#));
+    let project = project.map(|value| format!(r#"projectId: "{value}""#));
+    let members: Vec<String> = user.into_iter().chain(project).collect();
+    let scope = if members.is_empty() {
+        String::new()
+    } else {
+        format!(", scope: {{ {} }}", members.join(", "))
+    };
+    format!(r#"subscription {{ events(types: ["a"]{scope}) {{ id }} }}"#)
 }
 
 #[tokio::test(start_paused = true)]
@@ -1443,11 +1449,11 @@ async fn a_resume_of_a_scoped_subscription_replays_only_the_events_of_its_scope(
 }
 
 #[rstest]
-#[case::user(json!({"userId": "x"}), &["userId"])]
-#[case::project(json!({"projectId": ""}), &["projectId"])]
-#[case::upper_case(json!({"userId": "0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55"}), &["userId"])]
-#[case::both(json!({"userId": "x", "projectId": "y"}), &["projectId", "userId"])]
-#[case::before_a_bad_cursor(json!({"userId": "x", "lastEventId": "abc"}), &["userId"])]
+#[case::user(json!({"scope": {"userId": "x"}}), &["userId"])]
+#[case::project(json!({"scope": {"projectId": ""}}), &["projectId"])]
+#[case::upper_case(json!({"scope": {"userId": "0195A5C2-7D52-7A11-9C3E-5B6D1F0A2E55"}}), &["userId"])]
+#[case::both(json!({"scope": {"userId": "x", "projectId": "y"}}), &["projectId", "userId"])]
+#[case::before_a_bad_cursor(json!({"scope": {"userId": "x"}, "lastEventId": "abc"}), &["userId"])]
 #[tokio::test(start_paused = true)]
 async fn an_invalid_scope_argument_yields_one_validation_error_and_registers_nothing(
     #[case] variables: Value,
@@ -1490,7 +1496,8 @@ async fn an_invalid_scope_argument_yields_one_validation_error_and_registers_not
 async fn the_types_are_checked_before_the_scope() {
     let fixture = Fixture::ready();
     let link = StreamLink::new(None);
-    let document = r#"subscription { events(types: ["User.Created"], userId: "x") { id } }"#;
+    let document =
+        r#"subscription { events(types: ["User.Created"], scope: { userId: "x" }) { id } }"#;
 
     let mut responses = fixture.subscribe(document, &link);
 
