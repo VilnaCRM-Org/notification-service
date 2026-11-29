@@ -33,7 +33,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 
 ## Events, ids and cursors
 
-Producers write events to one Kafka topic with exactly one partition. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
+Producers write events to one Kafka topic with exactly one partition and follow the [producer contract](producer-contract.md), which holds the envelope rules, the registry of event types and the conformance kit. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
 
 **Event type names.** A name has 1 to 128 characters and matches `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`, for example `user.created` or `order-paid`. The catalog of `GET /api/event-types` lists the names the deployment announces (`EVENT_TYPES`). It is informative: a client may subscribe to any well-formed name, and an event of a type that is not in the catalog still reaches the subscribers of that type.
 
