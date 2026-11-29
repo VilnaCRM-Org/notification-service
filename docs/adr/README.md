@@ -29,5 +29,6 @@ These records explain why the structure of the service is what it is. Each one h
 | [0023](0023-sqs-is-removed.md) | SQS is removed | owner decision of 2026-11-22, D11 reversed, FR-29 |
 | [0024](0024-producer-contract-and-event-type-registry.md) | Producer contract and event type registry | issue #22, scope design shared with issue #16 |
 | [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md) | The Kafka CA file is read at every connection | issue 19 |
+| [0028](0028-the-service-is-deployed-with-a-helm-chart.md) | The service is deployed with a Helm chart | issue 27 |
 
 A service keeps its own records in this directory next to the twelve of the template, as this one does from 0013 on. To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above. A superseded record stays as history: its title and first line name the record that replaces it. An amended record is not rewritten either: the record that amends it names the changed sentence, and the table above marks the amended record.

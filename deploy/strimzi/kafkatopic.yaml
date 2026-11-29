@@ -1,0 +1,27 @@
+# The topic of the events, for a Strimzi cluster named `kafka`. Apply it in the namespace of the cluster.
+#
+# The topic has exactly one partition (ADR 0015): the id of an event is its offset plus one, and Kafka orders records
+# only within a partition. The service never creates the topic and never adds partitions; a node stays `starting`
+# until the topic exists with one partition. Never raise `partitions` of a topic that has events.
+#
+# Needs Strimzi 0.49 or later for kafka.strimzi.io/v1; an older operator serves kafka.strimzi.io/v1beta2 only.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: notifications
+  labels:
+    # The name of the Kafka resource that owns the topic.
+    strimzi.io/cluster: kafka
+spec:
+  topicName: notifications
+  partitions: 1
+  # Three replicas with two in sync: an acknowledged event survives the loss of a broker (docs/operations.md).
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    # Compaction would remove older events of a key, which a resuming client would never receive.
+    cleanup.policy: delete
+    # Seven days: a client that is away for less than that resumes without a gap.
+    retention.ms: 604800000
+    # Not much above EVENT_MAX_DATA_BYTES (65 536): the broker then refuses an oversized record to its producer.
+    max.message.bytes: 131072

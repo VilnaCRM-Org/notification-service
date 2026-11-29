@@ -59,7 +59,7 @@ make bats
 
 <!-- verification:end -->
 
-For a change that touches only documentation, run `make lint-repo docs-check`.
+For a change that touches only documentation, run `make lint-repo docs-check`. A change below `deploy/` also runs `make validate-helm-chart`; it is no gate of `make ci`, because a gate needs an allow rule in a protected file, and it needs Docker and network access.
 
 ## Close-Out
 

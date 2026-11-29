@@ -1,0 +1,65 @@
+suite: horizontal pod autoscaler
+templates:
+  - templates/hpa.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: scales the Deployment on CPU, and scales down slowly because a removed pod drops its subscribers
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - equal:
+          path: spec.scaleTargetRef
+          value:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: RELEASE-NAME-notification-service
+      - equal:
+          path: spec.minReplicas
+          value: 2
+      - equal:
+          path: spec.maxReplicas
+          value: 6
+      - equal:
+          path: spec.metrics
+          value:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 70
+      - equal:
+          path: spec.behavior.scaleDown.stabilizationWindowSeconds
+          value: 600
+
+  - it: adds a memory target when one is set
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetMemoryUtilizationPercentage: 80
+    asserts:
+      - lengthEqual:
+          path: spec.metrics
+          count: 2
+
+  - it: refuses an autoscaler without a target
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: autoscaling needs targetCPUUtilizationPercentage
+
+  - it: refuses a maximum below the minimum
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 4
+      autoscaling.maxReplicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: maxReplicas must not be below

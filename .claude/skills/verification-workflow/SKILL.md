@@ -25,6 +25,7 @@ description: Use when running the repository checks or fixing a failing gate bef
 
 ## Rules
 
+- A change below `deploy/` (the Helm chart and the Strimzi examples) also runs `make validate-helm-chart`, which is no gate of `make ci`; `docs/deployment.md` describes the chart.
 - Run the narrowest stage that covers the change while iterating, and `make ci` before declaring completion.
 - Fix the root cause of a failing gate; never edit a protected file to obtain a pass (see `quality-standards`).
 - Find the owner of a failure by gate (the ids are those of the gate table in `quality-standards`); every gate from G1 to G31 has one (there is no G30: the gate of the query metadata went with the database):
