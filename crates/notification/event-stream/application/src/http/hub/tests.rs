@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,6 +7,7 @@ use rstest::rstest;
 use shared_application::http::{Problem, TYPE_BLANK};
 use test_support::fixture::{scoped_event, stored_event};
 use test_support::log::LogRecorder;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::Level;
 use uuid::Uuid;
@@ -896,4 +897,31 @@ fn the_hub_encodes_nothing_for_an_event_that_no_queue_admits(#[case] event_scope
     let _stranger = register_scoped(&hub, &["a"], scope(Some(7), Some(70)));
 
     assert_eq!(hub.deliver(&scoped(1, "a", event_scope)), None);
+}
+
+#[test]
+fn an_unsubscribe_of_a_subscriber_without_an_entry_changes_nothing() {
+    let hub = started(SETTINGS, 0);
+    let subscriber = register_scoped(&hub, &["a"], scope(Some(1), None));
+    let entry = hub.lock().subscribers.remove(&subscriber.id);
+
+    subscriber.unsubscribe(&types(&["a"]));
+
+    assert_eq!(hub.type_count(), 1);
+    drop(entry);
+}
+
+#[test]
+fn taking_a_queue_from_a_map_that_is_not_there_changes_nothing() {
+    let mut maps: HashMap<Uuid, BTreeMap<u64, _>> = HashMap::new();
+    let (sender, _receiver) = mpsc::channel::<Arc<Frame>>(1);
+    maps.entry(id(1)).or_default().insert(7, sender);
+
+    super::take_from(&mut maps, &id(2), 7);
+    assert_eq!(maps.len(), 1);
+    super::take_from(&mut maps, &id(1), 8);
+    assert_eq!(maps.len(), 1);
+    super::take_from(&mut maps, &id(1), 7);
+
+    assert!(maps.is_empty());
 }

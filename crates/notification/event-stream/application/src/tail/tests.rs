@@ -1575,3 +1575,49 @@ async fn dropping_the_tail_drops_the_sender_of_its_state() {
             .is_err()
     );
 }
+
+/// A record whose scope member `member` holds `value`, a JSON text, and is otherwise valid.
+fn with_scope_member(offset: u64, member: &str, value: &str) -> TopicRecord {
+    let text = format!(
+        r#"{{"id":"00000000-0000-0000-0000-{offset:012x}","type":"order.paid","occurredAt":"2026-01-01T00:00:00Z","data":{{}},"{member}":{value}}}"#
+    );
+    TopicRecord {
+        offset: Offset::new(offset),
+        value: Some(text.into_bytes()),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_with_an_invalid_scope_is_counted_logged_with_a_fixed_reason_and_never_published()
+{
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(
+        vec![
+            with_scope_member(0, "userId", r#""not-a-uuid""#),
+            with_scope_member(1, "projectId", "null"),
+            with_scope_member(2, "userId", r#""0195a5c2-7d52-7a11-9c3e-5b6d1f0a2e55""#),
+            valid(3),
+        ],
+        4,
+    );
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(
+        harness.publisher.take(),
+        vec!["publish 3 held 3", "publish 4 held 4", "advance 4"]
+    );
+    assert_eq!(harness.published().rejected, 2);
+    let rejected = entries(&logs, "event record rejected");
+    assert_eq!(
+        rejected.iter().map(fields).collect::<Vec<_>>(),
+        vec![
+            vec![("offset", "0"), ("reason", "invalid userId")],
+            vec![("offset", "1"), ("reason", "invalid projectId")],
+        ]
+    );
+    let written = format!("{:?}", logs.lines());
+    assert!(!written.contains("not-a-uuid"), "{written}");
+}
