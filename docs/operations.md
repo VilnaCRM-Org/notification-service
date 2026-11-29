@@ -98,7 +98,7 @@ Fixed messages:
 | `event tail failed` | WARN | `error` | the first failed round of the tail after a successful one (broker away, partition leader away, a batch the client cannot decode); written once per outage |
 | `event tail recovered` | INFO | `position` | the first successful round after `event tail failed` |
 | `events lost to retention` | ERROR | `from`, `to`, `distance` | retention removed records the tail had not read yet; the tail jumped to the earliest retained offset, and the `distance` events between were lost for every client of this node; counted in `retentionLosses` |
-| `event record rejected` | WARN | `offset`, `reason` | a record that is not a valid event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members`, `invalid id`, `invalid type` or `invalid occurredAt`; the value, key and headers are never logged; counted in `rejectedRecords` |
+| `event record rejected` | WARN | `offset`, `reason` | a record that is not a valid event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members`, `invalid id`, `invalid type`, `invalid occurredAt` or `invalid scope` (a `userId` or `projectId` that is not a string of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`); the value, key and headers are never logged; counted in `rejectedRecords` |
 | `replay capped` | INFO | `from`, `to` | a resume started at the replay floor instead of its cursor, because the cursor was more than `EVENT_REPLAY_MAX_EVENTS` below the tail; counted in `replayCapped` |
 | `replay failed` | WARN | `transport` (`sse`, `ws`, `graphql-sse`), `error` | a replay below the memory window could not read Kafka, and its stream ended (WebSocket close code 1011; a GraphQL subscription ends without `complete`); the client reconnects |
 | `subscribers fell behind` | WARN | `count` | once per batch of the tail in which subscribers fell more than `SUBSCRIBER_BUFFER` events behind; they catch up on their own connections |
@@ -236,12 +236,12 @@ The memory of a node is bounded by its variables. Size them by this rule: `MAX_S
 | --- | --- |
 | an idle WebSocket connection | about 6 KiB, an estimate: no measurement exists |
 | an idle SSE stream | about 20 KiB, an estimate: no measurement exists |
-| the memory window | `EVENT_WINDOW_MAX_BYTES` (default 64 MiB); the window counts each event's object and type name plus 128 bytes, which approximates the memory it holds |
+| the memory window | `EVENT_WINDOW_MAX_BYTES` (default 64 MiB); the window counts each event's object, type name and scope ids plus 128 bytes, which approximates the memory it holds |
 | one replay page | up to 500 events, about 1 MiB plus one record batch (the client's fetch limits are soft) |
 
 A GraphQL subscription holds what an SSE stream holds, plus the one execution result it is writing, which holds at most one copy of the event object: count it as an SSE stream.
 
-`EVENT_WINDOW_MAX_EVENTS` needs no memory budget of its own. The window charges each event its object, its type name and 128 bytes against `EVENT_WINDOW_MAX_BYTES`, so that bound caps the window's memory whatever the count bound is; raising `EVENT_WINDOW_MAX_EVENTS` (default 100 000, at most 10 000 000) adds no memory beyond it. The count bound only shortens the window further: it decides first when `EVENT_WINDOW_MAX_EVENTS` × (128 bytes + the average size of an event's object and type name) is below `EVENT_WINDOW_MAX_BYTES`.
+`EVENT_WINDOW_MAX_EVENTS` needs no memory budget of its own. The window charges each event its object, its type name, its scope ids and 128 bytes against `EVENT_WINDOW_MAX_BYTES`, so that bound caps the window's memory whatever the count bound is; raising `EVENT_WINDOW_MAX_EVENTS` (default 100 000, at most 10 000 000) adds no memory beyond it. The count bound only shortens the window further: it decides first when `EVENT_WINDOW_MAX_EVENTS` × (128 bytes + the average size of an event's object and type name) is below `EVENT_WINDOW_MAX_BYTES`.
 
 Worked example, with the estimates above: the production reference `docker-compose.prod.yml` gives the service a memory limit of 256 MiB, sets `MAX_SUBSCRIBERS` to 5 000 and `EVENT_WINDOW_MAX_BYTES` to 16 MiB (`16777216`, with `EVENT_WINDOW_MAX_EVENTS` and `EVENT_WINDOW_START_EVENTS` at 20 000), so the rule leaves 128 MiB. With WebSocket clients only: 5 000 × 6 KiB (about 29 MiB) + 16 MiB + 4 × 1 MiB is about 49 MiB, within the rule. With SSE clients only: 5 000 × 20 KiB (about 98 MiB) + 16 MiB + 4 MiB is about 118 MiB, within it too. With the default window of 64 MiB the SSE case would be about 166 MiB, above the rule; a deployment that needs the larger window lowers `MAX_SUBSCRIBERS` or raises the memory limit.
 
@@ -266,6 +266,8 @@ The service speaks plain HTTP and limits streams per node, not per client. The p
 - pass the WebSocket upgrade (`Upgrade`, `Connection`) and the headers `Accept`, `Origin`, `Last-Event-ID` and `Sec-WebSocket-*` unchanged;
 - route new connections by readiness (`GET /api/health`) and to any node: a client may reconnect to a node other than the one it had;
 - terminate TLS and add `Strict-Transport-Security`, as for every route.
+
+**Who may reach the pods.** The service filters a subscription by the `userId` and `projectId` it states and does not check that the client may state them ([ADR 0025](adr/0025-scoped-subscriptions.md)): the API gateway with IAM authorizes the scope and proxies the request. The pods must therefore be reachable only from the gateway: a NetworkPolicy of the Helm chart admits the gateway's pods and nothing else on the service port. A client that reaches a pod directly can subscribe for any user or project.
 
 **What `/api/graphql` needs.** A GraphQL subscription is an event stream on the GraphQL path, the answer to a POST or a GET whose `Accept` asks for `text/event-stream`, and a query sent the same way is a short event stream. The path therefore needs what the SSE route needs, three things in particular:
 
