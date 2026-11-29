@@ -225,6 +225,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `update`: rewrites the lock file.
 - `build`: minutes of image build. Its command line is tested with a Make dry run (`-n`) in `make_execution_mode.bats`, together with the `--build` and `--no-build` forms of `start`.
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
+- `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `alerts` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request that changes code.
 - `format`, `format-repo`, `static-analysis-fix` and `unused-dependencies-fix`: fix-style targets that rewrite tracked files.
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
 
