@@ -282,3 +282,125 @@ fn the_delivery_spans_link_to_the_producer_only_with_a_trace_export() {
     assert_eq!(without, "NoTraceLink");
     assert_eq!(with, "OtelTraceLink");
 }
+
+const RULES: &str = include_str!("../../../../../deploy/observability/prometheusrule.yaml");
+const DASHBOARD: &str = include_str!("../../../../../deploy/observability/grafana-dashboard.json");
+const SERVICE_MONITOR: &str =
+    include_str!("../../../../../deploy/observability/servicemonitor.yaml");
+const RUNBOOK: &str = include_str!("../../../../../docs/operations.md");
+
+/// Every family a scrape serves and the series names its samples carry.
+fn exposed(body: &str) -> (Vec<String>, Vec<String>) {
+    let mut families = Vec::new();
+    let mut series = Vec::new();
+    for line in body.lines() {
+        let Some(rest) = line.strip_prefix("# TYPE ") else {
+            continue;
+        };
+        let (name, kind) = rest.split_once(' ').unwrap();
+        families.push(name.to_owned());
+        if kind == "histogram" {
+            series.extend(["_bucket", "_sum", "_count"].map(|suffix| format!("{name}{suffix}")));
+        } else {
+            series.push(name.to_owned());
+        }
+    }
+    (families, series)
+}
+
+/// The series names a text refers to: every word that starts with `notification_`.
+fn referenced(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = text
+        .split(|character: char| !(character.is_ascii_lowercase() || character == '_'))
+        .filter(|word| word.starts_with("notification_"))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_alerts_and_the_dashboard_name_only_series_the_route_serves() {
+    let (app, running) = ready(paced()).await;
+    let body = send(&app, get("/metrics")).await.body;
+    shut_down(running).await;
+    let (_families, series) = exposed(&body);
+
+    for (file, text) in [("rules", RULES), ("dashboard", DASHBOARD)] {
+        let names = referenced(text);
+        assert!(!names.is_empty(), "{file} names no series");
+        for name in names {
+            assert!(
+                series.contains(&name),
+                "{file} names {name}, which /metrics does not serve"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_family_the_route_serves_is_in_the_table_of_the_runbook() {
+    let app = app(adapters());
+    let body = send(&app, get("/metrics")).await.body;
+    let (families, _series) = exposed(&body);
+
+    assert!(families.len() >= 15, "{families:?}");
+    for family in families {
+        assert!(
+            RUNBOOK.contains(&format!("| `{family}` |")),
+            "the table of docs/operations.md has no row for {family}"
+        );
+    }
+}
+
+#[test]
+fn the_dashboard_is_a_grafana_dashboard_of_panels_with_queries_and_unique_ids() {
+    let dashboard: Value = serde_json::from_str(DASHBOARD).unwrap();
+
+    assert_eq!(dashboard["uid"], "notification-service");
+    let panels = dashboard["panels"].as_array().unwrap();
+    let mut ids: Vec<u64> = panels
+        .iter()
+        .map(|panel| panel["id"].as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), panels.len(), "panel ids repeat");
+    for panel in panels.iter().filter(|panel| panel["type"] != "row") {
+        let targets = panel["targets"].as_array().unwrap();
+        assert!(!targets.is_empty(), "{}", panel["title"]);
+        for target in targets {
+            assert!(
+                target["expr"].as_str().is_some_and(|expr| !expr.is_empty()),
+                "{}",
+                panel["title"]
+            );
+        }
+    }
+}
+
+#[test]
+fn the_dashboard_and_the_rules_use_no_label_a_client_chooses() {
+    for forbidden in ["userId", "projectId", "types=", "user_id", "project_id"] {
+        assert!(!RULES.contains(forbidden), "rules: {forbidden}");
+        assert!(!DASHBOARD.contains(forbidden), "dashboard: {forbidden}");
+    }
+}
+
+#[test]
+fn the_example_scrape_reads_the_metrics_route_often_enough_for_the_alerts() {
+    assert!(SERVICE_MONITOR.contains("path: /metrics"));
+    assert!(SERVICE_MONITOR.contains("interval: 15s"));
+}
+
+#[test]
+fn every_alert_has_a_severity_and_the_three_annotations() {
+    let alerts = RULES.matches("- alert: ").count();
+
+    assert_eq!(alerts, 6);
+    assert_eq!(RULES.matches("severity: ").count(), alerts);
+    assert_eq!(RULES.matches("summary: ").count(), alerts);
+    assert_eq!(RULES.matches("description: ").count(), alerts);
+    assert_eq!(RULES.matches("runbook_url: ").count(), alerts);
+}

@@ -1,0 +1,19 @@
+# Example scrape of the notification service for the Prometheus Operator. Adjust the selector to the
+# labels of your Service and the namespace to the one of the monitoring stack. Only the monitoring
+# system scrapes /metrics: the gateway does not route it (docs/operations.md, section "Metrics").
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: notification-service
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: vilnacrm
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-service
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s

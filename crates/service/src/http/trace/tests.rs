@@ -232,7 +232,7 @@ mod exported {
     use crate::otel::{Tracing, is_exported, provider};
 
     const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
-    const PARENT: &str = "00f067aa0ba902b7";
+    const PARENT: &str = "00f067aa0c4902b7";
 
     fn exported_span_of(request: &Request<axum::body::Body>) -> opentelemetry_sdk::trace::SpanData {
         let exporter = InMemorySpanExporter::default();

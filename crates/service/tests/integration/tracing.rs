@@ -15,7 +15,7 @@ use crate::support::{Scratch, serve};
 
 /// The producer's trace: the ids a producer put in the `traceparent` header of its record.
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
-const PRODUCER_SPAN: &str = "00f067aa0ba902b7";
+const PRODUCER_SPAN: &str = "00f067aa0c4902b7";
 
 /// One request the collector received.
 #[derive(Debug, Clone)]

@@ -1786,7 +1786,7 @@ async fn a_round_that_reads_everything_counts_no_failed_read() {
     );
 }
 
-const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
 
 /// A valid record that carries the trace context [`PARENT`].
 fn traced(offset: u64) -> TopicRecord {

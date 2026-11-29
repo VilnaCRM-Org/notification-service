@@ -1,0 +1,86 @@
+# Alerts of the notification service for the Prometheus Operator. `spec` is the only content that
+# `make validate-alerts` extracts: it runs `promtool check rules` on it and the rule tests of
+# `tests/alerts.test.yaml`, which fire every alert under a simulated condition. Every alert carries a
+# `runbook_url` that names a section of docs/operations.md. Thresholds are in the expressions: change
+# one here and in its test, and in the runbook.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: notification-service
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: vilnacrm
+spec:
+  groups:
+    - name: notification-service.delivery
+      rules:
+        - alert: NotificationRetentionLoss
+          expr: increase(notification_retention_losses_total[10m]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: Events were lost to Kafka retention.
+            description: >-
+              The tail of {{ $labels.pod }} fell below the log start of the topic and jumped
+              forward: the events between were never delivered by this node.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationretentionloss
+        - alert: NotificationRecordsRejected
+          expr: >-
+            max by (namespace, reason) (increase(notification_records_rejected_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Records that are not valid events keep arriving.
+            description: >-
+              The tail skips records for the reason "{{ $labels.reason }}" in {{ $labels.namespace }}:
+              a producer writes records that break the envelope.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationrecordsrejected
+        - alert: NotificationTailLagHigh
+          expr: notification_tail_lag_seconds > 10
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: The tail has not been at the end of the topic for more than 10 seconds.
+            description: >-
+              {{ $labels.pod }} has been behind the end of the topic for {{ $value }} seconds:
+              subscribers receive events late.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationtaillaghigh
+        - alert: NotificationKafkaReadErrors
+          expr: sum by (namespace, pod) (rate(notification_kafka_read_errors_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Reads of the Kafka topic keep failing.
+            description: >-
+              {{ $labels.pod }} fails to read the topic; the tail retries after KAFKA_RETRY_DELAY and
+              readiness follows its freshness.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationkafkareaderrors
+    - name: notification-service.availability
+      rules:
+        - alert: NotificationNotReady
+          expr: notification_event_stream_ready == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: The event stream of a node is not ready.
+            description: >-
+              {{ $labels.pod }} has failed its readiness rule for 2 minutes: it is starting, its
+              topic cannot be read or its tail is stale.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationnotready
+        - alert: NotificationSubscribersNearLimit
+          expr: >-
+            sum by (namespace, pod) (notification_subscribers)
+            / max by (namespace, pod) (notification_subscribers_limit) > 0.8
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: A node holds more than 80% of its subscriber limit.
+            description: >-
+              {{ $labels.pod }} holds {{ $value | humanizePercentage }} of MAX_SUBSCRIBERS
+              connections; at the limit it refuses new subscribers with 503.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationsubscribersnearlimit

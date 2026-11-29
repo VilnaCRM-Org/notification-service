@@ -782,7 +782,7 @@ async fn the_metadata_answer_without_the_topic_has_no_partition_count() {
     );
 }
 
-const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
 
 fn with_header(mut record: ConsumerRecord, name: &str, value: Option<&str>) -> ConsumerRecord {
     record.headers.push((

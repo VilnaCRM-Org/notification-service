@@ -7,7 +7,7 @@ use tracing::Span;
 
 use super::{DELIVERY_SPAN, NoTraceLink, TraceLink, delivery_span};
 
-const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
 
 fn parent() -> TraceParent {
     TraceParent::parse(PARENT.as_bytes()).unwrap()
