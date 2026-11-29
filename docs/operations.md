@@ -267,7 +267,7 @@ The service speaks plain HTTP and limits streams per node, not per client. The p
 - route new connections by readiness (`GET /api/health`) and to any node: a client may reconnect to a node other than the one it had;
 - terminate TLS and add `Strict-Transport-Security`, as for every route.
 
-**Who may reach the pods.** The service filters a subscription by the `userId` and `projectId` it states and does not check that the client may state them ([ADR 0025](adr/0025-scoped-subscriptions.md)): the API gateway with IAM authorizes the scope and proxies the request. The pods must therefore be reachable only from the gateway: a NetworkPolicy of the Helm chart admits the gateway's pods and nothing else on the service port. A client that reaches a pod directly can subscribe for any user or project.
+**Who may reach the pods.** The service filters a subscription by the `userId` and `projectId` it states and does not check that the client may state them ([ADR 0025](adr/0025-scoped-subscriptions.md)): the API gateway with IAM authorizes the scope and proxies the request. The deployment must therefore make the pods reachable only from the gateway, for example with a Kubernetes NetworkPolicy that admits the gateway's pods and nothing else on the service port; this repository ships no chart and no NetworkPolicy, so the deployment repository carries it. A client that reaches a pod directly can subscribe for any user or project.
 
 **What `/api/graphql` needs.** A GraphQL subscription is an event stream on the GraphQL path, the answer to a POST or a GET whose `Accept` asks for `text/event-stream`, and a query sent the same way is a short event stream. The path therefore needs what the SSE route needs, three things in particular:
 

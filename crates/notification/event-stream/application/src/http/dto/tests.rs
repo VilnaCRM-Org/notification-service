@@ -9,7 +9,7 @@ use shared_domain::PageRequest;
 use utoipa::{IntoParams, PartialSchema as _, ToSchema as _};
 use validator::Validate as _;
 
-use event_stream_domain::{Cursor, EventType, InvalidEvent, Sequence};
+use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, Sequence};
 
 use super::{
     CONNECTION_TEXT, CURSOR_HEADER_TEXT, CURSOR_PARAMETER_TEXT, CURSOR_PATTERN, Command,
@@ -942,7 +942,7 @@ fn scope_violations(user: Option<&str>, project: Option<&str>) -> Value {
 
 #[test]
 fn no_scope_member_is_an_unscoped_subscription() {
-    assert!(parse_scope(None, None).unwrap().is_unscoped());
+    assert_eq!(parse_scope(None, None).unwrap(), Scope::default());
 }
 
 #[test]

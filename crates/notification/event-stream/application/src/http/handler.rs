@@ -263,8 +263,9 @@ pub async fn stream(
 /// command. The scope of the request (`userId`, `projectId`) holds for the whole connection, also
 /// for the types a command adds later. The checks run in the order of FR-16: the types, the scope
 /// and the cursor (400 or 422), then the hub takes the subscriber (503), then the upgrade itself;
-/// no socket is opened before all of them passed. Each event arrives as one text frame, the client changes its types at run time, a ping
-/// is written every `STREAM_KEEP_ALIVE`, which is also the deadline of every write.
+/// no socket is opened before all of them passed. Each event arrives as one text frame, the
+/// client changes its types at run time, a ping is written every `STREAM_KEEP_ALIVE`, which is
+/// also the deadline of every write.
 ///
 /// # Errors
 ///

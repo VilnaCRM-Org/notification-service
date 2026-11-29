@@ -404,7 +404,7 @@ fn id(value: &str) -> ScopeId {
 fn a_value_without_scope_members_has_no_scope() {
     let event = parse(&envelope(ID, TYPE, AT, "1")).unwrap();
 
-    assert!(event.scope.is_unscoped());
+    assert_eq!(event.scope, Scope::default());
 }
 
 #[rstest]
@@ -480,5 +480,5 @@ fn the_other_rules_are_checked_before_the_scope() {
 fn member_names_of_the_scope_are_case_sensitive() {
     let event = parse(&scoped(r#""userid":"a b","PROJECTID":5"#)).unwrap();
 
-    assert!(event.scope.is_unscoped());
+    assert_eq!(event.scope, Scope::default());
 }

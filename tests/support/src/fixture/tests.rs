@@ -1,4 +1,4 @@
-use event_stream_domain::EventType;
+use event_stream_domain::{EventType, Scope};
 
 use super::{event_type, scope, scoped_event, stored_event};
 use crate::seed::TestRng;
@@ -77,7 +77,7 @@ fn stored_events_carry_their_arguments_and_distinct_ids() {
 
 #[test]
 fn a_stored_event_has_no_scope_and_a_scoped_event_has_the_given_one() {
-    assert!(stored_event(1, "a", "{}").scope.is_unscoped());
+    assert_eq!(stored_event(1, "a", "{}").scope, Scope::default());
 
     let scoped = scoped_event(2, "a", Some("u1"), None);
 

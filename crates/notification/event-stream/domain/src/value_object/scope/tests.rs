@@ -13,7 +13,6 @@ fn scope(user: Option<&str>, project: Option<&str>) -> Scope {
 
 #[test]
 fn the_default_scope_has_no_member() {
-    assert!(Scope::default().is_unscoped());
     assert_eq!(Scope::default(), scope(None, None));
 }
 
@@ -21,11 +20,11 @@ fn the_default_scope_has_no_member() {
 #[case(Some("u1"), None)]
 #[case(None, Some("p1"))]
 #[case(Some("u1"), Some("p1"))]
-fn a_scope_with_a_member_is_not_unscoped(
+fn a_scope_with_a_member_is_not_the_default_scope(
     #[case] user: Option<&str>,
     #[case] project: Option<&str>,
 ) {
-    assert!(!scope(user, project).is_unscoped());
+    assert_ne!(scope(user, project), Scope::default());
 }
 
 // event user, event project, subscription user, subscription project, reaches

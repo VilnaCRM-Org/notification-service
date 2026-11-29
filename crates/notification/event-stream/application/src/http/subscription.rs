@@ -33,7 +33,7 @@ use crate::envelope::parse_event;
 use crate::http::frame::Frame;
 use crate::http::hub::{Hub, HubError, Subscriber};
 use crate::tail::TailState;
-use crate::window::{Window, WindowRead};
+use crate::window::{Interest, Window, WindowRead};
 
 /// What a streaming request asks for, on both routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,7 +401,10 @@ impl Subscription {
         match self.window.read(
             self.floor,
             target,
-            (&self.types, &self.scope),
+            Interest {
+                types: &self.types,
+                scope: &self.scope,
+            },
             Self::REPLAY_PAGE,
         ) {
             WindowRead::Page { events, settled } => self.window_page(events, settled).await,

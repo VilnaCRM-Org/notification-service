@@ -4,7 +4,7 @@ use std::sync::Arc;
 use event_stream_domain::{Cursor, EventType, PageLimit, Scope, Sequence, StoredEvent};
 use test_support::fixture::{scope, scoped_event, stored_event};
 
-use super::{Window, WindowRead};
+use super::{Interest, Window, WindowRead};
 
 /// A json of `json_bytes` bytes under the one-byte type `t`: the event costs
 /// `json_bytes + 1 + 128`.
@@ -45,7 +45,10 @@ fn held_ids(window: &Window) -> Vec<u64> {
     match window.read(
         window.start(),
         cursor(u64::MAX),
-        (&types(&[("t", 0), ("a", 0), ("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("t", 0), ("a", 0), ("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     ) {
         WindowRead::Page { events, .. } => ids(&events),
@@ -191,13 +194,19 @@ fn a_read_after_a_cursor_below_the_floor_is_evicted() {
     let below = window.read(
         cursor(1),
         cursor(4),
-        (&types(&[("a", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
     let at_floor = window.read(
         cursor(2),
         cursor(4),
-        (&types(&[("a", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -214,7 +223,10 @@ fn a_restarted_floor_evicts_reads_below_it() {
         window.read(
             cursor(9),
             cursor(20),
-            (&types(&[("a", 0)]), &Scope::default()),
+            Interest {
+                types: &types(&[("a", 0)]),
+                scope: &Scope::default(),
+            },
             UNLIMITED
         ),
         WindowRead::Evicted
@@ -223,7 +235,10 @@ fn a_restarted_floor_evicts_reads_below_it() {
         page(window.read(
             cursor(10),
             cursor(20),
-            (&types(&[("a", 0)]), &Scope::default()),
+            Interest {
+                types: &types(&[("a", 0)]),
+                scope: &Scope::default(),
+            },
             UNLIMITED
         )),
         (vec![], cursor(20))
@@ -240,7 +255,10 @@ fn no_types_gives_an_empty_page_settled_at_up_to() {
     let read = window.read(
         Cursor::START,
         cursor(2),
-        (&BTreeMap::new(), &Scope::default()),
+        Interest {
+            types: &BTreeMap::new(),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -257,7 +275,10 @@ fn only_events_of_the_wanted_types_in_after_up_to_are_collected() {
     let read = window.read(
         cursor(1),
         cursor(5),
-        (&types(&[("a", 0), ("c", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 0), ("c", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -274,7 +295,10 @@ fn an_event_is_collected_only_when_its_type_since_is_below_its_id() {
     let read = window.read(
         Cursor::START,
         cursor(5),
-        (&types(&[("a", 3), ("b", 1)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 3), ("b", 1)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -290,7 +314,10 @@ fn the_returned_events_are_the_held_ones() {
     match window.read(
         Cursor::START,
         cursor(1),
-        (&types(&[("a", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     ) {
         WindowRead::Page { events, settled } => {
@@ -313,7 +340,10 @@ fn the_row_limit_cuts_at_the_last_collected_id() {
         page(window.read(
             Cursor::START,
             cursor(6),
-            (&wanted, &Scope::default()),
+            Interest {
+                types: &wanted,
+                scope: &Scope::default(),
+            },
             PageLimit {
                 rows,
                 bytes: usize::MAX,
@@ -341,13 +371,19 @@ fn the_byte_limit_counts_json_bytes_and_cuts_once_reached() {
     let reached = window.read(
         Cursor::START,
         cursor(4),
-        (&wanted, &Scope::default()),
+        Interest {
+            types: &wanted,
+            scope: &Scope::default(),
+        },
         limit(20),
     );
     let one_above = window.read(
         Cursor::START,
         cursor(4),
-        (&wanted, &Scope::default()),
+        Interest {
+            types: &wanted,
+            scope: &Scope::default(),
+        },
         limit(21),
     );
 
@@ -365,7 +401,10 @@ fn a_page_of_nothing_wanted_is_settled_at_up_to() {
     let read = window.read(
         Cursor::START,
         cursor(7),
-        (&types(&[("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -387,7 +426,10 @@ fn read_by(events: &[Arc<StoredEvent>], user: Option<&str>, project: Option<&str
     page(window.read(
         Cursor::START,
         cursor(u64::MAX),
-        (&types(&[("a", 0)]), &scope(user, project)),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &scope(user, project),
+        },
         UNLIMITED,
     ))
     .0
@@ -434,7 +476,10 @@ fn an_event_of_another_scope_counts_as_examined_and_settles_the_read() {
     let read = window.read(
         Cursor::START,
         cursor(3),
-        (&types(&[("a", 0)]), &scope(Some("u1"), None)),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &scope(Some("u1"), None),
+        },
         UNLIMITED,
     );
 
@@ -451,7 +496,10 @@ fn the_row_limit_counts_only_the_events_of_the_scope() {
     let read = window.read(
         Cursor::START,
         cursor(5),
-        (&types(&[("a", 0)]), &scope(Some("u1"), None)),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &scope(Some("u1"), None),
+        },
         PageLimit {
             rows: 2,
             bytes: usize::MAX,
@@ -482,13 +530,19 @@ fn the_scan_bound_settles_at_the_last_examined_id() {
     let nothing_wanted = window.read(
         Cursor::START,
         cursor(scan + 1),
-        (&types(&[("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
     let (collected, settled) = page(window.read(
         Cursor::START,
         cursor(scan + 1),
-        (&types(&[("a", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("a", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     ));
 
@@ -509,7 +563,10 @@ fn the_scan_bound_starts_after_the_cursor() {
     let read = window.read(
         cursor(5),
         cursor(scan + 6),
-        (&types(&[("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -527,7 +584,10 @@ fn exactly_scan_entries_examined_is_not_a_cut() {
     let read = window.read(
         Cursor::START,
         cursor(scan + 50),
-        (&types(&[("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -545,7 +605,10 @@ fn entries_above_up_to_do_not_count_against_the_scan_bound() {
     let read = window.read(
         Cursor::START,
         cursor(scan),
-        (&types(&[("b", 0)]), &Scope::default()),
+        Interest {
+            types: &types(&[("b", 0)]),
+            scope: &Scope::default(),
+        },
         UNLIMITED,
     );
 
@@ -575,7 +638,10 @@ fn a_poisoned_lock_is_taken_over() {
         page(window.read(
             cursor(1),
             cursor(3),
-            (&types(&[("a", 0)]), &Scope::default()),
+            Interest {
+                types: &types(&[("a", 0)]),
+                scope: &Scope::default(),
+            },
             UNLIMITED
         )),
         (vec![2, 3], cursor(3))

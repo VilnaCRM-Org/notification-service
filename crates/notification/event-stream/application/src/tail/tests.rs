@@ -27,7 +27,7 @@ use super::{
     EventPublisher, RoundError, RoundFailed, TailEvents, TailPorts, TailSettings, TailState,
     TopicFault,
 };
-use crate::window::{Window, WindowRead};
+use crate::window::{Interest, Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -350,7 +350,10 @@ fn held(window: &Window) -> Vec<u64> {
     match window.read(
         window.start(),
         Cursor::new(u64::MAX),
-        (&types, &Scope::default()),
+        Interest {
+            types: &types,
+            scope: &Scope::default(),
+        },
         limit,
     ) {
         WindowRead::Page { events, .. } => {

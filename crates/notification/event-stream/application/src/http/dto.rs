@@ -180,8 +180,8 @@ impl IntoParams for StreamParams {
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::True, STREAM_TYPES),
-            scope_parameter(USER_ID, USER_ID_TEXT),
-            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT),
+            scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
+            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
         ]
     }
@@ -211,8 +211,8 @@ impl IntoParams for WsParams {
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::False, WS_TYPES),
-            scope_parameter(USER_ID, USER_ID_TEXT),
-            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT),
+            scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
+            scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
         ]
     }
@@ -444,12 +444,7 @@ fn types_parameter(required: Required, description: &str) -> Parameter {
 }
 
 /// The `userId` or `projectId` parameter: an optional scope id.
-fn scope_parameter(name: &str, description: &str) -> Parameter {
-    let example = if name == USER_ID {
-        EXAMPLE_USER_ID
-    } else {
-        EXAMPLE_PROJECT_ID
-    };
+fn scope_parameter(name: &str, description: &str, example: &str) -> Parameter {
     ParameterBuilder::new()
         .name(name)
         .parameter_in(ParameterIn::Query)

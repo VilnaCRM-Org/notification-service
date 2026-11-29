@@ -1,10 +1,10 @@
 //! The hub of this node, which hands every event to the queues of its local subscribers.
 //!
 //! It never waits, encodes the frame once per event and shares it, hands an event only to the
-//! subscribers whose scope it reaches, counts the connections against the subscriber cap and lets a subscriber whose queue overflowed fall behind and re-arm on the
-//! same connection (FR-24, FR-25, NFR-1, NFR-2, NFR-10). `advance` is the method of
-//! [`EventPublisher`] and `replay_capped` the method of [`SubscriberCount`], so that each name
-//! has one definition.
+//! subscribers whose scope it reaches, counts the connections against the subscriber cap and lets
+//! a subscriber whose queue overflowed fall behind and re-arm on the same connection (FR-24,
+//! FR-25, NFR-1, NFR-2, NFR-10). `advance` is the method of [`EventPublisher`] and
+//! `replay_capped` the method of [`SubscriberCount`], so that each name has one definition.
 //!
 //! Every method that reads or changes the registry is one synchronous section under the registry
 //! mutex; no lock is held across an await, and a poisoned mutex is taken over. The count of
@@ -120,7 +120,8 @@ impl Registry {
         &mut self,
         id: u64,
         types: &BTreeSet<EventType>,
-        (sender, scope): (&FrameSender, &Arc<Scope>),
+        sender: &FrameSender,
+        scope: &Arc<Scope>,
     ) {
         for event_type in types {
             self.by_type.entry(event_type.clone()).or_default().insert(
@@ -197,7 +198,7 @@ impl Hub {
         registry.next_id = id.wrapping_add(1);
         let (sender, receiver) = mpsc::channel(self.buffer());
         let scope = Arc::new(scope.clone());
-        registry.index(id, types, (&sender, &scope));
+        registry.index(id, types, &sender, &scope);
         registry.subscribers.insert(
             id,
             Entry {
@@ -384,7 +385,7 @@ impl Subscriber {
             entry.sender = Some(sender.clone());
             let types = entry.types.clone();
             let scope = Arc::clone(&entry.scope);
-            registry.index(self.id, &types, (&sender, &scope));
+            registry.index(self.id, &types, &sender, &scope);
         }
         drop(registry);
         self.receiver = receiver;
@@ -404,7 +405,7 @@ impl Subscriber {
             entry.sender.clone().map(|sender| (sender, scope))
         });
         if let Some((sender, scope)) = armed {
-            registry.index(self.id, types, (&sender, &scope));
+            registry.index(self.id, types, &sender, &scope);
         }
         drop(registry);
         position

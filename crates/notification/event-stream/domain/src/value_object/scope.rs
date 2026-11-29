@@ -22,12 +22,6 @@ impl Scope {
         Self { user, project }
     }
 
-    /// True when neither member is present.
-    #[must_use]
-    pub const fn is_unscoped(&self) -> bool {
-        self.user.is_none() && self.project.is_none()
-    }
-
     /// True when an event of this scope is delivered to a subscription of `subscription`: for the
     /// user id and for the project id, the event has none or the subscription has the same one. An
     /// event without a scope reaches every subscription; an event with a member never reaches a

@@ -30,4 +30,4 @@ pub use query::EventTypeView;
 pub use query::list_event_types::{ListEventTypes, ListEventTypesHandler};
 pub use status::{NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
 pub use tail::{EventPublisher, RoundFailed, TailPorts, TailSettings, TailState, TopicFault};
-pub use window::{Window, WindowRead};
+pub use window::{Interest, Window, WindowRead};
