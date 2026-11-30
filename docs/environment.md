@@ -125,6 +125,7 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `BMALPH_DRY_RUN` | `false` | `true`: the bmalph targets preview without changing files | none |
 
 Four names that the `Makefile` computes are not rows of the table, because the drift check keeps the table equal to the `?=` declarations. `PROJECT_NAME` is the Compose project name and the prefix of the image names: the caller's `COMPOSE_PROJECT_NAME` when set, else the checkout directory name, lower-cased with characters outside `a-z0-9_-` replaced by `-`; a value from the command line or the environment wins. `EXEC` is the prefix of every class TOOL command: empty, or `docker compose exec -T --user <uid>:<gid> -e … app`; it is computed and not meant to be set. `EXEC_ENV` lists the variables that `EXEC` forwards into the container (`TEST_SEED PROPTEST_RNG_SEED CONFIG_CHANGE_APPROVED CARGO_BUILD_WARNINGS`). `TEST_ENV` is the prefix of commands that need the test configuration (`scripts/with-env.sh .env .env.test --`; see "Committed environment files").
+`K8S_LOAD_RESULTS_DIR` is read by `tests/Load/k8s/run-k8s-load-test.sh` only, so it is not a row either. It is the directory that the log of a `make k8s-load-tests` run is written to; the default is `tests/Load/results/k8s`.
 
 ## PHP-to-Rust name mapping
 

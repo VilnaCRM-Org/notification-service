@@ -139,11 +139,28 @@ trap 'exit 143' TERM
 # The scenarios, the helpers and the profile settings of tests/Load, mounted by the Job as /loadTests/...
 # (the K6 scripts import ../utils/... and read ../config.json.dist).
 # `create` fails when the name exists, so a run never overwrites the files of another run.
+# A TERM that arrives while `create` runs is held until the resource is recorded as created, so that cleanup deletes it.
+term_pending=false
+hold_term() {
+  term_pending=false
+  trap 'term_pending=true' TERM
+}
+release_term() {
+  trap 'exit 143' TERM
+  if [[ ${term_pending} == true ]]; then exit 143; fi
+}
 create_configmap() {
-  local name="$1"
+  local name="$1" status
   shift
-  k create configmap "${name}" "$@" >/dev/null
-  created_configmaps+=("${name}")
+  hold_term
+  if k create configmap "${name}" "$@" >/dev/null; then
+    created_configmaps+=("${name}")
+    release_term
+  else
+    status=$?
+    trap 'exit 143' TERM
+    exit "${status}"
+  fi
 }
 create_configmap "${job_name}-scripts" --from-file="${LOAD_DIR}/scripts"
 create_configmap "${job_name}-utils" --from-file="${LOAD_DIR}/utils"
@@ -173,8 +190,15 @@ fi
   -e "s|__CONFIGMAP_PREFIX__|${job_name}|g" >"${work}/job.yaml"
 
 echo "Starting the Job ${job_name}: scenario ${scenario}, profile ${profile}, service ${api_host}:${api_port}"
-k create --filename "${work}/job.yaml"
-created_job=true
+hold_term
+if k create --filename "${work}/job.yaml"; then
+  created_job=true
+  release_term
+else
+  status=$?
+  trap 'exit 143' TERM
+  exit "${status}"
+fi
 
 # Poll the Job: `kubectl wait` cannot wait for the first of two conditions. A failed poll is retried, so that one
 # API-server blip does not drop the result of a long run; the script gives up after MAX_POLL_FAILURES in a row.

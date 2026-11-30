@@ -39,6 +39,9 @@ case "$*" in
       echo "Error from server (AlreadyExists): configmaps already exists" >&2
       exit 1
     fi
+    if [[ -n ${FAKE_TERM_ON_CONFIGMAP:-} && "$*" == *"${FAKE_TERM_ON_CONFIGMAP}"* ]]; then
+      kill -TERM "${PPID}"
+    fi
     ;;
   *"create --filename "*) cp "${@: -1}" "${JOB_FILE}" ;;
   *"logs"*) echo "K6 SUMMARY http_req_duration p(99)=3ms" ;;
@@ -157,6 +160,14 @@ teardown() {
   assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-scripts --ignore-not-found$'
   run grep -c -E '^delete job|-utils$|-config$' "${KUBECTL_LOG}"
   assert_output 0
+}
+
+@test "k8s-load-tests deletes a ConfigMap whose creation a TERM interrupted" {
+  FAKE_TERM_ON_CONFIGMAP='-scripts' run make --no-print-directory k8s-load-tests
+  assert_failure 2
+  run grep -c -E '^create (configmap k6-load-test-[0-9]{14}-[0-9a-f]{6}-(utils|config)|--filename)' "${KUBECTL_LOG}"
+  assert_output 0
+  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-scripts --ignore-not-found$'
 }
 
 @test "k8s-load-tests keeps the Job and the ConfigMaps with keep_job=true" {
