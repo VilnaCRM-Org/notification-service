@@ -738,6 +738,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(envelope(id, event_type).into_bytes()),
+        traceparent: None,
     }
 }
 

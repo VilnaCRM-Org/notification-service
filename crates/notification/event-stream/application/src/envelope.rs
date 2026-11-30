@@ -50,6 +50,34 @@ pub enum RejectReason {
     Scope,
 }
 
+impl RejectReason {
+    /// Every reason, in the order of the enum.
+    pub const ALL: [Self; 7] = [
+        Self::Missing,
+        Self::TooLarge,
+        Self::Shape,
+        Self::Id,
+        Self::Type,
+        Self::OccurredAt,
+        Self::Scope,
+    ];
+
+    /// The label value of the metric `notification_records_rejected_total`: fixed, in snake case,
+    /// and never a member value.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "missing_value",
+            Self::TooLarge => "value_too_large",
+            Self::Shape => "shape",
+            Self::Id => "invalid_id",
+            Self::Type => "invalid_type",
+            Self::OccurredAt => "invalid_occurred_at",
+            Self::Scope => "invalid_scope",
+        }
+    }
+}
+
 /// Turns the value of the record at `offset` into an event (FR-18), or names why it is not one
 /// (FR-19).
 ///

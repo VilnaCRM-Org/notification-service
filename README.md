@@ -48,6 +48,7 @@ When the stack is running, these addresses answer:
 | <http://localhost:8081/api/graphql> | GraphQL endpoint |
 | <http://localhost:8081/api/health> | Readiness report |
 | <http://localhost:8081/ping> | Liveness probe |
+| <http://localhost:8081/metrics> | Prometheus metrics (for the monitoring system, not for clients) |
 | <http://localhost:8080> | Architecture model viewer |
 
 [`docs/getting-started.md`](docs/getting-started.md) covers native mode, container mode, the development container, stopping and cleaning.

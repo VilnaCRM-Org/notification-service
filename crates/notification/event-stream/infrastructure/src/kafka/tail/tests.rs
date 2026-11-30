@@ -104,6 +104,7 @@ async fn a_record_without_a_value_is_handed_out_without_one() {
         vec![TopicRecord {
             offset: Offset::new(0),
             value: None,
+            traceparent: None,
         }]
     );
 }

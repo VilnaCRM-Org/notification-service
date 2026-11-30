@@ -22,6 +22,7 @@ use shared_domain::BoxError;
 
 use crate::value_object::cursor::Cursor;
 use crate::value_object::offset::Offset;
+use crate::value_object::trace_parent::TraceParent;
 use crate::value_object::watermarks::Watermarks;
 
 /// A failed read of the topic.
@@ -82,13 +83,16 @@ pub struct Refused {
     pub source: BoxError,
 }
 
-/// One record of the partition; key and headers are not carried.
+/// One record of the partition; the key and every header but `traceparent` are not carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicRecord {
     /// The offset of the record.
     pub offset: Offset,
     /// The value; `None` for a record without a value.
     pub value: Option<Vec<u8>>,
+    /// The trace context the producer put in the `traceparent` header; `None` when the record has
+    /// none or it is not a valid one of version `00`.
+    pub traceparent: Option<TraceParent>,
 }
 
 /// Records at or above the requested position, in offset order, and the reader position after

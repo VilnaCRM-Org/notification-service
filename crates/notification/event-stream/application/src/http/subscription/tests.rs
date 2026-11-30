@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, Scope, TopicError, TopicRecord, TopicReplay,
+    Batch, Cursor, EventType, Offset, ReadOperation, Scope, TopicError, TopicRecord, TopicReplay,
+    Transport,
 };
 use rstest::rstest;
 use test_support::fixture::scope;
 use test_support::log::{LogLine, LogRecorder};
+use test_support::metrics::MetricCall;
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
 use tokio::sync::Semaphore;
@@ -70,6 +72,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        traceparent: None,
     }
 }
 
@@ -78,6 +81,7 @@ fn invalid(id: u64, value: Option<&str>) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: value.map(|text| text.as_bytes().to_vec()),
+        traceparent: None,
     }
 }
 
@@ -428,6 +432,7 @@ fn open_answers_the_refusal_of_the_hub_and_registers_nothing() {
     let request = SubscriptionRequest {
         types: names(&["a"]),
         cursor: None,
+        transport: Transport::Sse,
         scope: Scope::default(),
     };
     let not_started = Subscriptions::new(
@@ -1301,6 +1306,7 @@ fn record_with(id: u64, event_type: &str, members: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        traceparent: None,
     }
 }
 
@@ -1775,4 +1781,165 @@ async fn a_live_step_serves_the_window_and_the_live_queue_like_a_step() {
     assert_eq!(frames, [997, 999, 1_001]);
     assert_eq!(replay.calls(), Vec::<Cursor>::new());
     assert_eq!(subscription.position(), Cursor::new(1_001));
+}
+
+// ----- metrics ---------------------------------------------------------------------------------
+
+#[test]
+fn a_connection_is_counted_by_its_transport_while_its_subscription_lives() {
+    let (node, _replay) = quiet_node(0);
+
+    let subscription = node
+        .subscriptions
+        .open(SubscriptionRequest {
+            types: names(&["a"]),
+            cursor: None,
+            transport: Transport::GraphqlSse,
+            scope: Scope::default(),
+        })
+        .unwrap();
+
+    assert_eq!(
+        node.metrics.calls(),
+        vec![MetricCall::ConnectionOpened(Transport::GraphqlSse)]
+    );
+
+    drop(subscription);
+
+    assert_eq!(
+        node.metrics.calls(),
+        vec![
+            MetricCall::ConnectionOpened(Transport::GraphqlSse),
+            MetricCall::ConnectionClosed(Transport::GraphqlSse)
+        ]
+    );
+}
+
+#[test]
+fn a_refused_subscription_is_not_counted_as_a_connection() {
+    let (node, _replay) = quiet_node(0);
+    node.hub.close();
+
+    let refused = node.subscriptions.open(SubscriptionRequest {
+        types: names(&["a"]),
+        cursor: None,
+        transport: Transport::Ws,
+        scope: Scope::default(),
+    });
+
+    assert!(refused.is_err());
+    assert_eq!(node.metrics.calls(), Vec::new());
+}
+
+#[test]
+fn a_slow_client_is_counted_under_the_transport_of_its_connection() {
+    let (node, _replay) = quiet_node(0);
+    let subscription = node
+        .subscriptions
+        .open(SubscriptionRequest {
+            types: names(&["a"]),
+            cursor: None,
+            transport: Transport::Ws,
+            scope: Scope::default(),
+        })
+        .unwrap();
+
+    subscription.note_slow_disconnect();
+
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::SlowClientDisconnected(Transport::Ws)),
+        1
+    );
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::SlowClientDisconnected(Transport::Sse)),
+        0
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replay_is_queued_while_it_waits_for_a_permit_and_leaves_the_queue_when_it_gets_one() {
+    let replay = ScriptedTopicReplay::new();
+    let settings = ReplaySettings {
+        permits: 1,
+        ..REPLAY
+    };
+    let node = node(900, Arc::new(replay.clone()), settings);
+    let held = timeout(
+        WAIT,
+        Arc::clone(&node.subscriptions.permits).acquire_owned(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut subscription = node.open(&["a"], Some(100));
+    idle(&mut subscription).await;
+
+    assert!(timeout(WAIT, subscription.step()).await.is_err());
+
+    assert_eq!(node.metrics.count(&MetricCall::ReplayQueued), 1);
+    assert_eq!(
+        node.metrics.count(&MetricCall::ReplayDequeued),
+        1,
+        "a step that was dropped while it waited left the queue"
+    );
+
+    drop(held);
+    replay.push_page(Ok(empty(100)));
+    idle(&mut subscription).await;
+
+    assert_eq!(node.metrics.count(&MetricCall::ReplayQueued), 2);
+    assert_eq!(node.metrics.count(&MetricCall::ReplayDequeued), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_page_read_of_a_replay_is_counted_and_a_page_below_the_log_start_is_not() {
+    let replay = ScriptedTopicReplay::new();
+    let node = node(900, Arc::new(replay.clone()), REPLAY);
+    replay.push_page(below_earliest(50));
+    replay.push_page(unavailable());
+    let mut subscription = node.open(&["a"], Some(10));
+    idle(&mut subscription).await;
+
+    idle(&mut subscription).await;
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Replay)),
+        0
+    );
+
+    assert!(matches!(
+        step(&mut subscription).await,
+        Step::End(EndReason::TopicFailed)
+    ));
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Replay)),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn three_pages_without_progress_end_the_replay_without_counting_a_failed_read() {
+    let replay = ScriptedTopicReplay::new();
+    let node = node(900, Arc::new(replay.clone()), REPLAY);
+    for _ in 0..3 {
+        replay.push_page(Ok(empty(10)));
+    }
+    let mut subscription = node.open(&["a"], Some(10));
+    idle(&mut subscription).await;
+    idle(&mut subscription).await;
+    idle(&mut subscription).await;
+
+    assert!(matches!(
+        step(&mut subscription).await,
+        Step::End(EndReason::TopicFailed)
+    ));
+
+    assert_eq!(
+        node.metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Replay)),
+        0
+    );
 }

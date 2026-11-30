@@ -148,6 +148,8 @@ fn every_variable_accepts_a_valid_value() {
             keep_alive: some("20s"),
         },
         cors_allowed_origins: some("https://app.example.com"),
+        otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
+        otel_traces_sampler_arg: some("0.5"),
     };
 
     let config = Config::from_args(args).unwrap();
@@ -195,6 +197,13 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(
         config.allowed_origins,
         AllowedOrigins::List(vec![HeaderValue::from_static("https://app.example.com")])
+    );
+    assert_eq!(
+        config.tracing,
+        Some(TracingConfig {
+            endpoint: "https://otel.example.com:4318".to_owned(),
+            sample_ratio: 0.5,
+        })
     );
 }
 
@@ -682,7 +691,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 32] = [
+const FIELDS: [(&str, Mutator, &str); 34] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -819,6 +828,16 @@ const FIELDS: [(&str, Mutator, &str); 32] = [
         |a| a.cors_allowed_origins = some("x"),
         "CORS_ALLOWED_ORIGINS",
     ),
+    (
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        |a| a.otel_exporter_otlp_endpoint = some("x"),
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+    ),
+    (
+        "OTEL_TRACES_SAMPLER_ARG",
+        |a| a.otel_traces_sampler_arg = some("x"),
+        "OTEL_TRACES_SAMPLER_ARG",
+    ),
 ];
 
 #[test]
@@ -847,3 +866,4 @@ mod env_file;
 mod kafka;
 mod origins;
 mod streams;
+mod tracing;

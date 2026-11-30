@@ -79,6 +79,7 @@ pub(super) fn record(offset: u64, value: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(value.as_bytes().to_vec()),
+        traceparent: None,
     }
 }
 
@@ -700,6 +701,7 @@ fn a_batch_keeps_the_records_at_or_above_the_position_without_their_keys() {
             TopicRecord {
                 offset: Offset::new(5),
                 value: None,
+                traceparent: None,
             },
             record(6, "six"),
         ]
@@ -878,4 +880,66 @@ async fn the_metadata_answer_without_the_topic_has_no_partition_count() {
             .fake
             .with_state(|state| state.partition("absent", 0).is_none())
     );
+}
+
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
+
+fn with_header(mut record: ConsumerRecord, name: &str, value: Option<&str>) -> ConsumerRecord {
+    record.headers.push((
+        name.to_owned(),
+        value.map(|value| value.as_bytes().to_vec().into()),
+    ));
+    record
+}
+
+fn traceparents(records: Vec<ConsumerRecord>) -> Vec<Option<String>> {
+    batch(Cursor::START, records, None)
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|record| record.traceparent.map(|parent| parent.as_str().to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_batch_carries_the_traceparent_header_of_a_record() {
+    let records = vec![
+        with_header(consumer_record(0, Some("a")), "traceparent", Some(PARENT)),
+        consumer_record(1, Some("b")),
+    ];
+
+    assert_eq!(traceparents(records), vec![Some(PARENT.to_owned()), None]);
+}
+
+#[test]
+fn a_batch_ignores_every_other_header_and_a_traceparent_that_is_not_valid() {
+    let records = vec![
+        with_header(
+            consumer_record(0, Some("a")),
+            "tracestate",
+            Some("vendor=1"),
+        ),
+        with_header(
+            consumer_record(1, Some("b")),
+            "traceparent",
+            Some("not a trace"),
+        ),
+        with_header(consumer_record(2, Some("c")), "traceparent", None),
+        with_header(consumer_record(3, Some("d")), "Traceparent", Some(PARENT)),
+    ];
+
+    assert_eq!(traceparents(records), vec![None, None, None, None]);
+}
+
+#[test]
+fn a_batch_reads_the_first_traceparent_header_only() {
+    let other = "00-11111111111111111111111111111111-2222222222222222-01";
+    let record = with_header(
+        with_header(consumer_record(0, Some("a")), "x-other", Some("1")),
+        "traceparent",
+        Some(PARENT),
+    );
+    let twice = with_header(record, "traceparent", Some(other));
+
+    assert_eq!(traceparents(vec![twice]), vec![Some(PARENT.to_owned())]);
 }

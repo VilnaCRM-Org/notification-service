@@ -37,6 +37,8 @@ The probe stores the key `health_check` with the value `ok` for 60 seconds, read
 
 ## Tracing and metrics at the request span
 
+This service has built both exporters, so this section describes how the template leaves the seam and how to read the built one: the metrics are the port `StreamMetrics` and the registry `PrometheusMetrics` behind `GET /metrics`, the traces are the OTLP/HTTP export of `service::otel` behind `OTEL_EXPORTER_OTLP_ENDPOINT`, and the decisions, the series and the runbooks are in [ADR 0027](adr/0027-metrics-tracing-and-alerts-as-code.md) and in the section [Observability](operations.md#observability) of the operations guide. The rules below still hold for every exporter that is added.
+
 Every request runs inside the span `http.request`, created by `service::http::trace::make_span` through `TraceLayer` in the middleware stack, with the fields `http.request.method`, `http.route` (the route template, or `unmatched`), `url.path` and `request_id`. The access log line `request completed` is written when the response is ready. This span is the seam for exporters:
 
 - Traces. Add `tracing-opentelemetry` and an OTLP exporter, and add the OpenTelemetry layer to the subscriber that `service::telemetry::init` builds, next to the JSON formatting layer. The span already carries the attribute names of the OpenTelemetry HTTP conventions, so no request code changes. The request id is a field of the span; keep it, so a trace and a log line of the same request can be joined.

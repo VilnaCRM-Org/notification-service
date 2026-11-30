@@ -9,14 +9,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
-    Batch, Cursor, Offset, Refusal, StoredEvent, TopicError, TopicProbe, TopicRecord, TopicTail,
-    Watermarks,
+    Batch, Cursor, NoMetrics, Offset, ReadOperation, Refusal, StoredEvent, StreamMetrics,
+    TopicError, TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::{Clock, error_chain};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::envelope::{RejectReason, parse_event};
+use crate::trace::{NoTraceLink, TraceLink, delivery_span};
 use crate::window::Window;
 
 /// The receiver of the events the tail reads: the hub of this node.
@@ -209,6 +210,8 @@ pub struct TailEvents {
     sender: watch::Sender<TailState>,
     state: TailState,
     settings: TailSettings,
+    metrics: Arc<dyn StreamMetrics>,
+    trace_link: Arc<dyn TraceLink>,
     goal: Cursor,
     last_attempt: Instant,
     health: Health,
@@ -237,12 +240,31 @@ impl TailEvents {
             sender,
             state: TailState::default(),
             settings,
+            metrics: Arc::new(NoMetrics),
+            trace_link: Arc::new(NoTraceLink),
             goal: Cursor::START,
             last_attempt: Instant::now(),
             health: Health::Unproven,
             last_fault: None,
         };
         (events, receiver)
+    }
+
+    /// The tail with its counts recorded in `metrics`: events in, rejected records per reason,
+    /// jumps because of retention and failed reads of the topic per operation.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<dyn StreamMetrics>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// The tail whose delivery spans are children of the producer's trace through `link`: an event
+    /// whose record carries a valid `traceparent` is held and published inside the span
+    /// `event.deliver`.
+    #[must_use]
+    pub fn with_trace_link(mut self, link: Arc<dyn TraceLink>) -> Self {
+        self.trace_link = link;
+        self
     }
 
     /// One round: the start-up steps until the first seek, then a tail round. The state is
@@ -288,17 +310,26 @@ impl TailEvents {
 
     /// The metadata check, the first observation, the start position and the first seek.
     async fn first_seek(&mut self) -> Result<Cursor, RoundError> {
-        check_topic(self.probe.as_ref()).await?;
+        check_topic(self.probe.as_ref(), self.metrics.as_ref()).await?;
         let watermarks = self.observe().await?;
         let start = watermarks
             .earliest
             .max(watermarks.end.rewound_by(self.settings.start_events));
         self.window.restart(start);
-        self.tail.seek(start).await?;
+        self.seek(start).await?;
         self.state.position = Some(start);
         self.state.fault = None;
         self.catch_up(start);
         Ok(start)
+    }
+
+    /// Moves the reader to `position`; a refused seek is counted.
+    async fn seek(&mut self, position: Cursor) -> Result<(), TopicError> {
+        let sought = self.tail.seek(position).await;
+        if sought.is_err() {
+            self.metrics.kafka_read_failed(ReadOperation::Seek);
+        }
+        sought
     }
 
     /// Records the fault of a failed start-up round; returns whether it differs from the last, so
@@ -324,6 +355,7 @@ impl TailEvents {
                 Fetched::Jumped,
             ),
             Err(error) => {
+                self.metrics.kafka_read_failed(ReadOperation::Fetch);
                 errors.keep(Err(error));
                 (from, Fetched::Failed)
             }
@@ -331,7 +363,7 @@ impl TailEvents {
         self.state.position = Some(position);
         let observed = self.observe_when_due(fetched, &mut errors).await;
         if reseek_due(fetched, observed, position) {
-            errors.keep(self.tail.seek(position).await);
+            errors.keep(self.seek(position).await);
         }
         errors.into_result(position)
     }
@@ -362,7 +394,10 @@ impl TailEvents {
     fn take_record(&mut self, record: &TopicRecord) -> usize {
         let value = record.value.as_deref();
         match parse_event(record.offset, value, self.settings.max_data_bytes) {
-            Ok(event) => self.hold(event),
+            Ok(event) => {
+                self.metrics.event_in(&event.event_type);
+                self.hold(event, record.traceparent.as_ref())
+            }
             Err(reason) => {
                 self.reject(record.offset, reason);
                 0
@@ -370,19 +405,25 @@ impl TailEvents {
         }
     }
 
-    /// Pushes the event to the window first and then, once started, publishes it.
-    fn hold(&self, event: StoredEvent) -> usize {
+    /// Pushes the event to the window first and then, once started, publishes it; all inside the
+    /// span of its delivery when the record carried a trace.
+    fn hold(&self, event: StoredEvent, traceparent: Option<&TraceParent>) -> usize {
+        let span = delivery_span(&event, traceparent, self.trace_link.as_ref());
+        let _delivery = span.enter();
         let event = Arc::new(event);
         self.window.push(Arc::clone(&event));
-        if self.state.started {
+        let behind = if self.state.started {
             self.publisher.publish(&event)
         } else {
             0
-        }
+        };
+        span.record("subscribers.behind", behind);
+        behind
     }
 
     fn reject(&mut self, offset: Offset, reason: RejectReason) {
         self.state.rejected = self.state.rejected.saturating_add(1);
+        self.metrics.record_rejected(reason.label());
         log_record_rejected(offset, reason);
     }
 
@@ -390,7 +431,8 @@ impl TailEvents {
     async fn jump(&mut self, from: Cursor, earliest: Cursor, errors: &mut FirstError) -> Cursor {
         log_lost_to_retention(from, earliest);
         self.state.retention_losses = self.state.retention_losses.saturating_add(1);
-        errors.keep(self.tail.seek(earliest).await);
+        self.metrics.retention_loss();
+        errors.keep(self.seek(earliest).await);
         self.publisher.advance(earliest);
         earliest
     }
@@ -420,9 +462,14 @@ impl TailEvents {
         let read = self.probe.watermarks().await;
         match &read {
             Ok(watermarks) => self.note_watermarks(*watermarks),
-            Err(_) => self.state.broker_reachable = false,
+            Err(_) => self.note_watermarks_failed(),
         }
         read
+    }
+
+    fn note_watermarks_failed(&mut self) {
+        self.state.broker_reachable = false;
+        self.metrics.kafka_read_failed(ReadOperation::Watermarks);
     }
 
     fn note_watermarks(&mut self, watermarks: Watermarks) {
@@ -475,12 +522,20 @@ impl TailEvents {
     }
 }
 
-/// The topic must exist with exactly one partition; the node never creates it (FR-17).
-async fn check_topic(probe: &dyn TopicProbe) -> Result<(), RoundError> {
-    match probe.partition_count().await? {
-        Some(1) => Ok(()),
-        Some(count) => Err(RoundError::Fault(TopicFault::Partitions(count))),
-        None => Err(RoundError::Fault(TopicFault::Missing)),
+/// The topic must exist with exactly one partition; the node never creates it (FR-17). A failed
+/// metadata read is counted in `metrics`, a topic that cannot be used is not.
+async fn check_topic(
+    probe: &dyn TopicProbe,
+    metrics: &dyn StreamMetrics,
+) -> Result<(), RoundError> {
+    match probe.partition_count().await {
+        Ok(Some(1)) => Ok(()),
+        Ok(Some(count)) => Err(RoundError::Fault(TopicFault::Partitions(count))),
+        Ok(None) => Err(RoundError::Fault(TopicFault::Missing)),
+        Err(error) => {
+            metrics.kafka_read_failed(ReadOperation::Metadata);
+            Err(error.into())
+        }
     }
 }
 

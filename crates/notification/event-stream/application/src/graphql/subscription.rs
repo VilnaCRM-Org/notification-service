@@ -20,7 +20,7 @@ use async_graphql::{
     ServerResult, SubscriptionType,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::Sequence;
+use event_stream_domain::{Sequence, Transport};
 use futures_util::stream::{self, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
@@ -236,6 +236,7 @@ fn request(
     Ok(SubscriptionRequest {
         types,
         cursor,
+        transport: Transport::GraphqlSse,
         scope,
     })
 }

@@ -8,6 +8,9 @@
 ### Liveness probe: 200 with the body "pong"
 GET {{baseUrl}}/ping
 
+### Prometheus metrics of the answering instance: 200 text/plain in the text exposition format; for the monitoring system, not for clients (the gateway does not route it)
+GET {{baseUrl}}/metrics
+
 ### Health check: 204 without a body, or a 500 problem document that lists the failing dependencies
 GET {{baseUrl}}/api/health
 

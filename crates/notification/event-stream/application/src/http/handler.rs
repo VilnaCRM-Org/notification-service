@@ -18,6 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use event_stream_domain::Transport;
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -240,6 +241,7 @@ pub async fn stream(
     let subscription = state.subscriptions.open(SubscriptionRequest {
         types,
         cursor,
+        transport: Transport::Sse,
         scope,
     })?;
     let chunks = with_keep_alive(
@@ -316,6 +318,7 @@ pub async fn ws(
     let subscription = state.subscriptions.open(SubscriptionRequest {
         types,
         cursor,
+        transport: Transport::Ws,
         scope,
     })?;
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
