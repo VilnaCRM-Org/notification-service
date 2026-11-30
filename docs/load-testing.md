@@ -164,6 +164,44 @@ On 2026-11-22 the production image was also measured outside the k6 profiles, wi
 | CPU at 18000 messages per second | 42.5% | 32% |
 | Resident memory with 3000 SSE subscribers | 148 MiB | 145 MiB |
 
+### Target-platform baseline
+
+The figures above come from one vCPU of a laptop. The service runs on Kubernetes behind the API gateway, so its capacity is measured there: the workflow `capacity.yml` (Actions, "Capacity", "Run workflow"; it never runs on a pull request) builds the production image, creates a kind cluster, installs Strimzi, the Helm chart and a publisher, and runs `scripts/ci/capacity.sh`. The same script runs against any disposable cluster that is the current `kubectl` context and holds the image `notification-service:capacity`; a cluster of the node size of the target platform gives the baseline of that platform, while the hosted runner (four vCPU shared with K6, Kafka and the kubelet) gives a baseline to compare later runs with.
+
+The workflow needs `deploy/helm/notification-service` and `deploy/strimzi` (issue #27) and `tests/Load/k8s` (issue #28), which this change does not copy: until both pull requests are merged, the script stops at once and names the missing path, and the job becomes runnable when they are on the branch. The stored-baseline acceptance criterion of issue #23 stays open until the first run.
+
+What one run does, in order, with a pod of up to 2 CPU and 2 GiB (`tests/Load/k8s/capacity/values.yaml`; the limits are above the production reference so that the run shows where the pod saturates and not where a limit cuts it):
+
+1. The K6 scenarios `health` and `subscriptions` with the profiles `average`, `stress` and `spike`, each as a Kubernetes Job, while the script samples the CPU, the working set and the subscribers of the pod every five seconds (the stats summary of the kubelet and the status route, no metrics server).
+2. The `subscriptions` average profile at each publisher rate of `ceiling_rates` (10, 100, 500 and 1 000 events per second) and then, while the last rate stays within the budget, at double the rate up to `ceiling_max_rate` (default 4 000, so that the run stays within the 45 minutes the repository allows a job; raise it on a cluster with a longer budget or run the script by hand). The script reads the delivery p99 of every run from its K6 log and compares it with 100 ms (`CAPACITY_DELIVERY_BUDGET_MS`); the pass or fail of the K6 run is not used, because the `subscriptions` average profile has a looser delivery threshold of 130 ms. The highest rate within 100 ms is the event-rate ceiling of one pod.
+3. A rolling restart of two replicas under continuous load: the `subscriptions` average profile runs back to back (one run after the other, no pause) until the rollout is over, and the restart starts once the K6 subscribers are connected, with a client that resumes through `Last-Event-ID`. The run fails when the K6 runs did not cover at least 90% of the seconds of the rollout (the timestamps of `phases.tsv` against the restart command and the last old pod gone), when an old pod does not exit with status 0, when fewer than two old pods were seen, when the client did not reconnect, or when the events it received (one `seq` that grows by one for each event) have a gap.
+
+The artifact `capacity-results` (90 days) holds the K6 logs, `samples.tsv`, `phases.tsv`, `delivery-p99.tsv`, the restart evidence and `summary.md`, which the job also writes to its summary. Crossed K6 thresholds are results, not failures of the job.
+
+The fixed profiles do not saturate a pod. At their peaks `stress` holds about 1 500 and `spike` about 2 250 subscribers, while the laptop run above held 3 000 on one vCPU, and the publisher is a shell producer with a ceiling of its own. `summary.md` therefore states `S_max` and the event-rate ceiling as a lower bound ("at least", marked LOWER BOUND) whenever no profile and no rate crossed 100 ms. A lower bound is not entered as `S_max` in the table below and no `MAX_SUBSCRIBERS` derives from it: the figure stays `pending` until a run holds a profile that crosses the budget (a `saturation` profile with more subscribers in `tests/Load/config.json.dist`, added with the K6 Job of issue #28 or after it) or a rate that does. The Strimzi operator chart is installed by digest, like the other third-party artifacts of the run.
+
+Results of the first run, to be filled in from the artifact (the cells stay `pending` until then):
+
+| Measurement | Value | Run |
+| --- | --- | --- |
+| Platform (cluster, node size, Kubernetes version) | pending | pending |
+| Subscribers per pod at a delivery p99 of 100 ms (`S_max`) | pending | pending |
+| Idle working set of a pod with a filled window | pending | pending |
+| Memory per connection (`m`) | pending | pending |
+| CPU at `S_max` and at 100 events per second | pending | pending |
+| Event-rate ceiling of one pod (highest `ceiling-N` rate within 100 ms; a lower bound when no rate crossed it) | pending | pending |
+| Rolling restart: old pods that exited with status 0 | pending | pending |
+| Rolling restart: events lost by the resuming client | pending | pending |
+
+How the sizing follows from the results (the numbers go to the deploy repository and to the chart values):
+
+- `MAX_SUBSCRIBERS` is 80% of `S_max`, rounded down to a multiple of 500: the rest is the headroom of a spike, because streams are sticky and a new pod takes none of the old ones.
+- The memory request and limit are equal, `idle working set + MAX_SUBSCRIBERS x m x 1.3`: memory cannot be taken back, and an out-of-memory kill drops every subscriber of the pod at once. Check that `EVENT_WINDOW_MAX_BYTES` is part of the idle working set.
+- The CPU request is the CPU seen at half of `MAX_SUBSCRIBERS` at the design event rate; the CPU limit is the peak CPU at `MAX_SUBSCRIBERS` times 1.5, so a burst of fan-out is not throttled.
+- The autoscaler (`autoscaling.*` of the chart) scales on CPU with a target at which a pod holds about 70% of `MAX_SUBSCRIBERS`; `minReplicas` is at least 2 (the disruption budget and the rolling restart), `maxReplicas` is the expected peak of subscribers divided by `MAX_SUBSCRIBERS`, rounded up, plus one, and scale-down stays slow (the chart's 10 minutes), because every pod removed drops its subscribers.
+- The event-rate ceiling feeds the trigger of [ADR 0029](adr/0029-multi-partition-design-and-trigger.md): work on more than one partition starts when the sustained rate of the topic is above half of it.
+- The termination budget does not change with the measurements: preStop, grace period, keep-alive and a margin ([operations.md](operations.md#termination-timeout-and-prestop-delay)).
+
 ## Running the tests
 
 | Target | What it does |

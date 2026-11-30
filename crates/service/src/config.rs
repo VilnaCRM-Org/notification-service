@@ -168,6 +168,10 @@ impl Config {
             limits.as_ref().map(|limits| limits.health_probe_timeout),
             limits.as_ref().map(|limits| limits.request_timeout),
         );
+        collector.grace_above_keep_alive(
+            limits.as_ref().map(|limits| limits.shutdown_grace_period),
+            streams.as_ref().map(|streams| streams.keep_alive),
+        );
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
             server,
@@ -250,6 +254,22 @@ impl Collector {
             "HEALTH_PROBE_TIMEOUT",
             probe,
         );
+    }
+
+    /// `SHUTDOWN_GRACE_PERIOD` must be longer than `STREAM_KEEP_ALIVE`: a stream whose client
+    /// stalled ends about one keep-alive after it stalled, so a grace period that is not longer
+    /// can end a clean shutdown with exit status 1. Skipped when either is invalid.
+    fn grace_above_keep_alive(&mut self, grace: Option<Duration>, keep_alive: Option<Duration>) {
+        if let (Some(grace), Some(keep_alive)) = (grace, keep_alive)
+            && grace <= keep_alive
+        {
+            self.problems.push(ConfigProblem {
+                variable: "SHUTDOWN_GRACE_PERIOD",
+                reason: "must be longer than STREAM_KEEP_ALIVE, so that a stalled stream ends \
+                         before the grace period does and the shutdown exits with status 0"
+                    .to_owned(),
+            });
+        }
     }
 
     /// `KAFKA_CONNECT_TIMEOUT` must not be longer than `KAFKA_REQUEST_TIMEOUT`; skipped when either
@@ -345,7 +365,7 @@ fn limits(collector: &mut Collector, args: &ServeArgs) -> Option<Limits> {
         "SHUTDOWN_GRACE_PERIOD",
         duration(
             args.shutdown_grace_period.as_deref(),
-            Duration::from_secs(10),
+            SHUTDOWN_GRACE_PERIOD_DEFAULT,
         ),
     );
     Some(Limits {
@@ -731,6 +751,11 @@ struct DurationRule {
     max: Duration,
     range: &'static str,
 }
+
+/// The default of `SHUTDOWN_GRACE_PERIOD`: twice the default `STREAM_KEEP_ALIVE`, so that a stream
+/// that stalled just before the signal still ends inside it. The Helm chart adds the preStop sleep,
+/// the keep-alive and a margin to it for `terminationGracePeriodSeconds` (60 seconds in all).
+const SHUTDOWN_GRACE_PERIOD_DEFAULT: Duration = Duration::from_secs(30);
 
 const KAFKA_REQUEST_TIMEOUT: DurationRule = DurationRule {
     default: Duration::from_secs(3),

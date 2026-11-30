@@ -155,7 +155,10 @@ fn a_node_that_is_not_started_is_starting_whatever_its_times() {
 #[rstest]
 #[case::unreachable(TopicFault::Unreachable, "the topic is unreachable")]
 #[case::missing(TopicFault::Missing, "the topic does not exist")]
-#[case::partitions(TopicFault::Partitions(3), "the topic must have exactly one partition")]
+#[case::partitions(
+    TopicFault::Partitions(3),
+    "the topic must have exactly one partition, it has 3"
+)]
 fn a_fault_is_reported_with_its_text_before_every_other_reason(
     #[case] fault: TopicFault,
     #[case] text: &str,

@@ -17,7 +17,7 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `HEALTH_PROBE_TIMEOUT` | duration | `3s` | no | `service` | none |
 | `HTTP_REQUEST_TIMEOUT` | duration | `10s` | no | `service` | none |
 | `HTTP_MAX_BODY_BYTES` | integer 1 024 to 10 485 760 | `65536` | no | `service` | none |
-| `SHUTDOWN_GRACE_PERIOD` | duration | `10s` | no | `service` | none |
+| `SHUTDOWN_GRACE_PERIOD` | duration, longer than `STREAM_KEEP_ALIVE` (a value that is not longer is an invalid configuration, exit status 2) | `30s` | no | `service` (the time the in-flight requests and streams get to finish after a termination signal; the orchestrator's termination timeout must exceed it, see the shutdown sequence in `docs/operations.md`) | none |
 | `EVENT_TYPES` | comma-separated event type names, 1 to 1 000 distinct names, each 1 to 128 characters matching `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`; no empty value or entry; a repeated name counts once | unset (an empty catalog) | no | `service` (the catalog of `GET /api/event-types`) | none |
 | `KAFKA_BOOTSTRAP_SERVERS` | comma-separated `host:port`, 1 to 16 entries; host a DNS name, an IPv4 address or a bracketed IPv6 address; port 1 to 65 535; no empty entry | none | yes for `serve`, `check-config` | `service`; compose (`docker-compose.yml` sets `kafka:9092` in the `app` container, `docker-compose.prod.yml` requires it from the environment); `.env` holds `localhost:9095`, the host listener of the local broker that `make ensure-kafka` publishes | none |
 | `KAFKA_TOPIC` | Kafka topic name: 1 to 249 characters of `A-Z a-z 0-9 . _ -`, not `.` or `..` | `notifications` | no | `service` (the topic of the events) | none |

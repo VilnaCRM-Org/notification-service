@@ -17,7 +17,8 @@ use tokio::sync::watch;
 /// probe, the health answer keeps the fixed message of [`Dependency::EventStream`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 enum EventStreamNotReady {
-    /// The topic cannot be read during start-up; the text of the fault.
+    /// The topic cannot be read during start-up, or a started node found a partition count other
+    /// than one (ADR 0029); the text of the fault.
     #[error(transparent)]
     Fault(TopicFault),
     /// The tail has not reached its start goal yet.

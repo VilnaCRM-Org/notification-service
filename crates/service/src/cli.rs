@@ -71,7 +71,7 @@ pub struct ServeArgs {
         hide_env_values = true
     )]
     pub http_max_body_bytes: Option<String>,
-    /// How long in-flight requests may finish after a termination signal (default 10s).
+    /// How long in-flight requests may finish after a termination signal (default 30s; must be longer than the stream keep-alive).
     #[arg(
         long = "shutdown-grace-period",
         env = "SHUTDOWN_GRACE_PERIOD",

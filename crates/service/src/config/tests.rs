@@ -74,7 +74,7 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.health_probe_timeout, Duration::from_secs(3));
     assert_eq!(config.request_timeout, Duration::from_secs(10));
     assert_eq!(config.max_body_bytes, 65_536);
-    assert_eq!(config.shutdown_grace_period, Duration::from_secs(10));
+    assert_eq!(config.shutdown_grace_period, Duration::from_secs(30));
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -119,7 +119,7 @@ fn every_variable_accepts_a_valid_value() {
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
         http_max_body_bytes: some("2048"),
-        shutdown_grace_period: some("15s"),
+        shutdown_grace_period: some("25s"),
         event_types: some("user.created,order.paid"),
         kafka: KafkaArgs {
             bootstrap_servers: some("a:9092,b:9093"),
@@ -161,7 +161,7 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.health_probe_timeout, Duration::from_secs(4));
     assert_eq!(config.request_timeout, Duration::from_secs(60));
     assert_eq!(config.max_body_bytes, 2048);
-    assert_eq!(config.shutdown_grace_period, Duration::from_secs(15));
+    assert_eq!(config.shutdown_grace_period, Duration::from_secs(25));
     assert_eq!(
         config.streams.catalog,
         catalog(&["order.paid", "user.created"])
@@ -369,21 +369,16 @@ fn an_unparsable_duration_names_its_variable() {
     );
 }
 
-/// `SHUTDOWN_GRACE_PERIOD` with `raw`: unranged and under no rule between variables, so every
-/// value that reads as a duration reaches the configuration.
+/// `SHUTDOWN_GRACE_PERIOD` with `raw` beside the shortest `STREAM_KEEP_ALIVE` (1 s): unranged, so
+/// every value that reads as a duration and is longer than 1 s reaches the configuration.
 fn shutdown_grace_period(raw: &str) -> ServeArgs {
-    ServeArgs {
-        shutdown_grace_period: some(raw),
-        ..valid()
-    }
+    let mut args = valid();
+    args.shutdown_grace_period = some(raw);
+    args.streams.keep_alive = some("1s");
+    args
 }
 
 #[rstest]
-#[case::millis_50("50ms", Duration::from_millis(50))]
-#[case::millis_100("100ms", Duration::from_millis(100))]
-#[case::millis_300("300ms", Duration::from_millis(300))]
-#[case::millis_500("500ms", Duration::from_millis(500))]
-#[case::seconds_1("1s", Duration::from_secs(1))]
 #[case::seconds_2("2s", Duration::from_secs(2))]
 #[case::seconds_3("3s", Duration::from_secs(3))]
 #[case::seconds_4("4s", Duration::from_secs(4))]
@@ -397,7 +392,6 @@ fn shutdown_grace_period(raw: &str) -> ServeArgs {
 #[case::minutes_2("2m", Duration::from_secs(120))]
 #[case::minutes_5("5m", Duration::from_secs(300))]
 #[case::minutes_10("10m", Duration::from_secs(600))]
-#[case::bare_zero("0", Duration::ZERO)]
 #[case::plus_sign("+2s", Duration::from_secs(2))]
 #[case::comma_fraction("1,5s", Duration::from_millis(1500))]
 #[case::clock_form("01:30:00", Duration::from_mins(90))]
@@ -405,14 +399,87 @@ fn shutdown_grace_period(raw: &str) -> ServeArgs {
 #[case::minutes_then_seconds_after_a_space("1m 30s", Duration::from_secs(90))]
 #[case::minutes_then_seconds("1m30s", Duration::from_secs(90))]
 #[case::hours("1h", Duration::from_hours(1))]
-#[case::microseconds("1500us", Duration::from_micros(1500))]
-#[case::nanoseconds("750ns", Duration::from_nanos(750))]
 #[case::long_name_of_minutes("2min", Duration::from_secs(120))]
 #[case::long_name_of_seconds("30seconds", Duration::from_secs(30))]
 fn a_duration_reads_as_its_documented_length(#[case] raw: &str, #[case] expected: Duration) {
     let config = Config::from_args(shutdown_grace_period(raw)).unwrap();
 
     assert_eq!(config.shutdown_grace_period, expected);
+}
+
+/// `SHUTDOWN_GRACE_PERIOD` with `raw` beside `keep_alive`, both valid on their own.
+fn grace_and_keep_alive(raw: &str, keep_alive: &str) -> ServeArgs {
+    let mut args = valid();
+    args.shutdown_grace_period = some(raw);
+    args.streams.keep_alive = some(keep_alive);
+    args
+}
+
+const GRACE_BELOW_KEEP_ALIVE: &str = "must be longer than STREAM_KEEP_ALIVE, so that a stalled \
+                                      stream ends before the grace period does and the shutdown \
+                                      exits with status 0";
+
+#[rstest]
+#[case::equal("15s", "15s")]
+#[case::equal_at_the_minimum("1s", "1s")]
+#[case::below("10s", "15s")]
+#[case::far_below("2s", "5m")]
+#[case::millis("500ms", "1s")]
+#[case::bare_zero("0", "1s")]
+#[case::fifty_millis("50ms", "1s")]
+#[case::microseconds("1500us", "1s")]
+#[case::nanoseconds("750ns", "1s")]
+fn a_grace_period_not_longer_than_the_keep_alive_is_refused(
+    #[case] grace: &str,
+    #[case] keep_alive: &str,
+) {
+    assert_eq!(
+        problems(grace_and_keep_alive(grace, keep_alive)),
+        [("SHUTDOWN_GRACE_PERIOD", GRACE_BELOW_KEEP_ALIVE.to_owned())]
+    );
+}
+
+#[test]
+fn the_default_grace_period_is_longer_than_the_default_keep_alive() {
+    let config = Config::from_args(valid()).unwrap();
+
+    assert!(config.shutdown_grace_period > config.streams.keep_alive);
+}
+
+#[rstest]
+#[case::just_above("16s", "15s")]
+#[case::millisecond_above("15001ms", "15s")]
+#[case::the_longest_keep_alive("301s", "5m")]
+fn a_grace_period_longer_than_the_keep_alive_is_accepted(
+    #[case] grace: &str,
+    #[case] keep_alive: &str,
+) {
+    assert!(Config::from_args(grace_and_keep_alive(grace, keep_alive)).is_ok());
+}
+
+#[test]
+fn a_default_grace_period_beside_a_longer_keep_alive_is_refused() {
+    let args = ServeArgs {
+        streams: StreamArgs {
+            keep_alive: some("1m"),
+            ..StreamArgs::default()
+        },
+        ..valid()
+    };
+
+    assert_eq!(
+        problems(args),
+        [("SHUTDOWN_GRACE_PERIOD", GRACE_BELOW_KEEP_ALIVE.to_owned())]
+    );
+}
+
+#[test]
+fn the_grace_rule_is_skipped_when_either_variable_is_invalid() {
+    let unparsable_grace = grace_and_keep_alive("later", "15s");
+    let unparsable_keep_alive = grace_and_keep_alive("1s", "often");
+
+    assert_eq!(variables(unparsable_grace), ["SHUTDOWN_GRACE_PERIOD"]);
+    assert_eq!(variables(unparsable_keep_alive), ["STREAM_KEEP_ALIVE"]);
 }
 
 #[rstest]

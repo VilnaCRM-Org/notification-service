@@ -265,6 +265,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
     let query_bus = register_queries(InMemoryQueryBus::new(), &config.streams.catalog)?;
     let queries: Arc<dyn QueryBus> = Arc::new(query_bus);
     let ports = TailPorts {
+        topic: Arc::from(config.kafka.topic.as_str()),
         probe: adapters.topic_probe,
         tail: adapters.topic_tail,
         clock: Arc::clone(&adapters.clock),
