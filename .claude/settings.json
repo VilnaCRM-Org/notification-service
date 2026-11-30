@@ -83,8 +83,7 @@
       "Bash(docker compose logs:*)"
     ],
     "ask": [
-      "Bash(make aws-load-tests:*)",
-      "Bash(make aws-load-tests-cleanup:*)",
+      "Bash(make k8s-load-tests:*)",
       "Bash(make update:*)",
       "Bash(make purge:*)",
       "Bash(make clean:*)",
