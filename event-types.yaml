@@ -1,0 +1,26 @@
+# The registry of event types that VilnaCRM services write to the notification topic.
+# The producer contract (docs/producer-contract.md) explains every member. `make check-event-types`
+# validates this file and generates the EVENT_TYPES value and the table of the contract from it;
+# the API gateway and IAM read it to know which types exist and how each one is scoped.
+version: 1
+types:
+  - name: crm.broadcast
+    owner: core-service
+    scope: none
+    description: A short message for every subscriber of the type, such as an announcement or a maintenance notice
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        title:
+          type: string
+          maxLength: 256
+        level:
+          type: string
+          enum: [info, warning, critical]

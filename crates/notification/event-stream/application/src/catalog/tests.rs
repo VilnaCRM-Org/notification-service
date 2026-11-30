@@ -61,3 +61,20 @@ fn pages_the_names(#[case] number: u32, #[case] size: u32, #[case] expected: &[&
 
     assert_eq!(catalog.page(page(number, size)), names(expected));
 }
+
+#[test]
+fn iterates_the_names_in_byte_order() {
+    let catalog = catalog(&["user.created", "order.paid", "order-paid"]);
+
+    let names_read: Vec<EventType> = catalog.iter().cloned().collect();
+
+    assert_eq!(
+        names_read,
+        names(&["order-paid", "order.paid", "user.created"])
+    );
+}
+
+#[test]
+fn an_empty_catalog_iterates_nothing() {
+    assert_eq!(EventCatalog::default().iter().count(), 0);
+}

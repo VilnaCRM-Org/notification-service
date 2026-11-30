@@ -28,6 +28,7 @@
       "Bash(make validate-configuration:*)",
       "Bash(make validate-manifest:*)",
       "Bash(make check-crate-isolation:*)",
+      "Bash(make check-event-types:*)",
       "Bash(make check-requirements:*)",
       "Bash(make unused-dependencies:*)",
       "Bash(make check-security:*)",

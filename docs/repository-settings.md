@@ -41,6 +41,7 @@ The matrix jobs have an aggregator job with a fixed name. The aggregator is the 
 | `manifest` | Manifest and lock validation | G5 | yes |
 | `crate-isolation` | Crate isolation | G29 | yes |
 | `check-requirements` | Configuration check | G6 | yes |
+| `check-event-types` | Event type registry | G32 | yes |
 | `dependency-policy` | Dependency policy | G7 | yes |
 | `unused-dependencies` | Unused dependencies | G8 | yes |
 
@@ -109,7 +110,7 @@ The jobs that are not required have a reason:
 - `bats-group` is one of six groups of the Bats suite; its aggregator `bats` fails when any group fails.
 - `clippy-sarif-upload` and `codeql` publish findings to code scanning. They are not gates, and they are skipped where code scanning is not available (see [Code scanning](#code-scanning)).
 
-The workflows `release.yml`, `publish.yml`, `template-sync-app.yml`, `template-sync-pat.yml` and `scheduled.yml` do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
+The workflows `release.yml`, `publish.yml`, `template-sync-app.yml`, `template-sync-pat.yml`, `scheduled.yml` and `capacity.yml` (started by hand to measure capacity) do not run on pull requests, so they have no status check. A failed scheduled run is a failed workflow run with GitHub's standard notification; no issue is opened automatically.
 
 ## Merging
 
@@ -126,7 +127,7 @@ Without the App and its secrets the release job succeeds with a notice and nothi
 
 ## Image publishing
 
-`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` (and `:latest`, on the release event only, so a manual re-publish of an older tag never moves it back), attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When `deploy/helm/notification-service` exists, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The job is named `release` and has a timeout of 45 minutes (NFR39). A manual run is accepted only from `main`, and the signer identity to verify is `publish.yml@refs/heads/main` or `publish.yml@refs/tags/vX.Y.Z`; a run of any other ref fails before it signs anything. The optional `linux/arm64` image (repository variable `PUBLISH_ARM64`) is built under QEMU and must fit in the 45 minutes. The workflow does not run on pull requests, so it is no required check.
+`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` (and `:latest`, on the release event only, so a manual re-publish of an older tag never moves it back), attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When the repository holds the Helm chart of issue #27, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The job is named `release` and has a timeout of 45 minutes (NFR39). A manual run is accepted only from `main`, and the signer identity to verify is `publish.yml@refs/heads/main` or `publish.yml@refs/tags/vX.Y.Z`; a run of any other ref fails before it signs anything. The optional `linux/arm64` image (repository variable `PUBLISH_ARM64`) is built under QEMU and must fit in the 45 minutes. The workflow does not run on pull requests, so it is no required check.
 
 A maintainer must, once: create the secrets `VILNACRM_APP_ID` and `VILNACRM_APP_PRIVATE_KEY` (see `.github/AUTORELEASE.md`), and after the first publish set the visibility of the GHCR packages `notification-service` and `charts/notification-service` and let this repository write to them (package settings, "Manage Actions access"). Verification and digest pinning are described in [`operations.md`](operations.md#verify-and-pin-the-release-image).
 

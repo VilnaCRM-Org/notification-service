@@ -12,6 +12,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 - [Clients that accept no data](#clients-that-accept-no-data)
 - [Delivery guarantee](#delivery-guarantee)
 - [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)
+- [Scoped subscriptions](#scoped-subscriptions)
 - [No subscriber authorization](#no-subscriber-authorization)
 - [Browser access](#browser-access)
 - [Reconnecting](#reconnecting)
@@ -33,7 +34,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 
 ## Events, ids and cursors
 
-Producers write events to one Kafka topic with exactly one partition. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
+Producers write events to one Kafka topic with exactly one partition and follow the [producer contract](producer-contract.md), which holds the envelope rules, the registry of event types and the conformance kit. Every node of the service reads the whole topic and sends each event to its own subscribers of the event's type.
 
 **Event type names.** A name has 1 to 128 characters and matches `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`, for example `user.created` or `order-paid`. The catalog of `GET /api/event-types` lists the names the deployment announces (`EVENT_TYPES`). It is informative: a client may subscribe to any well-formed name, and an event of a type that is not in the catalog still reaches the subscribers of that type.
 
@@ -54,14 +55,14 @@ Producers write events to one Kafka topic with exactly one partition. Every node
 | `occurredAt` | the time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged |
 | `data` | the producer's data, any JSON value; equal as a JSON value to what the producer wrote (member order inside it and the spelling of numbers may change, white space outside strings is removed) |
 
-The members appear in this order. Members other than these four, the record key and the record headers never reach a client. A record whose value is not a valid envelope, or is larger than `EVENT_MAX_DATA_BYTES`, is skipped by every node and never reaches a client; it only leaves a gap in the ids.
+The members appear in this order. The envelope has two more members, the optional `userId` and `projectId`, which scope the event (see [Scoped subscriptions](#scoped-subscriptions)); they select the subscribers of the event and are not part of the event object. Other members, the record key and the record headers never reach a client. A record whose value is not a valid envelope (a malformed `userId` or `projectId` included), or is larger than `EVENT_MAX_DATA_BYTES`, is skipped by every node and never reaches a client; it only leaves a gap in the ids.
 
 ## Opening a stream
 
 | Route | Transport | `types` |
 | --- | --- | --- |
-| `GET /api/events/stream?types=<a,b,...>` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
-| `GET /api/events/ws[?types=<a,b,...>]` | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
+| `GET /api/events/stream?types=<a,b,...>[&userId=<id>][&projectId=<id>]` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
+| `GET /api/events/ws[?types=<a,b,...>&userId=<id>&projectId=<id>]` (every parameter optional; the first one present follows the `?`, for example `/api/events/ws?userId=u1`) | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
 
 Parameters, on both routes:
 
@@ -84,7 +85,7 @@ Every refusal is a problem document (RFC 9457, `application/problem+json`) and o
 | 2 | GraphQL POST | 415, 413, 400 or 422 | type `about:blank`, `detail` the text of the rejection, or `The request body is not a GraphQL request.`; for a member over its bound, type `/problems/validation-failed` with one entry in `violations` per member | the problems of the JSON transport, checked in this order: the body is not `application/json` (415), is larger than `HTTP_MAX_BODY_BYTES` (413), is not JSON (400), is not one JSON object, so a batch is refused (422), or has no string member `query` (422); then `query` is longer than 4 096 characters or `operationName` longer than 128 (422, `propertyPath` the member, `code` `length`) |
 | 3 | GraphQL GET | 414 | type `about:blank`, `detail` `The query string is too long.` | the query string, as received, is longer than `HTTP_MAX_BODY_BYTES` bytes; reachable only while `HTTP_MAX_BODY_BYTES` is set below 65 521 (see the paragraph after the table) |
 | 4 | SSE, WebSocket, GraphQL GET | 400 | type `about:blank`, `detail` the parser text, which names the parameter | the query string cannot be read: `types` is missing on the SSE route, or a parameter is given twice on the SSE or the WebSocket route; on the GraphQL path, the percent-encoding or the UTF-8 is invalid, `query` is missing, or one of `query`, `operationName`, `variables` and `extensions` is given twice (an unknown parameter is ignored, also when repeated) |
-| 5 | SSE, WebSocket, GraphQL GET | 422 | type `/problems/validation-failed`, one entry in `violations` | on the SSE and the WebSocket route, with `propertyPath` `types`: `types` is empty or holds an empty name (`code` `required`), a name that is not an event type name (`code` `length` or `pattern`), or more than 100 distinct names (`code` `max_items`); a name of the request is never echoed. On the GraphQL path, with `propertyPath` `variables` or `extensions` and `code` `format`: the parameter is present and is not a JSON-encoded object; then, one entry per parameter, with `propertyPath` `query` or `operationName` and `code` `length`: `query` is longer than 4 096 characters or `operationName` longer than 128 |
+| 5 | SSE, WebSocket, GraphQL GET | 422 | type `/problems/validation-failed`, one entry in `violations` | on the SSE and the WebSocket route, with `propertyPath` `types`: `types` is empty or holds an empty name (`code` `required`), a name that is not an event type name (`code` `length` or `pattern`), or more than 100 distinct names (`code` `max_items`); a name of the request is never echoed; or with `propertyPath` `userId` or `projectId`: the id is empty or longer than 128 characters (`code` `length`) or holds a character outside `A-Z a-z 0-9 . _ : -` (`code` `pattern`), one entry for each faulty parameter, which never holds the value (the types are checked before the scope, the scope before the cursor; a parameter given twice is the 400 of row 4). On the GraphQL path, with `propertyPath` `variables` or `extensions` and `code` `format`: the parameter is present and is not a JSON-encoded object; then, one entry per parameter, with `propertyPath` `query` or `operationName` and `code` `length`: `query` is longer than 4 096 characters or `operationName` longer than 128 |
 | 6 | SSE, WebSocket | 400 | type `about:blank`, `detail` `Last-Event-ID must be a decimal unsigned 64-bit integer` or `lastEventId must be a decimal unsigned 64-bit integer` | a carrier of the cursor that is present does not hold a decimal unsigned 64-bit integer (empty, text, a sign, blank, overflow); the detail names that carrier. The header is checked before the parameter, and a malformed parameter is refused also beside a valid header |
 | 7 | SSE, WebSocket, GraphQL subscription | 503 | type `about:blank`, `detail` `the node is shutting down` | the node is stopping |
 | 8 | SSE, WebSocket, GraphQL subscription | 503 | type `about:blank`, `detail` `the node is starting` | the node has not yet read to the end of the topic once since it started, or cannot reach its broker or its topic at start |
@@ -211,11 +212,38 @@ Replays from Kafka are limited per node: at most `EVENT_REPLAY_PERMITS` replays 
 
 **A recreated topic.** Cursors belong to one topic. When the topic is deleted and created again under the same name, its offsets start again from zero, and the cursors clients hold no longer name the same events. A cursor above the end of the new topic is clamped to that end, so such a client receives every later event of the new topic and none of the events it missed. Operators restart every node after they recreate the topic (see [`operations.md`](operations.md)); clients reload their state through the owning service.
 
+## Scoped subscriptions
+
+A subscription can ask for the events of one user and of one project. Services that publish decide which events go to the topic; a frontend subscribes for the types it wants, for a user id and a project id. The API gateway authorizes that subscription; the service only filters.
+
+**The subscription scope.** SSE (`GET /api/events/stream`), WebSocket (`GET /api/events/ws`) and the GraphQL subscription `events` take the optional `userId` and `projectId` next to the types. Each is an opaque id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$`, compared byte for byte (the case matters). An invalid id is the 422 problem with one violation on the parameter, before the cursor and the node are checked, and no stream opens; on GraphQL it is the `VALIDATION_FAILED` result of an accepted stream with no subscriber registered (see [Error results inside a GraphQL stream](#error-results-inside-a-graphql-stream)). The scope belongs to the connection: a WebSocket command that subscribes to a type applies it to the new type too.
+
+**The event scope.** The envelope of a record has the optional members `userId` and `projectId`, strings under the same grammar. A member of another JSON type (`null` included), an empty one, a longer one or one with another character rejects the whole record: every node skips it, `rejectedRecords` of `GET /api/events/status` grows by one, the log entry `event record rejected` has the reason `invalid scope`, and the event is delivered to no stream, unscoped subscribers included. It is never delivered without its scope. The members are not part of the event object a client receives.
+
+**Matching.** An event of a subscribed type is delivered when, for the user id and for the project id, the event has no such member or the subscription carries the same value. So an event without a scope reaches every subscriber of its type, and an event with a member reaches only the subscriptions that carry that value; when it has both, both must match. A subscription that carries more than the event (a `userId` on an event that has only a `projectId`) still receives it, if the project matches.
+
+| Event scope | Subscription scope | Delivered |
+| --- | --- | --- |
+| none | any | yes |
+| `userId` u1 | none | no |
+| `userId` u1 | `userId` u1 | yes |
+| `userId` u1 | `userId` u2 | no |
+| `userId` u1 | `userId` u1 and `projectId` p1 | yes |
+| `projectId` p1 | `userId` u1 and `projectId` p1 | yes |
+| `projectId` p1 | `projectId` p2 | no |
+| `userId` u1 and `projectId` p1 | `userId` u1 | no |
+| `userId` u1 and `projectId` p1 | `userId` u1 and `projectId` p1 | yes |
+| `userId` u1 and `projectId` p1 | `userId` u1 and `projectId` p2 | no |
+
+**Replay.** A resume with `Last-Event-ID`, `lastEventId` or the GraphQL cursor applies the same rule to the events of the window and to those it reads from Kafka, so a reconnect never replays an event of another user or project, in id order. The ids a client sees still have gaps, and a scoped client sees more of them.
+
+**Trust.** The service does not verify who a client is or that it may subscribe for the scope it states; the API gateway has already authorized it, and the pods of the service are reachable only from the gateway. A client that reaches the service directly can claim any scope (see [No subscriber authorization](#no-subscriber-authorization)). The decision is recorded in [ADR 0025](adr/0025-scoped-subscriptions.md). The producer contract gains the invalid-scope reject reason and samples with the producer contract of #22 once both changes are merged.
+
 ## No subscriber authorization
 
-The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog. `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)).
+The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog, and can claim any `userId` and `projectId`: the service filters by the scope a client states and does not check that the client may state it. Who may subscribe for which user or project is decided by the API gateway with IAM, which authorizes the subscription and only then proxies it; the deployment must make the pods of the service reachable only from the gateway, for example with a Kubernetes NetworkPolicy (this repository ships none). `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)).
 
-Every event written to the topic can therefore reach every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
+Every event written to the topic can therefore reach every subscriber of its type whose scope it reaches (see [Scoped subscriptions](#scoped-subscriptions)); an event without a scope reaches every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic without a scope only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant; what is meant for one user or one project carries its `userId` or `projectId`. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
 
 ## Browser access
 
@@ -294,7 +322,7 @@ The schema has a subscription root with one field and no mutation root; the quer
 
 ```graphql
 type Subscription {
-  events(lastEventId: String, types: [String!]!): Event!
+  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 
 type Event {
@@ -448,7 +476,7 @@ At any point before the head, the request budget may expire; the answer is then 
 
 Faults of the operation travel through an accepted event stream, as the graphql-sse protocol requires: a page can read them, which a refused `EventSource` request would hide from it, and the graphql-sse client does not retry them. Each is answered with one single result `{"data":null,"errors":[...]}`, then `complete`, then the end of the body. No subscriber is registered, `subscribers` does not change, and no log entry is written.
 
-**Invalid arguments.** The one error has the `message` `The request failed validation.`, `extensions.code` `VALIDATION_FAILED` and `extensions.violations` with exactly one entry:
+**Invalid arguments.** The one error has the `message` `The request failed validation.`, `extensions.code` `VALIDATION_FAILED` and `extensions.violations` with exactly one entry, except for the scope, which has one entry for each faulty id:
 
 | Input | `propertyPath` | `code` | `message` |
 | --- | --- | --- | --- |
@@ -457,10 +485,14 @@ Faults of the operation travel through an accepted event stream, as the graphql-
 | a name longer than 128 characters | `types` | `length` | `An event type must contain between 1 and 128 characters.` |
 | a name that breaks the pattern | `types` | `pattern` | `An event type must match ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$.` |
 | more than 100 distinct names | `types` | `max_items` | `types must hold 1 to 100 event type names` |
+| a `userId` that is empty or longer than 128 characters | `userId` | `length` | `A user id or a project id must contain between 1 and 128 characters.` |
+| a `userId` with a character outside `A-Z a-z 0-9 . _ : -` | `userId` | `pattern` | `A user id or a project id must match ^[A-Za-z0-9._:-]+$.` |
+| a `projectId` that is empty or longer than 128 characters | `projectId` | `length` | `A user id or a project id must contain between 1 and 128 characters.` |
+| a `projectId` with a character outside `A-Z a-z 0-9 . _ : -` | `projectId` | `pattern` | `A user id or a project id must match ^[A-Za-z0-9._:-]+$.` |
 | a `Last-Event-ID` header that is not a cursor (text, a sign, blank, overflow) | `Last-Event-ID` | `format` | `Last-Event-ID must be a decimal unsigned 64-bit integer` |
 | a `lastEventId` argument that is not a cursor, also beside a valid header | `lastEventId` | `format` | `lastEventId must be a decimal unsigned 64-bit integer` |
 
-The names are checked in list order, and the first fault answers; a repeated name counts once. The types are checked before the cursor and the header before the argument, and only the first failing check answers. No message echoes a value of the request. For example, `subscription { events(types: []) { id type data } }` is answered with these blocks after the head and the comment:
+The names are checked in list order, and the first fault answers; a repeated name counts once. The types are checked before the scope and the scope before the cursor, and the header before the argument; only the first failing check answers (the scope answers with one entry for each of its faulty ids, sorted by `propertyPath`). No message echoes a value of the request. For example, `subscription { events(types: []) { id type data } }` is answered with these blocks after the head and the comment:
 
 ```text
 event: next
@@ -506,7 +538,7 @@ In the last three cases the client reconnects, to any node, with its last id (se
 
 The GraphQL subscription has the [delivery guarantee](#delivery-guarantee) of the streaming routes: at least once, in id order, for the types of the subscription, across reconnects to any node, for retained events. The service removes no duplicates. The client deduplicates by `Event.data.id`, the envelope id, and not by `Event.id`, which is the position of the event: an event that a producer wrote twice has one envelope id and two event ids.
 
-The GraphQL subscription has no subscriber authorization either: any client that reaches the service can subscribe through GraphQL to any well-formed event type, and every event on the topic can reach every subscriber of its type (see [No subscriber authorization](#no-subscriber-authorization)). `CORS_ALLOWED_ORIGINS` governs both forms unchanged (see [Browser access](#browser-access)): the preflight of the POST form, which sends `Content-Type: application/json` and may add `Last-Event-ID`, is answered for an allowed origin, and the GET form, as an `EventSource` sends it, needs no preflight. No credentials are allowed, so the graphql-sse client keeps its default `credentials: 'same-origin'` and a page creates its `EventSource` without `withCredentials`.
+The GraphQL subscription has no subscriber authorization either: any client that reaches the service can subscribe through GraphQL to any well-formed event type for any `userId` and `projectId`, and an event without a scope reaches every subscriber of its type (see [No subscriber authorization](#no-subscriber-authorization) and [Scoped subscriptions](#scoped-subscriptions)). `CORS_ALLOWED_ORIGINS` governs both forms unchanged (see [Browser access](#browser-access)): the preflight of the POST form, which sends `Content-Type: application/json` and may add `Last-Event-ID`, is answered for an allowed origin, and the GET form, as an `EventSource` sends it, needs no preflight. No credentials are allowed, so the graphql-sse client keeps its default `credentials: 'same-origin'` and a page creates its `EventSource` without `withCredentials`.
 
 ### Reconnecting a GraphQL subscription
 

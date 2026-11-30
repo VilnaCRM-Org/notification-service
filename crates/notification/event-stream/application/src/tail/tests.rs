@@ -7,13 +7,15 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, PageLimit, Sequence, StoredEvent, TopicError, TopicProbe,
-    TopicRecord, TopicTail, Watermarks,
+    Batch, Cursor, EventType, Offset, PageLimit, ReadOperation, Refusal, Refused, Scope, Sequence,
+    StoredEvent, TopicError, TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::Clock;
 use test_support::clock::FixedClock;
 use test_support::fixture::stored_event;
 use test_support::log::{LogLine, LogRecorder};
+use test_support::metrics::{MetricCall, RecordingMetrics};
+use test_support::span::SpanRecorder;
 use test_support::static_topic::StaticTopic;
 use test_support::topic::{ScriptedTopicProbe, ScriptedTopicTail};
 use tokio::sync::watch;
@@ -27,10 +29,14 @@ use super::{
     EventPublisher, RoundError, RoundFailed, TailEvents, TailPorts, TailSettings, TailState,
     TopicFault,
 };
-use crate::window::{Window, WindowRead};
+use crate::trace::TraceLink;
+use crate::window::{Interest, Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
+
+/// The topic the tails of these tests read.
+const TOPIC: &str = "orders";
 
 /// The largest record value the tails of these tests accept.
 const MAX_BYTES: usize = 512;
@@ -186,6 +192,7 @@ struct Harness {
     clock: ManualClock,
     window: Arc<Window>,
     publisher: Arc<RecordingPublisher>,
+    metrics: RecordingMetrics,
     events: TailEvents,
     state: watch::Receiver<TailState>,
 }
@@ -199,6 +206,7 @@ impl Harness {
         let window = Arc::new(Window::new(100, 1_000_000));
         let publisher = Arc::new(RecordingPublisher::watching(Arc::clone(&window)));
         let ports = TailPorts {
+            topic: Arc::from(TOPIC),
             probe: Arc::new(JournaledProbe {
                 inner: probe.clone(),
                 journal: journal.clone(),
@@ -215,6 +223,8 @@ impl Harness {
         };
         let shared: Arc<dyn EventPublisher> = Arc::<RecordingPublisher>::clone(&publisher);
         let (events, state) = TailEvents::new(ports, Arc::clone(&window), shared, settings);
+        let metrics = RecordingMetrics::new();
+        let events = events.with_metrics(Arc::new(metrics.clone()));
         Self {
             probe,
             tail,
@@ -222,6 +232,7 @@ impl Harness {
             clock,
             window,
             publisher,
+            metrics,
             events,
             state,
         }
@@ -286,6 +297,14 @@ fn unavailable(text: &str) -> TopicError {
     TopicError::Unavailable(text.into())
 }
 
+/// A failure of the connection for its security, as the adapter reports it.
+fn refused(refusal: Refusal, text: &str) -> TopicError {
+    TopicError::Unavailable(Box::new(Refused {
+        refusal,
+        source: text.into(),
+    }))
+}
+
 fn envelope(offset: u64, data: &str) -> Vec<u8> {
     format!(
         r#"{{"id":"00000000-0000-0000-0000-{offset:012}","type":"order.paid","occurredAt":"2026-01-01T00:00:00Z","data":{data}}}"#
@@ -297,6 +316,7 @@ fn valid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, "{}")),
+        traceparent: None,
     }
 }
 
@@ -308,6 +328,7 @@ fn invalid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(b"not json".to_vec()),
+        traceparent: None,
     }
 }
 
@@ -315,6 +336,7 @@ fn without_value(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: None,
+        traceparent: None,
     }
 }
 
@@ -323,6 +345,19 @@ fn too_large(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, &data)),
+        traceparent: None,
+    }
+}
+
+/// A record with a valid envelope that also holds `members`, for example `"userId":"u1"`.
+fn with_members(offset: u64, members: &str) -> TopicRecord {
+    let mut value = envelope(offset, "{}");
+    value.pop();
+    value.extend_from_slice(format!(",{members}}}").as_bytes());
+    TopicRecord {
+        offset: Offset::new(offset),
+        value: Some(value),
+        traceparent: None,
     }
 }
 
@@ -336,7 +371,15 @@ fn held(window: &Window) -> Vec<u64> {
         rows: usize::MAX,
         bytes: usize::MAX,
     };
-    match window.read(window.start(), Cursor::new(u64::MAX), &types, limit) {
+    match window.read(
+        window.start(),
+        Cursor::new(u64::MAX),
+        Interest {
+            types: &types,
+            scope: &Scope::default(),
+        },
+        limit,
+    ) {
         WindowRead::Page { events, .. } => {
             events.iter().map(|event| event.sequence.value()).collect()
         }
@@ -446,7 +489,7 @@ fn the_topic_faults_have_their_texts() {
     assert_eq!(TopicFault::Missing.to_string(), "the topic does not exist");
     assert_eq!(
         TopicFault::Partitions(3).to_string(),
-        "the topic must have exactly one partition"
+        "the topic must have exactly one partition, it has 3"
     );
     assert!(TopicFault::Missing.source().is_none());
 }
@@ -475,6 +518,7 @@ fn the_default_tail_state_knows_nothing_yet() {
     let state = TailState::default();
 
     assert_eq!(state.fault, None);
+    assert_eq!(state.refusal, None);
     assert!(!state.started);
     assert_eq!(state.position, None);
     assert_eq!(state.earliest, None);
@@ -509,6 +553,7 @@ fn the_ports_hold_the_topic_readers_and_the_clock() {
     let now = time(0);
     let topic = StaticTopic::empty();
     let ports = TailPorts {
+        topic: Arc::from(TOPIC),
         probe: Arc::new(topic.clone()),
         tail: Box::new(topic),
         clock: Arc::new(FixedClock::at(now)),
@@ -601,6 +646,77 @@ async fn an_unreachable_broker_fails_every_start_up_round_and_is_logged_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_refused_start_up_publishes_the_refusal_and_logs_it_in_the_error_chain() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(100_000);
+    harness
+        .probe
+        .push_partition_count(Err(refused(Refusal::Tls, "unknown issuer")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    let state = harness.published();
+    assert_eq!(state.fault, Some(TopicFault::Unreachable));
+    assert_eq!(state.refusal, Some(Refusal::Tls));
+    assert_eq!(
+        fields(&logs.lines()[0]),
+        vec![(
+            "error",
+            "the topic is unavailable: the TLS handshake failed: unknown issuer"
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_refusal_follows_the_last_round_and_a_missing_topic_is_none() {
+    let mut harness = Harness::new(0);
+    harness
+        .probe
+        .push_partition_count(Err(refused(Refusal::Credentials, "bad password")));
+    harness.probe.push_partition_count(Ok(None));
+    harness
+        .probe
+        .push_partition_count(Err(unavailable("connection reset")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let refused_state = harness.published().refusal;
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let missing_state = harness.published();
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let reset_state = harness.published().refusal;
+
+    assert_eq!(refused_state, Some(Refusal::Credentials));
+    assert_eq!(missing_state.fault, Some(TopicFault::Missing));
+    assert_eq!(missing_state.refusal, None);
+    assert_eq!(reset_state, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_publishes_a_refusal_while_rounds_fail_for_it_and_clears_it_on_success() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 10).await;
+    harness
+        .tail
+        .push_fetch(Err(refused(Refusal::Tls, "certificate expired")));
+    harness
+        .probe
+        .push_watermarks(Err(refused(Refusal::Tls, "certificate expired")));
+    harness.tail.push_seek(Ok(()));
+    harness.fetches(Vec::new(), 10);
+    harness.probe.push_watermarks(Ok(watermarks(0, 10)));
+    harness.tail.push_seek(Ok(()));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let failing = harness.published();
+    assert_eq!(harness.round().await, Ok(()));
+    let recovered = harness.published();
+
+    assert_eq!(failing.refusal, Some(Refusal::Tls));
+    assert!(failing.started);
+    assert_eq!(recovered.refusal, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_missing_topic_and_a_topic_of_three_partitions_are_logged_once_per_change() {
     let (logs, _guard) = LogRecorder::install();
     let mut harness = Harness::new(100_000);
@@ -634,8 +750,18 @@ async fn a_missing_topic_and_a_topic_of_three_partitions_are_logged_once_per_cha
             .iter()
             .all(|line| line.message == "event topic invalid")
     );
-    assert_eq!(fields(&lines[0]), vec![("reason", "topic-not-found")]);
-    assert_eq!(fields(&lines[1]), vec![("reason", "partition-count")]);
+    assert_eq!(
+        fields(&lines[0]),
+        vec![("reason", "topic-not-found"), ("topic", TOPIC)]
+    );
+    assert_eq!(
+        fields(&lines[1]),
+        vec![
+            ("reason", "partition-count"),
+            ("topic", TOPIC),
+            ("partitions", "3")
+        ]
+    );
     let state = harness.state();
     assert!(!state.broker_reachable);
     assert_eq!(state.observations, 0);
@@ -783,6 +909,7 @@ async fn the_start_position_is_start_events_below_the_end() {
         harness.published(),
         TailState {
             fault: None,
+            refusal: None,
             started: false,
             position: Some(Cursor::new(100_100)),
             earliest: Some(Cursor::new(100)),
@@ -1055,6 +1182,47 @@ async fn a_batch_publishes_valid_events_and_skips_invalid_records() {
     harness.fetches(vec![invalid(5)], 6);
     assert_eq!(harness.round().await, Ok(()));
     assert_eq!(harness.state().rejected, 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_with_a_malformed_scope_is_rejected_counted_and_never_published() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(
+        vec![
+            valid(0),
+            with_members(1, r#""userId":"a b""#),
+            with_members(2, r#""projectId":7"#),
+            with_members(3, r#""userId":"u1","projectId":"p1""#),
+            with_members(4, r#""userId":null"#),
+        ],
+        5,
+    );
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let published = harness.publisher.take();
+    assert_eq!(published.len(), 3, "{published:?}");
+    assert!(published[0].starts_with("publish 1 "), "{published:?}");
+    assert!(published[1].starts_with("publish 4 "), "{published:?}");
+    assert_eq!(published[2], "advance 5");
+    assert_eq!(held(&harness.window), vec![1]);
+    let state = harness.published();
+    assert_eq!(state.rejected, 3);
+    assert_eq!(state.position, Some(Cursor::new(5)));
+    let rejected = entries(&logs, "event record rejected");
+    assert_eq!(
+        rejected.iter().map(fields).collect::<Vec<_>>(),
+        vec![
+            vec![("offset", "1"), ("reason", "invalid scope")],
+            vec![("offset", "2"), ("reason", "invalid scope")],
+            vec![("offset", "4"), ("reason", "invalid scope")],
+        ]
+    );
+    for line in &rejected {
+        assert!(!format!("{line:?}").contains("a b"));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1527,6 +1695,7 @@ async fn every_round_publishes_its_state() {
         harness.published(),
         TailState {
             fault: None,
+            refusal: None,
             started: true,
             position: Some(Cursor::new(9)),
             earliest: Some(Cursor::new(4)),
@@ -1569,4 +1738,517 @@ async fn dropping_the_tail_drops_the_sender_of_its_state() {
             .expect("the receiver notices the dropped sender")
             .is_err()
     );
+}
+
+/// Advances the clock of the tests by the period of the partition check and scripts the rest of a
+/// tail round that reads nothing: an empty fetch at `position` and the watermarks at `end`.
+async fn due_round(harness: &mut Harness, position: u64, end: u64) -> Result<(), RoundFailed> {
+    advance(TailEvents::PARTITIONS_CHECK_EVERY).await;
+    harness.fetches(Vec::new(), position);
+    harness.probe.push_watermarks(Ok(watermarks(0, end)));
+    harness.round().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_does_not_read_the_partition_count_before_the_period_is_over() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+
+    advance(
+        TailEvents::PARTITIONS_CHECK_EVERY
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    )
+    .await;
+    harness.fetches(Vec::new(), 0);
+    harness.probe.push_watermarks(Ok(watermarks(0, 0)));
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch", "watermarks"]);
+    assert_eq!(harness.state().fault, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_partition_check_period_is_counted_from_the_start_and_not_from_the_construction() {
+    let mut harness = Harness::new(0);
+    advance(TailEvents::PARTITIONS_CHECK_EVERY / 2).await;
+    harness.start(0, 0).await;
+
+    advance(
+        TailEvents::PARTITIONS_CHECK_EVERY
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    )
+    .await;
+    harness.fetches(Vec::new(), 0);
+    harness.probe.push_watermarks(Ok(watermarks(0, 0)));
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch", "watermarks"]);
+    assert_eq!(harness.state().fault, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_with_one_partition_keeps_no_fault_when_it_rereads_the_count() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(1)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(
+        harness.journal.take(),
+        vec!["fetch", "watermarks", "partition count"]
+    );
+    assert_eq!(harness.state().fault, None);
+    assert!(harness.state().started);
+    assert_eq!(messages(&logs), Vec::<&str>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_added_to_a_started_node_is_published_and_logged_once_with_topic_and_count() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (recorder, _guard) = StateAtEntry::install(harness.state.clone());
+    harness.probe.push_partition_count(Ok(Some(2)));
+    harness.probe.push_partition_count(Ok(Some(2)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    let first = harness.published();
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    let second = harness.published();
+
+    assert_eq!(first.fault, Some(TopicFault::Partitions(2)));
+    assert_eq!(second.fault, Some(TopicFault::Partitions(2)));
+    assert!(first.started && second.started);
+    let lines = recorder.logs.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(lines[0].message, "event topic invalid");
+    assert_eq!(
+        fields(&lines[0]),
+        vec![
+            ("reason", "partition-count"),
+            ("topic", TOPIC),
+            ("partitions", "2")
+        ]
+    );
+    assert_eq!(recorder.at("event topic invalid"), vec![first]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_keeps_reading_partition_zero_while_its_partition_count_is_wrong() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.probe.push_partition_count(Ok(Some(3)));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness.journal.take();
+    harness.publisher.take();
+
+    harness.fetches(valid_range(0..2), 2);
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.journal.take(), vec!["fetch"]);
+    assert_eq!(
+        harness.publisher.take(),
+        vec!["publish 1 held 1", "publish 2 held 2", "advance 2"]
+    );
+    assert_eq!(harness.state().fault, Some(TopicFault::Partitions(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fault_clears_and_is_logged_when_the_topic_has_one_partition_again() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(2)));
+    harness.probe.push_partition_count(Ok(Some(1)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(harness.state().fault, None);
+    let lines = logs.lines();
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.message.as_str())
+            .collect::<Vec<_>>(),
+        vec!["event topic invalid", "event topic valid again"]
+    );
+    assert_eq!(lines[1].level, Level::INFO);
+    assert_eq!(
+        fields(&lines[1]),
+        vec![("topic", TOPIC), ("partitions", "1")]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_topic_or_a_failed_read_does_not_change_the_fault_of_a_started_node() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let (logs, _guard) = LogRecorder::install();
+    harness.probe.push_partition_count(Ok(Some(2)));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness.probe.push_partition_count(Ok(None));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+    harness
+        .probe
+        .push_partition_count(Err(unavailable("connection refused")));
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(harness.state().fault, Some(TopicFault::Partitions(2)));
+    assert_eq!(messages(&logs), vec!["event topic invalid"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_fault_of_the_start_up_is_logged_again_when_it_returns_after_the_node_started()
+{
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.probe.push_partition_count(Ok(Some(2)));
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    harness.passes_start_up(0, 0);
+    assert_eq!(harness.round().await, Ok(()));
+    harness.probe.push_partition_count(Ok(Some(2)));
+
+    assert_eq!(due_round(&mut harness, 0, 0).await, Ok(()));
+
+    assert_eq!(
+        messages(&logs),
+        vec![
+            "event topic invalid",
+            "event tail ready",
+            "event topic invalid"
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_valid_event_is_counted_by_its_type() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(vec![valid(0), invalid(1), valid(2)], 3);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let in_calls: Vec<MetricCall> = harness
+        .metrics
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MetricCall::EventIn(_)))
+        .collect();
+    assert_eq!(
+        in_calls,
+        vec![
+            MetricCall::EventIn("order.paid".to_owned()),
+            MetricCall::EventIn("order.paid".to_owned())
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_still_starting_counts_the_events_it_holds_without_publishing_them() {
+    let mut harness = Harness::new(100_000);
+    harness.start(0, 50).await;
+    harness.fetches(vec![valid(0)], 1);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(
+        harness
+            .metrics
+            .count(&MetricCall::EventIn("order.paid".to_owned())),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_rejected_record_is_counted_by_its_fixed_reason() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(
+        vec![invalid(0), without_value(1), too_large(2), valid(3)],
+        4,
+    );
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let rejected: Vec<MetricCall> = harness
+        .metrics
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MetricCall::RecordRejected(_)))
+        .collect();
+    assert_eq!(
+        rejected,
+        vec![
+            MetricCall::RecordRejected("shape"),
+            MetricCall::RecordRejected("missing_value"),
+            MetricCall::RecordRejected("value_too_large"),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_jump_to_the_log_start_is_counted_as_a_retention_loss() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 300).await;
+    harness.tail.push_fetch(Err(TopicError::BelowEarliest {
+        earliest: Cursor::new(500),
+    }));
+    harness.tail.push_seek(Ok(()));
+    harness.probe.push_watermarks(Ok(watermarks(500, 600)));
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(harness.metrics.count(&MetricCall::RetentionLoss), 1);
+    assert_eq!(
+        harness
+            .metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Fetch)),
+        0,
+        "retention is not a failed read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_metadata_read_is_counted_and_a_missing_topic_is_not() {
+    let mut harness = Harness::new(0);
+    harness.probe.push_partition_count(Err(unavailable("gone")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness.metrics.calls(),
+        vec![MetricCall::KafkaReadFailed(ReadOperation::Metadata)]
+    );
+
+    harness.probe.push_partition_count(Ok(None));
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    harness.probe.push_partition_count(Ok(Some(3)));
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness
+            .metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Metadata)),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_start_up_watermark_read_and_a_refused_first_seek_are_counted() {
+    let mut harness = Harness::new(0);
+    harness.probe.push_partition_count(Ok(Some(1)));
+    harness.probe.push_watermarks(Err(unavailable("timed out")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness.metrics.calls(),
+        vec![MetricCall::KafkaReadFailed(ReadOperation::Watermarks)]
+    );
+
+    harness.probe.push_partition_count(Ok(Some(1)));
+    harness.probe.push_watermarks(Ok(watermarks(0, 10)));
+    harness.tail.push_seek(Err(unavailable("seek refused")));
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness
+            .metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Seek)),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_fetch_a_failed_watermark_read_and_a_failed_re_seek_are_each_counted_once() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 300).await;
+    harness.tail.push_fetch(Err(unavailable("broker gone")));
+    harness
+        .probe
+        .push_watermarks(Err(unavailable("broker gone")));
+    harness.tail.push_seek(Err(unavailable("seek refused")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness
+            .metrics
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, MetricCall::KafkaReadFailed(_)))
+            .collect::<Vec<_>>(),
+        vec![
+            MetricCall::KafkaReadFailed(ReadOperation::Fetch),
+            MetricCall::KafkaReadFailed(ReadOperation::Watermarks),
+            MetricCall::KafkaReadFailed(ReadOperation::Seek),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_seek_to_the_log_start_is_counted() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 300).await;
+    harness.tail.push_fetch(Err(TopicError::BelowEarliest {
+        earliest: Cursor::new(500),
+    }));
+    harness.tail.push_seek(Err(unavailable("seek refused")));
+    harness.probe.push_watermarks(Ok(watermarks(500, 600)));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    assert_eq!(
+        harness
+            .metrics
+            .count(&MetricCall::KafkaReadFailed(ReadOperation::Seek)),
+        1
+    );
+    assert_eq!(harness.metrics.count(&MetricCall::RetentionLoss), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_that_reads_everything_counts_no_failed_read() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 300).await;
+    harness.fetches(vec![valid(300)], 301);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert!(
+        harness
+            .metrics
+            .calls()
+            .iter()
+            .all(|call| !matches!(call, MetricCall::KafkaReadFailed(_)))
+    );
+}
+
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
+
+/// A valid record that carries the trace context [`PARENT`].
+fn traced(offset: u64) -> TopicRecord {
+    TopicRecord {
+        traceparent: TraceParent::parse(PARENT.as_bytes()),
+        ..valid(offset)
+    }
+}
+
+/// Remembers every parent it adopted and the name of the span it adopted it for.
+#[derive(Debug, Default)]
+struct Adopted(Mutex<Vec<(String, String)>>);
+
+impl TraceLink for Adopted {
+    fn adopt(&self, span: &tracing::Span, parent: &TraceParent) {
+        let name = span.metadata().map_or("", |metadata| metadata.name());
+        self.0
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), parent.to_string()));
+    }
+}
+
+/// Remembers the spans that were entered when each event was published.
+#[derive(Debug)]
+struct SpanAtPublish {
+    spans: SpanRecorder,
+    seen: Mutex<Vec<Vec<String>>>,
+}
+
+impl EventPublisher for SpanAtPublish {
+    fn started(&self, _position: Cursor) {}
+
+    fn publish(&self, _event: &StoredEvent) -> usize {
+        self.seen.lock().unwrap().push(self.spans.open());
+        3
+    }
+
+    fn advance(&self, _position: Cursor) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_whose_record_carries_a_trace_is_published_inside_its_delivery_span() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(0);
+    let link = Arc::new(Adopted::default());
+    let publisher = Arc::new(SpanAtPublish {
+        spans: spans.clone(),
+        seen: Mutex::default(),
+    });
+    harness.events = {
+        let (events, _state) = TailEvents::new(
+            TailPorts {
+                topic: Arc::from(TOPIC),
+                probe: Arc::new(JournaledProbe {
+                    inner: harness.probe.clone(),
+                    journal: harness.journal.clone(),
+                }),
+                tail: Box::new(JournaledTail {
+                    inner: harness.tail.clone(),
+                    journal: harness.journal.clone(),
+                }),
+                clock: Arc::new(harness.clock.clone()),
+            },
+            Arc::clone(&harness.window),
+            Arc::<SpanAtPublish>::clone(&publisher),
+            TailSettings {
+                max_data_bytes: MAX_BYTES,
+                start_events: 0,
+            },
+        );
+        events.with_trace_link(Arc::<Adopted>::clone(&link))
+    };
+    harness.start(0, 0).await;
+    harness.fetches(vec![traced(0), valid(1)], 2);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(
+        *publisher.seen.lock().unwrap(),
+        vec![vec!["event.deliver".to_owned()], Vec::<String>::new()]
+    );
+    assert_eq!(
+        *link.0.lock().unwrap(),
+        vec![("event.deliver".to_owned(), PARENT.to_owned())]
+    );
+    let recorded = spans.spans();
+    assert_eq!(recorded.len(), 1, "a record without a trace opens no span");
+    assert_eq!(recorded[0].field("event.sequence"), Some("1"));
+    assert_eq!(recorded[0].field("subscribers.behind"), Some("3"));
+    assert_eq!(recorded[0].entered, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_trace_is_adopted_for_an_event_held_before_the_node_started_too() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(100_000);
+    harness.start(0, 50).await;
+    harness.fetches(vec![traced(0)], 1);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let recorded = spans.spans();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].field("subscribers.behind"), Some("0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_that_is_not_an_event_opens_no_delivery_span() {
+    let (spans, _guard) = SpanRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    let record = TopicRecord {
+        traceparent: TraceParent::parse(PARENT.as_bytes()),
+        ..invalid(0)
+    };
+    harness.fetches(vec![record], 1);
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    assert_eq!(spans.spans().len(), 0);
 }

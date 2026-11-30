@@ -13,7 +13,7 @@ const FULL_ENVIRONMENT: [(&str, &str); 31] = [
     ("HEALTH_PROBE_TIMEOUT", "2s"),
     ("HTTP_REQUEST_TIMEOUT", "5s"),
     ("HTTP_MAX_BODY_BYTES", "2048"),
-    ("SHUTDOWN_GRACE_PERIOD", "3s"),
+    ("SHUTDOWN_GRACE_PERIOD", "30s"),
     ("EVENT_TYPES", "user.created,order.paid"),
     ("KAFKA_BOOTSTRAP_SERVERS", "a:9092,[::1]:9093"),
     ("KAFKA_TOPIC", "notifications"),
@@ -102,6 +102,92 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
     assert!(!errors.contains("staging"));
 }
 
+const CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+#[test]
+fn a_readable_ca_file_with_a_tls_protocol_is_accepted() {
+    let scratch = Scratch::new();
+    scratch.write("ca.pem", CA_PEM);
+    let path = scratch.path().join("ca.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "sasl_ssl"),
+        ("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
+        ("KAFKA_SASL_USERNAME", "notification-service"),
+        ("KAFKA_SASL_PASSWORD", "local-dev-only"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "configuration OK\n");
+}
+
+#[rstest]
+#[case::missing("ca-missing.pem", "must name a file that the service can read")]
+#[case::without_certificate("ca-empty.pem", "must name a PEM file with at least one certificate")]
+fn an_unusable_ca_file_fails_check_config_without_its_path(
+    #[case] name: &str,
+    #[case] reason: &str,
+) {
+    let scratch = Scratch::new();
+    scratch.write("ca-empty.pem", "no certificate here\n");
+    let path = scratch.path().join(name);
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "ssl"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    let errors = stderr(&output);
+    assert_eq!(errors, format!("KAFKA_TLS_CA_FILE: {reason}\n"));
+    assert!(!errors.contains(name));
+}
+
+#[test]
+fn serve_refuses_to_start_with_an_unreadable_ca_file() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("ca-missing.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "ssl"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["serve"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    let printed = stdout(&output);
+    let line: serde_json::Value = serde_json::from_str(printed.trim()).unwrap();
+    assert_eq!(line["message"], "invalid configuration");
+    assert_eq!(line["variable"], "KAFKA_TLS_CA_FILE");
+    assert!(!printed.contains("ca-missing"));
+}
+
+#[test]
+fn a_ca_file_without_a_tls_protocol_is_rejected() {
+    let scratch = Scratch::new();
+    scratch.write("ca.pem", CA_PEM);
+    let path = scratch.path().join("ca.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "KAFKA_TLS_CA_FILE: must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl\n"
+    );
+}
+
 #[test]
 fn an_origin_with_a_malformed_host_is_named_without_its_value() {
     let scratch = Scratch::new();
@@ -139,6 +225,69 @@ fn a_fetch_wait_outside_its_range_is_rejected(#[case] value: &str) {
         stderr(&output),
         "KAFKA_FETCH_MAX_WAIT: must be a duration from 50ms to 5s\n"
     );
+}
+
+const GRACE_PROBLEM: &str = "SHUTDOWN_GRACE_PERIOD: must be longer than STREAM_KEEP_ALIVE, so that \
+                             a stalled stream ends before the grace period does and the shutdown \
+                             exits with status 0";
+
+#[rstest]
+#[case::equal("15s", "15s")]
+#[case::below("10s", "15s")]
+#[case::the_old_default_beside_a_long_keep_alive("10s", "1m")]
+fn a_grace_period_not_longer_than_the_keep_alive_is_rejected_and_named(
+    #[case] grace: &str,
+    #[case] keep_alive: &str,
+) {
+    let scratch = Scratch::new();
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("SHUTDOWN_GRACE_PERIOD", grace),
+        ("STREAM_KEEP_ALIVE", keep_alive),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), format!("{GRACE_PROBLEM}\n"));
+}
+
+#[test]
+fn serve_refuses_to_start_when_the_grace_period_is_not_longer_than_the_keep_alive() {
+    let scratch = Scratch::new();
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("SHUTDOWN_GRACE_PERIOD", "15s"),
+        ("STREAM_KEEP_ALIVE", "15s"),
+    ];
+
+    let output = scratch.run(&["serve"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    let printed = stdout(&output);
+    assert!(
+        printed.contains("\"message\":\"invalid configuration\""),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("\"variable\":\"SHUTDOWN_GRACE_PERIOD\""),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("must be longer than STREAM_KEEP_ALIVE"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn check_config_accepts_the_defaults_of_both_variables() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "configuration OK\n");
 }
 
 const EVENT_TYPES_PROBLEM: &str =

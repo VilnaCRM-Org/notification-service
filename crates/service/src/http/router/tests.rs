@@ -22,6 +22,7 @@ use crate::graphql::handler::{
 };
 use crate::graphql::schema::builder;
 use crate::http::docs::DOCS_CONTENT_SECURITY_POLICY;
+use crate::http::metrics::{MetricsPorts, MetricsSource, MetricsState};
 use crate::http::router::{GRAPHQL_PATH, assemble};
 use crate::http::security_headers::DEFAULT_CONTENT_SECURITY_POLICY;
 use tower::ServiceExt as _;
@@ -508,8 +509,9 @@ async fn no_response_is_compressed_and_no_other_protocol_is_advertised() {
 }
 
 /// The types a handler parameter of this crate may have: their rejections are problems.
-const ALLOWED_EXTRACTORS: [&str; 5] = [
+const ALLOWED_EXTRACTORS: [&str; 6] = [
     "State<ApiSchema>",
+    "State<MetricsState>",
     "ApiPath<",
     "ApiJson<",
     "ValidatedQuery<",
@@ -536,13 +538,14 @@ fn is_allowed(handler: &str, kind: &str) -> bool {
 
 /// The handler sources of the crate: every file under `src/http` and `src/graphql` with a
 /// `pub async fn`, except the request id middleware, whose parameters are not extractors.
-const HANDLER_SOURCES: [(&str, &str); 3] = [
+const HANDLER_SOURCES: [(&str, &str); 4] = [
     ("http/docs.rs", include_str!("../docs.rs")),
     ("http/ping.rs", include_str!("../ping.rs")),
     (
         "graphql/handler.rs",
         include_str!("../../graphql/handler.rs"),
     ),
+    ("http/metrics.rs", include_str!("../metrics.rs")),
 ];
 
 /// Returns `name: parameter` for every parameter of a `pub async fn` of `source` whose type is not
@@ -1562,14 +1565,35 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
             permits: 1,
         },
     );
+    let status = Arc::new(StatusSource::new(
+        tail_state.clone(),
+        window,
+        Arc::<Hub>::clone(&hub),
+    ));
+    let clock: Arc<dyn shared_domain::Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
+    let metrics = MetricsState {
+        source: Arc::new(MetricsSource::new(
+            MetricsPorts {
+                registry: Arc::new(event_stream_infrastructure::PrometheusMetrics::new(
+                    &[],
+                    &[],
+                )),
+                status: Arc::clone(&status),
+                tail: tail_state.clone(),
+                clock: Arc::clone(&clock),
+                readiness: crate::event_stream_probe::EventStreamProbe::new(
+                    tail_state,
+                    clock,
+                    config.streams.stale_after,
+                ),
+            },
+            config.streams.max_subscribers,
+        )),
+    };
     let event_stream = event_stream_application::http::EventStreamState {
         query_bus: Arc::new(PendingQueryBus),
         subscriptions: Arc::new(subscriptions),
-        status: Arc::new(StatusSource::new(
-            tail_state,
-            window,
-            Arc::<Hub>::clone(&hub),
-        )),
+        status,
         hub,
         settings: StreamSettings {
             keep_alive: config.streams.keep_alive,
@@ -1588,6 +1612,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
     let state = crate::http::AppState {
         health_check,
         event_stream,
+        metrics,
     };
     assemble(state, schema, config)
 }

@@ -10,7 +10,11 @@
 //! 4. The three traits are dyn-compatible and used as `Arc<dyn TopicProbe>`,
 //!    `Box<dyn TopicTail>` and `Arc<dyn TopicReplay>`.
 //! 5. A record batch the client cannot decode is [`TopicError::Unavailable`]: nothing is skipped.
+//! 6. A connection the broker or the client refused for its security is still
+//!    [`TopicError::Unavailable`]; the adapter names the [`Refusal`] in the error chain, which
+//!    [`TopicError::refusal`] finds.
 
+use std::error::Error;
 use std::fmt::Debug;
 
 use async_trait::async_trait;
@@ -18,6 +22,7 @@ use shared_domain::BoxError;
 
 use crate::value_object::cursor::Cursor;
 use crate::value_object::offset::Offset;
+use crate::value_object::trace_parent::TraceParent;
 use crate::value_object::watermarks::Watermarks;
 
 /// A failed read of the topic.
@@ -34,13 +39,60 @@ pub enum TopicError {
     },
 }
 
-/// One record of the partition; key and headers are not carried.
+impl TopicError {
+    /// Why the broker refused the connection, when the error chain of an
+    /// [`Unavailable`](Self::Unavailable) names a [`Refused`]; `None` for every other failure.
+    #[must_use]
+    pub fn refusal(&self) -> Option<Refusal> {
+        let Self::Unavailable(source) = self else {
+            return None;
+        };
+        let mut current: Option<&(dyn Error + 'static)> = Some(source.as_ref());
+        while let Some(error) = current {
+            if let Some(refused) = error.downcast_ref::<Refused>() {
+                return Some(refused.refusal);
+            }
+            current = error.source();
+        }
+        None
+    }
+}
+
+/// Why a connection was refused for its security rather than lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The TLS handshake failed: the certificate of the broker does not chain to a trusted
+    /// authority, the trusted authorities cannot be loaded, or the broker rejected a client
+    /// certificate.
+    #[error("the TLS handshake failed")]
+    Tls,
+    /// The broker rejected the SASL credentials.
+    #[error("the SASL credentials were rejected")]
+    Credentials,
+}
+
+/// The security refusal of a connection with the client's own error as its source, so that the
+/// logged chain keeps the detail while [`TopicError::refusal`] finds the kind.
+#[derive(Debug, thiserror::Error)]
+#[error("{refusal}")]
+pub struct Refused {
+    /// The kind of the refusal.
+    pub refusal: Refusal,
+    /// The error of the client.
+    #[source]
+    pub source: BoxError,
+}
+
+/// One record of the partition; the key and every header but `traceparent` are not carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicRecord {
     /// The offset of the record.
     pub offset: Offset,
     /// The value; `None` for a record without a value.
     pub value: Option<Vec<u8>>,
+    /// The trace context the producer put in the `traceparent` header; `None` when the record has
+    /// none or it is not a valid one of version `00`.
+    pub traceparent: Option<TraceParent>,
 }
 
 /// Records at or above the requested position, in offset order, and the reader position after

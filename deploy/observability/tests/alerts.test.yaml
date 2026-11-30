@@ -1,0 +1,175 @@
+# Rule tests of prometheusrule.yaml, run by `make validate-alerts` (promtool test rules). Every alert
+# fires in one test under a simulated condition and stays silent in another that is just below it.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: retention loss fires on the first loss and clears when the counter stops rising
+    interval: 1m
+    input_series:
+      - series: notification_retention_losses_total{namespace="notifications",pod="notification-0"}
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: notification_retention_losses_total{namespace="notifications",pod="notification-1"}
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NotificationRetentionLoss
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: NotificationRetentionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: Events were lost to Kafka retention.
+              description: >-
+                The tail of notification-0 fell below the log start of the topic and jumped forward:
+                the events between were never delivered by this node.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationretentionloss
+      - eval_time: 16m
+        alertname: NotificationRetentionLoss
+        exp_alerts: []
+
+  - name: rejected records fire when they keep rising for 5 minutes and not before
+    interval: 1m
+    input_series:
+      - series: notification_records_rejected_total{namespace="notifications",pod="notification-0",reason="invalid_id"}
+        values: '0+1x30'
+      - series: notification_records_rejected_total{namespace="notifications",pod="notification-0",reason="shape"}
+        values: '0+0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotificationRecordsRejected
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: NotificationRecordsRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              reason: invalid_id
+            exp_annotations:
+              summary: Records that are not valid events keep arriving.
+              description: >-
+                The tail skips records for the reason "invalid_id" in notifications: a producer writes
+                records that break the envelope.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationrecordsrejected
+
+  - name: tail lag fires above 10 seconds for a minute and not at 10
+    interval: 1m
+    input_series:
+      - series: notification_tail_lag_seconds{namespace="notifications",pod="notification-0"}
+        values: '0 0 10 10 10 10 11 12 13 14 15 0 0'
+      - series: notification_tail_lag_seconds{namespace="notifications",pod="notification-1"}
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotificationTailLagHigh
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NotificationTailLagHigh
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: NotificationTailLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The tail has not been at the end of the topic for more than 10 seconds.
+              description: >-
+                notification-0 has been behind the end of the topic for 13 seconds: subscribers
+                receive events late.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationtaillaghigh
+      - eval_time: 12m
+        alertname: NotificationTailLagHigh
+        exp_alerts: []
+
+  - name: kafka read errors fire when they persist for 5 minutes
+    interval: 1m
+    input_series:
+      - series: notification_kafka_read_errors_total{namespace="notifications",pod="notification-0",operation="fetch"}
+        values: '0+2x20'
+      - series: notification_kafka_read_errors_total{namespace="notifications",pod="notification-0",operation="seek"}
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotificationKafkaReadErrors
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: NotificationKafkaReadErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: Reads of the Kafka topic keep failing.
+              description: >-
+                notification-0 fails to read the topic; the tail retries after KAFKA_RETRY_DELAY and
+                readiness follows its freshness.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationkafkareaderrors
+
+  - name: not ready fires after 2 minutes of failing readiness
+    interval: 1m
+    input_series:
+      - series: notification_event_stream_ready{namespace="notifications",pod="notification-0"}
+        values: '1 1 0 0 0 0 1 1'
+      - series: notification_event_stream_ready{namespace="notifications",pod="notification-1"}
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NotificationNotReady
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: NotificationNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The event stream of a node is not ready.
+              description: >-
+                notification-0 has failed its readiness rule for 2 minutes: it is starting, its topic
+                cannot be read or its tail is stale.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationnotready
+      - eval_time: 7m
+        alertname: NotificationNotReady
+        exp_alerts: []
+
+  - name: subscribers above 80 percent of the limit fire after 5 minutes and 80 percent does not
+    interval: 1m
+    input_series:
+      - series: notification_subscribers{namespace="notifications",pod="notification-0",transport="sse"}
+        values: '0+0x20'
+      - series: notification_subscribers{namespace="notifications",pod="notification-0",transport="ws"}
+        values: '800+0x20'
+      - series: notification_subscribers{namespace="notifications",pod="notification-0",transport="graphql-sse"}
+        values: '1+0x20'
+      - series: notification_subscribers_limit{namespace="notifications",pod="notification-0"}
+        values: '1000+0x20'
+      - series: notification_subscribers{namespace="notifications",pod="notification-1",transport="sse"}
+        values: '800+0x20'
+      - series: notification_subscribers_limit{namespace="notifications",pod="notification-1"}
+        values: '1000+0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NotificationSubscribersNearLimit
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NotificationSubscribersNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: A node holds more than 80% of its subscriber limit.
+              description: >-
+                notification-0 holds 80.1% of MAX_SUBSCRIBERS connections; at the limit it refuses new
+                subscribers with 503.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationsubscribersnearlimit

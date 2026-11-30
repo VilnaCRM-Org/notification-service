@@ -1,0 +1,87 @@
+name: Capacity
+
+# Measures the capacity of one pod of the service on a Kubernetes cluster (issue #23): the K6 profiles average, stress and
+# spike, the event-rate ceiling (an upward search), and a rolling restart under continuous K6 load. It is started by hand and never by a pull request.
+# It needs the Helm chart (issue #27) and the K6 Job (issue #28) and fails at once, naming the missing path, until both
+# are on the branch it runs on. docs/load-testing.md, "Target-platform baseline", records the results and shows how
+# to derive MAX_SUBSCRIBERS, the resources and the autoscaler from them.
+on:
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: K6 profiles to run, separated by spaces (average, stress, spike)
+        required: false
+        default: average stress spike
+        type: string
+      ceiling_rates:
+        description: Publisher rates in events per second for the event-rate ceiling, separated by spaces
+        required: false
+        default: 10 100 500 1000
+        type: string
+      ceiling_max_rate:
+        description: Highest publisher rate of the upward search, in events per second (the rate doubles while the delivery p99 stays within 100 ms)
+        required: false
+        default: '4000'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capacity
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  capacity:
+    name: Capacity on kind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: prod
+          load: true
+          tags: notification-service:capacity
+          cache-from: type=gha,scope=prod-image
+      # kind v0.33.0 with the node image of Kubernetes 1.34, by digest. kubectl and helm are on the runner.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          node_image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+          cluster_name: notification-capacity
+      - run: kind load docker-image notification-service:capacity --name notification-capacity
+      # The script is no gate target: a workflow runs gate targets only, and this one measures (docs/make-targets.md).
+      - name: Measure
+        env:
+          CAPACITY_PROFILES: ${{ inputs.profiles }}
+          CAPACITY_CEILING_RATES: ${{ inputs.ceiling_rates }}
+          CAPACITY_CEILING_MAX_RATE: ${{ inputs.ceiling_max_rate }}
+          CAPACITY_RESULTS: ${{ github.workspace }}/tests/Load/results/capacity
+        run: scripts/ci/capacity.sh
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f tests/Load/results/capacity/summary.md ]]; then
+            {
+              echo '### Capacity run'
+              cat tests/Load/results/capacity/summary.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capacity-results
+          path: |
+            tests/Load/results/capacity/
+            tests/Load/results/k8s/
+          retention-days: 90

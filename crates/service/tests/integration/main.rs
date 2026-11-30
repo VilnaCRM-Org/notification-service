@@ -19,12 +19,20 @@ mod healthcheck;
 #[cfg(test)]
 mod limit;
 #[cfg(test)]
+mod metrics;
+#[cfg(test)]
 mod panic;
 #[cfg(test)]
+mod private_ca;
+#[cfg(test)]
 mod request_target;
+#[cfg(test)]
+mod scope;
 #[cfg(test)]
 mod serve;
 #[cfg(test)]
 mod serve_stream;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod tracing;

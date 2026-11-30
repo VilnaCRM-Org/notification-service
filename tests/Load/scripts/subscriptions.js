@@ -8,10 +8,10 @@ import { WebSocket } from 'k6/websockets';
 import ScenarioUtils from '../utils/scenarioUtils.js';
 import Utils from '../utils/utils.js';
 
-// Each iteration requests the catalog, then holds one SSE, one GraphQL and one WebSocket subscriber of the type
-// that the publisher of the load-test stack writes (`load-test-publisher`, one event every 100 ms) for `hold`
-// seconds, so a profile holds `rps` x `hold` subscribers of each kind once it has ramped up (smoke: 10 x 5 = 50 of
-// each kind, 150 in all).
+// Each iteration requests the catalog, then holds one SSE, one GraphQL, one WebSocket and one scoped SSE subscriber
+// (`userId=load-user-a`) of the type that the publisher of the load-test stack writes (`load-test-publisher`, one
+// event every 100 ms) for `hold` seconds, so a profile holds `rps` x `hold` subscribers of each kind once it has
+// ramped up (smoke: 10 x 5 = 50 of each kind, 200 in all).
 const scenarioName = 'subscriptions';
 const eventType = 'load.test';
 // setup asks the status route once a second, within the setup timeout of the kit (60 s).
@@ -22,6 +22,10 @@ const scenarioUtils = new ScenarioUtils(utils, scenarioName);
 const profiles = utils.getConfig().endpoints[scenarioName];
 const baseUrl = utils.getBaseHttpUrl();
 const streamUrl = `${baseUrl}/events/stream?types=${eventType}`;
+// The publisher writes every third event without a scope and the others for `load-user-a` and `load-user-b`.
+const scopedUser = 'load-user-a';
+const foreignUser = 'load-user-b';
+const scopedStreamUrl = `${streamUrl}&userId=${scopedUser}`;
 const socketUrl = `${baseUrl.replace(/^http/, 'ws')}/events/ws?types=${eventType}`;
 // The helper's base URL already ends in `/api`, so this is `/api/graphql`.
 const graphQlUrl = `${baseUrl}/graphql`;
@@ -133,6 +137,51 @@ function holdSse(holdSeconds) {
 }
 
 /**
+ * Holds one SSE subscriber of the user `load-user-a` for `holdSeconds`, like [holdSse]. It receives the events
+ * without a scope and those of its user, never those of `load-user-b`.
+ *
+ * @param {number} holdSeconds
+ */
+function holdScopedSse(holdSeconds) {
+  return http.asyncRequest('GET', scopedStreamUrl, null, {
+    headers: { Accept: 'text/event-stream' },
+    timeout: `${holdSeconds}s`,
+    tags: { name: 'GET /api/events/stream (scoped)', test_type: 'held_subscription' },
+  });
+}
+
+/**
+ * The events of the complete event frames of a held SSE body. Only the blocks ended by a blank line are read: the
+ * timeout can cut the last one short, and a frame without `data:` (a keep-alive comment) holds no event.
+ *
+ * @param {string} body
+ * @returns {Array<{type: string, data: {owner?: string}}>}
+ */
+function parsedEvents(body) {
+  return body
+    .split('\n\n')
+    .slice(0, -1)
+    .map(block => block.split('\n').find(line => line.startsWith('data: ')))
+    .filter(line => line !== undefined)
+    .map(line => JSON.parse(line.slice('data: '.length)));
+}
+
+/**
+ * Whether a held scoped SSE response holds at least one complete event and none of them belongs to another user; an
+ * event without an owner is valid, because the user of the subscription also receives the events without a scope.
+ *
+ * @param {import('k6/http').RefinedResponse<'text'>} response
+ * @returns {boolean}
+ */
+function receivedOnlyOwnEvents(response) {
+  if (typeof response.body !== 'string') {
+    return false;
+  }
+  const events = parsedEvents(response.body);
+  return events.length > 0 && events.every(event => event.data.owner !== foreignUser);
+}
+
+/**
  * Holds one GraphQL subscriber for `holdSeconds`: the subscription `events` over Server-Sent Events, a POST of the
  * GraphQL path that asks for `text/event-stream`. Like the SSE route's, its event stream never ends by itself, so
  * the request ends by its own timeout and the pinned K6 answers with the body received before it; like the SSE
@@ -188,10 +237,11 @@ export default async function subscriptions() {
   const catalog = http.get(`${baseUrl}/event-types`);
   utils.checkResponse(catalog, 'catalog is status 200', res => res.status === 200);
 
-  const [socket, stream, subscription] = await Promise.all([
+  const [socket, stream, subscription, scoped] = await Promise.all([
     holdWebSocket(hold * 1000),
     holdSse(hold),
     holdGraphQl(hold),
+    holdScopedSse(hold),
   ]);
   check(socket, {
     'WebSocket opened (101)': result => result.opened,
@@ -206,5 +256,15 @@ export default async function subscriptions() {
     subscription,
     'held GraphQL subscription received an event',
     receivedSubscriptionResult
+  );
+  utils.checkResponse(
+    scoped,
+    'held scoped SSE response received an event',
+    res => typeof res.body === 'string' && res.body.includes(`\nevent: ${eventType}\n`)
+  );
+  utils.checkResponse(
+    scoped,
+    'held scoped SSE response received no event of another user',
+    receivedOnlyOwnEvents
   );
 }

@@ -4,7 +4,7 @@ use std::task::{Context, Poll, Waker};
 
 use async_trait::async_trait;
 
-use super::{Batch, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail};
+use super::{Batch, Refusal, Refused, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail};
 use crate::value_object::cursor::Cursor;
 use crate::value_object::offset::Offset;
 use crate::value_object::watermarks::Watermarks;
@@ -46,6 +46,7 @@ fn batch_from(position: Cursor) -> Result<Batch, TopicError> {
         records: vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            traceparent: None,
         }],
         next: WATERMARKS.end,
     })
@@ -115,6 +116,7 @@ fn the_replay_is_used_as_a_shared_trait_object() {
         vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            traceparent: None,
         }]
     );
 }
@@ -162,11 +164,71 @@ fn a_topic_error_has_exactly_two_variants() {
     );
 }
 
+/// An error that wraps `source`, so that a refusal can sit deeper in the chain than the first
+/// source.
+#[derive(Debug, thiserror::Error)]
+#[error("outer")]
+struct Wrapper(#[source] Box<dyn std::error::Error + Send + Sync>);
+
+#[test]
+fn a_refusal_in_the_chain_of_unavailable_is_found() {
+    let refused = Refused {
+        refusal: Refusal::Tls,
+        source: "bad certificate".into(),
+    };
+
+    let direct = TopicError::Unavailable(Box::new(refused));
+
+    assert_eq!(direct.refusal(), Some(Refusal::Tls));
+}
+
+#[test]
+fn a_refusal_deeper_in_the_chain_is_found() {
+    let refused = Refused {
+        refusal: Refusal::Credentials,
+        source: "bad password".into(),
+    };
+
+    let nested = TopicError::Unavailable(Box::new(Wrapper(Box::new(refused))));
+
+    assert_eq!(nested.refusal(), Some(Refusal::Credentials));
+}
+
+#[test]
+fn an_unavailable_error_without_a_refusal_and_below_earliest_have_none() {
+    let plain = TopicError::Unavailable(Box::new(Wrapper("connection reset".into())));
+    let below = TopicError::BelowEarliest {
+        earliest: Cursor::START,
+    };
+
+    assert_eq!(plain.refusal(), None);
+    assert_eq!(below.refusal(), None);
+}
+
+#[test]
+fn a_refusal_names_its_kind_and_keeps_the_client_error_as_its_source() {
+    let refused = Refused {
+        refusal: Refusal::Tls,
+        source: "unknown issuer".into(),
+    };
+
+    assert_eq!(refused.to_string(), "the TLS handshake failed");
+    assert_eq!(
+        refused.source().map(ToString::to_string).as_deref(),
+        Some("unknown issuer")
+    );
+    assert_eq!(
+        Refusal::Credentials.to_string(),
+        "the SASL credentials were rejected"
+    );
+}
+
 #[test]
 fn a_record_may_have_no_value() {
     let record = TopicRecord {
         offset: Offset::new(0),
         value: None,
+        traceparent: None,
     };
 
     assert_eq!(record.clone(), record);

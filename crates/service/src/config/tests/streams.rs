@@ -57,7 +57,13 @@ fn each_limit_accepts_its_bounds(
     #[case] read: Read,
     #[case] expected: u128,
 ) {
-    let config = Config::from_args(with_streams(field, raw)).unwrap();
+    // A grace period above the longest keep-alive, so that only the limit under test varies.
+    let args = ServeArgs {
+        shutdown_grace_period: some("10m"),
+        ..with_streams(field, raw)
+    };
+
+    let config = Config::from_args(args).unwrap();
 
     assert_eq!(read(&config.streams), expected, "{raw}");
 }

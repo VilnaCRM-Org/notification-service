@@ -11,14 +11,19 @@
 //! below it is dropped, so ids on a connection strictly increase, no offset is written twice and
 //! no id at or below the cursor is written. Run-time `subscribe` gives a new type the hub position
 //! as its since, so no replay writes an older event of that type.
+//!
+//! The scope of the request (a user id and a project id, both optional) holds for the whole
+//! connection: the hub hands it only the live events whose scope reaches it, and a replay, from
+//! the window and from Kafka alike, keeps only such events, so a reconnect never replays the
+//! events of another user or project.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::iter;
 use std::sync::Arc;
 
 use event_stream_domain::{
-    Batch, Cursor, EventType, PageLimit, Sequence, StoredEvent, TopicError, TopicRecord,
-    TopicReplay,
+    Batch, Cursor, EventType, NoMetrics, PageLimit, ReadOperation, Scope, Sequence, StoredEvent,
+    StreamMetrics, TopicError, TopicRecord, TopicReplay, Transport,
 };
 use shared_domain::error_chain;
 use tokio::sync::{Semaphore, watch};
@@ -28,7 +33,7 @@ use crate::envelope::parse_event;
 use crate::http::frame::Frame;
 use crate::http::hub::{Hub, HubError, Subscriber};
 use crate::tail::TailState;
-use crate::window::{Window, WindowRead};
+use crate::window::{Interest, Window, WindowRead};
 
 /// What a streaming request asks for, on both routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +42,11 @@ pub struct SubscriptionRequest {
     pub types: BTreeSet<EventType>,
     /// The cursor of a resume; `None` asks for live events only.
     pub cursor: Option<Cursor>,
+    /// The transport of the connection, for the metrics.
+    pub transport: Transport,
+    /// The user id and the project id of the subscription; an event is delivered when its scope
+    /// reaches this one ([`Scope::reaches`]).
+    pub scope: Scope,
 }
 
 /// The bounds of the replays of this node.
@@ -59,6 +69,7 @@ pub struct Subscriptions {
     tail: watch::Receiver<TailState>,
     permits: Arc<Semaphore>,
     settings: ReplaySettings,
+    metrics: Arc<dyn StreamMetrics>,
 }
 
 impl Subscriptions {
@@ -79,7 +90,16 @@ impl Subscriptions {
             tail,
             permits: Arc::new(Semaphore::new(permits)),
             settings,
+            metrics: Arc::new(NoMetrics),
         }
+    }
+
+    /// The subscriptions with their connections counted by transport, their replays that wait
+    /// for a permit counted and their failed page reads counted in `metrics`.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<dyn StreamMetrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Registers a subscriber of the requested types in the hub, at the hub position `p`. Without
@@ -90,7 +110,7 @@ impl Subscriptions {
     ///
     /// The refusal of the hub: `Closed`, `NotReady` or `AtCapacity`.
     pub fn open(&self, request: SubscriptionRequest) -> Result<Subscription, HubError> {
-        let subscriber = self.hub.register(&request.types)?;
+        let subscriber = self.hub.register(&request.types, &request.scope)?;
         let position = subscriber.position();
         let (floor, target) = request
             .cursor
@@ -102,11 +122,13 @@ impl Subscriptions {
             tail: self.tail.clone(),
             permits: Arc::clone(&self.permits),
             settings: self.settings,
+            connection: Connection::open(Arc::clone(&self.metrics), request.transport),
             types: request
                 .types
                 .into_iter()
                 .map(|event_type| (event_type, Cursor::START))
                 .collect(),
+            scope: request.scope,
             floor,
             target,
             pending: VecDeque::new(),
@@ -162,6 +184,48 @@ enum KafkaRead {
     Deferred,
 }
 
+/// One connection in the gauge of subscribers by transport: counted when opened, uncounted when
+/// dropped.
+#[derive(Debug)]
+struct Connection {
+    metrics: Arc<dyn StreamMetrics>,
+    transport: Transport,
+}
+
+impl Connection {
+    fn open(metrics: Arc<dyn StreamMetrics>, transport: Transport) -> Self {
+        metrics.connection_opened(transport);
+        Self { metrics, transport }
+    }
+
+    fn slow(&self) {
+        self.metrics.slow_client_disconnected(self.transport);
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.metrics.connection_closed(self.transport);
+    }
+}
+
+/// One replay in the queue for a permit; a replay whose step is dropped leaves the queue too.
+#[derive(Debug)]
+struct Queued(Arc<dyn StreamMetrics>);
+
+impl Queued {
+    fn enter(metrics: &Arc<dyn StreamMetrics>) -> Self {
+        metrics.replay_queued();
+        Self(Arc::clone(metrics))
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.0.replay_dequeued();
+    }
+}
+
 /// The subscription of one connection. See the module documentation for its rules.
 #[derive(Debug)]
 pub struct Subscription {
@@ -171,8 +235,12 @@ pub struct Subscription {
     tail: watch::Receiver<TailState>,
     permits: Arc<Semaphore>,
     settings: ReplaySettings,
+    /// Counts the connection in the metrics while the subscription lives.
+    connection: Connection,
     /// Type -> since: only events above it are written.
     types: BTreeMap<EventType, Cursor>,
+    /// The scope of the connection: only events whose scope reaches it are written.
+    scope: Scope,
     /// Everything at or below it is settled for this connection.
     floor: Cursor,
     /// `None`: a replay must start; `Some(t)`: replay while the floor is below `t`, else live.
@@ -295,6 +363,11 @@ impl Subscription {
             .retain(|event_type, _since| !types.contains(event_type));
     }
 
+    /// Counts the connection as closed because its client did not take its data in time.
+    pub fn note_slow_disconnect(&self) {
+        self.connection.slow();
+    }
+
     /// The number of types held.
     #[must_use]
     pub fn type_count(&self) -> usize {
@@ -387,10 +460,15 @@ impl Subscription {
         if self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
-        match self
-            .window
-            .read(self.floor, target, &self.types, Self::REPLAY_PAGE)
-        {
+        match self.window.read(
+            self.floor,
+            target,
+            Interest {
+                types: &self.types,
+                scope: &self.scope,
+            },
+            Self::REPLAY_PAGE,
+        ) {
             WindowRead::Page { events, settled } => self.window_page(events, settled).await,
             WindowRead::Evicted => match kafka {
                 KafkaRead::Allowed => self.kafka_page(target).await,
@@ -414,7 +492,9 @@ impl Subscription {
     /// Reads one Kafka page from the floor under a permit, granted in arrival order and held to
     /// the end of the read.
     async fn kafka_page(&mut self, target: Cursor) -> Step {
+        let queued = Queued::enter(&self.connection.metrics);
         let permit = Arc::clone(&self.permits).acquire_owned().await;
+        drop(queued);
         if permit.is_err() || self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
@@ -423,7 +503,12 @@ impl Subscription {
         match answer {
             Ok(batch) => self.take_batch(batch, target),
             Err(TopicError::BelowEarliest { earliest }) => self.skip_to(earliest),
-            Err(error @ TopicError::Unavailable(_)) => self.fail(&error),
+            Err(error @ TopicError::Unavailable(_)) => {
+                self.connection
+                    .metrics
+                    .kafka_read_failed(ReadOperation::Replay);
+                self.fail(&error)
+            }
         }
     }
 
@@ -447,8 +532,8 @@ impl Subscription {
     }
 
     /// The events of the first [`Self::REPLAY_PAGE`] rows of records that are above the floor,
-    /// at or below the target, parse and are wanted. An invalid record is skipped without a log
-    /// entry or a count: the tail counted it when it passed it.
+    /// at or below the target, parse, are wanted and reach the scope of the connection. An invalid
+    /// record is skipped without a log entry or a count: the tail counted it when it passed it.
     fn keep(&self, records: Vec<TopicRecord>, target: Cursor) -> VecDeque<Arc<StoredEvent>> {
         records
             .into_iter()
@@ -466,6 +551,7 @@ impl Subscription {
                 .ok()
             })
             .filter(|event| wanted(&self.types, &event.event_type, event.sequence))
+            .filter(|event| event.scope.reaches(&self.scope))
             .map(Arc::new)
             .collect()
     }

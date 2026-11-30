@@ -28,6 +28,7 @@ fn record(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(format!("value {offset}").into_bytes()),
+        traceparent: None,
     }
 }
 
@@ -174,10 +175,12 @@ fn append_writes_at_the_end_through_any_handle() {
             TopicRecord {
                 offset: Offset::new(8),
                 value: Some(b"nine".to_vec()),
+                traceparent: None,
             },
             TopicRecord {
                 offset: Offset::new(9),
                 value: None,
+                traceparent: None,
             },
         ]
     );

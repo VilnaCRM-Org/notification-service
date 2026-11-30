@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
-use health_check_domain::{Dependency, HealthProbe};
+use health_check_domain::{Dependency, FailureReason, HealthProbe};
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -162,6 +162,46 @@ async fn a_hanging_probe_answers_the_problem_without_the_timeout() {
     let text = String::from_utf8(body_bytes(response).await).unwrap();
     assert!(text.contains(r#""detail":"Cache is not working""#));
     assert!(!text.contains("timed out"));
+}
+
+#[rstest]
+#[case::tls(
+    FailureReason::TlsHandshake,
+    "Event stream is not ready: the TLS handshake failed"
+)]
+#[case::authentication(
+    FailureReason::Authentication,
+    "Event stream is not ready: authentication failed"
+)]
+#[tokio::test]
+async fn a_probe_that_names_a_reason_adds_its_fixed_text_to_the_message_and_nothing_else(
+    #[case] reason: FailureReason,
+    #[case] message: &str,
+) {
+    let probes = vec![
+        StubProbe::healthy(Dependency::Cache),
+        StubProbe::refused(Dependency::EventStream, reason),
+    ];
+
+    let response = get_health(app(probes)).await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = body_bytes(response).await;
+    assert!(
+        !String::from_utf8(bytes.clone())
+            .unwrap()
+            .contains("stub probe")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({
+            "type": "/problems/dependency-unavailable",
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": message,
+            "failures": [{"dependency": "event_stream", "message": message}],
+        })
+    );
 }
 
 #[test]

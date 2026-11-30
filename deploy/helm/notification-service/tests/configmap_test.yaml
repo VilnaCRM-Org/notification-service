@@ -1,0 +1,131 @@
+suite: configmap
+templates:
+  - templates/configmap.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: carries the connection settings and the sizing of the production reference
+    asserts:
+      - equal:
+          path: data
+          value:
+            APP_PORT: '8081'
+            EVENT_WINDOW_MAX_BYTES: '16777216'
+            EVENT_WINDOW_MAX_EVENTS: '20000'
+            EVENT_WINDOW_START_EVENTS: '20000'
+            KAFKA_BOOTSTRAP_SERVERS: kafka-kafka-bootstrap.kafka.svc:9093
+            KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+            KAFKA_SASL_USERNAME: notification-service
+            KAFKA_SECURITY_PROTOCOL: sasl_ssl
+            KAFKA_TLS_CA_FILE: /etc/kafka-ca/ca.crt
+            KAFKA_TOPIC: notifications
+            LOG_LEVEL: info
+            MAX_SUBSCRIBERS: '5000'
+            SHUTDOWN_GRACE_PERIOD: 30s
+            STREAM_KEEP_ALIVE: 15s
+
+  - it: holds no password
+    asserts:
+      - notExists:
+          path: data.KAFKA_SASL_PASSWORD
+
+  - it: sets no CA file without a CA secret
+    set:
+      kafka.tls.caSecret: ''
+    asserts:
+      - notExists:
+          path: data.KAFKA_TLS_CA_FILE
+
+  - it: leaves the username out when it comes from the secret
+    set:
+      kafka.sasl.username: ''
+      kafka.sasl.usernameKey: username
+    asserts:
+      - notExists:
+          path: data.KAFKA_SASL_USERNAME
+
+  - it: renders a plaintext connection without any SASL or TLS setting
+    set:
+      kafka.securityProtocol: plaintext
+      kafka.bootstrapServers: kafka:9092
+      kafka.sasl.username: ''
+      kafka.sasl.existingSecret: ''
+      kafka.tls.caSecret: ''
+    asserts:
+      - equal:
+          path: data.KAFKA_SECURITY_PROTOCOL
+          value: plaintext
+      - notExists:
+          path: data.KAFKA_SASL_MECHANISM
+      - notExists:
+          path: data.KAFKA_SASL_USERNAME
+      - notExists:
+          path: data.KAFKA_TLS_CA_FILE
+
+  - it: passes the settings of the service that the chart does not manage
+    set:
+      config.EVENT_TYPES: user.registered,order.paid
+      config.SUBSCRIBER_BUFFER: 512
+    asserts:
+      - equal:
+          path: data.EVENT_TYPES
+          value: user.registered,order.paid
+      - equal:
+          path: data.SUBSCRIBER_BUFFER
+          value: '512'
+
+  - it: lets the settings of the chart win by refusing a second source
+    set:
+      config.KAFKA_TOPIC: other
+    asserts:
+      - failedTemplate:
+          errorPattern: config.KAFKA_TOPIC is set by the chart
+
+  - it: requires the bootstrap servers
+    set:
+      kafka.bootstrapServers: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: kafka.bootstrapServers is required
+
+  - it: requires the secret of the KafkaUser with SASL
+    set:
+      kafka.sasl.existingSecret: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: kafka.sasl.existingSecret is required
+
+  - it: requires a username with SASL
+    set:
+      kafka.sasl.username: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: kafka.sasl.username
+
+  - it: refuses SASL settings with a protocol that has no SASL
+    set:
+      kafka.securityProtocol: ssl
+    asserts:
+      - failedTemplate:
+          errorPattern: has no SASL
+
+  - it: refuses a CA with a protocol that has no TLS
+    set:
+      kafka.securityProtocol: sasl_plaintext
+    asserts:
+      - failedTemplate:
+          errorPattern: kafka.tls.caSecret needs TLS
+
+  - it: rejects an unknown protocol through the values schema
+    set:
+      kafka.securityProtocol: kerberos
+    asserts:
+      - failedTemplate:
+          errorPattern: securityProtocol
+
+  - it: rejects an unknown top-level value through the values schema
+    set:
+      replicas: 3
+    asserts:
+      - failedTemplate:
+          errorPattern: replicas

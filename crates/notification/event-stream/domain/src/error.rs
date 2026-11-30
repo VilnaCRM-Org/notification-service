@@ -12,6 +12,12 @@ pub enum InvalidEvent {
     /// The sequence is 0; the wire ids of events start at 1.
     #[error("A sequence must be 1 or greater.")]
     SequenceZero,
+    /// A user id or a project id has fewer than 1 or more than 128 characters.
+    #[error("A user id or a project id must contain between 1 and 128 characters.")]
+    ScopeLength,
+    /// A user id or a project id has a character outside `A-Z a-z 0-9 . _ : -`.
+    #[error("A user id or a project id must match ^[A-Za-z0-9._:-]+$.")]
+    ScopePattern,
 }
 
 impl InvalidEvent {
@@ -19,8 +25,8 @@ impl InvalidEvent {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::TypeLength => "length",
-            Self::TypePattern => "pattern",
+            Self::TypeLength | Self::ScopeLength => "length",
+            Self::TypePattern | Self::ScopePattern => "pattern",
             Self::SequenceZero => "range",
         }
     }

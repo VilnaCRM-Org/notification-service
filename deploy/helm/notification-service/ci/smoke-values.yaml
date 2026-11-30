@@ -1,0 +1,15 @@
+# The values of the kind smoke test (scripts/ci/helm-smoke.sh): the image that CI built and loaded into the
+# cluster, installed in the namespace notification-smoke next to the single-node cluster of deploy/strimzi/kafka.yaml.
+# The plain SCRAM listener is used because the CA file needs the private-CA support of the service (#19); the
+# TLS settings of the chart are covered by the unit tests until the smoke test moves to the TLS listener.
+image:
+  repository: notification-service
+  tag: smoke
+  pullPolicy: Never
+  allowUnpinned: true
+kafka:
+  bootstrapServers: kafka-kafka-bootstrap.notification-smoke.svc:9092
+  securityProtocol: sasl_plaintext
+  sasl:
+    username: notification-service
+    existingSecret: notification-service

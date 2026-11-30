@@ -225,6 +225,21 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make check-requirements
 
+  # No change filter: a documentation-only change (the table of the producer contract) must fail here.
+  check-event-types:
+    name: Event type registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-shared-key: service-debug
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: make check-event-types
+
   dependency-policy:
     name: Dependency policy
     needs: changes
