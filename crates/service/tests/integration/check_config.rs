@@ -102,6 +102,92 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
     assert!(!errors.contains("staging"));
 }
 
+const CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+#[test]
+fn a_readable_ca_file_with_a_tls_protocol_is_accepted() {
+    let scratch = Scratch::new();
+    scratch.write("ca.pem", CA_PEM);
+    let path = scratch.path().join("ca.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "sasl_ssl"),
+        ("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
+        ("KAFKA_SASL_USERNAME", "notification-service"),
+        ("KAFKA_SASL_PASSWORD", "local-dev-only"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "configuration OK\n");
+}
+
+#[rstest]
+#[case::missing("ca-missing.pem", "must name a file that the service can read")]
+#[case::without_certificate("ca-empty.pem", "must name a PEM file with at least one certificate")]
+fn an_unusable_ca_file_fails_check_config_without_its_path(
+    #[case] name: &str,
+    #[case] reason: &str,
+) {
+    let scratch = Scratch::new();
+    scratch.write("ca-empty.pem", "no certificate here\n");
+    let path = scratch.path().join(name);
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "ssl"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    let errors = stderr(&output);
+    assert_eq!(errors, format!("KAFKA_TLS_CA_FILE: {reason}\n"));
+    assert!(!errors.contains(name));
+}
+
+#[test]
+fn serve_refuses_to_start_with_an_unreadable_ca_file() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("ca-missing.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_SECURITY_PROTOCOL", "ssl"),
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["serve"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    let printed = stdout(&output);
+    let line: serde_json::Value = serde_json::from_str(printed.trim()).unwrap();
+    assert_eq!(line["message"], "invalid configuration");
+    assert_eq!(line["variable"], "KAFKA_TLS_CA_FILE");
+    assert!(!printed.contains("ca-missing"));
+}
+
+#[test]
+fn a_ca_file_without_a_tls_protocol_is_rejected() {
+    let scratch = Scratch::new();
+    scratch.write("ca.pem", CA_PEM);
+    let path = scratch.path().join("ca.pem");
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "KAFKA_TLS_CA_FILE: must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl\n"
+    );
+}
+
 #[test]
 fn an_origin_with_a_malformed_host_is_named_without_its_value() {
     let scratch = Scratch::new();

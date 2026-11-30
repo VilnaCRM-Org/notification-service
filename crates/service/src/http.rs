@@ -4,7 +4,10 @@ use axum::extract::FromRef;
 use event_stream_application::http::EventStreamState;
 use health_check_application::HealthCheckState;
 
+use crate::http::metrics::MetricsState;
+
 pub mod docs;
+pub mod metrics;
 pub mod origin;
 pub mod ping;
 pub mod request_id;
@@ -21,4 +24,6 @@ pub struct AppState {
     pub health_check: HealthCheckState,
     /// State of the event stream's routes.
     pub event_stream: EventStreamState,
+    /// State of the metrics route.
+    pub metrics: MetricsState,
 }

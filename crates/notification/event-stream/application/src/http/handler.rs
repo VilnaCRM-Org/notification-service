@@ -18,6 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use event_stream_domain::Transport;
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -26,7 +27,7 @@ use super::EventStreamState;
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams, SseFrame,
-    StreamParams, TypesError, WsParams, parse_cursor, parse_types, types_problem,
+    StreamParams, TypesError, WsParams, parse_cursor, parse_scope, parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
@@ -90,7 +91,9 @@ const WS_BAD_REQUEST: &str = "The query string cannot be read (a parameter given
 /// The description of the 422 problem of both streaming routes.
 const TYPES_INVALID: &str = "`types` is empty or holds an empty name (`required`), a name that \
     is not an event type name (`length` or `pattern`), or more than 100 distinct names \
-    (`max_items`): one violation on `types`, which never echoes a name of the request.";
+    (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 \
+    to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on \
+    each faulty parameter. A violation never echoes a value of the request.";
 
 /// The description of the 503 problem of both streaming routes.
 const NODE_UNAVAILABLE: &str = "The node is shutting down, starting, or at its subscriber \
@@ -194,20 +197,21 @@ pub async fn event_stream_status(
 /// Opens a `text/event-stream` subscription of the listed event types (FR-5 to FR-7).
 ///
 /// It resumes from the cursor of the `Last-Event-ID` header or the `lastEventId` parameter
-/// (FR-12). The types are checked first, then the cursor, then the hub takes the subscriber
-/// (FR-16, FR-25); no answer depends on a broker read.
+/// (FR-12), and delivers only the events whose scope reaches the `userId` and `projectId` of the
+/// request. The types are checked first, then the scope, then the cursor, then the hub takes the
+/// subscriber (FR-16, FR-25); no answer depends on a broker read.
 ///
 /// # Errors
 ///
-/// The 400 problem of a missing `types` or an invalid cursor, the 422 problem of invalid types,
-/// then the 503 problem of a node that is shutting down, starting or at its cap.
+/// The 400 problem of a missing `types` or an invalid cursor, the 422 problem of invalid types or
+/// an invalid scope, then the 503 problem of a node that is shutting down, starting or at its cap.
 #[utoipa::path(
     get,
     path = "/events/stream",
     operation_id = "api_events_stream_get",
     tag = "EventStream",
     summary = "Opens an event stream of the listed event types.",
-    description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
+    description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
     params(StreamParams, CursorHeader),
     responses(
         (status = 200, description = STREAM_OPENED, body = SseFrame, content_type = "text/event-stream",
@@ -232,10 +236,14 @@ pub async fn stream(
     ValidatedQuery(params): ValidatedQuery<StreamParams>,
 ) -> Result<Response, Problem> {
     let types = parse_types(&params.types)?;
+    let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        cursor,
+        transport: Transport::Sse,
+        scope,
+    })?;
     let chunks = with_keep_alive(
         stream::unfold(subscription, next_chunk),
         state.settings.keep_alive,
@@ -254,23 +262,25 @@ pub async fn stream(
 /// Upgrades to a WebSocket subscription of the listed event types (FR-8 to FR-11).
 ///
 /// `types` is optional: without it the connection starts with no type and subscribes with a
-/// command. The checks run in the order of FR-16: the types and the cursor (400 or 422), then the
-/// hub takes the subscriber (503), then the upgrade itself; no socket is opened before all of them
-/// passed. Each event arrives as one text frame, the client changes its types at run time, a ping
-/// is written every `STREAM_KEEP_ALIVE`, which is also the deadline of every write.
+/// command. The scope of the request (`userId`, `projectId`) holds for the whole connection, also
+/// for the types a command adds later. The checks run in the order of FR-16: the types, the scope
+/// and the cursor (400 or 422), then the hub takes the subscriber (503), then the upgrade itself;
+/// no socket is opened before all of them passed. Each event arrives as one text frame, the
+/// client changes its types at run time, a ping is written every `STREAM_KEEP_ALIVE`, which is
+/// also the deadline of every write.
 ///
 /// # Errors
 ///
-/// The 400 problem of an invalid cursor, the 422 problem of invalid types, the 503 problem of a
-/// node that is shutting down, starting or at its cap, then the 4xx problem of a request that is
-/// not a valid upgrade.
+/// The 400 problem of an invalid cursor, the 422 problem of invalid types or an invalid scope, the
+/// 503 problem of a node that is shutting down, starting or at its cap, then the 4xx problem of a
+/// request that is not a valid upgrade.
 #[utoipa::path(
     get,
     path = "/events/ws",
     operation_id = "api_events_ws_get",
     tag = "EventStream",
     summary = "Upgrades to a WebSocket subscription of the listed event types.",
-    description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
+    description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
     params(WsParams, HandshakeHeaders, CursorHeader),
     responses(
         (status = 101, description = WS_UPGRADED,
@@ -303,10 +313,14 @@ pub async fn ws(
         .types
         .as_deref()
         .map_or_else(|| Ok(BTreeSet::new()), parse_types)?;
+    let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
-    let subscription = state
-        .subscriptions
-        .open(SubscriptionRequest { types, cursor })?;
+    let subscription = state.subscriptions.open(SubscriptionRequest {
+        types,
+        cursor,
+        transport: Transport::Ws,
+        scope,
+    })?;
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
     let keep_alive = state.settings.keep_alive;
     Ok(upgrade

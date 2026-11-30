@@ -77,6 +77,7 @@ fn settings(topic: &str) -> KafkaSettings {
         topic: topic.to_owned(),
         client_id: "service-integration".to_owned(),
         security: KafkaSecurity::Plaintext,
+        tls_ca_file: None,
         request_timeout: REQUEST_TIMEOUT,
         connect_timeout: CONNECT_TIMEOUT,
         fetch_wait: Duration::from_millis(500),
@@ -175,6 +176,26 @@ impl TestTopic {
         for delivery in deliveries {
             assert_eq!(bounded(delivery).await.unwrap().partition, 0);
         }
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
+    /// Produces `value` as one record of partition 0 with the header `traceparent`, `acks` all.
+    pub(crate) async fn produce_traced(&self, value: &[u8], traceparent: &str) {
+        let producer = bounded(
+            self.kafka
+                .producer()
+                .acks(Acks::All)
+                .linger(Duration::ZERO)
+                .build(),
+        )
+        .await
+        .unwrap();
+        let record = Record::new(self.name.as_str(), value.to_vec())
+            .partition(0)
+            .header("traceparent", traceparent.as_bytes().to_vec());
+        let delivery = bounded(producer.enqueue(record)).await.unwrap();
+        assert_eq!(bounded(delivery).await.unwrap().partition, 0);
         bounded(producer.close()).await.unwrap();
         drop(producer);
     }

@@ -1,0 +1,71 @@
+suite: prometheus rule
+templates:
+  - templates/prometheusrule.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: alerts on availability and restarts of the Deployment
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 2
+      - equal:
+          path: spec.groups[0].rules[0].alert
+          value: NotificationServiceUnavailable
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: sum(kube_deployment_status_replicas_available{namespace="NAMESPACE",deployment="RELEASE-NAME-notification-service"}) < 1
+      - equal:
+          path: spec.groups[0].rules[1].alert
+          value: NotificationServiceRestarting
+
+  - it: adds the alert of a down scrape target only with a service monitor
+    set:
+      prometheusRule.enabled: true
+      serviceMonitor.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 3
+      - equal:
+          path: spec.groups[0].rules[2].alert
+          value: NotificationServiceTargetDown
+
+  - it: appends further rules and can drop the default ones
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.defaultRules: false
+      prometheusRule.additionalRules:
+        - alert: Custom
+          expr: vector(1)
+    asserts:
+      - equal:
+          path: spec.groups[0].rules
+          value:
+            - alert: Custom
+              expr: vector(1)
+
+  - it: refuses an object without rules
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.defaultRules: false
+    asserts:
+      - failedTemplate:
+          errorPattern: prometheusRule.enabled needs
+
+  - it: carries the labels that select it
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.labels:
+        release: prometheus
+    asserts:
+      - equal:
+          path: metadata.labels.release
+          value: prometheus

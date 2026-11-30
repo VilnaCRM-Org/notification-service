@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Logs and request ids](#logs-and-request-ids)
 - [Shutdown sequence](#shutdown-sequence)
 - [Event stream](#event-stream)
+- [Observability](#observability)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
 - [First measurements](#first-measurements)
@@ -16,7 +17,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 
 ## Health-probe runbook
 
-`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment. The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency` and `cause` (the whole error chain, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
+`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment: the fixed message of the dependency, which for a failure that the service can tell apart ends with a fixed reason, a closed set of texts (`Event stream is not ready: the TLS handshake failed`, `Event stream is not ready: authentication failed`). The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency` and `cause` (the whole error chain, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
 
 `GET /ping` is the liveness check. It touches no dependency, so a dependency outage never restarts a healthy process. Use `/ping` for container and process liveness and `/api/health` for readiness behind a load balancer.
 
@@ -52,11 +53,24 @@ Wire identifier: `dependency` is `event_stream`. The probe reads no broker: it r
 The `cause` of the `health probe failed` line names the first reason that holds:
 
 - `the topic is unreachable`, `the topic does not exist` or `the topic must have exactly one partition, it has N`: the start-up fault of the tail, or, for the partition count, the fault of a started node that found a partition added to the topic (see the entries `event topic unreachable` and `event topic invalid`);
+- `the TLS handshake with the broker failed: check that KAFKA_TLS_CA_FILE holds the authority that signed the certificate of the broker` (the health answer reads `Event stream is not ready: the TLS handshake failed`): the broker answers, but its certificate does not chain to the trusted authorities (the file of `KAFKA_TLS_CA_FILE`, or the public roots when it is unset), the file cannot be read any more or holds no certificate, or the broker refused the handshake. It replaces `the topic is unreachable`, in the start-up fault and in the stale observation alike. See [the TLS entries](#the-tls-handshake-with-the-broker-failed);
+- `the broker rejected the SASL credentials: check KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD and KAFKA_SASL_MECHANISM` (the health answer reads `Event stream is not ready: authentication failed`): the TLS handshake passed and the SASL exchange failed. It replaces `the topic is unreachable` in the same way. See [the credentials entry](#the-broker-rejected-the-sasl-credentials);
 - `the node is starting`: the tail has not reached its start goal yet;
 - `the topic is unreachable`: the watermark reads of a started node have failed for longer than `EVENT_TAIL_STALE_AFTER`;
 - `the event tail is behind`: the position of a started node has stayed below the end of the topic for longer than `EVENT_TAIL_STALE_AFTER`.
 
-A started node whose probe fails still accepts subscriptions. Check `GET /api/events/status` (`state`, `reason`, `brokerReachable`, `lag`) and the reachability of `KAFKA_BOOTSTRAP_SERVERS` from the service's network.
+A started node whose probe fails still accepts subscriptions. Check `GET /api/events/status` (`state`, `reason`, `brokerReachable`, `lag`) and the reachability of `KAFKA_BOOTSTRAP_SERVERS` from the service's network. The response of `GET /api/health` says `Event stream is not ready` for every cause, and adds `: the TLS handshake failed` when the broker refused the TLS handshake and `: authentication failed` when it rejected the SASL credentials; both reasons are fixed texts and never carry the error. The full cause is the log line `health probe failed`, and the line `event topic unreachable` (start-up) or `event tail failed` carries the error chain of the first failure, whose second part names a TLS or a SASL failure (`the TLS handshake failed: ...`, `the SASL credentials were rejected: ...`). `GET /ping` stays up throughout.
+
+#### The TLS handshake with the broker failed
+
+1. Read the error chain of `event topic unreachable` or `event tail failed`. `UnknownIssuer` or `invalid peer certificate` means the certificate of the broker does not chain to the trusted authorities; `no certificates found` or `Failed to open CA bundle` means the file of `KAFKA_TLS_CA_FILE` is empty, not PEM or gone; `NotValidForName` means the host in `KAFKA_BOOTSTRAP_SERVERS` is not a name of the broker certificate.
+2. With Strimzi, `KAFKA_TLS_CA_FILE` must hold the `ca.crt` of the secret `<cluster>-cluster-ca-cert`, mounted as a directory (not with `subPath`, which the kubelet never updates), and `KAFKA_BOOTSTRAP_SERVERS` must be an address of the TLS listener, for example `<cluster>-kafka-bootstrap.<namespace>.svc:9093`.
+3. Compare the file with the cluster: `kubectl get secret <cluster>-cluster-ca-cert -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject -enddate`. Replace the file or the secret; the next connection of the node reads it, no restart is needed, and the probe passes again within seconds of the first successful read.
+4. Without `KAFKA_TLS_CA_FILE` the node trusts the public roots only, which never include a private authority.
+
+#### The broker rejected the SASL credentials
+
+The TLS handshake passed, so the CA is right. Check `KAFKA_SASL_USERNAME`, `KAFKA_SASL_MECHANISM` (a Strimzi `KafkaUser` of type `scram-sha-512` needs `SCRAM-SHA-512`) and `KAFKA_SASL_PASSWORD`, which comes from the key `password` of the secret that Strimzi writes for the user. The value of the password is never logged. The user needs the `Describe` and `Read` operations on the topic; a missing ACL is not a credentials failure and shows as an unavailable topic with a broker error in the chain.
 
 ### Several failures at once
 
@@ -99,12 +113,13 @@ Fixed messages:
 | `event tail failed` | WARN | `error` | the first failed round of the tail after a successful one (broker away, partition leader away, a batch the client cannot decode); written once per outage |
 | `event tail recovered` | INFO | `position` | the first successful round after `event tail failed` |
 | `events lost to retention` | ERROR | `from`, `to`, `distance` | retention removed records the tail had not read yet; the tail jumped to the earliest retained offset, and the `distance` events between were lost for every client of this node; counted in `retentionLosses` |
-| `event record rejected` | WARN | `offset`, `reason` | a record that is not a valid event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members`, `invalid id`, `invalid type` or `invalid occurredAt`; the value, key and headers are never logged; counted in `rejectedRecords` |
+| `event record rejected` | WARN | `offset`, `reason` | a record that is not a valid event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members`, `invalid id`, `invalid type`, `invalid occurredAt` or `invalid scope` (a `userId` or `projectId` that is not a string of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`); the value, key and headers are never logged; counted in `rejectedRecords` |
 | `replay capped` | INFO | `from`, `to` | a resume started at the replay floor instead of its cursor, because the cursor was more than `EVENT_REPLAY_MAX_EVENTS` below the tail; counted in `replayCapped` |
 | `replay failed` | WARN | `transport` (`sse`, `ws`, `graphql-sse`), `error` | a replay below the memory window could not read Kafka, and its stream ended (WebSocket close code 1011; a GraphQL subscription ends without `complete`); the client reconnects |
 | `subscribers fell behind` | WARN | `count` | once per batch of the tail in which subscribers fell more than `SUBSCRIBER_BUFFER` events behind; they catch up on their own connections |
 | `subscriber evicted` | WARN | `transport` (`ws`), `types` (the number of event types of the connection), `last_id` | a WebSocket write missed its deadline of `STREAM_KEEP_ALIVE`; best effort, because the send bound of the operating system usually ends such a connection first, without an entry |
 | `subscription rejected` | WARN | `detail` | a subscription request of any transport, a GraphQL subscription included, got a 503: `the node is starting`, `the node is at its subscriber capacity` or `the node is shutting down` |
+| `trace export did not flush` | WARN | `error` | at shutdown, the spans still buffered could not be sent to the collector within 3 seconds; the exit status does not change (see [Tracing](#tracing)) |
 | `shutdown signal received` | INFO | `signal` | start of the shutdown sequence |
 | `background task failed` | ERROR | `task` (`tail`) | the tail loop died; the shutdown sequence runs and `serve` then logs `serve failed` and exits with status 1 |
 | `grace period elapsed, forcing shutdown` | WARN | `grace_period` | `serve` then exits with status 1 |
@@ -203,7 +218,29 @@ The service only reads: it produces nothing, joins no consumer group and commits
 | transactions | producers | keep them short | the service reads with read-committed isolation: a record of an open transaction, and every record after it, waits until the transaction ends |
 | access rights | broker | `Describe` and `Read` on the topic for the service's principal | the service reads metadata, watermarks and records, and nothing else |
 
-The connection settings of the service are the `KAFKA_*` variables of `docs/environment.md`: the security protocol (`KAFKA_SECURITY_PROTOCOL`, plaintext, TLS or SASL), the client id and the time-outs. Each node holds one Kafka connection for its tail, one for its watermark reads, and up to `EVENT_REPLAY_PERMITS` readers for replays, which stay open for the next replay. Every call to a broker is bounded by `KAFKA_REQUEST_TIMEOUT` (the tail's fetch also by `KAFKA_FETCH_MAX_WAIT`), so a broker that does not answer can never hang a node.
+The connection settings of the service are the `KAFKA_*` variables of `docs/environment.md`: the security protocol (`KAFKA_SECURITY_PROTOCOL`, plaintext, TLS or SASL), the certificate authorities for TLS (`KAFKA_TLS_CA_FILE`, see [Connecting to a cluster with a private certificate authority](#connecting-to-a-cluster-with-a-private-certificate-authority)), the client id and the time-outs. Each node holds one Kafka connection for its tail, one for its watermark reads, and up to `EVENT_REPLAY_PERMITS` readers for replays, which stay open for the next replay. Every call to a broker is bounded by `KAFKA_REQUEST_TIMEOUT` (the tail's fetch also by `KAFKA_FETCH_MAX_WAIT`), so a broker that does not answer can never hang a node.
+
+#### Connecting to a cluster with a private certificate authority
+
+The company cluster is Strimzi on Kubernetes. Its brokers present certificates that the Strimzi cluster CA signed, a private authority, so the service must trust that authority and log in as a SCRAM user. Both come from secrets that Strimzi writes:
+
+| Setting | Value | Source |
+| --- | --- | --- |
+| `KAFKA_SECURITY_PROTOCOL` | `sasl_ssl` | the listener of the cluster has `tls: true` and `authentication: scram-sha-512` |
+| `KAFKA_BOOTSTRAP_SERVERS` | `<cluster>-kafka-bootstrap.<namespace>.svc:9093` | the service of the TLS listener; the name must be one the broker certificates carry |
+| `KAFKA_TLS_CA_FILE` | `/etc/kafka-ca/ca.crt` | the key `ca.crt` of the secret `<cluster>-cluster-ca-cert`, mounted as a volume |
+| `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` | `SCRAM-SHA-512`, the name of the `KafkaUser` | the `KafkaUser` of the service, with `Describe` and `Read` on the topic |
+| `KAFKA_SASL_PASSWORD` | the key `password` of the secret that has the name of the `KafkaUser` | `secretKeyRef` of the pod; never a plain value in a manifest |
+
+`KAFKA_TLS_CA_FILE` replaces the public roots: the node trusts exactly the certificates in the file, and a file with several certificates (a bundle) trusts all of them. `check-config` and `serve` refuse a file that cannot be read or holds no PEM certificate, and refuse the variable with a protocol that has no TLS.
+
+The file is read again each time the node opens a Kafka connection. The tail, the watermark reads and each replay reader open a new one at their first call and again after any failed call, and keep a connection that works. A renewal of the cluster CA therefore needs no restart:
+
+1. Strimzi adds the new certificate to `ca.crt` next to the old one and the kubelet updates the mounted file (up to a minute or two);
+2. the brokers are rolled and present certificates of the new authority; their old connections end, and each node reconnects, reading the bundle that now holds the new certificate;
+3. after the old certificate has left the secret, the bundle holds the new one only, which is the authority of the brokers by then.
+
+A connection that is still open keeps the trust it was made with, and never drops by itself because the file changed. A file that was replaced by one that does not match the brokers is noticed at the next reconnection, as `the TLS handshake with the broker failed` in the readiness probe; restore the file and the next connection passes. Client certificates (the Strimzi `tls` user type) and OAUTHBEARER are not supported.
 
 #### Oversized records
 
@@ -211,7 +248,7 @@ Every node skips a record whose value is larger than `EVENT_MAX_DATA_BYTES`, mea
 
 ### Readiness and the status route
 
-A node accepts subscriptions from the first time its position reached the end of the topic (it is then `started`, and writes `event tail ready`). Its readiness probe, the `event_stream` entry of `GET /api/health`, is stricter: it passes only while the last successful watermark read and the last time the position reached the end are each at most `EVENT_TAIL_STALE_AFTER` old (default 10 seconds). A load balancer that routes new clients by `GET /api/health` therefore stops sending them to a node that is cut off from Kafka, or whose tail is stuck, while the other nodes deliver. The probe fails with the first of four reasons that holds, which the log line `health probe failed` carries as its `cause`; the [runbook entry `Event stream is not ready`](#event-stream-is-not-ready) explains each:
+A node accepts subscriptions from the first time its position reached the end of the topic (it is then `started`, and writes `event tail ready`). Its readiness probe, the `event_stream` entry of `GET /api/health`, is stricter: it passes only while the last successful watermark read and the last time the position reached the end are each at most `EVENT_TAIL_STALE_AFTER` old (default 10 seconds). A load balancer that routes new clients by `GET /api/health` therefore stops sending them to a node that is cut off from Kafka, or whose tail is stuck, while the other nodes deliver. The probe fails with the first of four reasons that holds (the first and the third are replaced by a TLS or a credentials reason when the broker refused the connection for its security), which the log line `health probe failed` carries as its `cause`; the [runbook entry `Event stream is not ready`](#event-stream-is-not-ready) explains each:
 
 1. the fault of the topic: `the topic is unreachable`, `the topic does not exist` or `the topic must have exactly one partition, it has N` (a start-up fault, or a partition added while the node runs);
 2. `the node is starting`;
@@ -252,12 +289,12 @@ The memory of a node is bounded by its variables. Size them by this rule: `MAX_S
 | --- | --- |
 | an idle WebSocket connection | about 6 KiB, an estimate: no measurement exists |
 | an idle SSE stream | about 20 KiB, an estimate: no measurement exists |
-| the memory window | `EVENT_WINDOW_MAX_BYTES` (default 64 MiB); the window counts each event's object and type name plus 128 bytes, which approximates the memory it holds |
+| the memory window | `EVENT_WINDOW_MAX_BYTES` (default 64 MiB); the window counts each event's object, type name and scope ids plus 128 bytes, which approximates the memory it holds |
 | one replay page | up to 500 events, about 1 MiB plus one record batch (the client's fetch limits are soft) |
 
 A GraphQL subscription holds what an SSE stream holds, plus the one execution result it is writing, which holds at most one copy of the event object: count it as an SSE stream.
 
-`EVENT_WINDOW_MAX_EVENTS` needs no memory budget of its own. The window charges each event its object, its type name and 128 bytes against `EVENT_WINDOW_MAX_BYTES`, so that bound caps the window's memory whatever the count bound is; raising `EVENT_WINDOW_MAX_EVENTS` (default 100 000, at most 10 000 000) adds no memory beyond it. The count bound only shortens the window further: it decides first when `EVENT_WINDOW_MAX_EVENTS` × (128 bytes + the average size of an event's object and type name) is below `EVENT_WINDOW_MAX_BYTES`.
+`EVENT_WINDOW_MAX_EVENTS` needs no memory budget of its own. The window charges each event its object, its type name, its scope ids and 128 bytes against `EVENT_WINDOW_MAX_BYTES`, so that bound caps the window's memory whatever the count bound is; raising `EVENT_WINDOW_MAX_EVENTS` (default 100 000, at most 10 000 000) adds no memory beyond it. The count bound only shortens the window further: it decides first when `EVENT_WINDOW_MAX_EVENTS` × (128 bytes + the average size of an event's object and type name) is below `EVENT_WINDOW_MAX_BYTES`.
 
 Worked example, with the estimates above: the production reference `docker-compose.prod.yml` gives the service a memory limit of 256 MiB, sets `MAX_SUBSCRIBERS` to 5 000 and `EVENT_WINDOW_MAX_BYTES` to 16 MiB (`16777216`, with `EVENT_WINDOW_MAX_EVENTS` and `EVENT_WINDOW_START_EVENTS` at 20 000), so the rule leaves 128 MiB. With WebSocket clients only: 5 000 × 6 KiB (about 29 MiB) + 16 MiB + 4 × 1 MiB is about 49 MiB, within the rule. With SSE clients only: 5 000 × 20 KiB (about 98 MiB) + 16 MiB + 4 MiB is about 118 MiB, within it too. With the default window of 64 MiB the SSE case would be about 166 MiB, above the rule; a deployment that needs the larger window lowers `MAX_SUBSCRIBERS` or raises the memory limit.
 
@@ -283,6 +320,8 @@ The service speaks plain HTTP and limits streams per node, not per client. The p
 - route new connections by readiness (`GET /api/health`) and to any node: a client may reconnect to a node other than the one it had;
 - terminate TLS and add `Strict-Transport-Security`, as for every route.
 
+**Who may reach the pods.** The service filters a subscription by the `userId` and `projectId` it states and does not check that the client may state them ([ADR 0025](adr/0025-scoped-subscriptions.md)): the API gateway with IAM authorizes the scope and proxies the request. The deployment must therefore make the pods reachable only from the gateway, for example with a Kubernetes NetworkPolicy that admits the gateway's pods and nothing else on the service port; the Helm chart at `deploy/helm/notification-service` ships that policy as a template (see [Deployment](deployment.md#networkpolicy)). The template alone does not activate the policy: it must be rendered with the gateway's selector, and the cluster's CNI plugin must enforce NetworkPolicy. A client that reaches a pod directly can subscribe for any user or project.
+
 **What `/api/graphql` needs.** A GraphQL subscription is an event stream on the GraphQL path, the answer to a POST or a GET whose `Accept` asks for `text/event-stream`, and a query sent the same way is a short event stream. The path therefore needs what the SSE route needs, three things in particular:
 
 - no buffering of `text/event-stream` responses on `/api/graphql`, or the results and the keep-alive comments reach the client late and in bursts;
@@ -303,6 +342,132 @@ A client that resumes with a cursor receives the events above it from the node's
 Events below that floor are not delivered and the client is not told; a replay that was raised by the second limit is counted in `replayCapped` and logged as `replay capped`. Offsets are not events: transaction markers, aborted records, invalid records and events of other types take offsets too. For a topic that receives 100 records per second, the default reaches back about 2.8 hours (1 000 000 / 100 seconds); this is arithmetic, not a measurement. To reach further, raise the topic's retention and `EVENT_REPLAY_MAX_EVENTS` (at most 100 000 000) together; each replay then reads more pages from Kafka, still under the `EVENT_REPLAY_PERMITS` permits of its node.
 
 A resume within the memory window reads nothing from Kafka. The window starts at `EVENT_WINDOW_START_EVENTS` offsets below the end of the topic when the node starts and keeps the newest `EVENT_WINDOW_MAX_EVENTS` events within `EVENT_WINDOW_MAX_BYTES`; `windowFirst` of the status route shows where it starts.
+
+## Observability
+
+The node reports on itself in three ways: JSON logs (see [Logs and request ids](#logs-and-request-ids)), Prometheus metrics and OpenTelemetry traces. The decision is [ADR 0027](adr/0027-metrics-tracing-and-alerts-as-code.md).
+
+### Metrics
+
+`GET /metrics` serves the Prometheus text exposition format (version 0.0.4) on the port of the service, outside `/api`, like `/ping`. It is an operation of the OpenAPI document and is for the monitoring system: the gateway routes `/api` to clients and must not route `/metrics`. That the gateway does not route it is the only control on that path: `/metrics` shares the API port, on which the gateway is admitted, so a `NetworkPolicy` that admits the monitoring namespace restricts the other sources only and cannot hold the boundary against a gateway that misroutes `/metrics`. Holding it would take a separate listener, which [ADR 0027](adr/0027-metrics-tracing-and-alerts-as-code.md) rejected. A scrape never reads the broker; it reads the counters and the state the node already holds. `deploy/observability/servicemonitor.yaml` is an example of the scrape for the Prometheus Operator (interval 15 seconds).
+
+No label holds a value a client chose. `transport`, `operation` and `reason` are fixed sets of the code, and `event_type` is a type of `EVENT_TYPES` or the one value `(other)`; the event types a subscriber asks for, `userId` and `projectId` are never labels, so the number of series is bounded by the configuration (at most 1 000 types for two families).
+
+| Series | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `notification_subscribers` | gauge | `transport` (`sse`, `ws`, `graphql-sse`) | connections registered in the hub of this node |
+| `notification_subscribers_limit` | gauge | none | `MAX_SUBSCRIBERS` |
+| `notification_events_in_total` | counter | `event_type` | valid events the tail read |
+| `notification_events_delivered_total` | counter | `event_type` | frames queued for subscribers; one event queued for three subscribers counts 3 |
+| `notification_fan_out_duration_seconds` | histogram | `le` | time one event took to reach the queues of every subscriber of its type, measured in the hub from the lock to the last `try_send`; events nobody subscribed to are not observed. It is the hub's share of the delivery latency; the network to the client is not in it |
+| `notification_subscribers_fell_behind_total` | counter | none | subscribers that fell more than `SUBSCRIBER_BUFFER` events behind with an event; they catch up on their own connections |
+| `notification_records_rejected_total` | counter | `reason` (`missing_value`, `value_too_large`, `shape`, `invalid_id`, `invalid_type`, `invalid_occurred_at`, `invalid_scope`) | records the tail skipped because they are not valid events; `rejectedRecords` of the status route is their sum |
+| `notification_retention_losses_total` | counter | none | times retention overtook the tail, which jumped to the log start (`retentionLosses`) |
+| `notification_slow_client_disconnects_total` | counter | `transport` | connections closed because the client did not take its data in time; only the WebSocket write deadline is seen by the service, an SSE client that stalls is cut by the kernel at `STREAM_KEEP_ALIVE` without an entry |
+| `notification_kafka_read_errors_total` | counter | `operation` (`metadata`, `watermarks`, `fetch`, `seek`, `replay`) | failed reads of the topic |
+| `notification_replay_queue_depth` | gauge | none | replays waiting for one of the `EVENT_REPLAY_PERMITS` permits to read Kafka |
+| `notification_replays_capped_total` | counter | none | replays that started at the replay floor (`replayCapped`) |
+| `notification_tail_lag_offsets` | gauge | none | offsets between the position of the tail and the end of the topic at its last watermark read; absent before the first read |
+| `notification_tail_lag_seconds` | gauge | none | seconds since the tail was last at the end of the topic, read when the route is scraped; a tail that hangs makes it grow, and readiness fails when it passes `EVENT_TAIL_STALE_AFTER` |
+| `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
+| `notification_broker_reachable` | gauge | none | 1 while the last watermark read succeeded |
+| `notification_build_info` | gauge | `version` | always 1 |
+
+Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
+
+### Alerts and runbooks
+
+`deploy/observability/prometheusrule.yaml` is the `PrometheusRule` of the service and `deploy/observability/grafana-dashboard.json` its dashboard (import it in Grafana, or put it in a `ConfigMap` that the Grafana sidecar loads). `make validate-alerts` runs `promtool check rules` and the rule tests of `deploy/observability/tests/alerts.test.yaml`, which fire every alert under a simulated condition, and fails when an alert has no such test or its `runbook_url` names a section that is not below. The repository workflow runs the same check in the job `alerts`. A unit test of the service fails when a rule or a panel of the dashboard names a series that `/metrics` does not serve.
+
+| Alert | Severity | Fires when | Section |
+| --- | --- | --- | --- |
+| `NotificationRetentionLoss` | critical | `notification_retention_losses_total` rose in the last 10 minutes | [below](#notificationretentionloss) |
+| `NotificationRecordsRejected` | warning | records were rejected in the last 15 minutes, for 5 minutes | [below](#notificationrecordsrejected) |
+| `NotificationTailLagHigh` | critical | `notification_tail_lag_seconds` is above 10 for 1 minute | [below](#notificationtaillaghigh) |
+| `NotificationKafkaReadErrors` | warning | reads of the topic fail, for 5 minutes | [below](#notificationkafkareaderrors) |
+| `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
+| `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
+
+The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
+
+#### NotificationRetentionLoss
+
+Retention removed records that the tail had not read yet, so the node jumped to the log start and the events between were never delivered by it. Every node of the deployment reads the same topic and loses the same events if its tail is as slow.
+
+1. Read the entry `events lost to retention` (`from`, `to`, `distance`) in the logs of the pod: `distance` is how many events were lost.
+2. Compare the retention of the topic (`kubectl get kafkatopic notifications -o yaml` with Strimzi: `retention.ms`, `retention.bytes`) with the time the node was away. A node that was stopped or starved of CPU for longer than the retention loses events, and so does a broker whose retention is shorter than the longest outage you accept.
+3. Raise the retention of the topic (see [Broker settings a deployment needs](#broker-settings-a-deployment-needs)) and check that `notification_tail_lag_seconds` is low (see [NotificationTailLagHigh](#notificationtaillaghigh)).
+4. Subscribers that need the lost events must read them from their source of truth: a reconnect with a cursor below the log start continues from the log start.
+
+The alert clears 10 minutes after the last loss. A loss is never normal: do not silence it.
+
+#### NotificationRecordsRejected
+
+The tail skips records that are not valid events. A rising count means that a producer writes records that break the envelope; subscribers lose nothing the node could have delivered, and the producer loses the events it thought it sent.
+
+1. The label `reason` names the rule: `missing_value` (a record without a value), `value_too_large` (above `EVENT_MAX_DATA_BYTES`), `shape` (not a JSON object with `id`, `type`, `occurredAt` and `data`, or a member twice), `invalid_id`, `invalid_type`, `invalid_occurred_at` or `invalid_scope` (`userId` or `projectId` is not a valid scope id; the label never holds the id itself).
+2. The entry `event record rejected` gives the `offset` and the reason; the value, the key and the headers are never logged. Read the record at that offset with the Kafka tools (`kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --topic notifications --partition 0 --offset <offset> --max-messages 1`) and find the producer from its headers.
+3. Fix the producer. The envelope a producer must write is the table of [Events, ids and cursors](streaming-protocol.md#events-ids-and-cursors).
+
+The alert clears 15 minutes after the last rejected record.
+
+#### NotificationTailLagHigh
+
+The tail of a node has not been at the end of the topic for more than 10 seconds: subscribers of that node receive events late, and its readiness fails at `EVENT_TAIL_STALE_AFTER`, which takes the node out of the Service.
+
+1. Open the dashboard row "Tail": `notification_tail_lag_offsets` grows when the node reads slower than the producers write, and stays flat when the tail is stuck.
+2. A rising `notification_kafka_read_errors_total` means the broker is the cause: see [NotificationKafkaReadErrors](#notificationkafkareaderrors).
+3. Without read errors the node is too slow: every node reads and validates every event. Check CPU throttling of the pod (`container_cpu_cfs_throttled_seconds_total`) and raise the CPU limit; adding nodes does not help, because every node reads the whole partition.
+4. Check the size of the records: a record near `EVENT_MAX_DATA_BYTES` costs more to read and to encode once per subscriber's type.
+
+#### NotificationKafkaReadErrors
+
+Reads of the topic fail: the label `operation` is `metadata` (the topic check), `watermarks`, `fetch` (the long poll of the tail), `seek` or `replay` (the page read of a replay).
+
+1. Check the Kafka pods (`kubectl get pods -l strimzi.io/cluster=<cluster>`) and the leader of partition 0 of the topic.
+2. Check that the pod reaches the bootstrap servers: `KAFKA_BOOTSTRAP_SERVERS`, the `NetworkPolicy` towards the brokers, the TLS and SASL settings (`event topic unreachable` and `event tail failed` carry the error chain, which never holds a secret).
+3. `replay` alone means that the replay reads fail while the tail reads fine: check `EVENT_REPLAY_PERMITS` and the brokers' load.
+
+A node keeps its subscribers during an outage and continues from its position when the broker returns; the alert clears 5 minutes after the last failed read.
+
+#### NotificationNotReady
+
+The event stream of a node has failed its readiness rule for 2 minutes. `/api/health` answers 500 and the node leaves the Service; its existing streams stay open.
+
+1. `GET /api/health` and the logs say why: the section [`Event stream is not ready`](#event-stream-is-not-ready) of the health-probe runbook lists the four causes (starting, topic missing or with the wrong partition count, broker unreachable, tail behind).
+2. `notification_broker_reachable` tells a broker problem from a slow tail; `notification_tail_lag_seconds` shows the age.
+3. A node that is starting for more than a few minutes has a start window that is too large for its CPU: see `EVENT_WINDOW_START_EVENTS`.
+
+#### NotificationSubscribersNearLimit
+
+A node holds more than 80% of `MAX_SUBSCRIBERS` connections; at the limit it answers new subscriptions with the 503 problem `the node is at its subscriber capacity`.
+
+1. The dashboard shows the split by `transport`. A sudden rise is a client that reconnects in a loop or a fleet restart; look at the gateway's logs for the source.
+2. Add replicas: the gateway spreads new connections over the nodes. Every node reads the whole partition, so the replicas cost memory and CPU, not Kafka reads of a different part.
+3. Raise `MAX_SUBSCRIBERS` only with the memory rule of [Sizing a node](#sizing-a-node) and the open-file limit of [Open files, sockets, allocator and build](#open-files-sockets-allocator-and-build) in mind, and change the limit in the rule if it is not a ratio.
+
+### Tracing
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the base URL of an OTLP/HTTP collector, for example `http://otel-collector.observability:4318`, and the node exports its spans there as protobuf to `<endpoint>/v1/traces`. Unset, it builds no exporter and costs nothing. The exporter speaks HTTP over rustls and never writes to standard output or standard error; an `https` collector is verified against the root certificates of the system.
+
+Two spans are exported, and nothing else:
+
+| Span | Opened | Attributes |
+| --- | --- | --- |
+| `http.request` | for every request that reaches the router | `http.request.method`, `http.route`, `url.path`, `request_id` |
+| `event.deliver` | while the tail holds an event and hands it to the subscribers, for a record that carries a valid `traceparent` header | `event.type`, `event.id`, `event.sequence`, `subscribers.behind` |
+
+One trace spans the producer, Kafka and the delivery:
+
+1. A producer puts the W3C `traceparent` of its own span into the headers of the Kafka record it writes. The node reads that header of every record and no other header and no key. A value that is not a valid `traceparent` of version `00` is ignored.
+2. When the tail reads the record, `event.deliver` is a child of the producer's span: it shows in the producer's trace with the time the event spent in the node. A record without a `traceparent` opens no span, so the node starts no trace of its own for it.
+3. A request that carries the `traceparent` header of the gateway makes `http.request` a child of the gateway's span, so a trace of a subscription starts at the gateway and shows the request here.
+
+A trace that a producer or the gateway started keeps their sampling decision; of the traces the node starts itself, the share `OTEL_TRACES_SAMPLER_ARG` (default `1`, so all) is exported. The request spans of the monitoring system's scrapes of `/metrics` and of the probes are traces of the node's own: lower the ratio, or have the collector drop spans whose `http.route` is `/metrics` or `/ping`, when they are too many.
+
+No request or response body, no header but the request id and the trace context, no value of an event and no log entry becomes an attribute or an event of a span. The level of `LOG_LEVEL` does not change what is exported.
+
+At shutdown the node sends the spans still in its buffer after the server drained, for at most 3 seconds, and then exits; a collector that does not answer costs those 3 seconds and one `trace export did not flush` entry, never the exit status. Allow `SHUTDOWN_GRACE_PERIOD` plus 5 seconds in the termination grace period of the container.
 
 ## Toolchain update procedure
 

@@ -5,8 +5,10 @@
 //! application layer. The Kafka client lives here and nowhere else.
 
 pub mod kafka;
+pub mod metrics;
 
 pub use kafka::{
     KafkaProbe, KafkaReplay, KafkaSecurity, KafkaSettings, KafkaTail, KafkaTopic, SaslCredentials,
     SaslMechanism,
 };
+pub use metrics::{CONTENT_TYPE, Exposition, Kind, OTHER_TYPE, PrometheusMetrics};

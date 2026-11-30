@@ -117,7 +117,11 @@ impl StaticTopic {
     pub fn append(&self, value: Option<Vec<u8>>) -> Offset {
         let mut partition = self.partition();
         let offset = partition.end.next_offset();
-        partition.insert(TopicRecord { offset, value });
+        partition.insert(TopicRecord {
+            offset,
+            value,
+            traceparent: None,
+        });
         offset
     }
 

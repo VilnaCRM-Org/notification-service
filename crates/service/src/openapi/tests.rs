@@ -28,9 +28,9 @@ const SNAPSHOT: &str = include_str!("../../../../.github/openapi-spec/spec.yaml"
 /// The bound of every request of these tests.
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// The eleven operations of FR-26: method, path, operation id and tag, in the order of the
-/// document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 11] = [
+/// The twelve operations of FR-26 and ADR 0027: method, path, operation id and tag, in the order of
+/// the document (paths sorted, then methods).
+const OPERATIONS: [(&str, &str, &str, &str); 12] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -66,6 +66,7 @@ const OPERATIONS: [(&str, &str, &str, &str); 11] = [
     ("get", "/api/graphql", "api_graphql_get", "GraphQL"),
     ("post", "/api/graphql", "api_graphql_post", "GraphQL"),
     ("get", "/api/health", "api_health_get", "HealthCheck"),
+    ("get", "/metrics", "metrics_get", "Metrics"),
     ("get", "/ping", "ping_get", "HealthCheck"),
 ];
 
@@ -121,14 +122,14 @@ fn json_document() -> Value {
     "get",
     "api_events_stream_get",
     "EventStream",
-    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 422 503 default")
+    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 422 503 default")
 )]
 #[case(
     "/api/events/ws",
     "get",
     "api_events_ws_get",
     "EventStream",
-    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 422 426 503 default")
+    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 422 426 503 default")
 )]
 #[case(
     "/api/graphql",
@@ -143,6 +144,13 @@ fn json_document() -> Value {
     "api_graphql_get",
     "GraphQL",
     ("Runs the GraphQL operation of the query string as an event stream.", GET_TEXT, "200 400 405 414 422 503 default")
+)]
+#[case(
+    "/metrics",
+    "get",
+    "metrics_get",
+    "Metrics",
+    ("Serves the Prometheus metrics of this node.", "Serves the metrics of this node in the Prometheus text exposition format: subscribers by transport, events in and delivered by type, the fan-out latency histogram, the lag of the tail, rejected records by reason, retention losses, slow-client disconnects, the replay queue depth and failed Kafka reads. The gauges are read from the state of the node when the route is scraped; a scrape never reads the broker. No label holds a value that a client chose. The route is for the monitoring system: the gateway must not route it to clients (docs/operations.md, section \"Metrics\").", "200 default")
 )]
 #[case(
     "/ping",
@@ -334,7 +342,7 @@ fn documentation_faults(operation: &Value) -> Vec<String> {
 }
 
 #[test]
-fn documents_exactly_the_eleven_operations() {
+fn documents_exactly_the_twelve_operations() {
     let json = json_document();
 
     let found: Vec<(String, String, String, Value)> = operations(&json)
@@ -815,7 +823,7 @@ fn carries_the_service_identity_and_the_contract_version() {
             env!("CARGO_PKG_DESCRIPTION")
         )
     );
-    assert_eq!(info["version"], "2.1.0");
+    assert_eq!(info["version"], "2.2.0");
     assert_eq!(info["version"], API_VERSION);
     assert_eq!(
         info["contact"],
@@ -855,6 +863,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
             { "name": "EventStream", "description": "Event catalog and event stream status endpoints." },
             { "name": "GraphQL", "description": "GraphQL queries and subscriptions over Server-Sent Events." },
             { "name": "HealthCheck", "description": "Runtime health-check endpoints." },
+            { "name": "Metrics", "description": "The Prometheus metrics of the node, for the monitoring system." },
         ])
     );
     assert!(json["components"].get("securitySchemes").is_none());

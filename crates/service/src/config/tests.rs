@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use rstest::rstest;
 
 use super::*;
@@ -16,6 +18,34 @@ fn valid() -> ServeArgs {
 fn some(value: &str) -> Option<String> {
     Option::from(value.to_owned())
 }
+
+/// A file in the system temporary directory that is removed when the value is dropped.
+#[derive(Debug)]
+struct TempFile(PathBuf);
+
+impl TempFile {
+    /// The file `name` of this process holding `contents`.
+    fn with(name: &str, contents: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("service-config-{}-{name}", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        // A file that cannot be removed is left to the operating system's temporary cleanup.
+        let _removed = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What a PEM file with a certificate section looks like to the validation.
+const CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
 fn problems(args: ServeArgs) -> Vec<(&'static str, String)> {
     Config::from_args(args)
@@ -52,6 +82,7 @@ fn the_defaults_are_the_documented_ones() {
             topic: "notifications".to_owned(),
             client_id: "notification-service".to_owned(),
             security: KafkaSecurity::Plaintext,
+            tls_ca_file: None,
             request_timeout: Duration::from_secs(3),
             connect_timeout: Duration::from_secs(2),
             fetch_wait: Duration::from_millis(500),
@@ -79,6 +110,7 @@ fn the_defaults_are_the_documented_ones() {
 
 #[test]
 fn every_variable_accepts_a_valid_value() {
+    let ca_file = TempFile::with("every-variable.pem", CA_PEM);
     let args = ServeArgs {
         app_env: some("dev"),
         app_host: some("127.0.0.1"),
@@ -96,6 +128,7 @@ fn every_variable_accepts_a_valid_value() {
             sasl_mechanism: some("SCRAM-SHA-256"),
             sasl_username: some("reader"),
             sasl_password: some("s3cret-value"),
+            tls_ca_file: some(ca_file.path()),
             client_id: some("node-a"),
             request_timeout: some("5s"),
             connect_timeout: some("5s"),
@@ -115,6 +148,8 @@ fn every_variable_accepts_a_valid_value() {
             keep_alive: some("20s"),
         },
         cors_allowed_origins: some("https://app.example.com"),
+        otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
+        otel_traces_sampler_arg: some("0.5"),
     };
 
     let config = Config::from_args(args).unwrap();
@@ -142,6 +177,7 @@ fn every_variable_accepts_a_valid_value() {
                 username: "reader".to_owned(),
                 password: "s3cret-value".to_owned(),
             }),
+            tls_ca_file: Some(ca_file.path().to_owned()),
             request_timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(5),
             fetch_wait: Duration::from_secs(1),
@@ -161,6 +197,13 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(
         config.allowed_origins,
         AllowedOrigins::List(vec![HeaderValue::from_static("https://app.example.com")])
+    );
+    assert_eq!(
+        config.tracing,
+        Some(TracingConfig {
+            endpoint: "https://otel.example.com:4318".to_owned(),
+            sample_ratio: 0.5,
+        })
     );
 }
 
@@ -715,7 +758,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 31] = [
+const FIELDS: [(&str, Mutator, &str); 34] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -766,6 +809,11 @@ const FIELDS: [(&str, Mutator, &str); 31] = [
         "KAFKA_SASL_PASSWORD",
         |a| a.kafka.sasl_password = some("p"),
         "KAFKA_SASL_PASSWORD",
+    ),
+    (
+        "KAFKA_TLS_CA_FILE",
+        |a| a.kafka.tls_ca_file = some("c"),
+        "KAFKA_TLS_CA_FILE",
     ),
     (
         "KAFKA_CLIENT_ID",
@@ -847,6 +895,16 @@ const FIELDS: [(&str, Mutator, &str); 31] = [
         |a| a.cors_allowed_origins = some("x"),
         "CORS_ALLOWED_ORIGINS",
     ),
+    (
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        |a| a.otel_exporter_otlp_endpoint = some("x"),
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+    ),
+    (
+        "OTEL_TRACES_SAMPLER_ARG",
+        |a| a.otel_traces_sampler_arg = some("x"),
+        "OTEL_TRACES_SAMPLER_ARG",
+    ),
 ];
 
 #[test]
@@ -875,3 +933,4 @@ mod env_file;
 mod kafka;
 mod origins;
 mod streams;
+mod tracing;

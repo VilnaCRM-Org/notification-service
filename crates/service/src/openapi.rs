@@ -12,13 +12,13 @@ use utoipa_axum::routes;
 
 use crate::graphql::handler;
 use crate::graphql::schema::ApiSchema;
-use crate::http::{AppState, docs, ping};
+use crate::http::{AppState, docs, metrics, ping};
 
 /// Version of the API contract, not of the release.
 ///
 /// It changes only in a pull request that changes the contract: the major number when a breaking
 /// change is approved, the minor number when operations or fields are added.
-pub const API_VERSION: &str = "2.1.0";
+pub const API_VERSION: &str = "2.2.0";
 
 /// Static metadata of the document; title, description, contact URL and version are set in
 /// [`api_router`].
@@ -34,6 +34,7 @@ pub const API_VERSION: &str = "2.1.0";
         (name = "EventStream", description = "Event catalog and event stream status endpoints."),
         (name = "GraphQL", description = "GraphQL queries and subscriptions over Server-Sent Events."),
         (name = "HealthCheck", description = "Runtime health-check endpoints."),
+        (name = "Metrics", description = "The Prometheus metrics of the node, for the monitoring system."),
     )
 )]
 pub struct ApiDoc;
@@ -55,7 +56,8 @@ impl ExportError {
 /// One router for every REST operation, built without any state value; its document carries the
 /// metadata of the whole document.
 ///
-/// The routes of each context are nested under `/api`.
+/// The routes of each context are nested under `/api`; `/metrics` is the one route of the
+/// application state that sits outside it.
 #[must_use]
 pub fn api_router() -> OpenApiRouter<AppState> {
     let mut document = ApiDoc::openapi();
@@ -69,6 +71,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         contact.url = Some(env!("CARGO_PKG_REPOSITORY").to_owned());
     }
     OpenApiRouter::with_openapi(document)
+        .routes(routes!(metrics::scrape))
         .nest("/api", health_check_application::router())
         .nest("/api", event_stream_application::http::router())
 }

@@ -10,6 +10,7 @@ use axum::http::Response;
 use tracing::Span;
 
 use crate::http::request_id::REQUEST_ID_HEADER;
+use crate::otel::adopt_request_context;
 
 /// Route recorded for a request that matched no route.
 const UNMATCHED: &str = "unmatched";
@@ -17,7 +18,8 @@ const UNMATCHED: &str = "unmatched";
 /// Opens the span `http.request` with the method, the route template (or `unmatched`), the path
 /// and the request id.
 ///
-/// No other header is recorded.
+/// No other header is recorded. With a trace export, a request that carries the `traceparent`
+/// header of the gateway continues that trace.
 #[must_use]
 pub fn make_span(request: &Request) -> Span {
     let route = request
@@ -31,13 +33,15 @@ pub fn make_span(request: &Request) -> Span {
         .unwrap_or_default();
     let method = request.method().as_str();
     let path = request.uri().path();
-    tracing::info_span!(
+    let span = tracing::info_span!(
         "http.request",
         http.request.method = method,
         http.route = route,
         url.path = path,
         request_id,
-    )
+    );
+    adopt_request_context(&span, request.headers());
+    span
 }
 
 /// Writes the access-log line `request completed` at `INFO`.

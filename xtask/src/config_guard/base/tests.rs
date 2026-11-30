@@ -4,12 +4,58 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
+use std::process::Command;
 
-use super::{BaseTree as _, Failure, Git, Mode, entry_mode, names, run};
+use super::{
+    BaseTree as _, Failure, Git, Mode, REPOSITORY_VARIABLES, entry_mode, git_in, names, run,
+    scrub_git_location,
+};
 
 /// A directory that is not inside a git repository.
 fn outside_a_repository() -> PathBuf {
     std::env::temp_dir()
+}
+
+#[test]
+fn git_clears_every_variable_that_names_a_repository() {
+    let command = git_in(&outside_a_repository(), &["rev-parse"]);
+
+    let cleared: Vec<_> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    for variable in REPOSITORY_VARIABLES {
+        assert!(cleared.iter().any(|name| name == variable), "{variable}");
+    }
+}
+
+#[test]
+fn git_acts_on_the_directory_and_not_on_the_repository_a_hook_exports() {
+    let base = std::env::temp_dir().join(format!("xtask-git-location-{}", std::process::id()));
+    let (hook, target) = (base.join("hook"), base.join("target"));
+    for repository in [&hook, &target] {
+        fs::create_dir_all(repository).unwrap();
+        let mut init = Command::new("git");
+        init.arg("init").arg("-q").arg(repository);
+        scrub_git_location(&mut init);
+        assert!(init.status().unwrap().success());
+    }
+
+    // The variables a hook exports, pointing at the other repository, as `git_in` finds them.
+    let mut command = Command::new("git");
+    command
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&target)
+        .env("GIT_DIR", hook.join(".git"))
+        .env("GIT_WORK_TREE", &hook);
+    scrub_git_location(&mut command);
+    let output = command.output().unwrap();
+
+    assert!(output.status.success());
+    let top = fs::canonicalize(String::from_utf8(output.stdout).unwrap().trim()).unwrap();
+    assert_eq!(top, fs::canonicalize(&target).unwrap());
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]

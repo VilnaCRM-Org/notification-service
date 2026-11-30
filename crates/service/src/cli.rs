@@ -96,6 +96,22 @@ pub struct ServeArgs {
         hide_env_values = true
     )]
     pub cors_allowed_origins: Option<String>,
+    /// Base URL of the OTLP/HTTP collector that receives the traces, `http` or `https` without
+    /// credentials or query (default: unset, no traces are exported).
+    #[arg(
+        long = "otel-exporter-otlp-endpoint",
+        env = "OTEL_EXPORTER_OTLP_ENDPOINT",
+        hide_env_values = true
+    )]
+    pub otel_exporter_otlp_endpoint: Option<String>,
+    /// Share of the traces that this node starts and exports, 0 to 1 (default 1); a trace that a
+    /// producer or the gateway started follows their decision.
+    #[arg(
+        long = "otel-traces-sampler-arg",
+        env = "OTEL_TRACES_SAMPLER_ARG",
+        hide_env_values = true
+    )]
+    pub otel_traces_sampler_arg: Option<String>,
 }
 
 /// Settings of the Kafka connection of the event stream.
@@ -142,6 +158,14 @@ pub struct KafkaArgs {
         allow_hyphen_values = true
     )]
     pub sasl_password: Option<String>,
+    /// PEM file of the certificate authorities the brokers' certificates must chain to, instead of
+    /// the public roots; only with `ssl` or `sasl_ssl`. Read again at every new connection.
+    #[arg(
+        long = "kafka-tls-ca-file",
+        env = "KAFKA_TLS_CA_FILE",
+        hide_env_values = true
+    )]
+    pub tls_ca_file: Option<String>,
     /// Client id of every Kafka connection, 1 to 128 characters (default `notification-service`).
     #[arg(
         long = "kafka-client-id",
@@ -192,6 +216,7 @@ impl fmt::Debug for KafkaArgs {
             .field("sasl_mechanism", &self.sasl_mechanism)
             .field("sasl_username", &self.sasl_username)
             .field("sasl_password", &Redacted(self.sasl_password.as_deref()))
+            .field("tls_ca_file", &self.tls_ca_file)
             .field("client_id", &self.client_id)
             .field("request_timeout", &self.request_timeout)
             .field("connect_timeout", &self.connect_timeout)

@@ -86,9 +86,12 @@ AWS_OPTIONS = $(if $(region),-r "$(region)") $(if $(ami),-a "$(ami)") $(if $(ins
 PRETTIER_REPO_ARGS = --config /repo/.prettierrc.yml --ignore-path /repo/.gitignore --ignore-path /repo/.prettierignore /repo
 PNPM_INSTALL = corepack pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
+# The registry gate (G32): event-types.yaml, the table of docs/producer-contract.md and every EVENT_TYPES set in a configuration file.
+EVENT_TYPES_CMD = cargo run --locked --quiet -p xtask --bin event-types -- check $(foreach file,.env .env.test docker-compose.yml docker-compose.override.yml docker-compose.prod.yml docker-compose.kafka-host.yml docker-compose.load_test.override.yml,--config-file $(file))
+
 # The seven stages of `make ci` (DD-02), in order; `ci-list` prints the targets of all of them.
 CI_PREFLIGHT_TARGETS := validate-configuration validate-invariants secrets-scan lint-repo lint-load-tests validate-architecture-model
-CI_STATIC_ANALYSIS_TARGETS := format-check validate-manifest check-crate-isolation static-analysis complexity architecture check-security unused-dependencies check-requirements docs-check
+CI_STATIC_ANALYSIS_TARGETS := format-check validate-manifest check-crate-isolation static-analysis complexity architecture check-security unused-dependencies check-requirements check-event-types docs-check
 CI_TESTS_TARGETS := tests-with-coverage doc-tests e2e-tests
 CI_CONTRACTS_TARGETS := validate-contract-snapshots validate-openapi-spec openapi-diff graphql-diff
 CI_MUTATION_TARGETS := mutation-tests-diff
@@ -193,7 +196,7 @@ build-prod-image: ## Build the production image
 # ---------------------------------------------------------------------------------------------------------------
 # Formatting, lint and analysis
 # ---------------------------------------------------------------------------------------------------------------
-.PHONY: format format-check format-repo lint-code lint-rustdoc static-analysis static-analysis-fix static-analysis-sarif complexity architecture validate-configuration validate-manifest check-crate-isolation check-requirements unused-dependencies unused-dependencies-fix
+.PHONY: format format-check format-repo lint-code lint-rustdoc static-analysis static-analysis-fix static-analysis-sarif complexity architecture validate-configuration validate-manifest check-crate-isolation check-requirements check-event-types unused-dependencies unused-dependencies-fix
 
 format: ## Format the Rust code
 	$(EXEC) cargo fmt --all
@@ -241,6 +244,9 @@ check-crate-isolation: ## Check that every crate builds alone, with each feature
 
 check-requirements: ## Check that the service configuration is valid
 	$(EXEC) $(CHECK_CONFIG_CMD)
+
+check-event-types: ## Check the event type registry, the table of the producer contract and every configured EVENT_TYPES
+	$(EXEC) $(EVENT_TYPES_CMD)
 
 unused-dependencies: ## Fail on unused or misplaced dependencies
 	$(EXEC) $(SHEAR_CMD)

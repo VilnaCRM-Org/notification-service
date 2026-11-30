@@ -219,3 +219,63 @@ fn caps_a_huge_latency_at_the_largest_millisecond_count() {
         u64::MAX.to_string()
     );
 }
+
+mod exported {
+    use axum::http::{HeaderValue, Request};
+    use opentelemetry::trace::{SpanId, TraceId};
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::filter::filter_fn;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    use super::make_span;
+    use crate::otel::{Tracing, is_exported, provider};
+
+    const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const PARENT: &str = "00f067aa0c4902b7";
+
+    fn exported_span_of(request: &Request<axum::body::Body>) -> opentelemetry_sdk::trace::SpanData {
+        let exporter = InMemorySpanExporter::default();
+        let (tracing, tracer) = Tracing::start(provider(exporter.clone(), 1.0));
+        let layer = tracing_opentelemetry::layer()
+            .with_tracer(tracer)
+            .with_filter(filter_fn(is_exported));
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || drop(make_span(request)));
+        tracing.flush().unwrap();
+        let mut spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1);
+        spans.remove(0)
+    }
+
+    #[test]
+    fn the_request_span_continues_the_trace_of_the_gateway() {
+        let request = Request::get("/api/health")
+            .header(
+                "traceparent",
+                HeaderValue::from_str(&format!("00-{TRACE}-{PARENT}-01")).unwrap(),
+            )
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let span = exported_span_of(&request);
+
+        assert_eq!(span.name, "http.request");
+        assert_eq!(
+            span.span_context.trace_id(),
+            TraceId::from_hex(TRACE).unwrap()
+        );
+        assert_eq!(span.parent_span_id, SpanId::from_hex(PARENT).unwrap());
+    }
+
+    #[test]
+    fn a_request_without_a_traceparent_starts_its_own_trace() {
+        let request = Request::get("/ping")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let span = exported_span_of(&request);
+
+        assert_eq!(span.parent_span_id, SpanId::INVALID);
+    }
+}

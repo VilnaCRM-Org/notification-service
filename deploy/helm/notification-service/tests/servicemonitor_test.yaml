@@ -1,0 +1,61 @@
+suite: service monitor
+templates:
+  - templates/servicemonitor.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: renders nothing by default, so a cluster without the Prometheus Operator CRDs installs
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: scrapes the http port of the Service of the release
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: notification-service
+            app.kubernetes.io/instance: RELEASE-NAME
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - NAMESPACE
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: http
+              path: /metrics
+              interval: 30s
+              scrapeTimeout: 10s
+
+  - it: lives in another namespace and carries the labels that select it
+    set:
+      serviceMonitor.enabled: true
+      serviceMonitor.namespace: monitoring
+      serviceMonitor.labels:
+        release: prometheus
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+      - equal:
+          path: metadata.labels.release
+          value: prometheus
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - NAMESPACE
+
+  - it: passes relabelings on
+    set:
+      serviceMonitor.enabled: true
+      serviceMonitor.relabelings:
+        - sourceLabels:
+            - __meta_kubernetes_pod_node_name
+          targetLabel: node
+    asserts:
+      - equal:
+          path: spec.endpoints[0].relabelings[0].targetLabel
+          value: node
