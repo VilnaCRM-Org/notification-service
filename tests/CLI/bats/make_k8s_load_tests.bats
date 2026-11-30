@@ -179,9 +179,9 @@ teardown() {
 }
 
 @test "k8s-load-tests accepts an @ that is only in the query of the remote-write URL" {
-  run make --no-print-directory k8s-load-tests 'remote_write_url=http://prometheus:9090/api/v1/write?tenant=a@b'
+  run make --no-print-directory k8s-load-tests 'remote_write_url=http://prometheus:9090?tenant=a@b'
   assert_success
-  assert_file_contains "${JOB_FILE}" "^ *value: 'http://prometheus:9090/api/v1/write[?]tenant=a@b'\$"
+  assert_file_contains "${JOB_FILE}" "^ *value: 'http://prometheus:9090[?]tenant=a@b'\$"
 }
 
 @test "k8s-load-tests refuses a host, a port, a namespace and a URL with unexpected characters" {
