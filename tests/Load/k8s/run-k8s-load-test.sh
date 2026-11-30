@@ -15,7 +15,8 @@
 #   -k  keep the Job and its ConfigMaps (default: delete them when the script ends)
 # A scenario name that is a profile name and has no script of its own (`-s smoke`) means that profile of `health`.
 # Environment: KUBECTL (default kubectl) is the client; KUBECONFIG and the current context select the cluster;
-# POLL_SECONDS (default 5) is the pause between two polls of the Job.
+# POLL_SECONDS (default 5) is the pause between two polls of the Job; K8S_LOAD_RESULTS_DIR (default
+# tests/Load/results/k8s) is where the log of the run is written.
 # The ConfigMaps are named after the Job (<job>-scripts, <job>-utils, <job>-config), so runs that overlap in one
 # namespace never share or delete each other's files. A failed poll (an API-server blip) is retried; after
 # MAX_POLL_FAILURES (12) failures in a row the script stops waiting, still collects the log and reports failure.
@@ -88,7 +89,7 @@ url_pattern='^https?://[A-Za-z0-9._~:/?#@!$&*+,=%-]+$'
 [[ -z ${namespace} || ${namespace} =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "the namespace '${namespace}' is not a namespace name."
 [[ -z ${remote_write_url} || ${remote_write_url} =~ ${url_pattern} ]] || fail "the remote-write URL is not an http or https URL."
 # The URL becomes a literal environment value of the Job (readable by whoever can get jobs or pods) and K6 prints it.
-[[ ! ${remote_write_url} =~ ^https?://[^/]*@ ]] || fail "the remote-write URL must not carry credentials (user:password@)."
+[[ ! ${remote_write_url} =~ ^https?://[^/?#]*@ ]] || fail "the remote-write URL must not carry credentials (user:password@)."
 [[ ${timeout_seconds} =~ ^[0-9]{1,6}$ && ${timeout_seconds} -gt 0 ]] || fail "the timeout '${timeout_seconds}' is not a number of seconds."
 command -v "${KUBECTL}" >/dev/null 2>&1 || fail "${KUBECTL} is not installed or not on the PATH."
 
@@ -106,21 +107,29 @@ k() {
   "${KUBECTL}" ${kubectl_args[@]+"${kubectl_args[@]}"} "$@"
 }
 
-run_id="$(date -u +%Y%m%d%H%M%S)"
+# The UTC time and 6 random hex characters keep two runs that start in the same second apart; the name stays a DNS-1123
+# label of at most 63 characters with the longest ConfigMap suffix (-scripts).
+run_id="$(date -u +%Y%m%d%H%M%S)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 job_name="${JOB_PREFIX}-${run_id}"
-configmaps=("${job_name}-scripts" "${job_name}-utils" "${job_name}-config")
-results_dir="${LOAD_DIR}/results/k8s"
+results_dir="${K8S_LOAD_RESULTS_DIR:-${LOAD_DIR}/results/k8s}"
 log_file="${results_dir}/${job_name}.log"
 mkdir -p "${results_dir}"
 
 work="$(mktemp -d)"
+# Only what this run created is deleted: a name that already exists makes `create` fail and stays untouched.
+created_job=false
+created_configmaps=()
 cleanup() {
   rm -rf -- "${work}"
   if [[ ${keep} == true ]]; then
-    echo "Kept the Job ${job_name} and the ConfigMaps ${configmaps[*]}."
+    echo "Kept the Job ${job_name} and the ConfigMaps ${created_configmaps[*]-}."
   else
-    k delete job "${job_name}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
-    k delete configmap "${configmaps[@]}" --ignore-not-found >/dev/null 2>&1 || true
+    if [[ ${created_job} == true ]]; then
+      k delete job "${job_name}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    fi
+    if ((${#created_configmaps[@]} > 0)); then
+      k delete configmap "${created_configmaps[@]}" --ignore-not-found >/dev/null 2>&1 || true
+    fi
   fi
 }
 trap cleanup EXIT
@@ -129,14 +138,16 @@ trap 'exit 143' TERM
 
 # The scenarios, the helpers and the profile settings of tests/Load, mounted by the Job as /loadTests/...
 # (the K6 scripts import ../utils/... and read ../config.json.dist).
-apply_configmap() {
+# `create` fails when the name exists, so a run never overwrites the files of another run.
+create_configmap() {
   local name="$1"
   shift
-  k create configmap "${name}" "$@" --dry-run=client --output yaml | k apply --filename - >/dev/null
+  k create configmap "${name}" "$@" >/dev/null
+  created_configmaps+=("${name}")
 }
-apply_configmap "${job_name}-scripts" --from-file="${LOAD_DIR}/scripts"
-apply_configmap "${job_name}-utils" --from-file="${LOAD_DIR}/utils"
-apply_configmap "${job_name}-config" --from-file="config.json.dist=${LOAD_DIR}/config.json.dist"
+create_configmap "${job_name}-scripts" --from-file="${LOAD_DIR}/scripts"
+create_configmap "${job_name}-utils" --from-file="${LOAD_DIR}/utils"
+create_configmap "${job_name}-config" --from-file="config.json.dist=${LOAD_DIR}/config.json.dist"
 
 # Rendering: the lines tagged `# prometheus-remote-write` stay, without the tag, only with a remote-write URL.
 # The URL is escaped for sed (`\`, `&` and the delimiter `|`).
@@ -162,7 +173,8 @@ fi
   -e "s|__CONFIGMAP_PREFIX__|${job_name}|g" >"${work}/job.yaml"
 
 echo "Starting the Job ${job_name}: scenario ${scenario}, profile ${profile}, service ${api_host}:${api_port}"
-k apply --filename "${work}/job.yaml"
+k create --filename "${work}/job.yaml"
+created_job=true
 
 # Poll the Job: `kubectl wait` cannot wait for the first of two conditions. A failed poll is retried, so that one
 # API-server blip does not drop the result of a long run; the script gives up after MAX_POLL_FAILURES in a row.
@@ -193,7 +205,7 @@ while ((SECONDS < deadline)); do
   sleep "${POLL_SECONDS}"
 done
 
-# Collect the K6 output, which ends with the summary, also after a failure; keep a copy in tests/Load/results/k8s.
+# Collect the K6 output, which ends with the summary, also after a failure; keep a copy in the results directory.
 if ! k logs "job/${job_name}" --container k6 >"${log_file}" 2>&1; then
   echo "Could not read the logs of the Job ${job_name}." >>"${log_file}"
 fi

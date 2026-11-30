@@ -243,7 +243,7 @@ To test a service that already runs elsewhere, call the runners directly with `A
 
 ## The Kubernetes Job
 
-`make k8s-load-tests` runs one scenario as a Kubernetes Job against the service that is deployed in a cluster, waits for the Job and prints the K6 summary. Use it to measure on the hardware of the cluster, from inside it, so the numbers do not include the network between a laptop and the cluster. Nothing outside Kubernetes is needed: the host needs `kubectl`, a context that points at the cluster (`KUBECONFIG` and the current context decide) and the right to create Jobs and ConfigMaps in the namespace.
+`make k8s-load-tests` runs one scenario as a Kubernetes Job against the service that is deployed in a cluster, waits for the Job and prints the K6 summary. Use it to measure on the hardware of the cluster, from inside it, so the numbers do not include the network between a laptop and the cluster. Nothing outside Kubernetes is needed: the host needs `kubectl`, a context that points at the cluster (`KUBECONFIG` and the current context decide) and, in the namespace, the rights the runner uses: `create`, `get` and `delete` on `jobs` and `configmaps`, `get` and `list` on `pods` (the log and the pod list of a timed-out run) and `get` on `pods/log`.
 
 ```sh
 make k8s-load-tests                                   # scenario health, profile smoke, service notification-service:8081
@@ -266,11 +266,11 @@ Parameters (all optional):
 
 The Job template is `tests/Load/k8s/k6-job.yaml` and the runner is `tests/Load/k8s/run-k8s-load-test.sh`. The runner:
 
-1. Creates three ConfigMaps from `tests/Load`, named after the Job so that runs that overlap in one namespace never share or delete each other's files: `<job>-scripts` (the scenarios), `<job>-utils` (the helpers) and `<job>-config` (`config.json.dist`, the profile settings and budgets). The Job mounts them at `/loadTests/scripts`, `/loadTests/utils` and `/loadTests/config.json.dist`, so a new scenario needs no change of the template and no image is built.
-2. Renders the template and applies the Job `k6-load-test-<UTC time>`. The Job runs the pinned stock K6 image of `make/tool-versions.mk` with `API_HOST` and `API_PORT` set, as a non-root user with a read-only root file system, no capabilities, no service account token and no retries (`backoffLimit: 0`).
+1. Creates (`kubectl create`, which fails when a name exists and never overwrites) three ConfigMaps from `tests/Load`, named after the Job (`k6-load-test-<UTC time>-<6 hex characters>`) so that runs that overlap in one namespace never share or delete each other's files: `<job>-scripts` (the scenarios), `<job>-utils` (the helpers) and `<job>-config` (`config.json.dist`, the profile settings and budgets). The Job mounts them at `/loadTests/scripts`, `/loadTests/utils` and `/loadTests/config.json.dist`, so a new scenario needs no change of the template and no image is built.
+2. Renders the template and creates the Job, named like the ConfigMaps, `k6-load-test-<UTC time>-<6 hex characters>`. The Job runs the pinned stock K6 image of `make/tool-versions.mk` with `API_HOST` and `API_PORT` set, as a non-root user with a read-only root file system, no capabilities, no service account token and no retries (`backoffLimit: 0`).
 3. Polls the Job every `POLL_SECONDS` (default 5) until it succeeds or fails, or until `job_timeout` ends. A failed poll (an API-server blip) is retried; after 12 failed polls in a row the runner stops waiting, still collects the log and fails. K6 ends with a failure when a threshold is crossed or the success rate of the checks is not above 99%, so the Job fails then.
-4. Prints the log of the pod, which ends with the K6 summary, and keeps a copy in `tests/Load/results/k8s/<job>.log`.
-5. Deletes the Job and the ConfigMaps, unless `keep_job=true`. The Job also carries `ttlSecondsAfterFinished: 3600`, which removes it when the runner was killed.
+4. Prints the log of the pod, which ends with the K6 summary, and keeps a copy in `tests/Load/results/k8s/<job>.log` (the directory is `K8S_LOAD_RESULTS_DIR` when it is set).
+5. Deletes the Job and the ConfigMaps that it created (never one that already existed), unless `keep_job=true`. The Job also carries `ttlSecondsAfterFinished: 3600`, which removes it when the runner was killed.
 
 The exit status is 0 when the Job succeeded and non-zero when K6 failed or the Job timed out; Make reports it as status 2.
 

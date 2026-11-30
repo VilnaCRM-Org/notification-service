@@ -23,7 +23,7 @@ description: Use when adding, changing or running a K6 scenario or a latency bud
 
 - Smoke first, then the larger profiles; the larger profiles are not part of any pipeline.
 - A scenario is a script under `tests/Load/scripts/` and an entry in `tests/Load/config.json.dist`; the shipped example is `health`.
-- The load targets start their own isolated production-image environment and remove it afterwards; do not point them at a shared service.
+- The local Docker targets (`make smoke-load-tests`, `make execute-load-tests-script`, `make load-tests`) start their own isolated production-image environment and remove it afterwards; do not point them at a shared service. `make k8s-load-tests` runs against the deployed service (see the cluster rule below).
 - The four `health` budgets in `tests/Load/config.json.dist` are protected values; changing one needs the configuration approval label. Every budget change, of either scenario, records its measurements in the table `Measured values` of `docs/load-testing.md` (append rows, never overwrite them).
 - Derive a budget with the rule of `docs/load-testing.md`: `min(ceiling, max(50, 3 x worst p99 rounded up to 10))`, where the worst p99 is taken over three consecutive `make load-tests BUILD_IMAGE=0` runs of the production image and any hosted-runner value; the floor is 50 ms and the ceilings stay as documented.
 - Never loosen a budget so that a failing run passes; find the slow path.

@@ -8,10 +8,10 @@ load test_helper
 
 # bats file_tags=load
 
-RESULTS_DIR=tests/Load/results/k8s
-
 setup() {
   _common_setup
+  RESULTS_DIR="${BATS_TEST_TMPDIR}/results"
+  export K8S_LOAD_RESULTS_DIR="${RESULTS_DIR}"
   FAKE_BIN="${BATS_TEST_TMPDIR}/bin"
   KUBECTL_LOG="${BATS_TEST_TMPDIR}/kubectl.log"
   export KUBECTL_LOG JOB_FILE="${BATS_TEST_TMPDIR}/job.yaml"
@@ -34,9 +34,13 @@ case "$*" in
     ;;
 esac
 case "$*" in
-  *"create configmap"*) echo "apiVersion: v1" ;;
-  *"apply --filename -"*) cat >/dev/null ;;
-  *"apply --filename "*) cp "${@: -1}" "${JOB_FILE}" ;;
+  *"create configmap"*)
+    if [[ -n ${FAKE_EXISTING_CONFIGMAP:-} && "$*" == *"${FAKE_EXISTING_CONFIGMAP}"* ]]; then
+      echo "Error from server (AlreadyExists): configmaps already exists" >&2
+      exit 1
+    fi
+    ;;
+  *"create --filename "*) cp "${@: -1}" "${JOB_FILE}" ;;
   *"logs"*) echo "K6 SUMMARY http_req_duration p(99)=3ms" ;;
 esac
 STUB
@@ -49,13 +53,13 @@ teardown() {
   rm -rf -- "${RESULTS_DIR}"
 }
 
-@test "k8s-load-tests applies the ConfigMaps and the Job, prints the summary and deletes what it created" {
+@test "k8s-load-tests creates the ConfigMaps and the Job, prints the summary and deletes what it created" {
   run make --no-print-directory k8s-load-tests
   assert_success
   assert_output --partial 'scenario health, profile smoke, service notification-service:8081'
   assert_output --partial 'K6 SUMMARY http_req_duration p(99)=3ms'
   assert_output --partial 'The load test passed.'
-  run grep -c -E '^create configmap k6-load-test-[0-9]{14}-(scripts|utils|config) ' "${KUBECTL_LOG}"
+  run grep -c -E '^create configmap k6-load-test-[0-9]{14}-[0-9a-f]{6}-(scripts|utils|config) ' "${KUBECTL_LOG}"
   assert_output 3
   assert_file_contains "${JOB_FILE}" '^ *- /loadTests/scripts/health[.]js$'
   assert_file_contains "${JOB_FILE}" '^ *- run_smoke=true$'
@@ -67,13 +71,13 @@ teardown() {
   run grep -c -e ' # prometheus-remote-write$' "${JOB_FILE}"
   assert_output 0
   assert_file_contains "${KUBECTL_LOG}" 'delete job k6-load-test-'
-  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-scripts k6-load-test-[0-9]\{14\}-utils k6-load-test-[0-9]\{14\}-config'
+  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-scripts k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-utils k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-config'
 }
 
 @test "k8s-load-tests names the ConfigMaps after the Job so that runs in one namespace stay apart" {
   run make --no-print-directory k8s-load-tests
   assert_success
-  job="$(sed -n -E 's/^Starting the Job (k6-load-test-[0-9]+):.*/\1/p' <<<"${output}")"
+  job="$(sed -n -E 's/^Starting the Job (k6-load-test-[0-9]+-[0-9a-f]+):.*/\1/p' <<<"${output}")"
   [[ -n ${job} ]]
   assert_file_contains "${JOB_FILE}" "^  name: ${job}\$"
   assert_file_contains "${JOB_FILE}" "^ *name: ${job}-scripts\$"
@@ -86,7 +90,7 @@ teardown() {
 @test "k8s-load-tests passes the scenario, the profile, the namespace and the service to the Job" {
   run make --no-print-directory k8s-load-tests scenario=subscriptions profile=all namespace=perf api_host=gateway.edge api_port=8080
   assert_success
-  assert_file_contains "${KUBECTL_LOG}" '^[-][-]namespace perf create configmap k6-load-test-[0-9]\{14\}-scripts'
+  assert_file_contains "${KUBECTL_LOG}" '^[-][-]namespace perf create configmap k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-scripts'
   assert_file_contains "${JOB_FILE}" '^ *- /loadTests/scripts/subscriptions[.]js$'
   assert_file_contains "${JOB_FILE}" '^ *- run_smoke=true$'
   assert_file_contains "${JOB_FILE}" '^ *- run_average=true$'
@@ -144,10 +148,21 @@ teardown() {
   assert_output --partial 'did not finish within 1 seconds'
 }
 
+@test "k8s-load-tests fails on a name collision and deletes only what it created" {
+  FAKE_EXISTING_CONFIGMAP='-utils' run make --no-print-directory k8s-load-tests
+  assert_failure 2
+  assert_output --partial 'AlreadyExists'
+  run grep -c -E '^create --filename' "${KUBECTL_LOG}"
+  assert_output 0
+  assert_file_contains "${KUBECTL_LOG}" 'delete configmap k6-load-test-[0-9]\{14\}-[0-9a-f]\{6\}-scripts --ignore-not-found$'
+  run grep -c -E '^delete job|-utils$|-config$' "${KUBECTL_LOG}"
+  assert_output 0
+}
+
 @test "k8s-load-tests keeps the Job and the ConfigMaps with keep_job=true" {
   run make --no-print-directory k8s-load-tests keep_job=true
   assert_success
-  assert_output --regexp 'Kept the Job k6-load-test-[0-9]{14} and the ConfigMaps k6-load-test-[0-9]{14}-scripts k6-load-test-[0-9]{14}-utils k6-load-test-[0-9]{14}-config'
+  assert_output --regexp 'Kept the Job k6-load-test-[0-9]{14}-[0-9a-f]{6} and the ConfigMaps k6-load-test-[0-9]{14}-[0-9a-f]{6}-scripts k6-load-test-[0-9]{14}-[0-9a-f]{6}-utils k6-load-test-[0-9]{14}-[0-9a-f]{6}-config'
   run grep -c -E '^delete ' "${KUBECTL_LOG}"
   assert_output 0
 }
@@ -161,6 +176,12 @@ teardown() {
   assert_output --partial "unknown profile 'huge'"
   run grep -c . "${KUBECTL_LOG}"
   assert_output 0
+}
+
+@test "k8s-load-tests accepts an @ that is only in the query of the remote-write URL" {
+  run make --no-print-directory k8s-load-tests 'remote_write_url=http://prometheus:9090/api/v1/write?tenant=a@b'
+  assert_success
+  assert_file_contains "${JOB_FILE}" "^ *value: 'http://prometheus:9090/api/v1/write[?]tenant=a@b'\$"
 }
 
 @test "k8s-load-tests refuses a host, a port, a namespace and a URL with unexpected characters" {
