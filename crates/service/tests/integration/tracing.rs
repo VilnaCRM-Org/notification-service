@@ -267,6 +267,10 @@ async fn a_collector_that_does_not_answer_never_blocks_the_shutdown_for_long() {
     );
     let answer = server.get("/ping");
     assert_eq!(answer.status, 200);
+    // The batch processor also exports every 5 seconds: on a slow machine that export can take the
+    // first span before the shutdown, leaving nothing to flush. A request right before the signal
+    // puts a span in the buffer that only the flush at shutdown can send.
+    assert_eq!(server.get("/ping").status, 200);
 
     let started = Instant::now();
     let finished = server.terminate();
