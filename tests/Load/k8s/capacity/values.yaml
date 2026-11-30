@@ -24,9 +24,11 @@ config:
   EVENT_WINDOW_MAX_BYTES: '67108864'
   EVENT_WINDOW_MAX_EVENTS: '100000'
   EVENT_WINDOW_START_EVENTS: '20000'
+# The request is small so that the rolling restart (two replicas and the surge pod) fits on the single kind node next
+# to Kafka, the Strimzi operators, the publisher and the K6 Job; the limit decides what a pod may use.
 resources:
   requests:
-    cpu: '1'
+    cpu: 250m
     memory: 512Mi
   limits:
     cpu: '2'
