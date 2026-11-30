@@ -7,7 +7,8 @@ use event_stream_application::TraceLink as _;
 use event_stream_domain::TraceParent;
 use opentelemetry::trace::{SpanId, TraceId};
 use opentelemetry::{Key, Value};
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData, SpanExporter};
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
@@ -312,4 +313,28 @@ fn a_flush_and_a_shutdown_succeed_on_a_running_exporter() {
     assert!(node.tracing.flush().is_ok());
     let Node { tracing, .. } = node;
     assert!(tracing.shutdown().is_ok());
+}
+
+/// An exporter whose every export fails, like a collector that does not answer in time.
+#[derive(Debug)]
+struct FailingExporter;
+
+impl SpanExporter for FailingExporter {
+    fn export(&self, _batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
+        std::future::ready(Err(OTelSdkError::InternalFailure(
+            "collector down".to_owned(),
+        )))
+    }
+}
+
+#[test]
+fn a_shutdown_reports_the_export_that_failed() {
+    let (tracing, tracer) = Tracing::start(provider(FailingExporter, 1.0));
+    let layer = tracing_opentelemetry::layer()
+        .with_tracer(tracer)
+        .with_filter(filter_fn(is_exported));
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    drop(tracing::info_span!(target: "service::http::trace", "http.request"));
+
+    assert!(tracing.shutdown().is_err());
 }

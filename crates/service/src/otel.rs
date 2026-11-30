@@ -114,15 +114,22 @@ impl Tracing {
         Ok(self.provider.force_flush()?)
     }
 
-    /// Exports every finished span still in the buffer and stops the exporter, within
-    /// 3 seconds; the result says whether it succeeded. Call it outside an asynchronous
-    /// runtime.
+    /// Exports every finished span still in the buffer and stops the exporter; the result says
+    /// whether the spans were sent. Call it outside an asynchronous runtime.
+    ///
+    /// The shutdown of the SDK does not report a failed export, only its own timeout, so the
+    /// buffer is flushed first, which does report it. The exporter is stopped whatever the flush
+    /// returned. It lasts at most the 3 seconds of the export timeout, plus the stop.
     ///
     /// # Errors
     ///
-    /// Returns the error of the exporter when the spans could not be sent in time.
+    /// Returns the error of the exporter when the spans could not be sent in time, else the one
+    /// of the stop.
     pub fn shutdown(self) -> Result<(), BoxError> {
-        Ok(self.provider.shutdown_with_timeout(EXPORT_TIMEOUT)?)
+        let flushed = self.provider.force_flush();
+        let stopped = self.provider.shutdown_with_timeout(EXPORT_TIMEOUT);
+        flushed.and(stopped)?;
+        Ok(())
     }
 }
 
