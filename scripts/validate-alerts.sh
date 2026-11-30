@@ -56,13 +56,28 @@ fi
 # GitHub's anchor of a heading: lower case, punctuation but - and _ dropped, spaces as -.
 anchors=$(sed -n 's/^#\{1,6\}[[:space:]]*//p' "${runbook}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 _-]//g; s/ /-/g')
 
+# The alerts that a rule test expects to fire: parsed as YAML, so that a comment or an empty `exp_alerts: []`
+# does not count.
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  echo "validate-alerts: python3 with the yaml module (PyYAML) is required to read ${tests}" >&2
+  exit 2
+fi
+firing_tests=$(python3 - "${tests}" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    document = yaml.safe_load(handle)
+for test in document.get("tests") or []:
+    for case in test.get("alert_rule_test") or []:
+        if case.get("exp_alerts"):
+            print(case["alertname"])
+PY
+)
+
 for alert in ${alerts}; do
-  # A test fires the alert: an `alertname: <alert>` followed by an expected alert with labels.
-  if ! awk -v name="${alert}" '
-      /alertname:/ { current = ($2 == name); next }
-      current && /exp_labels:/ { found = 1 }
-      END { exit found ? 0 : 1 }
-    ' "${tests}"; then
+  # A test fires the alert: a rule test of that alertname with a non-empty `exp_alerts` list.
+  if ! grep -qxF -- "${alert}" <<<"${firing_tests}"; then
     fail "no rule test fires the alert ${alert}"
   fi
   # Its runbook: the annotation points at a section of docs/operations.md that exists.

@@ -389,7 +389,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(sum by (pod) (notification_subscribers{namespace=~\"$namespace\"}) / max by (pod) (notification_subscribers_limit{namespace=~\"$namespace\"}))",
+          "expr": "max(sum by (namespace, pod) (notification_subscribers{namespace=~\"$namespace\"}) / max by (namespace, pod) (notification_subscribers_limit{namespace=~\"$namespace\"}))",
           "legendFormat": "",
           "instant": true
         }
@@ -497,8 +497,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (notification_subscribers{namespace=~\"$namespace\"}) / max by (pod) (notification_subscribers_limit{namespace=~\"$namespace\"})",
-          "legendFormat": "{{pod}}"
+          "expr": "sum by (namespace, pod) (notification_subscribers{namespace=~\"$namespace\"}) / max by (namespace, pod) (notification_subscribers_limit{namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}}/{{pod}}"
         }
       ]
     },

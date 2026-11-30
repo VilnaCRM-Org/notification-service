@@ -9,6 +9,11 @@ metadata:
     app.kubernetes.io/name: notification-service
     app.kubernetes.io/part-of: vilnacrm
 spec:
+  # This example is installed in the namespace of the monitoring stack, so it names the namespace of the
+  # Service; adjust it to where the service runs.
+  namespaceSelector:
+    matchNames:
+      - notifications
   selector:
     matchLabels:
       app.kubernetes.io/name: notification-service
