@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use event_stream_domain::{Cursor, EventType, Sequence, StoredEvent};
+use event_stream_domain::{Cursor, EventType, Scope, Sequence, StoredEvent};
 use rstest::rstest;
 use shared_application::http::{Problem, TYPE_BLANK};
-use test_support::fixture::stored_event;
+use test_support::fixture::{scope, scoped_event, stored_event};
 use test_support::log::LogRecorder;
 use test_support::metrics::{MetricCall, RecordingMetrics};
 use tokio::time::timeout;
@@ -42,12 +42,12 @@ fn started(settings: HubSettings, position: u64) -> Arc<Hub> {
 }
 
 fn register(hub: &Arc<Hub>, names: &[&str]) -> Subscriber {
-    hub.register(&types(names)).unwrap()
+    hub.register(&types(names), &Scope::default()).unwrap()
 }
 
 /// The hub position, read as the position a new subscriber gets.
 fn position_of(hub: &Arc<Hub>) -> Result<Cursor, HubError> {
-    hub.register(&BTreeSet::new())
+    hub.register(&BTreeSet::new(), &Scope::default())
         .map(|subscriber| subscriber.position())
 }
 
@@ -75,7 +75,7 @@ fn published_count(hub: &Hub) -> usize {
 fn a_new_hub_refuses_a_subscriber_as_not_ready_and_registers_nothing() {
     let hub = Hub::new(SETTINGS);
 
-    let refused = hub.register(&types(&["a"]));
+    let refused = hub.register(&types(&["a"]), &Scope::default());
 
     assert_eq!(refused.unwrap_err(), HubError::NotReady);
     assert_eq!(hub.subscriber_count(), 0);
@@ -111,7 +111,7 @@ fn the_subscriber_below_the_cap_is_registered_and_the_one_at_the_cap_is_refused(
     let _first = register(&hub, &["a"]);
     let _second = register(&hub, &["a"]);
 
-    let refused = hub.register(&types(&["a"]));
+    let refused = hub.register(&types(&["a"]), &Scope::default());
 
     assert_eq!(refused.unwrap_err(), HubError::AtCapacity);
     assert_eq!(hub.subscriber_count(), 2);
@@ -123,7 +123,10 @@ fn a_closed_hub_refuses_a_subscriber_as_closed() {
     let hub = started(SETTINGS, 0);
     hub.close();
 
-    assert_eq!(hub.register(&types(&["a"])).unwrap_err(), HubError::Closed);
+    assert_eq!(
+        hub.register(&types(&["a"]), &Scope::default()).unwrap_err(),
+        HubError::Closed
+    );
     assert_eq!(hub.subscriber_count(), 0);
 }
 
@@ -150,7 +153,10 @@ fn the_refusals_apply_in_the_order_closed_not_ready_at_capacity(
         hub.close();
     }
 
-    assert_eq!(hub.register(&types(&["a"])).unwrap_err(), expected);
+    assert_eq!(
+        hub.register(&types(&["a"]), &Scope::default()).unwrap_err(),
+        expected
+    );
 }
 
 // ----- problems --------------------------------------------------------------------------------
@@ -229,6 +235,163 @@ fn an_event_before_start_leaves_the_hub_without_position() {
     assert_eq!(hub.deliver(&event(9, "a")), None);
 
     assert_eq!(position_of(&hub), Err(HubError::NotReady));
+}
+
+// ----- scope -----------------------------------------------------------------------------------
+
+fn register_scoped(
+    hub: &Arc<Hub>,
+    names: &[&str],
+    user: Option<&str>,
+    project: Option<&str>,
+) -> Subscriber {
+    hub.register(&types(names), &scope(user, project)).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_of_a_user_reaches_only_the_subscribers_of_that_user_as_one_shared_frame() {
+    let hub = started(SETTINGS, 0);
+    let mut first = register_scoped(&hub, &["a"], Some("u1"), None);
+    let mut same_user = register_scoped(&hub, &["a"], Some("u1"), Some("p9"));
+    let mut other_user = register_scoped(&hub, &["a"], Some("u2"), None);
+    let mut unscoped = register(&hub, &["a"]);
+
+    let delivery = hub.deliver(&scoped_event(5, "a", Some("u1"), None));
+
+    assert_eq!(
+        delivery,
+        Some(Delivery {
+            delivered: 2,
+            behind: 0
+        })
+    );
+    let one = next(&mut first).await.unwrap();
+    let two = next(&mut same_user).await.unwrap();
+    assert!(Arc::ptr_eq(&one, &two));
+    assert!(stays_silent(&mut other_user).await);
+    assert!(stays_silent(&mut unscoped).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_of_a_project_reaches_only_the_subscribers_of_that_project() {
+    let hub = started(SETTINGS, 0);
+    let mut of_p1 = register_scoped(&hub, &["a"], None, Some("p1"));
+    let mut of_p2 = register_scoped(&hub, &["a"], None, Some("p2"));
+
+    hub.deliver(&scoped_event(5, "a", None, Some("p1")));
+
+    assert_eq!(next(&mut of_p1).await.unwrap().sequence(), sequence(5));
+    assert!(stays_silent(&mut of_p2).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_of_a_user_and_a_project_needs_both_to_match() {
+    let hub = started(SETTINGS, 0);
+    let mut both = register_scoped(&hub, &["a"], Some("u1"), Some("p1"));
+    let mut wrong_project = register_scoped(&hub, &["a"], Some("u1"), Some("p2"));
+    let mut user_only = register_scoped(&hub, &["a"], Some("u1"), None);
+
+    let delivery = hub.deliver(&scoped_event(5, "a", Some("u1"), Some("p1")));
+
+    assert_eq!(delivery.unwrap().delivered, 1);
+    assert_eq!(next(&mut both).await.unwrap().sequence(), sequence(5));
+    assert!(stays_silent(&mut wrong_project).await);
+    assert!(stays_silent(&mut user_only).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_without_scope_reaches_every_subscriber_of_its_type_whatever_its_scope() {
+    let hub = started(SETTINGS, 0);
+    let mut subscribers = [
+        register(&hub, &["a"]),
+        register_scoped(&hub, &["a"], Some("u1"), None),
+        register_scoped(&hub, &["a"], None, Some("p1")),
+        register_scoped(&hub, &["a"], Some("u1"), Some("p1")),
+    ];
+
+    let delivery = hub.deliver(&event(5, "a"));
+
+    assert_eq!(delivery.unwrap().delivered, 4);
+    for subscriber in &mut subscribers {
+        assert_eq!(next(subscriber).await.unwrap().sequence(), sequence(5));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_no_subscriber_of_its_type_is_reached_by_returns_none_and_still_moves_the_position()
+ {
+    let hub = started(SETTINGS, 0);
+    let mut of_u2 = register_scoped(&hub, &["a"], Some("u2"), None);
+    let mut unscoped = register(&hub, &["a"]);
+
+    assert_eq!(hub.deliver(&scoped_event(9, "a", Some("u1"), None)), None);
+
+    assert_eq!(position_of(&hub), Ok(Cursor::new(9)));
+    assert!(stays_silent(&mut of_u2).await);
+    assert!(stays_silent(&mut unscoped).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_reached_subscriber_whose_queue_is_full_falls_behind() {
+    let hub = started(
+        HubSettings {
+            max_subscribers: 10,
+            buffer: 1,
+        },
+        0,
+    );
+    let mut other_user = register_scoped(&hub, &["a"], Some("u2"), None);
+    let mut mine = register_scoped(&hub, &["a"], Some("u1"), None);
+    hub.deliver(&scoped_event(1, "a", Some("u1"), None));
+
+    let second = hub.deliver(&scoped_event(2, "a", Some("u1"), None));
+    let third = hub.deliver(&scoped_event(3, "a", Some("u2"), None));
+
+    assert_eq!(
+        second,
+        Some(Delivery {
+            delivered: 0,
+            behind: 1
+        })
+    );
+    assert_eq!(
+        third,
+        Some(Delivery {
+            delivered: 1,
+            behind: 0
+        })
+    );
+    assert_eq!(next(&mut mine).await.unwrap().sequence(), sequence(1));
+    assert!(next(&mut mine).await.is_none());
+    assert_eq!(next(&mut other_user).await.unwrap().sequence(), sequence(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_subscriber_and_a_type_added_later_keep_the_scope_of_the_connection() {
+    let hub = started(
+        HubSettings {
+            max_subscribers: 10,
+            buffer: 1,
+        },
+        0,
+    );
+    let mut mine = register_scoped(&hub, &["a"], Some("u1"), None);
+    hub.deliver(&scoped_event(1, "a", Some("u1"), None));
+    hub.deliver(&scoped_event(2, "a", Some("u1"), None));
+    assert_eq!(next(&mut mine).await.unwrap().sequence(), sequence(1));
+    assert!(next(&mut mine).await.is_none());
+
+    mine.resume().unwrap();
+    assert_eq!(mine.subscribe(&types(&["b"])), Cursor::new(2));
+    hub.deliver(&scoped_event(3, "a", Some("u2"), None));
+    hub.deliver(&scoped_event(4, "b", Some("u2"), None));
+    hub.deliver(&scoped_event(5, "a", Some("u1"), None));
+    assert_eq!(next(&mut mine).await.unwrap().sequence(), sequence(5));
+    hub.deliver(&scoped_event(6, "b", Some("u1"), None));
+    assert_eq!(next(&mut mine).await.unwrap().sequence(), sequence(6));
+
+    mine.unsubscribe(&types(&["a"]));
+    assert_eq!(hub.type_count(), 1);
 }
 
 // ----- falling behind --------------------------------------------------------------------------
@@ -606,7 +769,7 @@ async fn one_event_reaches_ten_thousand_queues_of_its_type_as_one_frame_encoded_
     let mut subscribers: Vec<Subscriber> =
         (0..SUBSCRIBERS).map(|_| register(&hub, &["a"])).collect();
     assert_eq!(
-        hub.register(&types(&["a"])).unwrap_err(),
+        hub.register(&types(&["a"]), &Scope::default()).unwrap_err(),
         HubError::AtCapacity
     );
 

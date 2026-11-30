@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use event_stream_domain::{
-    Batch, Cursor, Offset, TopicError, TopicRecord, TraceParent, Watermarks,
+    Batch, Cursor, Offset, Refusal, Refused, TopicError, TopicRecord, TraceParent, Watermarks,
 };
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
@@ -95,6 +95,11 @@ pub struct KafkaSettings {
     pub client_id: String,
     /// The security protocol and its credentials.
     pub security: KafkaSecurity,
+    /// The PEM file of the certificate authorities the brokers' certificates must chain to
+    /// (`KAFKA_TLS_CA_FILE`), only with a TLS protocol. The client trusts these instead of the
+    /// public roots. The file is read again whenever a handle connects, so a replaced file is
+    /// picked up by the next connection and never needs a restart.
+    pub tls_ca_file: Option<String>,
     /// The request time-out of the client (`KAFKA_REQUEST_TIMEOUT`).
     pub request_timeout: Duration,
     /// The connect time-out of the client (`KAFKA_CONNECT_TIMEOUT`), at most the request time-out.
@@ -186,7 +191,7 @@ impl Connector {
             reader.0.fetch_metadata(Some(topic)),
         )
         .await?
-        .map_err(unavailable)?;
+        .map_err(failed)?;
         Ok(metadata
             .topics
             .iter()
@@ -199,7 +204,7 @@ impl Connector {
         let read = reader.0.fetch_watermarks(&self.settings.topic, PARTITION);
         let (low, high) = bounded(self.settings.request_timeout, read)
             .await?
-            .map_err(unavailable)?;
+            .map_err(failed)?;
         Ok(Watermarks {
             earliest: Cursor::new(to_position(low)?),
             end: Cursor::new(to_position(high)?),
@@ -212,7 +217,7 @@ impl Connector {
         let seek = reader.0.seek(&self.settings.topic, PARTITION, offset);
         bounded(self.settings.request_timeout, seek)
             .await?
-            .map_err(unavailable)
+            .map_err(failed)
     }
 
     /// One poll of at most `wait` from the reader's position `from` and what follows it, all
@@ -326,13 +331,16 @@ async fn connect_consumer(
 ) -> Result<Reader, TopicError> {
     let connect = builder
         .client_id(settings.client_id.as_str())
-        .security(auth_config(&settings.security))
+        .security(auth_config(
+            &settings.security,
+            settings.tls_ca_file.as_deref(),
+        ))
         .request_timeout(settings.request_timeout)
         .connect_timeout(settings.connect_timeout)
         .connect();
     let kafka = bounded(settings.connect_timeout, connect)
         .await?
-        .map_err(unavailable)?;
+        .map_err(|error| connect_failed(settings, error))?;
     let consumer = kafka
         .consumer_without_group()
         .isolation_level(IsolationLevel::ReadCommitted)
@@ -346,22 +354,29 @@ async fn connect_consumer(
         .fetch_max_bytes(MAX_BYTES)
         .build()
         .await
-        .map_err(unavailable)?;
+        .map_err(failed)?;
     let assign = consumer.assign(&settings.topic, vec![PARTITION]);
     bounded(settings.request_timeout, assign)
         .await?
-        .map_err(unavailable)?;
+        .map_err(failed)?;
     Ok(Reader(consumer))
 }
 
-/// The security configuration of the client for `security`.
-fn auth_config(security: &KafkaSecurity) -> AuthConfig {
+/// The security configuration of the client for `security`; a TLS protocol trusts the PEM file
+/// `ca_file` when there is one and the public roots otherwise. The client reads the file when the
+/// handle connects, not before.
+fn auth_config(security: &KafkaSecurity, ca_file: Option<&str>) -> AuthConfig {
     match security {
         KafkaSecurity::Plaintext => AuthConfig::plaintext(),
-        KafkaSecurity::Ssl => AuthConfig::ssl(TlsConfig::new()),
+        KafkaSecurity::Ssl => AuthConfig::ssl(tls_config(ca_file)),
         KafkaSecurity::SaslPlaintext(credentials) => sasl(credentials),
-        KafkaSecurity::SaslSsl(credentials) => sasl(credentials).with_tls(TlsConfig::new()),
+        KafkaSecurity::SaslSsl(credentials) => sasl(credentials).with_tls(tls_config(ca_file)),
     }
+}
+
+/// The TLS configuration that trusts the PEM file `ca_file` alone, or the public roots.
+fn tls_config(ca_file: Option<&str>) -> TlsConfig {
+    ca_file.map_or_else(TlsConfig::new, |path| TlsConfig::new().with_ca_cert(path))
 }
 
 /// The SASL configuration over cleartext for `credentials`.
@@ -398,13 +413,56 @@ fn map_error(error: KrafkaError) -> ClientFailure {
     if matches!(error, KrafkaError::NoOffset { .. }) {
         ClientFailure::BelowLogStart
     } else {
-        ClientFailure::Unavailable(unavailable(error))
+        ClientFailure::Unavailable(failed(error))
     }
 }
 
 /// The topic is unavailable because of `error`, which is kept as the source.
 fn unavailable<E: Into<BoxError>>(error: E) -> TopicError {
     TopicError::Unavailable(error.into())
+}
+
+/// The start of the message of a failed TLS handshake of the client (`KrafkaError::Auth`, whose
+/// other messages are failed SASL exchanges).
+const TLS_HANDSHAKE_FAILED: &str = "TLS handshake failed";
+
+/// A failed client call as the port's error: a security refusal keeps its kind in the error chain
+/// for [`TopicError::refusal`], any other error is the plain source of `Unavailable`.
+fn failed(error: KrafkaError) -> TopicError {
+    match refusal_of(&error) {
+        Some(refusal) => refused(refusal, error),
+        None => unavailable(error),
+    }
+}
+
+/// A failed connect: `failed`, except that a configuration error of a connection with a CA file
+/// is a TLS failure (the file cannot be read or holds no certificate).
+fn connect_failed(settings: &KafkaSettings, error: KrafkaError) -> TopicError {
+    if settings.tls_ca_file.is_some() && matches!(error, KrafkaError::Config { .. }) {
+        refused(Refusal::Tls, error)
+    } else {
+        failed(error)
+    }
+}
+
+/// The client reports a failed TLS handshake and a failed SASL exchange alike as an authentication
+/// error; the handshake one says so in its message.
+fn refusal_of(error: &KrafkaError) -> Option<Refusal> {
+    let KrafkaError::Auth { message, .. } = error else {
+        return None;
+    };
+    Some(if message.contains(TLS_HANDSHAKE_FAILED) {
+        Refusal::Tls
+    } else {
+        Refusal::Credentials
+    })
+}
+
+fn refused(refusal: Refusal, error: KrafkaError) -> TopicError {
+    unavailable(Refused {
+        refusal,
+        source: error.into(),
+    })
 }
 
 /// A negative offset handed out by the client.

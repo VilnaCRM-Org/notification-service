@@ -1,0 +1,27 @@
+# The principal of the service, for a Strimzi cluster named `kafka`. Apply it in the namespace of the cluster.
+#
+# Strimzi writes a Secret named like the user (`notification-service`) with the key `password`. The chart reads
+# the password from it (kafka.sasl.existingSecret), and the username is the name of this resource.
+#
+# The service only reads: Describe and Read on the topic, and no group, no write and no cluster operation.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: notification-service
+  labels:
+    # The name of the Kafka resource that owns the user.
+    strimzi.io/cluster: kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: notifications
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+        host: '*'

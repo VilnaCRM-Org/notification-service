@@ -12,11 +12,15 @@ pub mod value_object;
 pub use error::{InvalidCursor, InvalidEvent};
 pub use event::StoredEvent;
 pub use port::metrics::{NoMetrics, ReadOperation, StreamMetrics, Transport};
-pub use port::topic::{Batch, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail};
+pub use port::topic::{
+    Batch, Refusal, Refused, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail,
+};
 pub use value_object::cursor::Cursor;
 pub use value_object::event_type::EventType;
 pub use value_object::offset::Offset;
 pub use value_object::page_limit::PageLimit;
+pub use value_object::scope::Scope;
+pub use value_object::scope_id::ScopeId;
 pub use value_object::sequence::Sequence;
 pub use value_object::trace_parent::TraceParent;
 pub use value_object::watermarks::Watermarks;

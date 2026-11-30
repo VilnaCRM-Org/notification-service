@@ -360,6 +360,9 @@ const SASL_REQUIRED: &str =
     "is required when KAFKA_SECURITY_PROTOCOL is sasl_plaintext or sasl_ssl";
 const SASL_FORBIDDEN: &str =
     "must not be set unless KAFKA_SECURITY_PROTOCOL is sasl_plaintext or sasl_ssl";
+const TLS_FORBIDDEN: &str = "must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl";
+const CA_FILE_UNREADABLE: &str = "must name a file that the service can read";
+const CA_FILE_WITHOUT_CERTIFICATE: &str = "must name a PEM file with at least one certificate";
 
 /// The value of `KAFKA_SECURITY_PROTOCOL`, before the credentials are attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +376,10 @@ enum SecurityProtocol {
 impl SecurityProtocol {
     const fn is_sasl(self) -> bool {
         matches!(self, Self::SaslPlaintext | Self::SaslSsl)
+    }
+
+    const fn is_tls(self) -> bool {
+        matches!(self, Self::Ssl | Self::SaslSsl)
     }
 }
 
@@ -441,7 +448,7 @@ fn kafka_fields(collector: &mut Collector, args: &KafkaArgs) -> KafkaFields {
     }
 }
 
-/// Applies the two rules between Kafka variables and builds the settings when every part is valid.
+/// Applies the rules between Kafka variables and builds the settings when every part is valid.
 fn kafka_settings(
     collector: &mut Collector,
     args: &KafkaArgs,
@@ -449,6 +456,7 @@ fn kafka_settings(
 ) -> Option<KafkaSettings> {
     collector.connect_within_request(fields.connect_timeout, fields.request_timeout);
     collector.sasl_rule(fields.protocol, args);
+    let tls_ca_file = tls_ca_file(collector, fields.protocol, args);
     let security = security(
         fields.protocol?,
         fields.mechanism,
@@ -460,10 +468,38 @@ fn kafka_settings(
         topic: fields.topic?,
         client_id: fields.client_id?,
         security,
+        tls_ca_file,
         request_timeout: fields.request_timeout?,
         connect_timeout: fields.connect_timeout?,
         fetch_wait: fields.fetch_wait?,
     })
+}
+
+/// `KAFKA_TLS_CA_FILE`: absent, or the path of a readable PEM file with at least one certificate,
+/// and then only with a TLS protocol. The protocol is `None` when `KAFKA_SECURITY_PROTOCOL` is
+/// invalid; that problem is already reported and the file is not looked at. A problem names the
+/// variable, never the path.
+fn tls_ca_file(
+    collector: &mut Collector,
+    protocol: Option<SecurityProtocol>,
+    args: &KafkaArgs,
+) -> Option<String> {
+    let path = args.tls_ca_file.as_deref()?;
+    let outcome = match protocol? {
+        protocol if !protocol.is_tls() => Err(TLS_FORBIDDEN.to_owned()),
+        _tls => ca_file(path),
+    };
+    collector.collect("KAFKA_TLS_CA_FILE", outcome)
+}
+
+/// The path when the file can be read and holds a PEM certificate.
+fn ca_file(path: &str) -> Parsed<String> {
+    let bytes = std::fs::read(path).map_err(|_error| CA_FILE_UNREADABLE.to_owned())?;
+    if String::from_utf8_lossy(&bytes).contains("-----BEGIN CERTIFICATE-----") {
+        Ok(path.to_owned())
+    } else {
+        Err(CA_FILE_WITHOUT_CERTIFICATE.to_owned())
+    }
 }
 
 /// The security of the protocol; a SASL protocol needs all three credentials.

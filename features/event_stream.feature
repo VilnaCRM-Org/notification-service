@@ -90,6 +90,59 @@ Feature: Event stream
     Then the SSE subscriber receives the produced "user.created" events with their id, event and data fields
     And the status of the node reports 1 rejected record
 
+  Scenario: An SSE subscriber receives only the events of its user and the events without a user
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created" for the user "u1"
+    # The last two events are for u1, so a delivered event of u2, or any extra frame, would arrive
+    # before them and break the comparison; frames after the last expected event are not read.
+    When these scoped events are produced:
+      | type         | userId | projectId |
+      | user.created | u2     |           |
+      | user.created |        |           |
+      | user.created | u1     |           |
+      | user.created | u2     | p1        |
+      | user.created | u1     |           |
+      | user.created | u1     |           |
+    Then the SSE subscriber of the user "u1" receives the produced "user.created" events that reach it with their id, event and data fields
+
+  Scenario: A client resumes and replays only the events of its user in id order
+    Given a ready node with a topic of its own
+    When these scoped events are produced:
+      | type         | userId | projectId |
+      | user.created | u1     |           |
+      | user.created | u2     |           |
+      | user.created | u1     |           |
+      | user.created | u2     |           |
+    And the node has read every produced event
+    And an SSE subscriber of "user.created" for the user "u1" resumes from the id "0" in the query parameter lastEventId
+    # Events 5 and 6 arrive live, right after the replay: a gap or a duplicate would break the comparison.
+    And these scoped events are produced:
+      | type         | userId | projectId |
+      | user.created | u1     |           |
+      | user.created | u1     |           |
+    Then the SSE subscriber of the user "u1" receives the produced "user.created" events that reach it with their id, event and data fields
+
+  Scenario: An event whose userId is malformed is rejected, counted and delivered to nobody
+    Given a ready node with a topic of its own
+    And an SSE subscriber of "user.created"
+    And the status of the node reports 0 rejected records
+    When a "user.created" event with a malformed userId is produced
+    And a "user.created" event is produced
+    Then the SSE subscriber receives the produced "user.created" events with their id, event and data fields
+    And the status of the node reports 1 rejected record
+
+  Scenario Outline: A subscription with a malformed scope is refused with the 422 problem
+    Given a ready node with a topic of its own
+    When GET request is sent to "<path>"
+    Then the response status code should be 422
+    And the response header "content-type" should contain "application/problem+json"
+    And the response body should contain '"propertyPath":"<parameter>"'
+
+    Examples:
+      | path                                                  | parameter |
+      | /api/events/stream?types=user.created&userId=a%20b    | userId    |
+      | /api/events/ws?types=user.created&projectId=a%2Fb     | projectId |
+
   Scenario: A node whose topic does not exist yet answers a subscription with the 503 problem
     Given a node whose topic does not exist yet
     # The node has looked for its topic, so the answer comes from the missing topic, not from a

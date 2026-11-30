@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, PageLimit, ReadOperation, Sequence, StoredEvent, TopicError,
-    TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
+    Batch, Cursor, EventType, Offset, PageLimit, ReadOperation, Refusal, Refused, Scope, Sequence,
+    StoredEvent, TopicError, TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::Clock;
 use test_support::clock::FixedClock;
@@ -30,7 +30,7 @@ use super::{
     TopicFault,
 };
 use crate::trace::TraceLink;
-use crate::window::{Window, WindowRead};
+use crate::window::{Interest, Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -293,6 +293,14 @@ fn unavailable(text: &str) -> TopicError {
     TopicError::Unavailable(text.into())
 }
 
+/// A failure of the connection for its security, as the adapter reports it.
+fn refused(refusal: Refusal, text: &str) -> TopicError {
+    TopicError::Unavailable(Box::new(Refused {
+        refusal,
+        source: text.into(),
+    }))
+}
+
 fn envelope(offset: u64, data: &str) -> Vec<u8> {
     format!(
         r#"{{"id":"00000000-0000-0000-0000-{offset:012}","type":"order.paid","occurredAt":"2026-01-01T00:00:00Z","data":{data}}}"#
@@ -337,6 +345,18 @@ fn too_large(offset: u64) -> TopicRecord {
     }
 }
 
+/// A record with a valid envelope that also holds `members`, for example `"userId":"u1"`.
+fn with_members(offset: u64, members: &str) -> TopicRecord {
+    let mut value = envelope(offset, "{}");
+    value.pop();
+    value.extend_from_slice(format!(",{members}}}").as_bytes());
+    TopicRecord {
+        offset: Offset::new(offset),
+        value: Some(value),
+        traceparent: None,
+    }
+}
+
 /// The ids of the events the window holds, oldest first.
 fn held(window: &Window) -> Vec<u64> {
     let types = BTreeMap::from([(
@@ -347,7 +367,15 @@ fn held(window: &Window) -> Vec<u64> {
         rows: usize::MAX,
         bytes: usize::MAX,
     };
-    match window.read(window.start(), Cursor::new(u64::MAX), &types, limit) {
+    match window.read(
+        window.start(),
+        Cursor::new(u64::MAX),
+        Interest {
+            types: &types,
+            scope: &Scope::default(),
+        },
+        limit,
+    ) {
         WindowRead::Page { events, .. } => {
             events.iter().map(|event| event.sequence.value()).collect()
         }
@@ -486,6 +514,7 @@ fn the_default_tail_state_knows_nothing_yet() {
     let state = TailState::default();
 
     assert_eq!(state.fault, None);
+    assert_eq!(state.refusal, None);
     assert!(!state.started);
     assert_eq!(state.position, None);
     assert_eq!(state.earliest, None);
@@ -609,6 +638,77 @@ async fn an_unreachable_broker_fails_every_start_up_round_and_is_logged_once() {
         vec![("error", "the topic is unavailable: connection refused")]
     );
     assert_eq!(harness.publisher.take(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_start_up_publishes_the_refusal_and_logs_it_in_the_error_chain() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(100_000);
+    harness
+        .probe
+        .push_partition_count(Err(refused(Refusal::Tls, "unknown issuer")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+
+    let state = harness.published();
+    assert_eq!(state.fault, Some(TopicFault::Unreachable));
+    assert_eq!(state.refusal, Some(Refusal::Tls));
+    assert_eq!(
+        fields(&logs.lines()[0]),
+        vec![(
+            "error",
+            "the topic is unavailable: the TLS handshake failed: unknown issuer"
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_refusal_follows_the_last_round_and_a_missing_topic_is_none() {
+    let mut harness = Harness::new(0);
+    harness
+        .probe
+        .push_partition_count(Err(refused(Refusal::Credentials, "bad password")));
+    harness.probe.push_partition_count(Ok(None));
+    harness
+        .probe
+        .push_partition_count(Err(unavailable("connection reset")));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let refused_state = harness.published().refusal;
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let missing_state = harness.published();
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let reset_state = harness.published().refusal;
+
+    assert_eq!(refused_state, Some(Refusal::Credentials));
+    assert_eq!(missing_state.fault, Some(TopicFault::Missing));
+    assert_eq!(missing_state.refusal, None);
+    assert_eq!(reset_state, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_node_publishes_a_refusal_while_rounds_fail_for_it_and_clears_it_on_success() {
+    let mut harness = Harness::new(0);
+    harness.start(0, 10).await;
+    harness
+        .tail
+        .push_fetch(Err(refused(Refusal::Tls, "certificate expired")));
+    harness
+        .probe
+        .push_watermarks(Err(refused(Refusal::Tls, "certificate expired")));
+    harness.tail.push_seek(Ok(()));
+    harness.fetches(Vec::new(), 10);
+    harness.probe.push_watermarks(Ok(watermarks(0, 10)));
+    harness.tail.push_seek(Ok(()));
+
+    assert_eq!(harness.round().await, Err(RoundFailed));
+    let failing = harness.published();
+    assert_eq!(harness.round().await, Ok(()));
+    let recovered = harness.published();
+
+    assert_eq!(failing.refusal, Some(Refusal::Tls));
+    assert!(failing.started);
+    assert_eq!(recovered.refusal, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -794,6 +894,7 @@ async fn the_start_position_is_start_events_below_the_end() {
         harness.published(),
         TailState {
             fault: None,
+            refusal: None,
             started: false,
             position: Some(Cursor::new(100_100)),
             earliest: Some(Cursor::new(100)),
@@ -1066,6 +1167,47 @@ async fn a_batch_publishes_valid_events_and_skips_invalid_records() {
     harness.fetches(vec![invalid(5)], 6);
     assert_eq!(harness.round().await, Ok(()));
     assert_eq!(harness.state().rejected, 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_with_a_malformed_scope_is_rejected_counted_and_never_published() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(
+        vec![
+            valid(0),
+            with_members(1, r#""userId":"a b""#),
+            with_members(2, r#""projectId":7"#),
+            with_members(3, r#""userId":"u1","projectId":"p1""#),
+            with_members(4, r#""userId":null"#),
+        ],
+        5,
+    );
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let published = harness.publisher.take();
+    assert_eq!(published.len(), 3, "{published:?}");
+    assert!(published[0].starts_with("publish 1 "), "{published:?}");
+    assert!(published[1].starts_with("publish 4 "), "{published:?}");
+    assert_eq!(published[2], "advance 5");
+    assert_eq!(held(&harness.window), vec![1]);
+    let state = harness.published();
+    assert_eq!(state.rejected, 3);
+    assert_eq!(state.position, Some(Cursor::new(5)));
+    let rejected = entries(&logs, "event record rejected");
+    assert_eq!(
+        rejected.iter().map(fields).collect::<Vec<_>>(),
+        vec![
+            vec![("offset", "1"), ("reason", "invalid scope")],
+            vec![("offset", "2"), ("reason", "invalid scope")],
+            vec![("offset", "4"), ("reason", "invalid scope")],
+        ]
+    );
+    for line in &rejected {
+        assert!(!format!("{line:?}").contains("a b"));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1538,6 +1680,7 @@ async fn every_round_publishes_its_state() {
         harness.published(),
         TailState {
             fault: None,
+            refusal: None,
             started: true,
             position: Some(Cursor::new(9)),
             earliest: Some(Cursor::new(4)),

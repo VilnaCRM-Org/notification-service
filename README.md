@@ -67,7 +67,7 @@ The single list of verification targets is in the "Verification" section of [`AG
 
 ## CI model
 
-Pull requests run the Quality, Tests, Contracts, Change control, Security, Repository and Load tests workflows, including the mutation tests of the changed code and the smoke load profile. A weekly schedule runs the full mutation suite, a clean bootstrap, the security gates and the dev-container build. The average, stress and spike load profiles run on demand (`make load-tests`). A release is cut from `main` when conventional commits call for one. Every workflow calls the same Make targets that run locally, so a green local run predicts a green pull request. [`docs/repository-settings.md`](docs/repository-settings.md) lists the required status checks and repository settings.
+Pull requests run the Quality, Tests, Contracts, Change control, Security, Repository, Load tests and Helm workflows, including the mutation tests of the changed code and the smoke load profile. A weekly schedule runs the full mutation suite, a clean bootstrap, the security gates and the dev-container build. The average, stress and spike load profiles run on demand (`make load-tests`). A release is cut from `main` when conventional commits call for one. Every workflow calls the same Make targets that run locally, so a green local run predicts a green pull request; the one exception is the smoke test of the Helm chart, which needs a kind cluster and runs `scripts/ci/helm-smoke.sh`. [`docs/repository-settings.md`](docs/repository-settings.md) lists the required status checks and repository settings.
 
 ## Creating a service and receiving updates
 
@@ -83,6 +83,7 @@ The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and
 - [`docs/getting-started.md`](docs/getting-started.md) — prerequisites and first request
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, request flow and error model
 - [`docs/adr/README.md`](docs/adr/README.md) — decision records
+- [`docs/deployment.md`](docs/deployment.md) — the Helm chart and the Strimzi objects for Kubernetes
 - [`docs/new-service.md`](docs/new-service.md) — creating a service from the template
 - [`docs/environment.md`](docs/environment.md) — environment variables
 - [`docs/make-targets.md`](docs/make-targets.md) — Make targets

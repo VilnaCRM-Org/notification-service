@@ -1,0 +1,7 @@
+# Files of the chart directory that do not belong in the packaged chart.
+.git/
+.gitignore
+.helmignore
+# Values of the CI jobs and the unit tests of the chart.
+ci/
+tests/

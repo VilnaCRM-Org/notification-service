@@ -1,0 +1,53 @@
+# Every optional object on: the autoscaler, the monitoring objects and the Prometheus ingress rule.
+image:
+  tag: 1.2.3
+  digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  pullPolicy: Always
+imagePullSecrets:
+  - name: ghcr-pull
+serviceAccount:
+  annotations:
+    example.com/role: notification-service
+kafka:
+  bootstrapServers: kafka-kafka-bootstrap.kafka.svc:9093
+  sasl:
+    usernameKey: username
+    existingSecret: notification-service
+  tls:
+    caSecret: kafka-cluster-ca-cert
+config:
+  EVENT_TYPES: user.registered,order.paid
+  CORS_ALLOWED_ORIGINS: https://app.example.com
+podAnnotations:
+  example.com/scrape: 'true'
+podLabels:
+  example.com/tier: realtime
+priorityClassName: system-cluster-critical
+service:
+  ipFamilyPolicy: PreferDualStack
+  ipFamilies:
+    - IPv4
+    - IPv6
+autoscaling:
+  enabled: true
+podDisruptionBudget:
+  minAvailable: 1
+networkPolicy:
+  ingress:
+    gateway:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: api-gateway-service
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gateway
+    prometheus:
+      enabled: true
+serviceMonitor:
+  enabled: true
+  labels:
+    release: prometheus
+prometheusRule:
+  enabled: true
+  labels:
+    release: prometheus

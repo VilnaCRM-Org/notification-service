@@ -1,0 +1,38 @@
+suite: pod disruption budget
+templates:
+  - templates/poddisruptionbudget.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: lets one pod go at a time and never blocks the drain for a pod that is not ready
+    asserts:
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+      - notExists:
+          path: spec.minAvailable
+      - equal:
+          path: spec.unhealthyPodEvictionPolicy
+          value: AlwaysAllow
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: notification-service
+            app.kubernetes.io/instance: RELEASE-NAME
+
+  - it: takes minAvailable instead when it is set
+    set:
+      podDisruptionBudget.minAvailable: 1
+    asserts:
+      - equal:
+          path: spec.minAvailable
+          value: 1
+      - notExists:
+          path: spec.maxUnavailable
+
+  - it: renders nothing when it is switched off
+    set:
+      podDisruptionBudget.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

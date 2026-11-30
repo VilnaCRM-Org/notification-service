@@ -1,0 +1,55 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $name := include "notification-service.fullname" . -}}
+{{- $namespace := .Release.Namespace -}}
+{{- if not (or .Values.prometheusRule.defaultRules .Values.prometheusRule.additionalRules) -}}
+{{- fail "prometheusRule.enabled needs prometheusRule.defaultRules or prometheusRule.additionalRules: a rule object without rules is refused by the operator" -}}
+{{- end -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ default $namespace .Values.prometheusRule.namespace }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $name }}
+      rules:
+        {{- if .Values.prometheusRule.defaultRules }}
+        - alert: NotificationServiceUnavailable
+          expr: |-
+            sum(kube_deployment_status_replicas_available{namespace="{{ $namespace }}",deployment="{{ $name }}"}) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: No pod of the notification service is available.
+            description: The Deployment has had no available pod for five minutes, so no subscriber is served.
+        - alert: NotificationServiceRestarting
+          expr: |-
+            increase(kube_pod_container_status_restarts_total{namespace="{{ $namespace }}",pod=~"{{ $name }}-.+",container="notification-service"}[15m]) > 2
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: A pod of the notification service restarts repeatedly.
+            description: A container restarted more than twice in fifteen minutes. Read its log; exit status 1 and 2 are named in docs/operations.md.
+        {{- if .Values.serviceMonitor.enabled }}
+        - alert: NotificationServiceTargetDown
+          expr: |-
+            sum(up{namespace="{{ $namespace }}",service="{{ $name }}"}) < 1 or absent(up{namespace="{{ $namespace }}",service="{{ $name }}"})
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Prometheus does not scrape the notification service.
+            description: No scrape target of the Service answers, or none is configured.
+        {{- end }}
+        {{- end }}
+        {{- with .Values.prometheusRule.additionalRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

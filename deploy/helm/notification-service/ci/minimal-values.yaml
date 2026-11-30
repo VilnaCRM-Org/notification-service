@@ -1,0 +1,10 @@
+# The required values only: what a first install needs on a cluster with Strimzi.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+kafka:
+  bootstrapServers: kafka-kafka-bootstrap.kafka.svc:9093
+  sasl:
+    username: notification-service
+    existingSecret: notification-service
+  tls:
+    caSecret: kafka-cluster-ca-cert

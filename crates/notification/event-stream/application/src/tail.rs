@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
-    Batch, Cursor, NoMetrics, Offset, ReadOperation, StoredEvent, StreamMetrics, TopicError,
-    TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
+    Batch, Cursor, NoMetrics, Offset, ReadOperation, Refusal, StoredEvent, StreamMetrics,
+    TopicError, TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::{Clock, error_chain};
 use tokio::sync::watch;
@@ -73,6 +73,9 @@ pub enum TopicFault {
 pub struct TailState {
     /// Why the topic cannot be read, `None` when it can.
     pub fault: Option<TopicFault>,
+    /// Why the broker refused the connection of the last failed round for its security (a TLS or a
+    /// credential failure); `None` after a round that succeeded or failed for another reason.
+    pub refusal: Option<Refusal>,
     /// The position reached the start goal once (FR-20); never reset.
     pub started: bool,
     /// The reader position P; `None` before the first seek.
@@ -118,6 +121,14 @@ impl RoundError {
         match self {
             Self::Read(_) => TopicFault::Unreachable,
             Self::Fault(fault) => *fault,
+        }
+    }
+
+    /// The security refusal behind a failed read, if there is one.
+    fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Self::Read(error) => error.refusal(),
+            Self::Fault(_) => None,
         }
     }
 }
@@ -276,6 +287,7 @@ impl TailEvents {
             None => self.start_up().await,
             Some(position) => (self.tail_round(position).await, false),
         };
+        self.state.refusal = result.as_ref().err().and_then(RoundError::refusal);
         self.sender.send_replace(self.state.clone());
         if fault_changed && let Err(error) = &result {
             log_fault(error);

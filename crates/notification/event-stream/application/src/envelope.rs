@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 
-use event_stream_domain::{EventType, Offset, StoredEvent};
+use event_stream_domain::{EventType, Offset, Scope, ScopeId, StoredEvent};
 use serde::Serialize;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
@@ -44,17 +44,22 @@ pub enum RejectReason {
     /// `occurredAt` is not an RFC 3339 time in UTC from 1970 to 9999 ending with `Z` or `+00:00`.
     #[error("invalid occurredAt")]
     OccurredAt,
+    /// `userId` or `projectId` is present and is not a string of 1 to 128 characters matching
+    /// `^[A-Za-z0-9._:-]+$`; the record is never delivered unscoped.
+    #[error("invalid scope")]
+    Scope,
 }
 
 impl RejectReason {
     /// Every reason, in the order of the enum.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Missing,
         Self::TooLarge,
         Self::Shape,
         Self::Id,
         Self::Type,
         Self::OccurredAt,
+        Self::Scope,
     ];
 
     /// The label value of the metric `notification_records_rejected_total`: fixed, in snake case,
@@ -68,6 +73,7 @@ impl RejectReason {
             Self::Id => "invalid_id",
             Self::Type => "invalid_type",
             Self::OccurredAt => "invalid_occurred_at",
+            Self::Scope => "invalid_scope",
         }
     }
 }
@@ -77,8 +83,10 @@ impl RejectReason {
 ///
 /// The size is checked first, before the value is read; then the value must be UTF-8 and a JSON
 /// object holding each of `id`, `type`, `occurredAt` and `data` once, with no member name twice
-/// (other members are ignored); then `id` must be a hyphenated UUID in either case, `type` an event
-/// type name and `occurredAt` a UTC time. The event object is written once by `serde_json`:
+/// (other members are ignored, except the optional `userId` and `projectId`); then `id` must be a
+/// hyphenated UUID in either case, `type` an event type name, `occurredAt` a UTC time and each of
+/// `userId` and `projectId`, when present, a scope id. The scope is held with the event and is not
+/// part of the event object. The event object is written once by `serde_json`:
 /// `{"id":..,"type":..,"occurredAt":..,"data":..}` in this order, the id in lower case,
 /// `occurredAt` as written and `data` without white space outside strings.
 ///
@@ -99,22 +107,27 @@ pub fn parse_event(
     envelope.into_event(offset)
 }
 
-/// The four members of a record value as they were read, before their rules are checked.
+/// The members of a record value as they were read, before their rules are checked. `user_id` and
+/// `project_id` hold the JSON value of the member as it was written, so that a member of the wrong
+/// JSON type is an invalid scope and not a malformed envelope.
 struct Envelope {
     id: String,
     r#type: String,
     occurred_at: String,
     data: Value,
+    user_id: Option<Value>,
+    project_id: Option<Value>,
 }
 
 impl Envelope {
-    /// Checks the rules of `id`, `type` and `occurredAt` and writes the event object.
+    /// Checks the rules of `id`, `type`, `occurredAt` and the scope, and writes the event object.
     fn into_event(self, offset: Offset) -> Result<StoredEvent, RejectReason> {
         let id = parse_id(&self.id)?;
         let event_type = EventType::new(self.r#type).map_err(|_error| RejectReason::Type)?;
         if !is_utc_time(&self.occurred_at) {
             return Err(RejectReason::OccurredAt);
         }
+        let scope = Scope::new(scope_id(self.user_id)?, scope_id(self.project_id)?);
         let mut buffer = Uuid::encode_buffer();
         let object = EventObject {
             id: id.hyphenated().encode_lower(&mut buffer),
@@ -130,6 +143,7 @@ impl Envelope {
             sequence: offset.sequence(),
             id,
             event_type,
+            scope,
             json,
         })
     }
@@ -165,13 +179,15 @@ impl<'de> Visitor<'de> for EnvelopeVisitor {
     }
 }
 
-/// The four members met so far.
+/// The members met so far.
 #[derive(Default)]
 struct Members {
     id: Option<String>,
     r#type: Option<String>,
     occurred_at: Option<String>,
     data: Option<Value>,
+    user_id: Option<Value>,
+    project_id: Option<Value>,
 }
 
 impl Members {
@@ -182,6 +198,8 @@ impl Members {
             "type" => self.r#type = Some(map.next_value()?),
             "occurredAt" => self.occurred_at = Some(map.next_value()?),
             "data" => self.data = Some(map.next_value()?),
+            "userId" => self.user_id = Some(map.next_value()?),
+            "projectId" => self.project_id = Some(map.next_value()?),
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -198,6 +216,8 @@ impl Members {
                 .occurred_at
                 .ok_or_else(|| E::missing_field("occurredAt"))?,
             data: self.data.ok_or_else(|| E::missing_field("data"))?,
+            user_id: self.user_id,
+            project_id: self.project_id,
         })
     }
 }
@@ -210,6 +230,18 @@ struct EventObject<'a> {
     r#type: &'a str,
     occurred_at: &'a str,
     data: &'a Value,
+}
+
+/// The scope id of an optional member: none when the member is absent, else a string that
+/// follows the grammar of scope ids. Any other JSON value, `null` included, is an invalid scope.
+fn scope_id(member: Option<Value>) -> Result<Option<ScopeId>, RejectReason> {
+    match member {
+        None => Ok(None),
+        Some(Value::String(text)) => ScopeId::new(text)
+            .map(Some)
+            .map_err(|_error| RejectReason::Scope),
+        Some(_other) => Err(RejectReason::Scope),
+    }
 }
 
 /// A UUID in the 36-character hyphenated form, letters in either case. `Uuid::try_parse` also

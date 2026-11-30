@@ -16,7 +16,7 @@ use axum::http::header::{
 use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use event_stream_domain::{
-    Cursor, EventType, Offset, StoredEvent, TopicError, TopicRecord, TopicReplay,
+    Cursor, EventType, Offset, Scope, StoredEvent, TopicError, TopicRecord, TopicReplay,
 };
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use shared_application::http::Problem;
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
 use test_support::bus::FakeQueryBus;
-use test_support::fixture::stored_event;
+use test_support::fixture::{scope, stored_event};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
@@ -437,8 +437,8 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
     let hub = Hub::new(SETTINGS);
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _first = hub.register(&types).unwrap();
-    let _second = hub.register(&types).unwrap();
+    let _first = hub.register(&types, &Scope::default()).unwrap();
+    let _second = hub.register(&types, &Scope::default()).unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,
@@ -1071,6 +1071,211 @@ async fn invalid_types_are_422_with_one_violation_on_types(
     assert_eq!(node.hub.subscriber_count(), 0);
 }
 
+// ---- scope ----
+
+/// The event `id` of `event_type` for the user `user` and the project `project`.
+fn scoped(id: u64, event_type: &str, user: Option<&str>, project: Option<&str>) -> StoredEvent {
+    StoredEvent {
+        scope: scope(user, project),
+        ..event(id, event_type)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_streams_of_one_type_receive_only_the_events_of_their_user() {
+    let node = ready(1_000);
+    let (_head, mut first) = open(
+        node.state.clone(),
+        get("/events/stream?types=user.created&userId=u1"),
+    )
+    .await;
+    let (_head, mut second) = open(
+        node.state.clone(),
+        get("/events/stream?types=user.created&userId=u2"),
+    )
+    .await;
+    let (_head, mut unscoped) =
+        open(node.state.clone(), get("/events/stream?types=user.created")).await;
+
+    node.pass(&scoped(1_001, "user.created", Some("u1"), None));
+    node.pass(&scoped(1_002, "user.created", Some("u2"), None));
+    node.pass(&event(1_003, "user.created"));
+
+    assert_eq!(
+        chunk(&mut first).await,
+        Some(frames(&[(1_001, "user.created"), (1_003, "user.created")]))
+    );
+    assert!(silent(&mut first, WAIT).await);
+    assert_eq!(
+        chunk(&mut second).await,
+        Some(frames(&[(1_002, "user.created"), (1_003, "user.created")]))
+    );
+    assert!(silent(&mut second, WAIT).await);
+    assert_eq!(
+        chunk(&mut unscoped).await,
+        Some(frames(&[(1_003, "user.created")]))
+    );
+    assert!(silent(&mut unscoped, WAIT).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_a_user_and_a_project_receives_an_event_only_when_both_match() {
+    let node = ready(1_000);
+    let (_head, mut body) = open(
+        node.state.clone(),
+        get("/events/stream?types=a&userId=u1&projectId=p1"),
+    )
+    .await;
+
+    node.pass(&scoped(1_001, "a", Some("u1"), Some("p2")));
+    node.pass(&scoped(1_002, "a", Some("u1"), Some("p1")));
+    node.pass(&scoped(1_003, "a", None, Some("p1")));
+    node.pass(&scoped(1_004, "a", Some("u2"), None));
+    node.pass(&scoped(1_005, "a", None, Some("p2")));
+
+    assert_eq!(
+        chunk(&mut body).await,
+        Some(frames(&[(1_002, "a"), (1_003, "a")]))
+    );
+    assert!(silent(&mut body, WAIT).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_replays_only_the_events_of_the_scope_in_id_order() {
+    let node = ready(0);
+    node.pass(&scoped(1, "user.created", Some("u1"), None));
+    node.pass(&scoped(2, "user.created", Some("u2"), None));
+    node.pass(&scoped(3, "user.created", None, Some("p1")));
+    node.pass(&event(4, "user.created"));
+    node.pass(&scoped(5, "user.created", Some("u2"), None));
+    node.pass(&scoped(6, "user.created", Some("u1"), None));
+
+    let (head, mut body) = open(
+        node.state.clone(),
+        get_after("/events/stream?types=user.created&userId=u1", "0"),
+    )
+    .await;
+
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(
+        chunk(&mut body).await,
+        Some(frames(&[
+            (1, "user.created"),
+            (4, "user.created"),
+            (6, "user.created")
+        ]))
+    );
+    assert!(silent(&mut body, WAIT).await);
+}
+
+#[rstest]
+#[case::empty_user("userId=", &[("userId", "length")])]
+#[case::empty_project("projectId=", &[("projectId", "length")])]
+#[case::space("userId=a%20b", &[("userId", "pattern")])]
+#[case::slash("projectId=a%2Fb", &[("projectId", "pattern")])]
+#[case::too_long(&format!("userId={}", "a".repeat(129)), &[("userId", "length")])]
+#[case::both("userId=a%20b&projectId=", &[("projectId", "length"), ("userId", "pattern")])]
+#[tokio::test(start_paused = true)]
+async fn an_invalid_scope_is_422_with_a_violation_on_each_faulty_parameter(
+    #[case] scope_query: &str,
+    #[case] expected: &[(&str, &str)],
+) {
+    let node = ready(1_000);
+
+    let reply = send(
+        node.state.clone(),
+        &format!("/events/stream?types=a&{scope_query}"),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.content_type, PROBLEM);
+    let body = reply.json();
+    assert_eq!(body["type"], "/problems/validation-failed");
+    let violations: Vec<(&str, &str)> = body["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|violation| {
+            (
+                violation["propertyPath"].as_str().unwrap(),
+                violation["code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(violations, expected);
+    assert_eq!(node.hub.subscriber_count(), 0);
+}
+
+#[rstest]
+#[case::before_a_bad_cursor("types=a&userId=a%20b&lastEventId=abc", "userId")]
+#[case::types_first("types=A&userId=a%20b", "types")]
+#[tokio::test(start_paused = true)]
+async fn the_types_are_checked_before_the_scope_and_the_scope_before_the_cursor(
+    #[case] query: &str,
+    #[case] path: &str,
+) {
+    let node = refusing(8, Life::Unstarted);
+
+    let reply = send(node.state.clone(), &format!("/events/stream?{query}")).await;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = reply.json();
+    let violations = body["violations"].as_array().unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0]["propertyPath"], path);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scope_parameter_given_twice_is_400_naming_it() {
+    let node = ready(1_000);
+
+    let reply = send(
+        node.state.clone(),
+        "/events/stream?types=a&userId=u1&userId=u2",
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.json()["detail"].as_str().unwrap().contains("userId"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_problem_and_no_log_entry_holds_an_id_of_the_request() {
+    let (recorder, _guard) = LogRecorder::install();
+    let starting = refusing(8, Life::Unstarted);
+
+    let invalid = send(
+        starting.state.clone(),
+        "/events/stream?types=a&userId=secret%20user",
+    )
+    .await;
+    let refused = send(
+        starting.state.clone(),
+        "/events/stream?types=a&userId=hidden-user&projectId=hidden-project",
+    )
+    .await;
+
+    assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    let lines = recorder.lines();
+    let texts = [
+        String::from_utf8(invalid.body).unwrap(),
+        String::from_utf8(refused.body).unwrap(),
+        format!("{lines:?}"),
+    ];
+    for text in texts {
+        for id in [
+            "secret user",
+            "secret%20user",
+            "hidden-user",
+            "hidden-project",
+        ] {
+            assert!(!text.contains(id), "{text} holds {id}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_hundred_distinct_names_with_repeats_open_a_stream() {
     let node = ready(1_000);
@@ -1461,6 +1666,44 @@ async fn invalid_types_on_the_websocket_route_are_422_before_the_503_and_the_upg
 }
 
 #[rstest]
+#[case::empty_user("types=a&userId=", "userId", "length")]
+#[case::pattern_project("projectId=a%20b", "projectId", "pattern")]
+#[case::too_long_user(&format!("userId={}", "a".repeat(129)), "userId", "length")]
+#[tokio::test(start_paused = true)]
+async fn an_invalid_scope_on_the_websocket_route_is_422_before_the_503_and_the_upgrade(
+    #[case] query: &str,
+    #[case] path: &str,
+    #[case] code: &str,
+) {
+    let node = refusing(8, Life::Unstarted);
+
+    let reply = send(node.state.clone(), &format!("/events/ws?{query}")).await;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.content_type, PROBLEM);
+    let body = reply.json();
+    let violations = body["violations"].as_array().unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0]["propertyPath"], path);
+    assert_eq!(violations[0]["code"], code);
+    assert_eq!(node.hub.subscriber_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scope_on_the_websocket_route_is_checked_before_the_cursor() {
+    let node = refusing(8, Life::Unstarted);
+
+    let reply = send(
+        node.state.clone(),
+        "/events/ws?userId=a%20b&lastEventId=abc",
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.json()["violations"][0]["propertyPath"], "userId");
+}
+
+#[rstest]
 #[case::empty("")]
 #[case::text("abc")]
 #[case::negative("-1")]
@@ -1723,6 +1966,8 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
         parameter_names(operation),
         named(&[
             ("types", "query", true),
+            ("userId", "query", false),
+            ("projectId", "query", false),
             ("lastEventId", "query", false),
             ("Last-Event-ID", "header", false),
         ])
@@ -1789,6 +2034,8 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
         parameter_names(operation),
         named(&[
             ("types", "query", false),
+            ("userId", "query", false),
+            ("projectId", "query", false),
             ("lastEventId", "query", false),
             ("Connection", "header", true),
             ("Upgrade", "header", true),

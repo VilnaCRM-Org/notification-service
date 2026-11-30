@@ -1,0 +1,71 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+{{- $port := int .Values.containerPort -}}
+{{- /* A peer with no selector at all admits every pod, so a missing selector is an error, never a policy. */ -}}
+{{- $gateway := dict -}}
+{{- with $np.ingress.gateway.namespaceSelector }}{{ $_ := set $gateway "namespaceSelector" . }}{{ end -}}
+{{- with $np.ingress.gateway.podSelector }}{{ $_ := set $gateway "podSelector" . }}{{ end -}}
+{{- if not $gateway -}}
+{{- fail "networkPolicy.ingress.gateway needs a podSelector or a namespaceSelector: the service admits the API gateway only, and an empty peer would admit every pod" -}}
+{{- end -}}
+{{- $from := list $gateway -}}
+{{- if $np.ingress.prometheus.enabled -}}
+{{- $prometheus := dict -}}
+{{- with $np.ingress.prometheus.namespaceSelector }}{{ $_ := set $prometheus "namespaceSelector" . }}{{ end -}}
+{{- with $np.ingress.prometheus.podSelector }}{{ $_ := set $prometheus "podSelector" . }}{{ end -}}
+{{- if not $prometheus -}}
+{{- fail "networkPolicy.ingress.prometheus needs a podSelector or a namespaceSelector when it is enabled" -}}
+{{- end -}}
+{{- $from = append $from $prometheus -}}
+{{- end -}}
+{{- range $np.ingress.additionalFrom -}}
+{{- $from = append $from . -}}
+{{- end -}}
+{{- $kafka := dict -}}
+{{- with $np.egress.kafka.namespaceSelector }}{{ $_ := set $kafka "namespaceSelector" . }}{{ end -}}
+{{- with $np.egress.kafka.podSelector }}{{ $_ := set $kafka "podSelector" . }}{{ end -}}
+{{- $dns := dict -}}
+{{- with $np.egress.dns.namespaceSelector }}{{ $_ := set $dns "namespaceSelector" . }}{{ end -}}
+{{- with $np.egress.dns.podSelector }}{{ $_ := set $dns "podSelector" . }}{{ end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "notification-service.fullname" . }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "notification-service.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- toYaml $from | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+  egress:
+    {{- if $kafka }}
+    - to:
+        {{- toYaml (list $kafka) | nindent 8 }}
+      ports:
+        {{- range $np.egress.kafka.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- if $dns }}
+    - to:
+        {{- toYaml (list $dns) | nindent 8 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- with $np.egress.additionalTo }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

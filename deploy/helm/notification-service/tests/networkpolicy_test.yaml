@@ -1,0 +1,164 @@
+suite: network policy
+templates:
+  - templates/networkpolicy.yaml.txt
+values:
+  - ../ci/minimal-values.yaml
+tests:
+  - it: selects the pods of the release
+    asserts:
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: notification-service
+            app.kubernetes.io/instance: RELEASE-NAME
+      - equal:
+          path: spec.policyTypes
+          value:
+            - Ingress
+            - Egress
+
+  - it: admits only the pods of the API gateway to the service port
+    asserts:
+      - lengthEqual:
+          path: spec.ingress
+          count: 1
+      - equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: api-gateway-service
+            ports:
+              - protocol: TCP
+                port: 8081
+
+  - it: joins the namespace and the pod selector of the gateway in one peer, so a pod must match both
+    set:
+      networkPolicy.ingress.gateway.namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gateway
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: gateway
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: api-gateway-service
+
+  - it: never renders an unrestricted ingress, so a gateway without a selector is an error
+    set:
+      networkPolicy.ingress.gateway.podSelector: null
+    asserts:
+      - failedTemplate:
+          errorPattern: networkPolicy.ingress.gateway needs a podSelector or a namespaceSelector
+
+  - it: admits Prometheus only when asked to
+    set:
+      networkPolicy.ingress.prometheus.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.ingress[0].from
+          count: 2
+      - equal:
+          path: spec.ingress[0].from[1]
+          value:
+            namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: monitoring
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: prometheus
+
+  - it: appends further peers to the ingress rule
+    set:
+      networkPolicy.ingress.additionalFrom:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+    asserts:
+      - equal:
+          path: spec.ingress[0].from[1]
+          value:
+            ipBlock:
+              cidr: 10.20.0.0/16
+
+  - it: allows egress to the Kafka brokers and to DNS only
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+      - equal:
+          path: spec.egress[0]
+          value:
+            to:
+              - podSelector:
+                  matchLabels:
+                    strimzi.io/kind: Kafka
+            ports:
+              - protocol: TCP
+                port: 9092
+              - protocol: TCP
+                port: 9093
+      - equal:
+          path: spec.egress[1]
+          value:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+            ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+
+  - it: points the Kafka egress at the namespace of the cluster
+    set:
+      networkPolicy.egress.kafka.namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kafka
+    asserts:
+      - equal:
+          path: spec.egress[0].to[0].namespaceSelector
+          value:
+            matchLabels:
+              kubernetes.io/metadata.name: kafka
+
+  - it: leaves the Kafka rule to additionalTo for a broker outside the cluster
+    set:
+      networkPolicy.egress.kafka.podSelector: null
+      networkPolicy.egress.additionalTo:
+        - to:
+            - ipBlock:
+                cidr: 192.0.2.10/32
+          ports:
+            - protocol: TCP
+              port: 9093
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+      - equal:
+          path: spec.egress[1].to[0].ipBlock.cidr
+          value: 192.0.2.10/32
+
+  - it: follows a changed container port
+    set:
+      containerPort: 9000
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 9000
+
+  - it: renders nothing when the policy is switched off
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

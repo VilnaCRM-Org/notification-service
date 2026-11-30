@@ -9,13 +9,15 @@
 //! one `Event` per frame and hands each event id to the link (FR-10).
 
 use std::borrow::Cow;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_graphql::parser::types::Field;
-use async_graphql::registry::Registry;
+use async_graphql::registry::{Deprecation, MetaInputValue, MetaType, Registry};
 use async_graphql::{
-    Context, ContextSelectionSet, Json, Object, OutputType, Positioned, ServerResult,
+    Context, ContextSelectionSet, InputType, Json, Object, OutputType, Positioned, Response,
+    ServerResult, SubscriptionType,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{Sequence, Transport};
@@ -26,7 +28,7 @@ use tokio::sync::watch;
 
 use super::state;
 use crate::http::EventStreamState;
-use crate::http::dto::{CursorFault, parse_names, read_cursor, types_problem};
+use crate::http::dto::{CursorFault, parse_names, parse_scope, read_cursor, types_problem};
 use crate::http::frame::Frame;
 use crate::http::hub::HubError;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
@@ -214,24 +216,28 @@ fn link<'ctx>(ctx: &Context<'ctx>) -> async_graphql::Result<&'ctx StreamLink> {
         .map_err(|_error| problem_to_error(Problem::internal(&MissingLink)))
 }
 
-/// The subscription the arguments ask for: the types first, then the cursor of the carrier that
-/// wins, the header over the argument (FR-11, FR-13).
+/// The subscription the arguments ask for: the types first, then the scope, then the cursor of the
+/// carrier that wins, the header over the argument (FR-11, FR-13).
 ///
 /// # Errors
 ///
-/// The 422 problem of the first faulty argument, with one violation.
+/// The 422 problem of the first faulty argument group: one violation for the types or the cursor,
+/// one for each faulty id of the scope.
 fn request(
     types: &[String],
+    scope: (Option<&str>, Option<&str>),
     link: &StreamLink,
     last_event_id: Option<&str>,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
+    let scope = parse_scope(scope.0, scope.1)?;
     let cursor =
         read_cursor(link.last_event_id(), last_event_id).map_err(CursorFault::violation)?;
     Ok(SubscriptionRequest {
         types,
         cursor,
         transport: Transport::GraphqlSse,
+        scope,
     })
 }
 
@@ -284,25 +290,137 @@ async fn next_event((mut subscription, link): Live) -> Option<(EventObject, Live
     None
 }
 
-/// Subscription root of the event stream.
-#[derive(Debug, Default)]
-pub struct EventStreamSubscription;
+/// The name of the subscription field.
+const EVENTS: &str = "events";
+/// The argument of the field that lists the event types.
+const TYPES: &str = "types";
+/// The argument of the field that scopes the events to one user.
+const USER_ID: &str = "userId";
+/// The argument of the field that scopes the events to one project.
+const PROJECT_ID: &str = "projectId";
+/// The argument of the field that resumes after an event id.
+const LAST_EVENT_ID: &str = "lastEventId";
 
-#[async_graphql::Subscription]
-impl EventStreamSubscription {
-    /// Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
+/// The arguments of the `events` field.
+///
+/// The field has four arguments and the `Subscription` macro passes each one as a parameter of
+/// the resolver, next to `self` and the context, which is more than the argument limit of the
+/// lint policy. The macro-declared field therefore has no argument: the root declares the four
+/// in the schema ([`declare_arguments`]) and the resolver reads them here, from the same
+/// selection, with the same coercion as the macro.
+#[derive(Debug)]
+struct Arguments {
+    types: Vec<String>,
+    user_id: Option<String>,
+    project_id: Option<String>,
+    last_event_id: Option<String>,
+}
+
+impl Arguments {
+    /// The arguments of the selected `events` field.
+    ///
+    /// # Errors
+    ///
+    /// The server error of an argument that does not coerce to its declared type; the validation
+    /// of the document rejects such a document before the field runs.
+    fn read(ctx: &Context<'_>) -> async_graphql::Result<Self> {
+        Ok(Self {
+            types: ctx.param_value::<Vec<String>>(TYPES, None)?.1,
+            user_id: ctx.param_value::<Option<String>>(USER_ID, None)?.1,
+            project_id: ctx.param_value::<Option<String>>(PROJECT_ID, None)?.1,
+            last_event_id: ctx.param_value::<Option<String>>(LAST_EVENT_ID, None)?.1,
+        })
+    }
+
+    /// The scope of the subscription: the user id and the project id.
+    fn scope(&self) -> (Option<&str>, Option<&str>) {
+        (self.user_id.as_deref(), self.project_id.as_deref())
+    }
+}
+
+/// One argument of the field, without description, default or directive.
+fn argument(name: &str, ty: String) -> (String, MetaInputValue) {
+    let value = MetaInputValue {
+        name: name.to_owned(),
+        description: None,
+        ty,
+        deprecation: Deprecation::NoDeprecated,
+        default_value: None,
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        is_secret: false,
+        directive_invocations: Vec::new(),
+    };
+    (name.to_owned(), value)
+}
+
+/// Adds the four arguments to the `events` field that the macro registered without any.
+fn declare_arguments(registry: &mut Registry) {
+    let required_names = <Vec<String> as InputType>::create_type_info(registry);
+    let optional_id = <Option<String> as InputType>::create_type_info(registry);
+    if let Some(MetaType::Object { fields, .. }) = registry.types.get_mut(&*Events::type_name())
+        && let Some(field) = fields.get_mut(EVENTS)
+    {
+        field.args.extend([
+            argument(TYPES, required_names),
+            argument(USER_ID, optional_id.clone()),
+            argument(PROJECT_ID, optional_id.clone()),
+            argument(LAST_EVENT_ID, optional_id),
+        ]);
+    }
+}
+
+/// The `events` field, declared with the `Subscription` macro and without arguments.
+#[derive(Debug, Default)]
+struct Events;
+
+#[async_graphql::Subscription(name = "EventStreamSubscription")]
+impl Events {
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
     async fn events(
         &self,
         ctx: &Context<'_>,
-        types: Vec<String>,
-        last_event_id: Option<String>,
     ) -> async_graphql::Result<impl Stream<Item = EventObject>> {
         let state = state(ctx)?;
         let link = link(ctx)?;
-        let request = request(&types, link, last_event_id.as_deref()).map_err(problem_to_error)?;
+        let arguments = Arguments::read(ctx)?;
+        let request = request(
+            &arguments.types,
+            arguments.scope(),
+            link,
+            arguments.last_event_id.as_deref(),
+        )
+        .map_err(problem_to_error)?;
         let subscription = open(state, link, request)?;
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
         std::future::ready(Ok(events(subscription, link.clone()))).await
+    }
+}
+
+/// Subscription root of the event stream: the `events` field with its four arguments.
+#[derive(Debug, Default)]
+pub struct EventStreamSubscription;
+
+/// The one `events` field; it holds no state, so the root lends the same value to every request.
+static EVENTS_FIELD: Events = Events;
+
+impl SubscriptionType for EventStreamSubscription {
+    fn type_name() -> Cow<'static, str> {
+        Events::type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> String {
+        let name = Events::create_type_info(registry);
+        declare_arguments(registry);
+        name
+    }
+
+    fn create_field_stream<'life>(
+        &'life self,
+        ctx: &'life Context<'_>,
+    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'life>>> {
+        EVENTS_FIELD.create_field_stream(ctx)
     }
 }
 
