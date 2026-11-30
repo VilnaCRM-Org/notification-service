@@ -11,13 +11,15 @@ use async_graphql::{
     SDLExportOptions, Schema, Variables,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::{Cursor, Offset, Sequence, TopicError, TopicRecord, TopicReplay};
+use event_stream_domain::{
+    Cursor, Offset, Sequence, StoredEvent, TopicError, TopicRecord, TopicReplay,
+};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rstest::rstest;
 use serde_json::{Value, json};
 use test_support::bus::FakeQueryBus;
-use test_support::fixture::stored_event;
+use test_support::fixture::{scope, stored_event};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
@@ -362,8 +364,8 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, types: [String!]!): Event!
+  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
+  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 "#;
 
@@ -547,8 +549,9 @@ const WINDOW: usize = 100;
 /// A subscription of `a` that selects every field of `Event`.
 const EVENTS: &str = r#"subscription { events(types: ["a"]) { id type data } }"#;
 
-/// A subscription whose arguments are the variables `types` and `lastEventId`.
-const WITH_VARIABLES: &str = "subscription($types: [String!]!, $lastEventId: String) { events(types: $types, lastEventId: $lastEventId) { id } }";
+/// A subscription whose arguments are the variables `types`, `userId`, `projectId` and
+/// `lastEventId`.
+const WITH_VARIABLES: &str = "subscription($types: [String!]!, $userId: String, $projectId: String, $lastEventId: String) { events(types: $types, userId: $userId, projectId: $projectId, lastEventId: $lastEventId) { id } }";
 
 const HEADER_MESSAGE: &str = "Last-Event-ID must be a decimal unsigned 64-bit integer";
 const PARAMETER_MESSAGE: &str = "lastEventId must be a decimal unsigned 64-bit integer";
@@ -624,6 +627,22 @@ impl Fixture {
     /// What the tail does with a valid event: the window first, then the hub.
     fn pass(&self, id: u64, event_type: &str) -> Option<Delivery> {
         let event = stored_event(id, event_type, &event_json(id));
+        self.node.window.push(Arc::new(event.clone()));
+        self.node.hub.deliver(&event)
+    }
+
+    /// [`Fixture::pass`] for an event of the user `user` and the project `project`.
+    fn pass_scoped(
+        &self,
+        id: u64,
+        event_type: &str,
+        user: Option<&str>,
+        project: Option<&str>,
+    ) -> Option<Delivery> {
+        let event = StoredEvent {
+            scope: scope(user, project),
+            ..stored_event(id, event_type, &event_json(id))
+        };
         self.node.window.push(Arc::new(event.clone()));
         self.node.hub.deliver(&event)
     }
@@ -1002,6 +1021,137 @@ async fn invalid_arguments_yield_one_validation_error_register_nothing_and_log_n
     for value in ["User.Created", "abc", "-1", "t100"] {
         assert!(!written.contains(value), "{written}");
     }
+}
+
+/// The `VALIDATION_FAILED` result of `document` with its violations, each `(path, code)`.
+fn scope_failed(document: &str, violations: &[(&str, &str)]) -> Value {
+    let violations: Vec<Value> = violations
+        .iter()
+        .map(|(path, code)| {
+            let message = if *code == "length" {
+                "A user id or a project id must contain between 1 and 128 characters."
+            } else {
+                "A user id or a project id must match ^[A-Za-z0-9._:-]+$."
+            };
+            json!({"propertyPath": path, "message": message, "code": code})
+        })
+        .collect();
+    error_result(
+        document,
+        json!({
+            "message": "The request failed validation.",
+            "extensions": {"code": "VALIDATION_FAILED", "violations": violations},
+        }),
+    )
+}
+
+#[rstest]
+#[case::an_empty_user(json!({"types": ["a"], "userId": ""}), &[("userId", "length")])]
+#[case::an_empty_project(json!({"types": ["a"], "projectId": ""}), &[("projectId", "length")])]
+#[case::a_user_of_129_characters(json!({"types": ["a"], "userId": "u".repeat(129)}), &[("userId", "length")])]
+#[case::a_user_that_breaks_the_pattern(json!({"types": ["a"], "userId": "a b"}), &[("userId", "pattern")])]
+#[case::a_project_that_breaks_the_pattern(json!({"types": ["a"], "projectId": "a/b"}), &[("projectId", "pattern")])]
+#[case::both_faulty(json!({"types": ["a"], "userId": "a b", "projectId": ""}), &[("projectId", "length"), ("userId", "pattern")])]
+#[case::a_scope_fault_before_a_cursor_fault(json!({"types": ["a"], "userId": "a b", "lastEventId": "abc"}), &[("userId", "pattern")])]
+#[tokio::test(start_paused = true)]
+async fn an_invalid_scope_yields_one_validation_error_register_nothing_and_log_nothing(
+    #[case] variables: Value,
+    #[case] violations: &[(&str, &str)],
+) {
+    let (recorder, _guard) = LogRecorder::install();
+    let fixture = Fixture::ready();
+    let link = StreamLink::new(None);
+
+    let mut responses = fixture.run(with_variables(variables), &link);
+
+    let answer = next(&mut responses).await.unwrap();
+    assert_eq!(answer, scope_failed(WITH_VARIABLES, violations));
+    assert_eq!(next(&mut responses).await, None);
+    assert_eq!(fixture.subscribers(), 0);
+    assert_eq!(link.phase(), StreamPhase::Pending);
+    assert_eq!(recorder.lines(), Vec::<LogLine>::new());
+    let written = answer.to_string();
+    for value in ["a b", "a/b", "abc"] {
+        assert!(!written.contains(value), "{written}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_types_are_checked_before_the_scope() {
+    let fixture = Fixture::ready();
+    let link = StreamLink::new(None);
+
+    let mut responses = fixture.run(
+        with_variables(json!({"types": ["User.Created"], "userId": "a b"})),
+        &link,
+    );
+
+    let answer = next(&mut responses).await.unwrap();
+    assert_eq!(
+        answer["errors"][0]["extensions"]["violations"][0]["propertyPath"],
+        "types"
+    );
+    assert_eq!(fixture.subscribers(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_subscriptions_of_one_type_receive_only_the_events_of_their_user() {
+    let fixture = Fixture::ready();
+    let document = |user: &str| {
+        format!(r#"subscription {{ events(types: ["a"], userId: "{user}") {{ id type data }} }}"#)
+    };
+    let first_link = StreamLink::new(None);
+    let second_link = StreamLink::new(None);
+    let unscoped_link = StreamLink::new(None);
+    let mut first = fixture.subscribe(&document("u1"), &first_link);
+    let mut second = fixture.subscribe(&document("u2"), &second_link);
+    let mut unscoped = fixture.subscribe(EVENTS, &unscoped_link);
+    assert!(quiet(&mut first).await);
+    assert!(quiet(&mut second).await);
+    assert!(quiet(&mut unscoped).await);
+    for link in [&first_link, &second_link, &unscoped_link] {
+        link.release();
+    }
+
+    fixture.pass_scoped(1_001, "a", Some("u1"), None);
+    fixture.pass_scoped(1_002, "a", Some("u2"), None);
+    fixture.pass(1_003, "a");
+
+    assert_eq!(next(&mut first).await, Some(result(1_001, "a")));
+    assert_eq!(next(&mut first).await, Some(result(1_003, "a")));
+    assert!(quiet(&mut first).await);
+    assert_eq!(next(&mut second).await, Some(result(1_002, "a")));
+    assert_eq!(next(&mut second).await, Some(result(1_003, "a")));
+    assert!(quiet(&mut second).await);
+    assert_eq!(next(&mut unscoped).await, Some(result(1_003, "a")));
+    assert!(quiet(&mut unscoped).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_project_subscription_and_a_resume_keep_only_the_events_of_the_project() {
+    let fixture = Fixture::ready();
+    fixture.pass_scoped(1_001, "a", None, Some("p1"));
+    fixture.pass_scoped(1_002, "a", None, Some("p2"));
+    fixture.pass(1_003, "a");
+    fixture.pass_scoped(1_004, "a", Some("u1"), Some("p1"));
+    let link = StreamLink::new(None);
+    let mut responses = fixture.run(
+        with_variables(json!({
+            "types": ["a"], "projectId": "p1", "userId": "u1", "lastEventId": "1000"
+        })),
+        &link,
+    );
+    assert!(quiet(&mut responses).await);
+    link.release();
+
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let answer = next(&mut responses).await.unwrap();
+        ids.push(answer["data"]["events"]["id"].as_str().unwrap().to_owned());
+    }
+
+    assert_eq!(ids, ["1001", "1003", "1004"]);
+    assert!(quiet(&mut responses).await);
 }
 
 #[rstest]

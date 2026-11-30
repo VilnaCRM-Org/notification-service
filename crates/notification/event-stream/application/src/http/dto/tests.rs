@@ -9,14 +9,15 @@ use shared_domain::PageRequest;
 use utoipa::{IntoParams, PartialSchema as _, ToSchema as _};
 use validator::Validate as _;
 
-use event_stream_domain::{Cursor, EventType, InvalidEvent, Sequence};
+use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, Sequence};
 
 use super::{
     CONNECTION_TEXT, CURSOR_HEADER_TEXT, CURSOR_PARAMETER_TEXT, CURSOR_PATTERN, Command,
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, KEY_TEXT, ListEventTypesParams,
-    NAME_PATTERN, STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT, VERSION_TEXT,
-    WS_TYPES, WsParams, parse_cursor, parse_names, parse_types, read_cursor, types_problem,
+    NAME_PATTERN, PROJECT_ID_TEXT, STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT,
+    USER_ID_TEXT, VERSION_TEXT, WS_TYPES, WsParams, parse_cursor, parse_names, parse_scope,
+    parse_types, read_cursor, types_problem,
 };
 use crate::http::subscription::Subscription;
 use crate::query::EventTypeView;
@@ -866,26 +867,130 @@ fn documented_cursor(name: &str, location: &str, description: &str) -> Value {
     })
 }
 
+fn documented_scope(name: &str, description: &str, example: &str) -> Value {
+    json!({
+        "name": name,
+        "in": "query",
+        "description": description,
+        "required": false,
+        "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+        },
+        "example": example,
+    })
+}
+
 #[test]
-fn the_stream_parameters_document_the_required_names_and_the_cursor() {
+fn the_stream_parameters_document_the_required_names_the_scope_and_the_cursor() {
     assert_eq!(
         parameters::<StreamParams>(),
         json!([
             documented_types(true, STREAM_TYPES),
+            documented_scope("userId", USER_ID_TEXT, "5f2c9a1e"),
+            documented_scope("projectId", PROJECT_ID_TEXT, "acme-web"),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
         ])
     );
 }
 
 #[test]
-fn the_websocket_parameters_document_the_optional_names_and_the_cursor() {
+fn the_websocket_parameters_document_the_optional_names_the_scope_and_the_cursor() {
     assert_eq!(
         parameters::<WsParams>(),
         json!([
             documented_types(false, WS_TYPES),
+            documented_scope("userId", USER_ID_TEXT, "5f2c9a1e"),
+            documented_scope("projectId", PROJECT_ID_TEXT, "acme-web"),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
         ])
     );
+}
+
+#[test]
+fn the_scope_descriptions_state_the_matching_rule_and_the_gateway() {
+    for text in [USER_ID_TEXT, PROJECT_ID_TEXT] {
+        assert!(text.contains("API gateway"), "{text}");
+        assert!(text.contains("422"), "{text}");
+        assert!(text.contains("`^[A-Za-z0-9._:-]+$`"), "{text}");
+    }
+    assert!(PROJECT_ID_TEXT.contains("only when both match"));
+}
+
+fn scope_violation(path: &str, code: &str) -> Value {
+    json!({"propertyPath": path, "message": "", "code": code})
+}
+
+/// The violations of the 422 problem of `parse_scope`, with the messages cleared.
+fn scope_violations(user: Option<&str>, project: Option<&str>) -> Value {
+    let problem = parse_scope(user, project).unwrap_err();
+    let mut body = serde_json::to_value(&problem).unwrap();
+    assert_eq!(body["status"], 422, "{body}");
+    let violations = body["violations"].as_array_mut().unwrap();
+    for entry in violations.iter_mut() {
+        assert!(
+            entry["message"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        );
+        entry["message"] = json!("");
+    }
+    Value::Array(violations.clone())
+}
+
+#[test]
+fn no_scope_member_is_an_unscoped_subscription() {
+    assert_eq!(parse_scope(None, None).unwrap(), Scope::default());
+}
+
+#[test]
+fn a_valid_scope_keeps_each_id_as_given() {
+    let scope = parse_scope(Some("u1"), Some("Acme:web.1_a-b")).unwrap();
+
+    assert_eq!(scope.user.unwrap().as_str(), "u1");
+    assert_eq!(scope.project.unwrap().as_str(), "Acme:web.1_a-b");
+}
+
+#[test]
+fn one_member_alone_makes_a_scope() {
+    let user = parse_scope(Some("u1"), None).unwrap();
+    let project = parse_scope(None, Some("p1")).unwrap();
+
+    assert!(user.user.is_some() && user.project.is_none());
+    assert!(project.user.is_none() && project.project.is_some());
+}
+
+#[rstest]
+#[case::empty_user(Some(""), None, json!([scope_violation("userId", "length")]))]
+#[case::empty_project(None, Some(""), json!([scope_violation("projectId", "length")]))]
+#[case::space_in_user(Some("a b"), None, json!([scope_violation("userId", "pattern")]))]
+#[case::slash_in_project(None, Some("a/b"), json!([scope_violation("projectId", "pattern")]))]
+#[case::both_faulty(
+    Some(""),
+    Some("a b"),
+    json!([scope_violation("projectId", "pattern"), scope_violation("userId", "length")])
+)]
+#[case::valid_user_faulty_project(Some("u1"), Some("a b"), json!([scope_violation("projectId", "pattern")]))]
+#[case::faulty_user_valid_project(Some("a b"), Some("p1"), json!([scope_violation("userId", "pattern")]))]
+fn a_faulty_id_is_one_422_violation_on_its_parameter(
+    #[case] user: Option<&str>,
+    #[case] project: Option<&str>,
+    #[case] expected: Value,
+) {
+    assert_eq!(scope_violations(user, project), expected);
+}
+
+#[test]
+fn a_too_long_id_is_a_length_violation_that_never_echoes_the_value() {
+    let long = "a".repeat(129);
+
+    let problem = parse_scope(Some(&long), None).unwrap_err();
+
+    let body = serde_json::to_string(&problem).unwrap();
+    assert!(body.contains(r#""code":"length""#), "{body}");
+    assert!(!body.contains(&long), "{body}");
 }
 
 #[test]

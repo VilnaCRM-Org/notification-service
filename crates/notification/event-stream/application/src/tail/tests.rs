@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, PageLimit, Refusal, Refused, Sequence, StoredEvent,
+    Batch, Cursor, EventType, Offset, PageLimit, Refusal, Refused, Scope, Sequence, StoredEvent,
     TopicError, TopicProbe, TopicRecord, TopicTail, Watermarks,
 };
 use shared_domain::Clock;
@@ -27,7 +27,7 @@ use super::{
     EventPublisher, RoundError, RoundFailed, TailEvents, TailPorts, TailSettings, TailState,
     TopicFault,
 };
-use crate::window::{Window, WindowRead};
+use crate::window::{Interest, Window, WindowRead};
 
 /// The bound of every awaited call; under paused time a call that pends reaches it at once.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -334,6 +334,17 @@ fn too_large(offset: u64) -> TopicRecord {
     }
 }
 
+/// A record with a valid envelope that also holds `members`, for example `"userId":"u1"`.
+fn with_members(offset: u64, members: &str) -> TopicRecord {
+    let mut value = envelope(offset, "{}");
+    value.pop();
+    value.extend_from_slice(format!(",{members}}}").as_bytes());
+    TopicRecord {
+        offset: Offset::new(offset),
+        value: Some(value),
+    }
+}
+
 /// The ids of the events the window holds, oldest first.
 fn held(window: &Window) -> Vec<u64> {
     let types = BTreeMap::from([(
@@ -344,7 +355,15 @@ fn held(window: &Window) -> Vec<u64> {
         rows: usize::MAX,
         bytes: usize::MAX,
     };
-    match window.read(window.start(), Cursor::new(u64::MAX), &types, limit) {
+    match window.read(
+        window.start(),
+        Cursor::new(u64::MAX),
+        Interest {
+            types: &types,
+            scope: &Scope::default(),
+        },
+        limit,
+    ) {
         WindowRead::Page { events, .. } => {
             events.iter().map(|event| event.sequence.value()).collect()
         }
@@ -1136,6 +1155,47 @@ async fn a_batch_publishes_valid_events_and_skips_invalid_records() {
     harness.fetches(vec![invalid(5)], 6);
     assert_eq!(harness.round().await, Ok(()));
     assert_eq!(harness.state().rejected, 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_with_a_malformed_scope_is_rejected_counted_and_never_published() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut harness = Harness::new(0);
+    harness.start(0, 0).await;
+    harness.fetches(
+        vec![
+            valid(0),
+            with_members(1, r#""userId":"a b""#),
+            with_members(2, r#""projectId":7"#),
+            with_members(3, r#""userId":"u1","projectId":"p1""#),
+            with_members(4, r#""userId":null"#),
+        ],
+        5,
+    );
+
+    assert_eq!(harness.round().await, Ok(()));
+
+    let published = harness.publisher.take();
+    assert_eq!(published.len(), 3, "{published:?}");
+    assert!(published[0].starts_with("publish 1 "), "{published:?}");
+    assert!(published[1].starts_with("publish 4 "), "{published:?}");
+    assert_eq!(published[2], "advance 5");
+    assert_eq!(held(&harness.window), vec![1]);
+    let state = harness.published();
+    assert_eq!(state.rejected, 3);
+    assert_eq!(state.position, Some(Cursor::new(5)));
+    let rejected = entries(&logs, "event record rejected");
+    assert_eq!(
+        rejected.iter().map(fields).collect::<Vec<_>>(),
+        vec![
+            vec![("offset", "1"), ("reason", "invalid scope")],
+            vec![("offset", "2"), ("reason", "invalid scope")],
+            vec![("offset", "4"), ("reason", "invalid scope")],
+        ]
+    );
+    for line in &rejected {
+        assert!(!format!("{line:?}").contains("a b"));
+    }
 }
 
 #[tokio::test(start_paused = true)]

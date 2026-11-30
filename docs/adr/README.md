@@ -24,10 +24,11 @@ These records explain why the structure of the service is what it is. Each one h
 | [0018](0018-sqs-stays.md) | SQS stays (superseded by [0023](0023-sqs-is-removed.md)) | D11, FR-29 |
 | [0019](0019-readiness-follows-the-freshness-of-the-tail.md) | Readiness follows the freshness of the tail (amended by [0023](0023-sqs-is-removed.md)) | design brief 3.7, FR-20, NFR-5, NFR-6 |
 | [0020](0020-postgresql-is-removed.md) | PostgreSQL is removed (amended by [0023](0023-sqs-is-removed.md)) | D10, FR-31, FR-32, FR-33, FR-34 |
-| [0021](0021-graphql-subscriptions-over-server-sent-events.md) | GraphQL subscriptions over Server-Sent Events (amended by [0022](0022-every-route-in-the-openapi-document.md)) | P1 to P20, FR-1 to FR-21, NFR-3, NFR-5, NFR-7, NFR-8 |
+| [0021](0021-graphql-subscriptions-over-server-sent-events.md) | GraphQL subscriptions over Server-Sent Events (amended by [0022](0022-every-route-in-the-openapi-document.md) and [0025](0025-scoped-subscriptions.md)) | P1 to P20, FR-1 to FR-21, NFR-3, NFR-5, NFR-7, NFR-8 |
 | [0022](0022-every-route-in-the-openapi-document.md) | Every route in the OpenAPI document | maintainer decisions of 2026-11-17 and M5 of 2026-11-21, FR-26 to FR-29, NFR-13, NFR-16, NFR-17, NFR-20 |
 | [0023](0023-sqs-is-removed.md) | SQS is removed | owner decision of 2026-11-22, D11 reversed, FR-29 |
 | [0024](0024-producer-contract-and-event-type-registry.md) | Producer contract and event type registry | issue #22, scope design shared with issue #16 |
+| [0025](0025-scoped-subscriptions.md) | Scoped subscriptions (amends [0021](0021-graphql-subscriptions-over-server-sent-events.md)) | issue #16, owner decisions on gateway authorization |
 | [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md) | The Kafka CA file is read at every connection | issue 19 |
 | [0028](0028-the-service-is-deployed-with-a-helm-chart.md) | The service is deployed with a Helm chart | issue 27 |
 

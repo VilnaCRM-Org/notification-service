@@ -6,8 +6,11 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use event_stream_domain::{Batch, Cursor, EventType, Offset, TopicError, TopicRecord, TopicReplay};
+use event_stream_domain::{
+    Batch, Cursor, EventType, Offset, Scope, TopicError, TopicRecord, TopicReplay,
+};
 use rstest::rstest;
+use test_support::fixture::scope;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
@@ -425,6 +428,7 @@ fn open_answers_the_refusal_of_the_hub_and_registers_nothing() {
     let request = SubscriptionRequest {
         types: names(&["a"]),
         cursor: None,
+        scope: Scope::default(),
     };
     let not_started = Subscriptions::new(
         Hub::new(HUB),
@@ -1284,6 +1288,156 @@ async fn a_subscriber_that_falls_behind_past_the_window_catches_up_from_kafka() 
     pass_all(&node, 41..=41);
     assert_eq!(ids(&mut subscription, 1).await, [41]);
     assert_eq!(node.hub.subscriber_count(), 1);
+}
+
+// ----- scope -----------------------------------------------------------------------------------
+
+/// The record at the offset of the event `id` with a valid envelope that also holds `members`, for
+/// example `"userId":"u1"`.
+fn record_with(id: u64, event_type: &str, members: &str) -> TopicRecord {
+    let value = format!(
+        r#"{{"id":"00000000-0000-0000-0000-{id:012x}","type":"{event_type}","occurredAt":"2026-01-01T00:00:00Z","data":{{"n":{id}}},{members}}}"#
+    );
+    TopicRecord {
+        offset: Offset::new(id.saturating_sub(1)),
+        value: Some(value.into_bytes()),
+    }
+}
+
+#[test]
+fn open_registers_the_scope_of_the_request_with_the_hub_entry() {
+    let (node, _replay) = quiet_node(1_000);
+
+    let subscription = node.open_scoped(&["a"], scope(Some("u1"), Some("p1")), None);
+
+    assert_eq!(subscription.scope, scope(Some("u1"), Some("p1")));
+    assert_eq!(node.open(&["a"], None).scope, Scope::default());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_subscription_receives_only_the_events_whose_scope_reaches_it() {
+    let (node, _replay) = quiet_node(0);
+    let mut mine = node.open_scoped(&["a"], scope(Some("u1"), None), None);
+    let mut theirs = node.open_scoped(&["a"], scope(Some("u2"), None), None);
+    let mut unscoped = node.open(&["a"], None);
+
+    node.pass_scoped(1, "a", Some("u1"), None);
+    node.pass_scoped(3, "a", Some("u2"), None);
+    node.pass(5, "a");
+
+    assert_eq!(ids(&mut mine, 2).await, [1, 5]);
+    assert_eq!(ids(&mut theirs, 2).await, [3, 5]);
+    assert_eq!(ids(&mut unscoped, 1).await, [5]);
+    assert!(waits(&mut mine).await);
+    assert!(waits(&mut theirs).await);
+    assert!(waits(&mut unscoped).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_from_the_window_replays_only_the_events_of_the_scope_in_id_order() {
+    let (node, _replay) = quiet_node(0);
+    node.pass_scoped(1, "a", Some("u1"), None);
+    node.pass_scoped(3, "a", Some("u2"), None);
+    node.pass_scoped(5, "a", None, Some("p1"));
+    node.pass(7, "a");
+    node.pass_scoped(9, "a", Some("u2"), None);
+    node.pass_scoped(11, "a", Some("u1"), Some("p1"));
+    let mut mine = node.open_scoped(&["a"], scope(Some("u1"), None), Some(0));
+    let mut project = node.open_scoped(&["a"], scope(None, Some("p1")), Some(0));
+
+    assert_eq!(ids(&mut mine, 2).await, [1, 7]);
+    assert_eq!(ids(&mut project, 2).await, [5, 7]);
+    assert!(waits(&mut mine).await);
+    assert!(waits(&mut project).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_after_a_cursor_never_replays_an_event_of_another_user_before_the_cursor_or_after()
+{
+    let (node, _replay) = quiet_node(0);
+    node.pass_scoped(1, "a", Some("u1"), None);
+    node.pass_scoped(3, "a", Some("u2"), None);
+    node.pass_scoped(5, "a", Some("u1"), None);
+    node.pass_scoped(7, "a", Some("u2"), None);
+    let mut mine = node.open_scoped(&["a"], scope(Some("u1"), None), Some(1));
+
+    assert_eq!(ids(&mut mine, 1).await, [5]);
+    node.pass_scoped(9, "a", Some("u2"), None);
+    node.pass_scoped(11, "a", Some("u1"), None);
+    assert_eq!(ids(&mut mine, 1).await, [11]);
+    assert!(waits(&mut mine).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kafka_replay_keeps_only_the_records_whose_scope_reaches_the_subscription() {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(Batch {
+        records: vec![
+            record_with(1, "a", r#""userId":"u1""#),
+            record_with(3, "a", r#""userId":"u2""#),
+            record(5, "a"),
+            record_with(7, "a", r#""projectId":"p1""#),
+            record_with(9, "a", r#""userId":"u1","projectId":"p1""#),
+            record_with(11, "a", r#""userId":"u1","projectId":"p2""#),
+        ],
+        next: Cursor::new(12),
+    }));
+    let node = node(12, Arc::new(replay.clone()), REPLAY);
+    let mut subscription = node.open_scoped(&["a"], scope(Some("u1"), Some("p1")), Some(0));
+
+    assert_eq!(ids(&mut subscription, 4).await, [1, 5, 7, 9]);
+    assert!(subscription.pending.is_empty());
+    assert_eq!(subscription.floor, Cursor::new(12));
+    assert!(waits(&mut subscription).await);
+    assert_eq!(replay.calls(), cursors(&[0]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kafka_replay_skips_a_record_with_a_malformed_scope_for_every_subscription() {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(Batch {
+        records: vec![
+            record_with(1, "a", r#""userId":"a b""#),
+            record_with(3, "a", r#""userId":5"#),
+            record(5, "a"),
+        ],
+        next: Cursor::new(6),
+    }));
+    replay.push_page(Ok(Batch {
+        records: vec![
+            record_with(1, "a", r#""projectId":"""#),
+            record_with(3, "a", r#""projectId":null"#),
+            record(5, "a"),
+        ],
+        next: Cursor::new(6),
+    }));
+    let node = node(6, Arc::new(replay.clone()), REPLAY);
+    let mut unscoped = node.open(&["a"], Some(0));
+    let mut scoped = node.open_scoped(&["a"], scope(Some("u1"), None), Some(0));
+
+    assert_eq!(ids(&mut unscoped, 1).await, [5]);
+    assert_eq!(ids(&mut scoped, 1).await, [5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_that_falls_behind_catches_up_with_the_events_of_its_scope_only() {
+    let replay = ScriptedTopicReplay::new();
+    let hub = HubSettings {
+        max_subscribers: 100,
+        buffer: 4,
+    };
+    let node = Node::started(0, Arc::new(replay.clone()), NO_PERMIT, hub, usize::MAX);
+    let mut subscription = node.open_scoped(&["a"], scope(Some("u1"), None), None);
+
+    for id in (1..=39).step_by(2) {
+        node.pass_scoped(id, "a", Some(if id % 4 == 1 { "u1" } else { "u2" }), None);
+    }
+
+    assert_eq!(
+        ids(&mut subscription, 10).await,
+        (1..=39).step_by(4).collect::<Vec<u64>>()
+    );
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
 }
 
 // ----- commands --------------------------------------------------------------------------------

@@ -15,7 +15,9 @@ services:
   kafka-tls-setup:
     profiles: [local]
   # The publisher of the K6 scenario `subscriptions` (FR-37): one event of type `load.test` every 100 ms, whose
-  # data carries its send time `sentAtMs` in epoch milliseconds. The service has no publishing route; the stack
+  # data carries its send time `sentAtMs` in epoch milliseconds. Every third event has no scope, the others
+  # alternate between the `userId` `load-user-a` and `load-user-b`, and their data repeats it as `owner`, so that
+  # a scoped subscriber can check that it received no event of another user. The service has no publishing route; the stack
   # writes the events with the console producer of the broker's own image. `$$` is a literal `$` for the shell.
   load-test-publisher:
     image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
@@ -27,9 +29,16 @@ services:
       - >-
         until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic notifications
         > /dev/null 2>&1; do sleep 1; done;
+        n=0;
         while true; do
-        printf '{"id":"%s","type":"load.test","occurredAt":"%s","data":{"sentAtMs":%s}}\n'
-        "$$(cat /proc/sys/kernel/random/uuid)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(date +%s%3N)";
+        case $$((n % 3)) in
+        0) owner=''; scope=''; ;;
+        1) owner=',"owner":"load-user-a"'; scope=',"userId":"load-user-a"'; ;;
+        *) owner=',"owner":"load-user-b"'; scope=',"userId":"load-user-b"'; ;;
+        esac;
+        printf '{"id":"%s","type":"load.test","occurredAt":"%s","data":{"sentAtMs":%s%s}%s}\n'
+        "$$(cat /proc/sys/kernel/random/uuid)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(date +%s%3N)" "$$owner" "$$scope";
+        n=$$((n + 1));
         sleep 0.1;
         done | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic notifications
         --producer-property linger.ms=0 --producer-property acks=all

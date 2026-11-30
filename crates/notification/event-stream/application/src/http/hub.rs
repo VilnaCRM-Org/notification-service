@@ -1,10 +1,10 @@
 //! The hub of this node, which hands every event to the queues of its local subscribers.
 //!
-//! It never waits, encodes the frame once per event and shares it, counts the connections against
-//! the subscriber cap and lets a subscriber whose queue overflowed fall behind and re-arm on the
-//! same connection (FR-24, FR-25, NFR-1, NFR-2, NFR-10). `advance` is the method of
-//! [`EventPublisher`] and `replay_capped` the method of [`SubscriberCount`], so that each name
-//! has one definition.
+//! It never waits, encodes the frame once per event and shares it, hands an event only to the
+//! subscribers whose scope it reaches, counts the connections against the subscriber cap and lets
+//! a subscriber whose queue overflowed fall behind and re-arm on the same connection (FR-24,
+//! FR-25, NFR-1, NFR-2, NFR-10). `advance` is the method of [`EventPublisher`] and
+//! `replay_capped` the method of [`SubscriberCount`], so that each name has one definition.
 //!
 //! Every method that reads or changes the registry is one synchronous section under the registry
 //! mutex; no lock is held across an await, and a poisoned mutex is taken over. The count of
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::http::StatusCode;
-use event_stream_domain::{Cursor, EventType, StoredEvent};
+use event_stream_domain::{Cursor, EventType, Scope, StoredEvent};
 use shared_application::http::Problem;
 use tokio::sync::{mpsc, watch};
 
@@ -72,25 +72,34 @@ pub struct Delivery {
 
 type FrameSender = mpsc::Sender<Arc<Frame>>;
 
-/// One connection: its queue (`None` while it is behind or after the hub closed) and its types.
+/// The queue of one connection under one of its types, with the scope that its events must reach.
+#[derive(Debug)]
+struct Route {
+    scope: Arc<Scope>,
+    sender: FrameSender,
+}
+
+/// One connection: its queue (`None` while it is behind or after the hub closed), its types and
+/// its scope, which a connection keeps for its whole life.
 #[derive(Debug)]
 struct Entry {
     sender: Option<FrameSender>,
     types: BTreeSet<EventType>,
+    scope: Arc<Scope>,
 }
 
 /// The state behind the mutex of [`Hub`].
 ///
-/// `by_type` holds one clone of an entry's sender under each of the entry's types and under no
-/// other key, only while the entry has a sender; it has no empty map. It is only read and written
-/// by key.
+/// `by_type` holds one route, a clone of an entry's sender with the entry's scope, under each of
+/// the entry's types and under no other key, only while the entry has a sender; it has no empty
+/// map. It is only read and written by key.
 #[derive(Debug, Default)]
 struct Registry {
     closed: bool,
     position: Option<Cursor>,
     next_id: u64,
     subscribers: BTreeMap<u64, Entry>,
-    by_type: HashMap<EventType, BTreeMap<u64, FrameSender>>,
+    by_type: HashMap<EventType, BTreeMap<u64, Route>>,
 }
 
 impl Registry {
@@ -106,13 +115,22 @@ impl Registry {
         Ok(position)
     }
 
-    /// Puts a clone of `sender` under each of `types`.
-    fn index(&mut self, id: u64, types: &BTreeSet<EventType>, sender: &FrameSender) {
+    /// Puts a route of `sender` and `scope` under each of `types`.
+    fn index(
+        &mut self,
+        id: u64,
+        types: &BTreeSet<EventType>,
+        sender: &FrameSender,
+        scope: &Arc<Scope>,
+    ) {
         for event_type in types {
-            self.by_type
-                .entry(event_type.clone())
-                .or_default()
-                .insert(id, sender.clone());
+            self.by_type.entry(event_type.clone()).or_default().insert(
+                id,
+                Route {
+                    scope: Arc::clone(scope),
+                    sender: sender.clone(),
+                },
+            );
         }
     }
 
@@ -163,23 +181,30 @@ impl Hub {
     }
 
     /// Under one lock, in this order: `Closed`, `NotReady`, `AtCapacity` (FR-25's precedence),
-    /// then registers a subscriber of `types` at the hub position and publishes the new count.
+    /// then registers a subscriber of `types` and `scope` at the hub position and publishes the
+    /// new count. The subscriber receives the events of its types whose scope reaches `scope`.
     ///
     /// # Errors
     ///
     /// The first of `Closed`, `NotReady` and `AtCapacity` that applies; nothing is registered.
-    pub fn register(self: &Arc<Self>, types: &BTreeSet<EventType>) -> Result<Subscriber, HubError> {
+    pub fn register(
+        self: &Arc<Self>,
+        types: &BTreeSet<EventType>,
+        scope: &Scope,
+    ) -> Result<Subscriber, HubError> {
         let mut registry = self.lock();
         let position = registry.admit(self.settings.max_subscribers)?;
         let id = registry.next_id;
         registry.next_id = id.wrapping_add(1);
         let (sender, receiver) = mpsc::channel(self.buffer());
-        registry.index(id, types, &sender);
+        let scope = Arc::new(scope.clone());
+        registry.index(id, types, &sender, &scope);
         registry.subscribers.insert(
             id,
             Entry {
                 sender: Some(sender),
                 types: types.clone(),
+                scope,
             },
         );
         self.count.send_replace(registry.subscribers.len());
@@ -197,29 +222,38 @@ impl Hub {
         self.lock().position.get_or_insert(position);
     }
 
-    /// Sets the position to the event's sequence, also when the type has no subscriber; then
-    /// queues one shared frame for every subscriber of its type with `try_send`. `None` when the
-    /// type has no subscriber: nothing is encoded, and the position has still moved. Before
-    /// [`Hub::start`] the position stays unset.
+    /// Sets the position to the event's sequence, also when no subscriber wants the event; then
+    /// queues one shared frame for every subscriber of its type whose scope the event's scope
+    /// reaches, with `try_send`. `None` when no subscriber of the type is reached: nothing is
+    /// encoded, and the position has still moved. Before [`Hub::start`] the position stays unset.
     pub fn deliver(&self, event: &StoredEvent) -> Option<Delivery> {
         let mut registry = self.lock();
         if let Some(position) = registry.position.as_mut() {
             *position = Cursor::from(event.sequence);
         }
-        let senders = registry.by_type.get(&event.event_type)?;
-        let frame = Arc::new(Frame::encode(event));
-        let behind: Vec<u64> = senders
-            .iter()
-            .filter(|(_id, sender)| sender.try_send(Arc::clone(&frame)).is_err())
-            .map(|(id, _sender)| *id)
-            .collect();
-        let delivered = senders.len().saturating_sub(behind.len());
+        let routes = registry.by_type.get(&event.event_type)?;
+        let mut frame: Option<Arc<Frame>> = None;
+        let mut reached = 0_usize;
+        let mut behind = Vec::new();
+        for (id, route) in routes {
+            if !event.scope.reaches(&route.scope) {
+                continue;
+            }
+            reached = reached.saturating_add(1);
+            let frame = frame.get_or_insert_with(|| Arc::new(Frame::encode(event)));
+            if route.sender.try_send(Arc::clone(frame)).is_err() {
+                behind.push(*id);
+            }
+        }
+        if reached == 0 {
+            return None;
+        }
         for id in &behind {
             registry.fall_behind(*id);
         }
         drop(registry);
         Some(Delivery {
-            delivered,
+            delivered: reached.saturating_sub(behind.len()),
             behind: behind.len(),
         })
     }
@@ -350,7 +384,8 @@ impl Subscriber {
         if let Some(entry) = registry.subscribers.get_mut(&self.id) {
             entry.sender = Some(sender.clone());
             let types = entry.types.clone();
-            registry.index(self.id, &types, &sender);
+            let scope = Arc::clone(&entry.scope);
+            registry.index(self.id, &types, &sender, &scope);
         }
         drop(registry);
         self.receiver = receiver;
@@ -366,10 +401,11 @@ impl Subscriber {
         let position = registry.position.unwrap_or(self.position);
         let armed = registry.subscribers.get_mut(&self.id).and_then(|entry| {
             entry.types.extend(types.iter().cloned());
-            entry.sender.clone()
+            let scope = Arc::clone(&entry.scope);
+            entry.sender.clone().map(|sender| (sender, scope))
         });
-        if let Some(sender) = armed {
-            registry.index(self.id, types, &sender);
+        if let Some((sender, scope)) = armed {
+            registry.index(self.id, types, &sender, &scope);
         }
         drop(registry);
         position

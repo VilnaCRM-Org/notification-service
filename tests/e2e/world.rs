@@ -128,6 +128,19 @@ pub(crate) struct Produced {
     /// The value of its record, which is also the event object the node writes: the members
     /// `id`, `type`, `occurredAt` and `data` in this order, without white space.
     pub(crate) object: String,
+    /// The `userId` of its record, when it has one.
+    pub(crate) user_id: Option<String>,
+    /// The `projectId` of its record, when it has one.
+    pub(crate) project_id: Option<String>,
+}
+
+impl Produced {
+    /// True when an event of this scope reaches a subscription of `user` alone: it has no
+    /// `projectId` (a subscription without one never receives it), and no `userId` or the same
+    /// one.
+    pub(crate) fn reaches_user(&self, user: &str) -> bool {
+        self.project_id.is_none() && self.user_id.as_deref().is_none_or(|id| id == user)
+    }
 }
 
 /// The fields of one SSE frame as a client reads them.
@@ -530,6 +543,23 @@ fn envelope(number: usize, event_type: &str) -> String {
     )
 }
 
+/// The record value of `object` with the members `members` after its last member, for example
+/// `"userId":"u1"`. The event object a node writes does not hold them.
+fn with_members(object: &str, members: &str) -> String {
+    let body = object.strip_suffix('}').unwrap_or(object);
+    format!("{body},{members}}}")
+}
+
+/// The members of a record for the user `user` and the project `project`, none when both are
+/// `None`.
+fn scope_members(user: Option<&str>, project: Option<&str>) -> Option<String> {
+    let members: Vec<String> = [("userId", user), ("projectId", project)]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| format!(r#""{name}":"{value}""#)))
+        .collect();
+    (!members.is_empty()).then(|| members.join(","))
+}
+
 /// The id in the string member `field` of a status, `None` when it is null.
 fn id_field(status: &Value, field: &str) -> Option<u64> {
     status.get(field)?.as_str()?.parse().ok()
@@ -775,14 +805,38 @@ impl AppWorld {
 
     /// Writes a valid event of `event_type`.
     pub(crate) async fn produce_event(&mut self, event_type: &str) {
+        self.produce_scoped_event(event_type, None, None).await;
+    }
+
+    /// Writes a valid event of `event_type` for the user `user` and the project `project`, each
+    /// absent when `None`.
+    pub(crate) async fn produce_scoped_event(
+        &mut self,
+        event_type: &str,
+        user: Option<&str>,
+        project: Option<&str>,
+    ) {
         let number = self.produced.len().saturating_add(1);
         let object = envelope(number, event_type);
-        let cursor = self.write(object.clone()).await;
+        let value = scope_members(user, project)
+            .map_or_else(|| object.clone(), |members| with_members(&object, &members));
+        let cursor = self.write(value).await;
         self.produced.push(Produced {
             cursor,
             event_type: event_type.to_owned(),
             object,
+            user_id: user.map(str::to_owned),
+            project_id: project.map(str::to_owned),
         });
+    }
+
+    /// Writes a record that is an event but for its `userId`, which is not a scope id. It is not
+    /// among [`AppWorld::produced`]: no subscriber receives it.
+    pub(crate) async fn produce_event_with_malformed_user(&mut self, event_type: &str) {
+        let number = self.produced.len().saturating_add(1);
+        let object = envelope(number, event_type);
+        self.write(with_members(&object, r#""userId":"not a valid id""#))
+            .await;
     }
 
     /// Writes a record whose value is not an event.
@@ -806,6 +860,25 @@ impl AppWorld {
         assert!(
             !unchecked.is_empty(),
             "no {event_type} event was written since the last comparison"
+        );
+        unchecked
+    }
+
+    /// The events of `event_type` written since the last call that reach a subscription of the
+    /// user `user`, in offset order; at least one.
+    pub(crate) fn take_unchecked_for_user(
+        &mut self,
+        event_type: &str,
+        user: &str,
+    ) -> Vec<Produced> {
+        let unchecked: Vec<Produced> = self
+            .take_unchecked(event_type)
+            .into_iter()
+            .filter(|event| event.reaches_user(user))
+            .collect();
+        assert!(
+            !unchecked.is_empty(),
+            "no {event_type} event for {user} was written since the last comparison"
         );
         unchecked
     }

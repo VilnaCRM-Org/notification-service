@@ -25,6 +25,8 @@ mod private_ca;
 #[cfg(test)]
 mod request_target;
 #[cfg(test)]
+mod scope;
+#[cfg(test)]
 mod serve;
 #[cfg(test)]
 mod serve_stream;

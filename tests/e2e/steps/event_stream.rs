@@ -29,6 +29,11 @@ fn command(action: &str, event_type: &str) -> String {
     json!({"action": action, "types": [event_type]}).to_string()
 }
 
+/// The cell of a table as a scope id: absent when the cell is empty.
+fn member(cell: &str) -> Option<&str> {
+    (!cell.is_empty()).then_some(cell)
+}
+
 /// The value goes to the argument of the serve command that reads the variable; a variable that
 /// no argument reads, or that the suite sets itself, fails the scenario.
 #[given(expr = "the environment variable {string} is set to {string}")]
@@ -69,6 +74,26 @@ async fn these_events_are_produced(world: &mut AppWorld, step: &Step) {
     for row in &table.rows[1..] {
         world.produce_event(&row[0]).await;
     }
+}
+
+#[when("these scoped events are produced:")]
+async fn these_scoped_events_are_produced(world: &mut AppWorld, step: &Step) {
+    let table = step.table.as_ref().expect("the step has a table");
+    assert_eq!(
+        table.rows[0],
+        ["type", "userId", "projectId"],
+        "the table has the columns type, userId and projectId"
+    );
+    for row in &table.rows[1..] {
+        world
+            .produce_scoped_event(&row[0], member(&row[1]), member(&row[2]))
+            .await;
+    }
+}
+
+#[when(expr = "a {string} event with a malformed userId is produced")]
+async fn event_with_malformed_user_is_produced(world: &mut AppWorld, event_type: String) {
+    world.produce_event_with_malformed_user(&event_type).await;
 }
 
 #[when("a record that is not an event is produced")]
@@ -139,6 +164,16 @@ async fn sse_subscriber(world: &mut AppWorld, types: String) {
         .await;
 }
 
+#[given(expr = "an SSE subscriber of {string} for the user {string}")]
+async fn sse_subscriber_for_user(world: &mut AppWorld, types: String, user: String) {
+    world
+        .open_sse(
+            &format!("/api/events/stream?types={types}&userId={user}"),
+            None,
+        )
+        .await;
+}
+
 #[when(
     expr = "an SSE subscriber of {string} resumes from the id {string} in the query parameter lastEventId"
 )]
@@ -146,6 +181,23 @@ async fn sse_subscriber_resumes(world: &mut AppWorld, types: String, id: String)
     world
         .open_sse(
             &format!("/api/events/stream?types={types}&lastEventId={id}"),
+            None,
+        )
+        .await;
+}
+
+#[when(
+    expr = "an SSE subscriber of {string} for the user {string} resumes from the id {string} in the query parameter lastEventId"
+)]
+async fn sse_subscriber_for_user_resumes(
+    world: &mut AppWorld,
+    types: String,
+    user: String,
+    id: String,
+) {
+    world
+        .open_sse(
+            &format!("/api/events/stream?types={types}&userId={user}&lastEventId={id}"),
             None,
         )
         .await;
@@ -166,6 +218,15 @@ async fn sse_subscriber_reconnects(world: &mut AppWorld) {
 )]
 async fn sse_subscriber_receives(world: &mut AppWorld, event_type: String) {
     for expected in world.take_unchecked(&event_type) {
+        assert_eq!(world.next_sse_event().await, sse_event(&expected));
+    }
+}
+
+#[then(
+    expr = "the SSE subscriber of the user {string} receives the produced {string} events that reach it with their id, event and data fields"
+)]
+async fn sse_subscriber_of_user_receives(world: &mut AppWorld, user: String, event_type: String) {
+    for expected in world.take_unchecked_for_user(&event_type, &user) {
         assert_eq!(world.next_sse_event().await, sse_event(&expected));
     }
 }
