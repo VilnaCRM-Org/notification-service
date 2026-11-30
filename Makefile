@@ -52,16 +52,13 @@ runSmoke ?= true
 runAverage ?= true
 runStress ?= true
 runSpike ?= true
-LOCAL_MODE_ENV ?= false
-region ?=
-ami ?=
-instance_type ?=
-instance_tag ?=
-role ?=
-branch ?=
-repo_url ?=
-security_group ?=
-load_target ?=
+profile ?=
+namespace ?=
+api_host ?=
+api_port ?=
+remote_write_url ?=
+job_timeout ?=
+keep_job ?=
 group ?=
 context ?=
 MUTANTS_SHARD ?=
@@ -77,12 +74,10 @@ BMALPH_DRY_RUN ?= false
 
 # Helpers of the recipes.
 REQUIRE_DOCKER = @$(DOCKER) info >/dev/null 2>&1 || { echo 'This target needs a reachable container engine (docker).' >&2; exit 2; }
-# The AWS load-test targets call the AWS CLI image, except in the dry run (LOCAL_MODE_ENV=true), which calls the stub.
-REQUIRE_DOCKER_UNLESS_LOCAL_MODE = $(if $(filter true,$(LOCAL_MODE_ENV)),,$(REQUIRE_DOCKER))
 NODE_RUN = $(DOCKER_RUN) -e HOME=/tmp -e COREPACK_HOME=/tmp/corepack -v "$(CURDIR):/repo" -w /repo/tests/Load $(NODE_IMAGE)
 BATS = $(if $(wildcard .tools/bats/core/bin/bats),.tools/bats/core/bin/bats,bats)
 SCHEMATHESIS_RUN = $(DOCKER) run --rm --network host -v "$(CURDIR)/.github/openapi-spec:/data:ro" $(SCHEMATHESIS_IMAGE) run /data/spec.yaml --url $(SCHEMATHESIS_URL) $(SCHEMATHESIS_FLAGS)
-AWS_OPTIONS = $(if $(region),-r "$(region)") $(if $(ami),-a "$(ami)") $(if $(instance_type),-t "$(instance_type)") $(if $(instance_tag),-i "$(instance_tag)") $(if $(role),-o "$(role)") $(if $(branch),-b "$(branch)") $(if $(repo_url),-u "$(repo_url)") $(if $(security_group),-s "$(security_group)") $(if $(load_target),-l "$(load_target)")
+K8S_LOAD_OPTIONS = $(if $(scenario),-s "$(scenario)") $(if $(profile),-p "$(profile)") $(if $(namespace),-n "$(namespace)") $(if $(api_host),-H "$(api_host)") $(if $(api_port),-P "$(api_port)") $(if $(remote_write_url),-r "$(remote_write_url)") $(if $(job_timeout),-t "$(job_timeout)") $(if $(filter true,$(keep_job)),-k)
 PRETTIER_REPO_ARGS = --config /repo/.prettierrc.yml --ignore-path /repo/.gitignore --ignore-path /repo/.prettierignore /repo
 PNPM_INSTALL = corepack pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
@@ -172,7 +167,7 @@ new-logs: ## Follow only new log lines
 	$(DOCKER_COMPOSE) logs --tail=0 --follow
 
 purge: ## Remove generated reports and load-test results
-	rm -rf target/coverage target/sarif target/reports target/mutants.diff mutants.out mutants.out.old tests/Load/results/*.html tests/Load/results/aws
+	rm -rf target/coverage target/sarif target/reports target/mutants.diff mutants.out mutants.out.old tests/Load/results/*.html tests/Load/results/k8s
 
 clean: purge ## Alias of purge
 
@@ -349,7 +344,7 @@ endif
 # ---------------------------------------------------------------------------------------------------------------
 # Load tests
 # ---------------------------------------------------------------------------------------------------------------
-.PHONY: smoke-load-tests average-load-tests stress-load-tests spike-load-tests load-tests execute-load-tests-script aws-load-tests aws-load-tests-cleanup lint-load-tests
+.PHONY: smoke-load-tests average-load-tests stress-load-tests spike-load-tests load-tests execute-load-tests-script k8s-load-tests lint-load-tests
 
 smoke-load-tests: ## Run every load scenario with the smoke profile
 	$(REQUIRE_DOCKER)
@@ -376,13 +371,8 @@ execute-load-tests-script: ## Run one load scenario, all four profiles unless sw
 	$(REQUIRE_DOCKER)
 	scripts/with-load-test-stack.sh -- tests/Load/execute-load-test.sh "$(scenario)" $(runSmoke) $(runAverage) $(runStress) $(runSpike)
 
-aws-load-tests: ## Run the load tests on a temporary AWS instance
-	$(REQUIRE_DOCKER_UNLESS_LOCAL_MODE)
-	LOCAL_MODE_ENV=$(LOCAL_MODE_ENV) tests/Load/aws-execute-load-tests.sh $(AWS_OPTIONS)
-
-aws-load-tests-cleanup: ## Remove everything aws-load-tests created
-	$(REQUIRE_DOCKER_UNLESS_LOCAL_MODE)
-	LOCAL_MODE_ENV=$(LOCAL_MODE_ENV) tests/Load/cleanup.sh $(AWS_OPTIONS)
+k8s-load-tests: ## Run a load scenario as a Kubernetes Job against the deployed service: scenario=<name> profile=<smoke|average|stress|spike|all> namespace=<ns> api_host=<service> api_port=<port>
+	tests/Load/k8s/run-k8s-load-test.sh $(K8S_LOAD_OPTIONS)
 
 lint-load-tests: ## Lint and format-check the load-test JavaScript
 	$(REQUIRE_DOCKER)

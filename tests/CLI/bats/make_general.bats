@@ -55,18 +55,19 @@ run_hook() {
   assert_equal "${missing}" ""
 }
 
-@test "FR62: the 40 PHP target names are targets of make help" {
+@test "FR62: the 39 PHP target names are targets of make help" {
   # The names of prd.md FR62, in its order: the targets of the PHP template that keep their name and capability,
   # without setup-test-db and setup-load-test-db, which went with the database (the service stores nothing).
+  # The AWS runner targets aws-load-tests and aws-load-tests-cleanup went with issue 28; k8s-load-tests replaces them.
   local names=(
     help start up build stop down sh logs new-logs purge clean install update
     validate-configuration check-requirements check-security unit-tests integration-tests all-tests test bats
     tests-with-coverage coverage-html coverage-xml generate-openapi-spec generate-graphql-spec validate-openapi-spec
     openapi-diff schemathesis-validate smoke-load-tests average-load-tests stress-load-tests spike-load-tests load-tests
-    execute-load-tests-script aws-load-tests aws-load-tests-cleanup ci all ci-sequential
+    execute-load-tests-script k8s-load-tests ci all ci-sequential
   )
   local helped name missing=''
-  assert_equal "${#names[@]}" 40
+  assert_equal "${#names[@]}" 39
   assert_equal "$(printf '%s\n' "${names[@]}" | sort | uniq -d)" ''
   run --separate-stderr make --no-print-directory help
   assert_success

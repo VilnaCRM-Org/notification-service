@@ -95,21 +95,18 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `LOAD_TEST_PROJECT` | `$(PROJECT_NAME)-load` | exported; compose project of the isolated production-image environment | none |
 | `LOAD_TEST_APP_PORT` | `18081` | exported; host port of the service in that environment | none |
 | `SCHEMATHESIS_URL` | `http://localhost:$(LOAD_TEST_APP_PORT)` | target of Schemathesis; when the caller sets it nothing is started | `SCHEMATHESIS_URL` |
-| `scenario` | empty | parameter of `execute-load-tests-script` | `scenario` |
+| `scenario` | empty | parameter of `execute-load-tests-script` and `k8s-load-tests` (passed as `-s`) | `scenario` |
 | `runSmoke` | `true` | parameter of `execute-load-tests-script` | `runSmoke` |
 | `runAverage` | `true` | parameter of `execute-load-tests-script` | `runAverage` |
 | `runStress` | `true` | parameter of `execute-load-tests-script` | `runStress` |
 | `runSpike` | `true` | parameter of `execute-load-tests-script` | `runSpike` |
-| `LOCAL_MODE_ENV` | `false` | `true`: a dry run; the AWS load scripts call the stub AWS CLI `tests/Load/stub-aws.sh` instead of AWS | none |
-| `region` | empty (the script default applies) | `aws-load-tests`, passed as `-r` | none |
-| `ami` | empty (the script default applies) | `aws-load-tests`, passed as `-a` | none |
-| `instance_type` | empty (the script default applies) | `aws-load-tests`, passed as `-t` | none |
-| `instance_tag` | empty (the script default applies) | `aws-load-tests`, passed as `-i` | none |
-| `role` | empty (the script default applies) | `aws-load-tests`, passed as `-o` | none |
-| `branch` | empty (the script default applies) | `aws-load-tests`, passed as `-b` | none |
-| `repo_url` | empty (the `origin` remote is used) | `aws-load-tests`, passed as `-u` | none |
-| `security_group` | empty (the script default applies) | `aws-load-tests`, passed as `-s` | none |
-| `load_target` | empty (the script default applies) | `aws-load-tests`, passed as `-l` | none |
+| `profile` | empty (`smoke` applies) | `k8s-load-tests`, passed as `-p` | none |
+| `namespace` | empty (the namespace of the kubectl context) | `k8s-load-tests`, passed as `-n` | none |
+| `api_host` | empty (`notification-service` applies) | `k8s-load-tests`, passed as `-H` | none |
+| `api_port` | empty (`8081` applies) | `k8s-load-tests`, passed as `-P` | none |
+| `remote_write_url` | empty (no export) | `k8s-load-tests`, passed as `-r` | none |
+| `job_timeout` | empty (900 seconds apply) | `k8s-load-tests`, passed as `-t` | none |
+| `keep_job` | empty (the Job is deleted) | `k8s-load-tests`; `true` passes `-k` | none |
 | `group` | empty | parameter of `new-context` | none |
 | `context` | empty | parameter of `new-context` | none |
 | `MUTANTS_SHARD` | empty | `k/n`: adds `--shard k/n` to `mutation-tests` and `mutation-tests-diff` | none |
@@ -128,6 +125,7 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `BMALPH_DRY_RUN` | `false` | `true`: the bmalph targets preview without changing files | none |
 
 Four names that the `Makefile` computes are not rows of the table, because the drift check keeps the table equal to the `?=` declarations. `PROJECT_NAME` is the Compose project name and the prefix of the image names: the caller's `COMPOSE_PROJECT_NAME` when set, else the checkout directory name, lower-cased with characters outside `a-z0-9_-` replaced by `-`; a value from the command line or the environment wins. `EXEC` is the prefix of every class TOOL command: empty, or `docker compose exec -T --user <uid>:<gid> -e … app`; it is computed and not meant to be set. `EXEC_ENV` lists the variables that `EXEC` forwards into the container (`TEST_SEED PROPTEST_RNG_SEED CONFIG_CHANGE_APPROVED CARGO_BUILD_WARNINGS`). `TEST_ENV` is the prefix of commands that need the test configuration (`scripts/with-env.sh .env .env.test --`; see "Committed environment files").
+`K8S_LOAD_RESULTS_DIR` is read by `tests/Load/k8s/run-k8s-load-test.sh` only, so it is not a row either. It is the directory that the log of a `make k8s-load-tests` run is written to; the default is `tests/Load/results/k8s`.
 
 ## PHP-to-Rust name mapping
 
@@ -135,7 +133,7 @@ Four names that the `Makefile` computes are not rows of the table, because the d
 | --- | --- | --- |
 | `APP_ENV`, `STRUCTURIZR_PORT` | same names | kept |
 
-PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_SECRET`, `AWS_SQS_VERSION`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, `AWS_SQS_REGION`, `AWS_SQS_KEY`, `AWS_SQS_SECRET`, `AWS_SQS_ENDPOINT_BASE` and `LOCALSTACK_PORT`. The service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
+PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. The service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
 
 ## Committed environment files
 
