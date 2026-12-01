@@ -306,11 +306,12 @@ client_loop &
 client_pid=$!
 background_pids+=("${client_pid}")
 
-# One line for each change of a pod: name, deletion time and exit status of the container, tab separated.
+# One line for each change of a pod: name, deletion time and exit status of the container, separated by `|`. Not by
+# tabs: `kubectl get --watch` aligns its output and turns a tab into spaces.
 pods_log="${results}/restart-pods.tsv"
 : > "${pods_log}"
 "${kube[@]}" get pods --selector "app.kubernetes.io/name=notification-service" --watch \
-  --output 'jsonpath={.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}' \
+  --output 'jsonpath={.metadata.name}{"|"}{.metadata.deletionTimestamp}{"|"}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}' \
   > "${pods_log}" 2> /dev/null &
 watch_pid=$!
 background_pids+=("${watch_pid}")
@@ -343,7 +344,9 @@ else
   record "restart-load" "FAILED: no K6 subscribers connected within four minutes, the restart would not run under load"
   restart_failed=1
 fi
-rollout_begin="$(date +%s)"
+# The rollout window in milliseconds (GNU date), for the publish times of the client check, and in seconds.
+rollout_begin_ms="$(date +%s%3N)"
+rollout_begin=$((rollout_begin_ms / 1000))
 "${kube[@]}" rollout restart "deployment/${release}"
 "${kube[@]}" rollout status "deployment/${release}" --timeout=300s
 no_terminating_pods() {
@@ -351,7 +354,8 @@ no_terminating_pods() {
     --output 'jsonpath={range .items[*]}{.metadata.deletionTimestamp}{end}')" ]]
 }
 retry 180 no_terminating_pods || { record "restart-pods" "a pod was still terminating three minutes after the rollout"; restart_failed=1; }
-rollout_end="$(date +%s)"
+rollout_end_ms="$(date +%s%3N)"
+rollout_end=$((rollout_end_ms / 1000))
 # The kubelet writes the terminated state of a pod before the pod object is deleted; the watch gets it first.
 sleep 15
 touch "${load_stop}" "${client_stop}"
@@ -379,7 +383,7 @@ else
   record "restart-load" "the K6 runs covered ${covered} of the ${window} seconds of the rollout"
 fi
 
-exits="$(awk -F '\t' '$3 != "" { print $1, $3 }' "${pods_log}" | sort -u)"
+exits="$(awk -F '|' '{ gsub(/[[:space:]]/, "") } $3 != "" { print $1, $3 }' "${pods_log}" | sort -u)"
 old_pods="$(awk '{ print $1 }' <<< "${exits}" | grep -c . || true)"
 if [[ -z "${exits}" || "${old_pods}" -lt 2 ]]; then
   record "restart-exit-status" "FAILED: the watch saw ${old_pods} terminated pods, two were expected"
@@ -396,6 +400,11 @@ seqs="$(cut -f2 "${client_log}" | jq -r '.data.seq // empty' 2> /dev/null | sort
 received="$(grep -c . <<< "${seqs}" || true)"
 first="$(head -n 1 <<< "${seqs}")"
 last_seq="$(tail -n 1 <<< "${seqs}")"
+# The publish times (publisher wall clock, milliseconds) of the earliest and the latest received event: with no gap in the
+# seq they show that the received events span the rollout, so every event published during it was received.
+sent_times="$(cut -f2 "${client_log}" | jq -r '.data.sentAtMs // empty' 2> /dev/null | sort -n)"
+first_sent_ms="$(head -n 1 <<< "${sent_times}")"
+last_sent_ms="$(tail -n 1 <<< "${sent_times}")"
 if [[ "${connections}" -lt 2 ]]; then
   record "restart-client" "FAILED: the client connected ${connections} time, so no reconnect was exercised"
   restart_failed=1
@@ -405,8 +414,17 @@ elif [[ -z "${first}" ]]; then
 elif [[ $((last_seq - first + 1)) -ne "${received}" ]]; then
   record "restart-client" "FAILED: events ${first} to ${last_seq} hold $((last_seq - first + 1 - received)) gaps over ${connections} connections"
   restart_failed=1
+elif [[ -z "${first_sent_ms}" || -z "${last_sent_ms}" ]]; then
+  record "restart-client" "FAILED: the received events carry no publish time, the rollout window cannot be checked"
+  restart_failed=1
+elif [[ "${first_sent_ms}" -gt "${rollout_begin_ms}" ]]; then
+  record "restart-client" "FAILED: the earliest received event was published at ${first_sent_ms} ms, after the rollout began at ${rollout_begin_ms} ms, so earlier events may be lost"
+  restart_failed=1
+elif [[ "${last_sent_ms}" -lt "${rollout_end_ms}" ]]; then
+  record "restart-client" "FAILED: the latest received event was published at ${last_sent_ms} ms, before the rollout ended at ${rollout_end_ms} ms, so later events may be lost"
+  restart_failed=1
 else
-  record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost"
+  record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost, covering the rollout"
 fi
 
 # The summary: one line for each phase with its delivery p99 and the peaks of the samples taken during it.
