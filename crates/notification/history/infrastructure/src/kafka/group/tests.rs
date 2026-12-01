@@ -1,0 +1,524 @@
+//! The consumer group against the client's in-memory broker, with paused time.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use history_domain::{HistoryError, SourceRecord};
+use krafka::error::ErrorCode;
+use krafka::testing::{ApiKey, Control};
+use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
+use test_support::log::LogRecorder;
+use tokio::time::Instant;
+
+use super::*;
+use crate::kafka::tests::{
+    Broker, FETCH_WAIT, PASSWORD, REQUEST_TIMEOUT, TOPIC, bounded_test, credentials, settings,
+};
+use crate::kafka::{KafkaSecurity, SaslMechanism};
+
+const GROUP: &str = "notification-history";
+
+fn group() -> ConsumerGroup {
+    ConsumerGroup::new(GROUP.to_owned()).unwrap()
+}
+
+/// A source of `group` on `broker` with its metrics.
+fn source_of(
+    broker: &Broker,
+    group: ConsumerGroup,
+    batch_max: BatchMax,
+) -> (GroupSource, RecordingHistoryMetrics) {
+    let metrics = RecordingHistoryMetrics::new();
+    let source = GroupSource::on(
+        broker.connector(),
+        group,
+        batch_max,
+        Arc::new(metrics.clone()),
+    );
+    (source, metrics)
+}
+
+fn source(broker: &Broker) -> (GroupSource, RecordingHistoryMetrics) {
+    source_of(broker, group(), BatchMax::default())
+}
+
+/// The values of `records` as text.
+fn values(records: &[SourceRecord]) -> Vec<String> {
+    records
+        .iter()
+        .map(|record| String::from_utf8(record.value.clone().unwrap()).unwrap())
+        .collect()
+}
+
+/// Polls until a poll returns records: the first polls may only join the group.
+async fn poll_some(source: &mut GroupSource, max: usize) -> Vec<String> {
+    for _ in 0..20 {
+        let records = bounded_test(source.poll(max)).await.unwrap();
+        if !records.is_empty() {
+            return values(&records);
+        }
+    }
+    panic!("the group read nothing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_group_starts_at_the_earliest_offset_and_reads_oldest_first() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, _) = source(&broker);
+
+    let seen = poll_some(&mut source, 10).await;
+
+    assert_eq!(seen, ["r0", "r1", "r2"]);
+}
+
+/// Drops the source, which leaves the group in the background, and lets the close finish.
+async fn leave(source: GroupSource) {
+    drop(source);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_returns_at_most_max_records_and_the_rest_follows_each_commit() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut source, _) = source(&broker);
+
+    let first = poll_some(&mut source, 2).await;
+    bounded_test(source.commit()).await.unwrap();
+    let second = poll_some(&mut source, 2).await;
+    bounded_test(source.commit()).await.unwrap();
+    let third = poll_some(&mut source, 2).await;
+
+    assert_eq!(first, ["r0", "r1"]);
+    assert_eq!(second, ["r2", "r3"]);
+    assert_eq!(third, ["r4"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_batch_maximum_caps_a_poll_whatever_the_caller_asks() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut source, _) = source_of(&broker, group(), BatchMax::new(3).unwrap());
+
+    let seen = poll_some(&mut source, 100).await;
+
+    assert_eq!(seen, ["r0", "r1", "r2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_without_a_commit_between_returns_the_same_records_again() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3"]).await;
+    let (mut source, _) = source(&broker);
+
+    let first = poll_some(&mut source, 3).await;
+    let again = poll_some(&mut source, 3).await;
+    bounded_test(source.commit()).await.unwrap();
+    let next = poll_some(&mut source, 3).await;
+
+    assert_eq!(first, ["r0", "r1", "r2"]);
+    assert_eq!(again, first);
+    assert_eq!(next, ["r3"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_committed_batch_is_not_read_again_by_the_next_consumer_of_the_group() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut first, _) = source(&broker);
+    assert_eq!(poll_some(&mut first, 2).await, ["r0", "r1"]);
+    bounded_test(first.commit()).await.unwrap();
+    let committed = broker.fake.committed_offset(GROUP, TOPIC, 0);
+    leave(first).await;
+    let (mut second, _) = source(&broker);
+
+    let resumed = poll_some(&mut second, 10).await;
+
+    assert_eq!(committed, Some(2));
+    assert_eq!(resumed, ["r2", "r3", "r4"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_uncommitted_batch_is_read_again_by_the_next_consumer_of_the_group() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut first, _) = source(&broker);
+    let seen = poll_some(&mut first, 10).await;
+    leave(first).await;
+    let (mut second, _) = source(&broker);
+
+    let again = poll_some(&mut second, 10).await;
+
+    assert_eq!(seen, ["r0", "r1", "r2"]);
+    assert_eq!(again, seen);
+    assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_group_starts_at_the_earliest_offset_too() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut first, _) = source(&broker);
+    assert_eq!(poll_some(&mut first, 10).await, ["r0", "r1"]);
+    bounded_test(first.commit()).await.unwrap();
+    let (mut other, _) = source_of(
+        &broker,
+        ConsumerGroup::new("another-group".to_owned()).unwrap(),
+        BatchMax::default(),
+    );
+
+    let seen = poll_some(&mut other, 10).await;
+
+    assert_eq!(seen, ["r0", "r1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_without_a_value_is_handed_out_without_one() {
+    let broker = Broker::start();
+    broker.produce_tombstone().await;
+    let (mut source, _) = source(&broker);
+
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        seen = bounded_test(source.poll(10)).await.unwrap();
+        if !seen.is_empty() {
+            break;
+        }
+    }
+
+    assert_eq!(seen, [SourceRecord { value: None }]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lag_is_reported_after_every_poll() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut source, metrics) = source(&broker);
+
+    assert_eq!(poll_some(&mut source, 2).await, ["r0", "r1"]);
+    let behind = metrics.calls();
+    bounded_test(source.commit()).await.unwrap();
+    assert_eq!(poll_some(&mut source, 10).await, ["r2", "r3", "r4"]);
+    bounded_test(source.commit()).await.unwrap();
+    let empty = bounded_test(source.poll(10)).await.unwrap();
+
+    assert_eq!(behind.last(), Some(&HistoryMetricCall::ConsumerLag(3)));
+    assert_eq!(empty, Vec::new());
+    assert_eq!(
+        metrics.calls().last(),
+        Some(&HistoryMetricCall::ConsumerLag(0))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_commit_without_records_asks_the_broker_for_nothing() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+
+    let before_any_poll = bounded_test(source.commit()).await;
+    let nothing = bounded_test(source.poll(10)).await.unwrap();
+    let after_an_empty_poll = bounded_test(source.commit()).await;
+
+    assert_eq!(before_any_poll, Ok(()));
+    assert_eq!(nothing, Vec::new());
+    assert_eq!(after_an_empty_poll, Ok(()));
+    assert_eq!(broker.fake.request_count(ApiKey::OffsetCommit), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_debug_output_names_the_group_and_hides_the_connection() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+    let before = format!("{source:?}");
+
+    let _empty = bounded_test(source.poll(10)).await.unwrap();
+    let after = format!("{source:?}");
+
+    assert_eq!(
+        before,
+        "GroupSource { group: ConsumerGroup(\"notification-history\"), batch_max: BatchMax(500), \
+         connected: false, .. }"
+    );
+    assert!(after.contains("connected: true"), "{after}");
+}
+
+// ---- the spans of the records -----------------------------------------------------------------
+
+fn record(partition: PartitionId, offset: Offset) -> ConsumerRecord {
+    ConsumerRecord::new(TOPIC, partition, offset, None, None)
+}
+
+#[test]
+fn the_spans_hold_the_first_offset_and_the_offset_after_the_last_per_partition() {
+    let records = [
+        record(0, 5),
+        record(1, 40),
+        record(0, 6),
+        record(1, 41),
+        record(0, 7),
+    ];
+
+    let spans = spans(&records);
+
+    assert_eq!(
+        spans,
+        BTreeMap::from([
+            (0, Span { first: 5, next: 8 }),
+            (
+                1,
+                Span {
+                    first: 40,
+                    next: 42
+                }
+            ),
+        ])
+    );
+}
+
+#[test]
+fn no_records_have_no_spans_and_no_first_offsets() {
+    assert_eq!(spans(&[]), BTreeMap::new());
+    assert_eq!(first_offsets(&[]), Vec::new());
+}
+
+#[test]
+fn the_first_offsets_are_the_smallest_offset_of_each_partition() {
+    let records = [record(1, 9), record(0, 5), record(1, 8), record(0, 6)];
+
+    assert_eq!(first_offsets(&records), [(0, 5), (1, 8)]);
+}
+
+// ---- failures ---------------------------------------------------------------------------------
+
+/// The warnings of the adapter: the client logs too.
+fn failures(recorder: &LogRecorder) -> Vec<test_support::log::LogLine> {
+    recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.target.starts_with("history_infrastructure"))
+        .collect()
+}
+
+/// Polls until one fails, at most 30 times, and answers the failure and the time it took.
+async fn poll_until_it_fails(source: &mut GroupSource) -> (Result<usize, HistoryError>, Duration) {
+    let started = Instant::now();
+    for _ in 0..30 {
+        let result = bounded_test(source.poll(10))
+            .await
+            .map(|records| records.len());
+        if result.is_err() {
+            return (result, started.elapsed());
+        }
+    }
+    panic!("the polls never failed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broker_that_went_away_ends_the_polls_once_its_fetches_are_older_than_the_limits() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.produce(&["r0"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0"]);
+    bounded_test(source.commit()).await.unwrap();
+    broker.fake.crash(0);
+
+    let (result, elapsed) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    let silence = REQUEST_TIMEOUT.saturating_add(FETCH_WAIT);
+    assert!(
+        elapsed > silence && elapsed <= silence.saturating_add(FETCH_WAIT.saturating_mul(3)),
+        "{elapsed:?}"
+    );
+    let lines = failures(&recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].message, "history kafka call failed");
+    assert_eq!(lines[0].field("operation"), Some("poll"));
+    assert_eq!(lines[0].field("reason"), Some("broker"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_broker_returns_the_next_poll_joins_again_and_the_uncommitted_batch_comes_again()
+{
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1"]);
+    broker.fake.crash(0);
+    let (failed, _) = poll_until_it_fails(&mut source).await;
+    broker.fake.restart(0);
+
+    let again = poll_some(&mut source, 10).await;
+
+    assert_eq!(failed, Err(HistoryError::Unavailable));
+    assert_eq!(again, ["r0", "r1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broker_that_is_down_when_the_source_first_polls_is_unavailable_at_once() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.fake.crash(0);
+    let (mut source, _) = source(&broker);
+    let started = Instant::now();
+
+    let result = bounded_test(source.poll(10)).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert!(started.elapsed() <= REQUEST_TIMEOUT);
+    assert_eq!(failures(&recorder).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_topic_is_not_a_silent_broker() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+
+    for _ in 0..20 {
+        let records = bounded_test(source.poll(10)).await;
+        assert_eq!(records, Ok(Vec::new()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_commit_that_is_never_answered_fails_and_the_batch_comes_again() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1"]);
+    broker
+        .fake
+        .on_once(ApiKey::OffsetCommit, |_| Control::Silence);
+    let started = Instant::now();
+
+    let result = bounded_test(source.commit()).await;
+    let elapsed = started.elapsed();
+    let again = poll_some(&mut source, 10).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert_eq!(elapsed, REQUEST_TIMEOUT);
+    let lines = failures(&recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("operation"), Some("commit"));
+    assert_eq!(lines[0].field("reason"), Some("timeout"));
+    assert_eq!(again, ["r0", "r1"]);
+    assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_consumer_leaves_the_group_in_the_background() {
+    let broker = Broker::start();
+    broker.produce(&["r0"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0"]);
+    broker
+        .fake
+        .on_once(ApiKey::OffsetCommit, |_| Control::Silence);
+    let _failed = bounded_test(source.commit()).await;
+
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    assert_eq!(broker.fake.leave_group_members().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn credentials_the_broker_refuses_are_named_without_the_password() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.fake.require_sasl_plain("reader", "another-pass");
+    let security = KafkaSecurity::SaslPlaintext(credentials(SaslMechanism::Plain));
+    let connector = broker.connector_with(settings(security));
+    let mut source = GroupSource::on(
+        connector,
+        group(),
+        BatchMax::default(),
+        Arc::new(RecordingHistoryMetrics::new()),
+    );
+
+    let result = bounded_test(source.poll(10)).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    let lines = failures(&recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("reason"), Some("credentials"));
+    assert!(!format!("{lines:?}").contains(PASSWORD));
+    assert!(!format!("{source:?}").contains(PASSWORD));
+    drop(source);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credentials_of_the_settings_log_in_to_a_broker_that_asks_for_them() {
+    let broker = Broker::start();
+    broker.fake.require_sasl_plain("reader", PASSWORD);
+    let security = KafkaSecurity::SaslPlaintext(credentials(SaslMechanism::Plain));
+    let mut source = GroupSource::on(
+        broker.connector_with(settings(security)),
+        group(),
+        BatchMax::default(),
+        Arc::new(RecordingHistoryMetrics::new()),
+    );
+
+    let records = bounded_test(source.poll(10)).await;
+
+    assert_eq!(records, Ok(Vec::new()));
+    drop(source);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_is_dropped_leaves_the_group_and_one_that_never_connected_has_nothing_to_leave()
+ {
+    let broker = Broker::start();
+    let (never_connected, _) = source(&broker);
+    let (mut connected, _) = source(&broker);
+    let _empty = bounded_test(connected.poll(10)).await.unwrap();
+
+    leave(never_connected).await;
+    let before = broker.fake.leave_group_members().len();
+    leave(connected).await;
+
+    assert_eq!(before, 0);
+    assert_eq!(broker.fake.leave_group_members().len(), 1);
+}
+
+#[test]
+fn a_source_that_is_dropped_outside_a_runtime_is_just_dropped() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let broker = runtime.block_on(async { Broker::start() });
+    let (mut source, _) = source(&broker);
+    runtime.block_on(async { bounded_test(source.poll(10)).await.unwrap() });
+
+    drop(source);
+
+    assert_eq!(broker.fake.leave_group_members().len(), 0);
+    drop(runtime);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_commit_the_broker_refuses_is_a_broker_failure_and_the_batch_comes_again() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1"]);
+    broker.fake.on_once(ApiKey::OffsetCommit, |_| {
+        Control::Error(ErrorCode::UnknownMemberId)
+    });
+
+    let result = bounded_test(source.commit()).await;
+    let again = poll_some(&mut source, 10).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    let lines = failures(&recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("operation"), Some("commit"));
+    assert_eq!(lines[0].field("reason"), Some("broker"));
+    assert_eq!(again, ["r0", "r1"]);
+    assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), None);
+}

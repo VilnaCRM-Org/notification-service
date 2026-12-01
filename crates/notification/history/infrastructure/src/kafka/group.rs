@@ -1,0 +1,288 @@
+//! The consumer group of the history.
+//!
+//! [`GroupSource`] joins the group of [`ConsumerGroup`] on the topic, starts
+//! a new group at the earliest retained offset and commits only on request, after the caller has
+//! stored the batch (at-least-once). It connects before its first poll and again after a call
+//! that failed: the failed consumer is closed in the background, which leaves the group, and the
+//! new one resumes after the last commit, so nothing is skipped because a batch failed.
+//!
+//! A poll that returns nothing while the broker has not answered a fetch for longer than the
+//! request time-out plus the wait fails, because the client retries a lost broker for ever.
+//!
+//! A poll that follows a poll with no commit between them seeks back to the first record of the
+//! uncommitted batch and reads it again; this also keeps the membership of the group alive while
+//! the store is down.
+//!
+//! A source that is dropped, like one that failed, closes its consumer in the background, which
+//! leaves the group.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use history_domain::{EventSource, HistoryError, HistoryMetrics, SourceRecord};
+use krafka::consumer::{
+    AutoOffsetReset, Consumer, IsolationLevel, OffsetAndMetadata, TopicPartition,
+};
+use krafka::{ConsumerRecord, Offset, PartitionId};
+
+use super::{BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, bounded};
+
+/// The offsets of the uncommitted records of one partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    /// The offset of the first record that was handed out.
+    first: Offset,
+    /// The offset after the last record that was handed out: what a commit writes.
+    next: Offset,
+}
+
+/// A consumer that is joined to the group, and what it handed out since the last commit.
+struct Session {
+    consumer: Consumer,
+    uncommitted: BTreeMap<PartitionId, Span>,
+}
+
+/// The reader of the topic in the consumer group of the history.
+pub struct GroupSource {
+    connector: Connector,
+    group: ConsumerGroup,
+    batch_max: BatchMax,
+    metrics: Arc<dyn HistoryMetrics>,
+    session: Option<Session>,
+}
+
+impl fmt::Debug for GroupSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GroupSource")
+            .field("group", &self.group)
+            .field("batch_max", &self.batch_max)
+            .field("connected", &self.session.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GroupSource {
+    /// The source of the topic of `settings` for `group`. It builds no connection: the first poll
+    /// connects. `metrics` receives the consumer lag after every poll.
+    #[must_use]
+    pub fn new(
+        settings: KafkaSettings,
+        group: ConsumerGroup,
+        batch_max: BatchMax,
+        metrics: Arc<dyn HistoryMetrics>,
+    ) -> Self {
+        Self::on(Connector::new(settings), group, batch_max, metrics)
+    }
+
+    /// The source on the handles of `connector`.
+    pub(crate) fn on(
+        connector: Connector,
+        group: ConsumerGroup,
+        batch_max: BatchMax,
+        metrics: Arc<dyn HistoryMetrics>,
+    ) -> Self {
+        Self {
+            connector,
+            group,
+            batch_max,
+            metrics,
+            session: None,
+        }
+    }
+
+    /// Connects a consumer, joins the group and subscribes to the topic.
+    async fn join(&self) -> Result<Session, Failure> {
+        let settings = &self.connector.settings;
+        let kafka = self.connector.connect().await?;
+        let consumer = kafka
+            .consumer(self.group.as_str())
+            .auto_offset_reset(AutoOffsetReset::Earliest)
+            .enable_auto_commit(false)
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .metrics_push(false)
+            .fetch_max_wait(settings.fetch_wait)
+            .lag_staleness_threshold(settings.request_timeout.saturating_add(settings.fetch_wait))
+            .max_poll_records(i32::try_from(self.batch_max.get()).unwrap_or(i32::MAX))
+            .build();
+        let consumer = bounded(settings.request_timeout, consumer).await?;
+        let subscribe = consumer.subscribe([settings.topic.as_str()]);
+        bounded(settings.request_timeout, subscribe).await?;
+        Ok(Session {
+            consumer,
+            uncommitted: BTreeMap::new(),
+        })
+    }
+
+    /// The session, joined when there is none.
+    async fn session(&mut self) -> Result<&mut Session, Failure> {
+        if self.session.is_none() {
+            self.session = Some(self.join().await?);
+        }
+        self.session.as_mut().ok_or(Failure::Broker)
+    }
+
+    /// Drops the session and closes its consumer in the background, so that the caller returns at
+    /// once and the group is left. Without a runtime there is nothing to close it on, and the
+    /// group notices the loss after its session time-out.
+    fn discard(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let limit = self.connector.settings.request_timeout;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _closed = tokio::time::timeout(limit, session.consumer.close()).await;
+            });
+        }
+    }
+
+    /// One poll: rewinds to the uncommitted batch, reads, keeps `max_records` and reports the lag.
+    async fn read(&mut self, max_records: usize) -> Result<Vec<SourceRecord>, Failure> {
+        let settings = Arc::clone(&self.connector.settings);
+        let (records, lag) = fetch(self.session().await?, &settings, max_records).await?;
+        self.metrics.consumer_lag(lag);
+        Ok(records
+            .into_iter()
+            .map(|record| SourceRecord {
+                value: record.value.map(Vec::from),
+            })
+            .collect())
+    }
+
+    /// One commit of the offsets after the records of the last poll.
+    async fn write_commit(&mut self) -> Result<(), Failure> {
+        let Some(session) = self.session.as_mut().filter(|s| !s.uncommitted.is_empty()) else {
+            return Ok(());
+        };
+        let topic = self.connector.settings.topic.as_str();
+        let offsets: Vec<(TopicPartition, OffsetAndMetadata)> = session
+            .uncommitted
+            .iter()
+            .map(|(partition, span)| {
+                (
+                    TopicPartition::new(topic, *partition),
+                    OffsetAndMetadata::new(span.next),
+                )
+            })
+            .collect();
+        let limit = self.connector.settings.request_timeout;
+        bounded(limit, session.consumer.commit_offsets(offsets)).await?;
+        session.uncommitted.clear();
+        Ok(())
+    }
+}
+
+/// Rewinds the session to its uncommitted batch, polls, keeps `max_records` of what came and
+/// answers them with the lag of the consumer; the dropped tail is read again by the next poll.
+async fn fetch(
+    session: &mut Session,
+    settings: &KafkaSettings,
+    max_records: usize,
+) -> Result<(Vec<ConsumerRecord>, u64), Failure> {
+    let rewind = (session.uncommitted.iter())
+        .map(|(partition, span)| (*partition, span.first))
+        .collect();
+    seek(&session.consumer, &settings.topic, rewind).await?;
+    session.uncommitted.clear();
+    let limit = settings.request_timeout.saturating_add(settings.fetch_wait);
+    let mut records = bounded(limit, session.consumer.poll(settings.fetch_wait)).await?;
+    if records.is_empty() && is_silent(&session.consumer).await {
+        return Err(Failure::Broker);
+    }
+    let dropped = records.split_off(records.len().min(max_records));
+    seek(&session.consumer, &settings.topic, first_offsets(&dropped)).await?;
+    session.uncommitted = spans(&records);
+    Ok((records, total_lag(&session.consumer).await))
+}
+
+/// Moves the consumer to `offsets`, `(partition, offset)` pairs. It is local state, with no request.
+async fn seek(
+    consumer: &Consumer,
+    topic: &str,
+    offsets: Vec<(PartitionId, Offset)>,
+) -> Result<(), Failure> {
+    let offsets: Vec<(TopicPartition, Offset)> = offsets
+        .into_iter()
+        .map(|(partition, offset)| (TopicPartition::new(topic, partition), offset))
+        .collect();
+    Ok(consumer.seek_many(offsets).await?)
+}
+
+/// The smallest offset of each partition among `records`, as the positions to seek back to.
+fn first_offsets(records: &[ConsumerRecord]) -> Vec<(PartitionId, Offset)> {
+    let mut firsts: BTreeMap<PartitionId, Offset> = BTreeMap::new();
+    for record in records {
+        let first = firsts.entry(record.partition).or_insert(record.offset);
+        *first = (*first).min(record.offset);
+    }
+    firsts.into_iter().collect()
+}
+
+/// The first offset and the offset after the last one of each partition among `records`.
+fn spans(records: &[ConsumerRecord]) -> BTreeMap<PartitionId, Span> {
+    let mut spans: BTreeMap<PartitionId, Span> = BTreeMap::new();
+    for record in records {
+        let span = spans.entry(record.partition).or_insert(Span {
+            first: record.offset,
+            next: record.offset,
+        });
+        span.first = span.first.min(record.offset);
+        span.next = span.next.max(record.offset.saturating_add(1));
+    }
+    spans
+}
+
+/// Whether a partition that was fetched before has not been fetched for longer than the request
+/// time-out plus the wait: the client retries a lost broker for ever and hands out nothing, so an
+/// empty poll is not told from an idle topic without this. A partition that was never fetched is
+/// not silent: it may have been assigned a moment ago.
+async fn is_silent(consumer: &Consumer) -> bool {
+    consumer
+        .lag()
+        .await
+        .values()
+        .any(|lag| lag.stale && lag.high_watermark.is_some())
+}
+
+/// The records the consumer is behind the end of the topic, over its partitions; a partition
+/// whose end the client has not seen yet counts 0.
+async fn total_lag(consumer: &Consumer) -> u64 {
+    consumer
+        .lag()
+        .await
+        .values()
+        .map(|lag| lag.lag.unwrap_or(0))
+        .fold(0_u64, u64::saturating_add)
+}
+
+impl Drop for GroupSource {
+    /// A node that stops leaves the group, so that the next node takes the partition at once.
+    fn drop(&mut self) {
+        self.discard();
+    }
+}
+
+#[async_trait]
+impl EventSource for GroupSource {
+    async fn poll(&mut self, max_records: usize) -> Result<Vec<SourceRecord>, HistoryError> {
+        let result = self.read(max_records).await;
+        result.map_err(|failure| {
+            self.discard();
+            failure.log("poll")
+        })
+    }
+
+    async fn commit(&mut self) -> Result<(), HistoryError> {
+        let result = self.write_commit().await;
+        result.map_err(|failure| {
+            self.discard();
+            failure.log("commit")
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

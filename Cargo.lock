@@ -1501,10 +1501,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "history-domain",
+ "krafka",
  "rstest",
  "shared-infrastructure",
  "sqlx",
  "test-support",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",

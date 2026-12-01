@@ -119,6 +119,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         }
         apiClient -> system.service "Calls the REST and GraphQL API and subscribes to events over SSE, WebSocket and GraphQL subscriptions over SSE" "HTTP, JSON, Server-Sent Events, WebSocket"
         system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
+        system.service.historyInfrastructure -> kafka "Reads the notifications topic in a consumer group and commits its offsets after the notifications are stored" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> database "Stores and reads the notifications in" "PostgreSQL protocol, sqlx"
         prometheus -> system.service "Scrapes the metrics of every node from" "HTTP, Prometheus text exposition format"
         system.service.compositionRoot -> traceCollector "Exports the spans of the node to" "OTLP/HTTP, protobuf, rustls"
