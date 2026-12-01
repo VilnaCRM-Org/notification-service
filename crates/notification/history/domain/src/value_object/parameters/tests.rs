@@ -226,3 +226,14 @@ fn the_names_are_checked_before_the_size() {
 
     assert_eq!(Parameters::new(oversized), Err(InvalidValue::ParameterName));
 }
+
+#[rstest]
+#[case("a", true)]
+#[case("orderId2", true)]
+#[case("", false)]
+#[case("Order", false)]
+#[case("1a", false)]
+#[case("a_b", false)]
+fn a_name_is_checked_without_building_parameters(#[case] name: &str, #[case] valid: bool) {
+    assert_eq!(Parameters::is_name(name), valid);
+}

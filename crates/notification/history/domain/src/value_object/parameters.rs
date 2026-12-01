@@ -121,6 +121,12 @@ impl Parameters {
         Ok(parameters)
     }
 
+    /// Whether `name` is a parameter name: `^[a-z][A-Za-z0-9]{0,63}$`.
+    #[must_use]
+    pub fn is_name(name: &str) -> bool {
+        is_name(name)
+    }
+
     /// The members in the order of their names.
     pub fn members(&self) -> impl Iterator<Item = (&str, &ParameterValue)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value))

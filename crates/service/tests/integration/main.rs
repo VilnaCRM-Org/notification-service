@@ -17,6 +17,8 @@ mod graphql_sse;
 #[cfg(test)]
 mod healthcheck;
 #[cfg(test)]
+mod history_parity;
+#[cfg(test)]
 mod limit;
 #[cfg(test)]
 mod metrics;

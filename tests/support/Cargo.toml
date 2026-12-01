@@ -12,6 +12,7 @@ repository.workspace = true
 async-trait.workspace = true
 event-stream-domain.workspace = true
 health-check-domain.workspace = true
+history-domain.workspace = true
 rand.workspace = true
 shared-domain.workspace = true
 tracing.workspace = true

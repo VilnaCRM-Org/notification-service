@@ -1,0 +1,604 @@
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use history_domain::{HistoryError, PublishOutcome, SkipReason, SourceRecord};
+use rstest::rstest;
+use test_support::clock::FixedClock;
+use test_support::history::{
+    CallLog, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
+    RecordingUnreadPublisher,
+};
+
+use super::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
+use crate::settings::RetentionDays;
+use crate::types::HistoryTypes;
+use crate::unread::UnreadNotifier;
+
+fn at(seconds: u64) -> std::time::SystemTime {
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .unwrap()
+}
+
+/// 2026-11-14T12:00:00Z.
+const NOW_SECONDS: u64 = 1_794_657_600;
+const MAX_BYTES: usize = 4096;
+
+struct Fixture {
+    repository: FakeNotificationRepository,
+    publisher: RecordingUnreadPublisher,
+    metrics: RecordingHistoryMetrics,
+    log: CallLog,
+    use_case: StoreNotifications,
+}
+
+fn fixture_with(types: &str, max_record_bytes: usize) -> Fixture {
+    let log = CallLog::new();
+    let repository = FakeNotificationRepository::new().with_log(log.clone());
+    let publisher = RecordingUnreadPublisher::new().with_log(log.clone());
+    let metrics = RecordingHistoryMetrics::new();
+    let notifier = UnreadNotifier::new(
+        Arc::new(repository.clone()),
+        Arc::new(publisher.clone()),
+        Arc::new(metrics.clone()),
+    );
+    let use_case = StoreNotifications::new(
+        StorePorts {
+            repository: Arc::new(repository.clone()),
+            notifier,
+            metrics: Arc::new(metrics.clone()),
+            clock: Arc::new(FixedClock::at(at(NOW_SECONDS))),
+        },
+        HistoryTypes::parse(types).unwrap(),
+        StoreSettings {
+            max_record_bytes,
+            retention: RetentionDays::new(30).unwrap(),
+        },
+    );
+    Fixture {
+        repository,
+        publisher,
+        metrics,
+        log,
+        use_case,
+    }
+}
+
+fn fixture() -> Fixture {
+    fixture_with(
+        "order.paid:amount+orderNumber+paid+note,user.registered",
+        MAX_BYTES,
+    )
+}
+
+fn record(value: &str) -> SourceRecord {
+    SourceRecord {
+        value: Some(value.as_bytes().to_vec()),
+    }
+}
+
+fn id(number: u32) -> String {
+    format!("00000000-0000-0000-0000-{number:012}")
+}
+
+fn event(number: u32, event_type: &str, at: &str, user: Option<&str>, data: &str) -> SourceRecord {
+    let user = user.map_or_else(String::new, |user| format!(r#","userId":"{user}""#));
+    record(&format!(
+        r#"{{"id":"{}","type":"{event_type}","occurredAt":"{at}","data":{data}{user}}}"#,
+        id(number)
+    ))
+}
+
+fn paid(number: u32, user: &str) -> SourceRecord {
+    event(
+        number,
+        "order.paid",
+        "2026-11-14T10:00:00Z",
+        Some(user),
+        r#"{"amount":12.5}"#,
+    )
+}
+
+async fn handle(fixture: &Fixture, records: &[SourceRecord]) -> Result<StoreReport, HistoryError> {
+    tokio::time::timeout(Duration::from_secs(5), fixture.use_case.handle(records))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_valid_scoped_record_of_a_stored_type_becomes_a_notification() {
+    let fixture = fixture();
+
+    let report = handle(&fixture, &[paid(1, "u1")]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 0
+        }
+    );
+    let stored = fixture.repository.notifications();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id.to_string(), id(1));
+    assert_eq!(stored[0].owner.as_str(), "u1");
+    assert_eq!(stored[0].type_code.as_str(), "order.paid");
+    assert_eq!(stored[0].occurred_at.as_str(), "2026-11-14T10:00:00Z");
+    assert_eq!(stored[0].parameters.to_json(), r#"{"amount":12.5}"#);
+    assert!(!stored[0].read);
+    assert_eq!(fixture.metrics.count(HistoryMetricCall::Stored(1)), 1);
+}
+
+#[tokio::test]
+async fn only_the_allow_listed_scalar_members_become_parameters() {
+    let fixture = fixture();
+    let long = "x".repeat(257);
+    let data = format!(
+        r#"{{"amount":3,"orderNumber":"A-1","paid":true,"note":"{long}","password":"hunter2","email":"a@b.c","other":1}}"#
+    );
+
+    handle(
+        &fixture,
+        &[event(
+            1,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            &data,
+        )],
+    )
+    .await
+    .unwrap();
+
+    let stored = fixture.repository.notifications();
+    assert_eq!(
+        stored[0].parameters.to_json(),
+        r#"{"amount":3,"orderNumber":"A-1","paid":true}"#
+    );
+}
+
+#[rstest]
+#[case::null(r#"{"amount":null}"#)]
+#[case::array(r#"{"amount":[1]}"#)]
+#[case::object(r#"{"amount":{"a":1}}"#)]
+#[case::absent("{}")]
+#[case::data_is_a_number("7")]
+#[case::data_is_an_array("[1]")]
+#[case::data_is_null("null")]
+#[tokio::test]
+async fn a_member_that_is_no_scalar_and_a_data_that_is_no_object_give_no_parameters(
+    #[case] data: &str,
+) {
+    let fixture = fixture();
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            data,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.stored, 1);
+    assert_eq!(
+        fixture.repository.notifications()[0].parameters.to_json(),
+        "{}"
+    );
+}
+
+#[tokio::test]
+async fn a_type_listed_without_members_stores_no_parameter() {
+    let fixture = fixture();
+
+    handle(
+        &fixture,
+        &[event(
+            1,
+            "user.registered",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            r#"{"name":"Ada"}"#,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fixture.repository.notifications()[0].parameters.to_json(),
+        "{}"
+    );
+}
+
+#[tokio::test]
+async fn a_type_that_is_not_listed_is_skipped_as_not_stored() {
+    let fixture = fixture();
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "crm.broadcast",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            "{}",
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 1
+        }
+    );
+    assert_eq!(fixture.repository.row_count(), 0);
+    assert_eq!(
+        fixture.metrics.calls(),
+        [HistoryMetricCall::Skipped(SkipReason::TypeNotStored)]
+    );
+    assert_eq!(fixture.repository.calls(), 0);
+    assert_eq!(fixture.publisher.published(), []);
+}
+
+#[tokio::test]
+async fn the_unread_count_type_is_never_stored_even_when_it_is_listed() {
+    let fixture = fixture_with("notification.unread-count:unread,order.paid", MAX_BYTES);
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "notification.unread-count",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            r#"{"unread":3}"#,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 1
+        }
+    );
+    assert_eq!(
+        fixture.metrics.calls(),
+        [HistoryMetricCall::Skipped(SkipReason::TypeNotStored)]
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_is_unscoped_invalid_or_too_large_is_skipped_with_its_reason() {
+    let fixture = fixture_with("order.paid:amount", 400);
+    let big = event(
+        4,
+        "order.paid",
+        "2026-11-14T10:00:00Z",
+        Some("u1"),
+        &format!(r#"{{"pad":"{}"}}"#, "x".repeat(400)),
+    );
+    let records = [
+        event(1, "order.paid", "2026-11-14T10:00:00Z", None, "{}"),
+        record("not json"),
+        SourceRecord { value: None },
+        big,
+    ];
+
+    let report = handle(&fixture, &records).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 4
+        }
+    );
+    assert_eq!(
+        fixture.metrics.calls(),
+        [
+            HistoryMetricCall::Skipped(SkipReason::NotScoped),
+            HistoryMetricCall::Skipped(SkipReason::Invalid),
+            HistoryMetricCall::Skipped(SkipReason::Invalid),
+            HistoryMetricCall::Skipped(SkipReason::TooLarge),
+        ]
+    );
+    assert_eq!(fixture.repository.calls(), 0);
+}
+
+#[tokio::test]
+async fn parameters_over_4096_bytes_skip_the_record_as_too_large() {
+    let types = "order.paid:a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q";
+    let fixture = fixture_with(types, 100_000);
+    let members: Vec<String> = ('a'..='q')
+        .map(|name| format!(r#""{name}":"{}""#, "x".repeat(256)))
+        .collect();
+    let data = format!("{{{}}}", members.join(","));
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            &data,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 1
+        }
+    );
+    assert_eq!(
+        fixture.metrics.calls(),
+        [HistoryMetricCall::Skipped(SkipReason::TooLarge)]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_batch_touches_nothing() {
+    let fixture = fixture();
+
+    let report = handle(&fixture, &[]).await.unwrap();
+
+    assert_eq!(report, StoreReport::default());
+    assert_eq!(fixture.metrics.calls(), []);
+    assert_eq!(fixture.repository.calls(), 0);
+}
+
+#[tokio::test]
+async fn the_same_record_twice_is_stored_once_and_the_second_is_a_duplicate() {
+    let fixture = fixture();
+
+    let first = handle(&fixture, &[paid(1, "u1")]).await.unwrap();
+    let second = handle(&fixture, &[paid(1, "u1"), paid(1, "u1")])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        first,
+        StoreReport {
+            stored: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(
+        second,
+        StoreReport {
+            stored: 0,
+            skipped: 2
+        }
+    );
+    assert_eq!(fixture.repository.row_count(), 1);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Duplicate)),
+        2
+    );
+    assert_eq!(fixture.metrics.count(HistoryMetricCall::Stored(1)), 1);
+    assert_eq!(fixture.metrics.count(HistoryMetricCall::Stored(0)), 0);
+}
+
+#[tokio::test]
+async fn the_same_id_for_two_owners_is_two_notifications() {
+    let fixture = fixture();
+
+    let report = handle(&fixture, &[paid(1, "u1"), paid(1, "u2")])
+        .await
+        .unwrap();
+
+    assert_eq!(report.stored, 2);
+}
+
+#[tokio::test]
+async fn a_record_older_than_the_retention_period_is_skipped_as_expired() {
+    let fixture = fixture();
+    // The period is 30 days before 2026-11-14T12:00:00Z: 2026-10-15T12:00:00Z.
+    let old = event(1, "order.paid", "2026-10-15T11:59:59Z", Some("u1"), "{}");
+    let edge = event(2, "order.paid", "2026-10-15T12:00:00Z", Some("u1"), "{}");
+
+    let report = handle(&fixture, &[old, edge]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 1
+        }
+    );
+    assert_eq!(
+        fixture.repository.last_not_before(),
+        Some(at(NOW_SECONDS - 30 * 86_400))
+    );
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Expired)),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
+    let repository = FakeNotificationRepository::new();
+    let notifier = UnreadNotifier::new(
+        Arc::new(repository.clone()),
+        Arc::new(RecordingUnreadPublisher::new()),
+        Arc::new(RecordingHistoryMetrics::new()),
+    );
+    let use_case = StoreNotifications::new(
+        StorePorts {
+            repository: Arc::new(repository.clone()),
+            notifier,
+            metrics: Arc::new(RecordingHistoryMetrics::new()),
+            clock: Arc::new(FixedClock::at(
+                UNIX_EPOCH
+                    .checked_sub(Duration::from_secs(u64::try_from(i64::MAX).unwrap()))
+                    .unwrap(),
+            )),
+        },
+        HistoryTypes::parse("order.paid").unwrap(),
+        StoreSettings {
+            max_record_bytes: MAX_BYTES,
+            retention: RetentionDays::new(1).unwrap(),
+        },
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), use_case.handle(&[paid(1, "u1")]))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(repository.last_not_before(), Some(UNIX_EPOCH));
+}
+
+#[tokio::test]
+async fn each_owner_is_told_once_after_the_store_and_in_the_order_of_the_batch() {
+    let fixture = fixture();
+
+    handle(
+        &fixture,
+        &[
+            paid(1, "u2"),
+            paid(2, "u1"),
+            paid(3, "u2"),
+            paid(4, "u1"),
+            paid(5, "u2"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fixture.publisher.published(),
+        [("u2".to_owned(), 3), ("u1".to_owned(), 2)]
+    );
+    assert_eq!(
+        fixture.log.entries(),
+        [
+            "store",
+            "unread_count",
+            "publish",
+            "unread_count",
+            "publish"
+        ]
+    );
+    assert_eq!(
+        fixture.metrics.count(HistoryMetricCall::UnreadPublished(
+            PublishOutcome::Published
+        )),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_owner_whose_only_records_were_duplicates_is_not_told() {
+    let fixture = fixture();
+    handle(&fixture, &[paid(1, "u1")]).await.unwrap();
+
+    handle(&fixture, &[paid(1, "u1"), paid(2, "u2")])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.publisher.published(),
+        [("u1".to_owned(), 1), ("u2".to_owned(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_store_failure_is_returned_publishes_nothing_and_tells_the_metrics() {
+    let fixture = fixture();
+    fixture.repository.set_unavailable(true);
+
+    let result = handle(&fixture, &[paid(1, "u1")]).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert_eq!(fixture.publisher.published(), []);
+    assert_eq!(fixture.log.entries(), ["store"]);
+    assert_eq!(
+        fixture.metrics.calls(),
+        [HistoryMetricCall::DatabaseUp(false)]
+    );
+}
+
+#[tokio::test]
+async fn a_successful_store_tells_the_metrics_the_database_is_up() {
+    let fixture = fixture();
+
+    handle(&fixture, &[paid(1, "u1")]).await.unwrap();
+
+    assert_eq!(
+        fixture.metrics.calls().first(),
+        Some(&HistoryMetricCall::DatabaseUp(true))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_publication_never_changes_the_result() {
+    let fixture = fixture();
+    fixture.publisher.set_failing(true);
+
+    let report = handle(&fixture, &[paid(1, "u1")]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(fixture.repository.row_count(), 1);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::UnreadPublished(PublishOutcome::Failed)),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_batch_mixes_skips_and_new_notifications() {
+    let fixture = fixture();
+    let records = [
+        paid(1, "u1"),
+        record("{"),
+        event(3, "crm.broadcast", "2026-11-14T10:00:00Z", Some("u1"), "{}"),
+        paid(4, "u1"),
+    ];
+
+    let report = handle(&fixture, &records).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 2,
+            skipped: 2
+        }
+    );
+    assert_eq!(
+        fixture
+            .repository
+            .notifications()
+            .iter()
+            .map(|n| n.id.to_string())
+            .collect::<Vec<_>>(),
+        [id(1), id(4)]
+    );
+}
