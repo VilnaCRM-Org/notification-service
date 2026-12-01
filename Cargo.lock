@@ -1475,7 +1475,11 @@ version = "0.1.0"
 name = "history-domain"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "proptest",
+ "rstest",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
