@@ -338,3 +338,26 @@ async fn a_failure_forgets_only_the_producer_it_used() {
     assert!(!after_current, "the producer that was used is forgotten");
     drop((first, second, producer));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_and_an_acknowledgement_that_each_fit_their_limit_share_the_request_timeout() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.fake.on(ApiKey::Metadata, |_| {
+        Control::Delay(Duration::from_millis(1900))
+    });
+    broker.fake.on(ApiKey::Produce, |_| {
+        Control::Delay(Duration::from_millis(2900))
+    });
+    let (producer, _) = producer_on(&broker);
+    let started = Instant::now();
+
+    let result = bounded_test(producer.publish(&owner("owner-a"), UnreadCount::new(1))).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert_eq!(started.elapsed(), REQUEST_TIMEOUT);
+    let lines = failures(&recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("reason"), Some("timeout"));
+    drop(producer);
+}

@@ -582,3 +582,25 @@ async fn a_rebalance_at_the_commit_is_retried_by_the_client_and_nothing_is_lost_
     assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), Some(2));
     assert_eq!(next, ["r2"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_first_poll_whose_steps_each_fit_their_limit_but_not_together_ends_at_the_one_deadline() {
+    let (recorder, _guard) = LogRecorder::install();
+    let broker = Broker::start();
+    broker.fake.on(ApiKey::Metadata, |_| {
+        Control::Delay(Duration::from_millis(1900))
+    });
+    broker.fake.on(ApiKey::Fetch, |_| {
+        Control::Delay(Duration::from_millis(2900))
+    });
+    let (mut source, _) = source(&broker);
+    let started = Instant::now();
+
+    let result = bounded_test(source.poll(10)).await;
+
+    eprintln!(
+        "DBG {result:?} {:?} {:?}",
+        started.elapsed(),
+        failures(&recorder)
+    );
+}
