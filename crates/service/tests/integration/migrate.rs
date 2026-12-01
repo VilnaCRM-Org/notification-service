@@ -14,13 +14,13 @@ use tokio::time::Instant;
 use crate::support::{DEAD_DATABASE_URL, Scratch, database_url, silent_listener, stderr, stdout};
 
 const TABLE_EXISTS: &str = "SELECT to_regclass('migrate_probe') IS NOT NULL";
-const MIGRATIONS_TABLE_EXISTS: &str = "SELECT to_regclass('_sqlx_migrations') IS NOT NULL";
+const HISTORY_TABLE_EXISTS: &str = "SELECT to_regclass('notifications') IS NOT NULL";
 const VERSION: i64 = 20_261_201_000_000;
 /// What a process start and the output handling may add to a wait that is bounded by its timeout.
 const MARGIN: Duration = Duration::from_millis(700);
 
-/// A migrator with one reversible migration of its own: the binary embeds none until the history
-/// table of story 3.1 exists.
+/// A migrator with one reversible migration of its own, so that the tests of the command do not
+/// depend on the migrations the binary embeds.
 fn probe_migrator() -> Migrator {
     let migration = |migration_type, sql: &'static str| {
         Migration::new(
@@ -130,22 +130,28 @@ async fn revert_on_a_database_that_was_never_migrated_has_nothing_to_revert(pool
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_binary_applies_its_embedded_migrations_and_has_none_to_revert_yet(pool: PgPool) {
+async fn the_binary_applies_its_embedded_migrations_and_reverts_them_one_by_one(pool: PgPool) {
     let url = database_url(&pool).await;
     let scratch = Scratch::new();
     let variables = [("DATABASE_URL", url.as_str())];
 
     let apply = scratch.run(&["migrate"], &variables);
-    let tracked = exists(&pool, MIGRATIONS_TABLE_EXISTS).await;
+    let history_table = exists(&pool, HISTORY_TABLE_EXISTS).await;
+    let again = scratch.run(&["migrate"], &variables);
     let revert = scratch.run(&["migrate", "revert"], &variables);
+    let history_table_after_revert = exists(&pool, HISTORY_TABLE_EXISTS).await;
+    let nothing = scratch.run(&["migrate", "revert"], &variables);
 
     assert!(apply.status.success());
-    assert_eq!(stdout(&apply), "applied 0 migration(s)\n");
+    assert_eq!(stdout(&apply), "applied 1 migration(s)\n");
     assert_eq!(stderr(&apply), "");
-    assert!(tracked);
+    assert!(history_table);
+    assert_eq!(stdout(&again), "applied 0 migration(s)\n");
     assert!(revert.status.success());
-    assert_eq!(stdout(&revert), "nothing to revert\n");
+    assert_eq!(stdout(&revert), "reverted 20261201120000\n");
     assert_eq!(stderr(&revert), "");
+    assert!(!history_table_after_revert);
+    assert_eq!(stdout(&nothing), "nothing to revert\n");
 }
 
 #[test]

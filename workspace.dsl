@@ -8,6 +8,9 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic." {
             tags "External"
         }
+        database = softwareSystem "PostgreSQL" "The store of the notification history; optional, the delivery of events does not need it." {
+            tags "External"
+        }
         prometheus = softwareSystem "Prometheus" "The monitoring system that scrapes the metrics of the node and evaluates the alert rules of deploy/observability." {
             tags "External"
         }
@@ -108,10 +111,15 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 eventStreamApplication -> sharedApplication "Uses extractors, problem documents and the GraphQL error helper"
                 eventStreamInfrastructure -> eventStreamDomain "Implements the topic ports"
                 eventStreamInfrastructure -> sharedDomain "Uses the shared error type"
+                historyApplication -> historyDomain "Turns event records into notifications and runs the owner operations through the ports of the history"
+                historyApplication -> sharedApplication "Uses extractors, problem documents and the GraphQL error helper"
+                historyApplication -> sharedDomain "Reads the time from the Clock port"
+                historyInfrastructure -> historyDomain "Implements the NotificationRepository port"
             }
         }
         apiClient -> system.service "Calls the REST and GraphQL API and subscribes to events over SSE, WebSocket and GraphQL subscriptions over SSE" "HTTP, JSON, Server-Sent Events, WebSocket"
         system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
+        system.service.historyInfrastructure -> database "Stores and reads the notifications in" "PostgreSQL protocol, sqlx"
         prometheus -> system.service "Scrapes the metrics of every node from" "HTTP, Prometheus text exposition format"
         system.service.compositionRoot -> traceCollector "Exports the spans of the node to" "OTLP/HTTP, protobuf, rustls"
     }

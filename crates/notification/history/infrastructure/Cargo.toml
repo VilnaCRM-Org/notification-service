@@ -8,5 +8,18 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[dependencies]
+async-trait.workspace = true
+history-domain.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+shared-infrastructure.workspace = true
+test-support.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

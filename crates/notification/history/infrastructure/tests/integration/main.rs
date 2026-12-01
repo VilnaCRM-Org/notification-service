@@ -1,0 +1,8 @@
+//! Integration tests of the adapters against the test stack: PostgreSQL (the store) and the Kafka
+//! broker (the consumer group and the publisher). Every test has a database or a topic of its own,
+//! so the tests run in parallel.
+
+#[cfg(test)]
+mod postgres;
+#[cfg(test)]
+mod support;

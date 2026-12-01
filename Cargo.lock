@@ -1498,6 +1498,17 @@ dependencies = [
 [[package]]
 name = "history-infrastructure"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "history-domain",
+ "rstest",
+ "shared-infrastructure",
+ "sqlx",
+ "test-support",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "hkdf"
