@@ -168,7 +168,7 @@ On 2026-11-22 the production image was also measured outside the k6 profiles, wi
 
 The figures above come from one vCPU of a laptop. The service runs on Kubernetes behind the API gateway, so its capacity is measured there: the workflow `capacity.yml` (Actions, "Capacity", "Run workflow"; it never runs on a pull request) builds the production image, creates a kind cluster, installs Strimzi, the Helm chart and a publisher, and runs `scripts/ci/capacity.sh`. The same script runs against any disposable cluster that is the current `kubectl` context and holds the image `notification-service:capacity`; a cluster of the node size of the target platform gives the baseline of that platform, while the hosted runner (four vCPU shared with K6, Kafka and the kubelet) gives a baseline to compare later runs with.
 
-The workflow needs `deploy/helm/notification-service` and `deploy/strimzi` (issue #27) and `tests/Load/k8s` (issue #28), which this change does not copy: until both pull requests are merged, the script stops at once and names the missing path, and the job becomes runnable when they are on the branch. The stored-baseline acceptance criterion of issue #23 stays open until the first run.
+The workflow and its inputs are on the branch (the chart and Strimzi manifests of issue #27, the K6 Job of issue #28). The first complete run, the baseline of the hosted runner, is recorded below; the baseline of a node of the target size is still to be made.
 
 What one run does, in order, with a pod of up to 2 CPU and 2 GiB (`tests/Load/k8s/capacity/values.yaml`; the limits are above the production reference so that the run shows where the pod saturates and not where a limit cuts it):
 
@@ -180,18 +180,25 @@ The artifact `capacity-results` (90 days) holds the K6 logs, `samples.tsv`, `pha
 
 The fixed profiles do not saturate a pod. At their peaks `stress` holds about 1 500 and `spike` about 2 250 subscribers, while the laptop run above held 3 000 on one vCPU, and the publisher is a shell producer with a ceiling of its own. `summary.md` therefore states `S_max` and the event-rate ceiling as a lower bound ("at least", marked LOWER BOUND) whenever no profile and no rate crossed 100 ms. A lower bound is not entered as `S_max` in the table below and no `MAX_SUBSCRIBERS` derives from it: the figure stays `pending` until a run holds a profile that crosses the budget (a `saturation` profile with more subscribers in `tests/Load/config.json.dist`, added with the K6 Job of issue #28 or after it) or a rate that does. The Strimzi operator chart is installed by digest, like the other third-party artifacts of the run.
 
-Results of the first run, to be filled in from the artifact (the cells stay `pending` until then):
+Results of the first complete run, GitHub Actions run 46545451364 of 2026-12-01 (artifact `capacity-results`, figures from its `summary.md`, `samples.tsv`, `phases.tsv` and `delivery-p99.tsv`). Two earlier runs are not the baseline: in run 46523227609 the rolling restart did not complete because the pod request was one CPU and the surge pod did not fit on the node (the request is now 250m CPU and 512Mi in `values.yaml`), and in run 46534561360 the check `restart-exit-status` failed although both old pods had exited with status 0 (a parser bug of the pod watch in `scripts/ci/capacity.sh`, fixed on this branch).
 
 | Measurement | Value | Run |
 | --- | --- | --- |
-| Platform (cluster, node size, Kubernetes version) | pending | pending |
-| Subscribers per pod at a delivery p99 of 100 ms (`S_max`) | pending | pending |
-| Idle working set of a pod with a filled window | pending | pending |
-| Memory per connection (`m`) | pending | pending |
-| CPU at `S_max` and at 100 events per second | pending | pending |
-| Event-rate ceiling of one pod (highest `ceiling-N` rate within 100 ms; a lower bound when no rate crossed it) | pending | pending |
-| Rolling restart: old pods that exited with status 0 | pending | pending |
-| Rolling restart: events lost by the resuming client | pending | pending |
+| Platform (cluster, node size, Kubernetes version) | kind v0.33.0 with one node of Kubernetes 1.34.11 on a hosted `ubuntu-24.04` runner of 4 vCPU and 15.6 GiB, shared with Kafka, the Strimzi operators, the shell publisher and K6; pod of up to 2 CPU and 2 GiB, request 250m and 512Mi | 46545451364 |
+| Subscribers per pod at a delivery p99 of 100 ms (`S_max`) | not final: at least 2 000 (LOWER BOUND). No fixed profile crossed the budget: the p99 was 14 ms at 400 subscribers (`average`), 59 ms at 2 000 (`stress`) and 49 ms at 1 608 (`spike`) | 46545451364 |
+| Idle working set of a pod with a filled window | about 108 MiB: the lowest sample after the `stress` profile with no subscribers and events flowing (107.8 MiB). The window (`EVENT_WINDOW_START_EVENTS` 20 000) may not have been full, so it is not a ceiling | 46545451364 |
+| Memory per connection (`m`) | estimate only, about 50 KiB: (106 MiB at 2 000 subscribers, `stress`, less 24.7 MiB at 400, `average`) / 1 600. It is not usable for sizing: the kubelet statistics lag the status route by one or two samples, and the window filled during the same phases | 46545451364 |
+| CPU at `S_max` and at 100 events per second | 0.39 cores at the 2 000 subscribers of `stress` (the 0.39 of `spike` at 1 608 is the same sample window); 0.12 cores in the 100 events per second run. Neither is a CPU at `S_max`, which is not found | 46545451364 |
+| Event-rate ceiling of one pod (highest `ceiling-N` rate within 100 ms; a lower bound when no rate crossed it) | not determined on this platform. Run 3: 10 events per second passed (p99 14 ms), 100 crossed (124 ms), 500 crossed (904 ms), 1 000 failed. Run 2 (46534561360): 10, 100 and 500 passed (16, 45 and 86 ms), 1 000 failed with request timeouts. Run 1 (46523227609): 100 failed (1.22 s), 500 passed, 1 000 failed | 46545451364, 46534561360, 46523227609 |
+| Rolling restart: old pods that exited with status 0 | 2 of 2; the K6 runs covered 24 of the 24 seconds of the rollout | 46545451364 |
+| Rolling restart: events lost by the resuming client | 0: 8 871 events (`seq` 80 to 8 950) over 2 connections | 46545451364 |
+
+What the results do and do not say:
+
+- `S_max` stays `pending` as a final figure. By the rule above, a lower bound is not entered as `S_max`, so `MAX_SUBSCRIBERS`, the memory request and limit, the CPU request and limit and the autoscaler settings below cannot be derived yet, and no number for them is given here.
+- The service pod was not the limit of the event-rate runs: its CPU stayed between 0.1 and 0.3 cores, far below the limit of 2 CPU. The ceiling moved between 10 and 500 events per second from run to run, because the single node of four vCPU is shared with Kafka, Strimzi, the publisher and K6. The event-rate ceiling is therefore not stable on the hosted runner. The trigger of ADR 0029 cannot use it until a run on a node of the target size exists.
+- The restart result (no old pod with a non-zero status, no event lost, the rollout covered by load) holds on this platform and does not depend on `S_max`.
+- The open work is a run on a node of the target size and a `saturation` profile with more subscribers, so that a profile crosses 100 ms.
 
 How the sizing follows from the results (the numbers go to the deploy repository and to the chart values):
 
