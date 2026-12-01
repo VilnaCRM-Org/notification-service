@@ -397,6 +397,11 @@ seqs="$(cut -f2 "${client_log}" | jq -r '.data.seq // empty' 2> /dev/null | sort
 received="$(grep -c . <<< "${seqs}" || true)"
 first="$(head -n 1 <<< "${seqs}")"
 last_seq="$(tail -n 1 <<< "${seqs}")"
+# The publish times (publisher wall clock, milliseconds) of the earliest and the latest received event: with no gap in the
+# seq they show that the received events span the rollout, so every event published during it was received.
+sent_times="$(cut -f2 "${client_log}" | jq -r '.data.sentAtMs // empty' 2> /dev/null | sort -n)"
+first_sent_ms="$(head -n 1 <<< "${sent_times}")"
+last_sent_ms="$(tail -n 1 <<< "${sent_times}")"
 if [[ "${connections}" -lt 2 ]]; then
   record "restart-client" "FAILED: the client connected ${connections} time, so no reconnect was exercised"
   restart_failed=1
@@ -406,8 +411,17 @@ elif [[ -z "${first}" ]]; then
 elif [[ $((last_seq - first + 1)) -ne "${received}" ]]; then
   record "restart-client" "FAILED: events ${first} to ${last_seq} hold $((last_seq - first + 1 - received)) gaps over ${connections} connections"
   restart_failed=1
+elif [[ -z "${first_sent_ms}" || -z "${last_sent_ms}" ]]; then
+  record "restart-client" "FAILED: the received events carry no publish time, the rollout window cannot be checked"
+  restart_failed=1
+elif [[ "${first_sent_ms}" -gt $((rollout_begin * 1000)) ]]; then
+  record "restart-client" "FAILED: the earliest received event was published at ${first_sent_ms} ms, after the rollout began at $((rollout_begin * 1000)) ms, so earlier events may be lost"
+  restart_failed=1
+elif [[ "${last_sent_ms}" -lt $((rollout_end * 1000)) ]]; then
+  record "restart-client" "FAILED: the latest received event was published at ${last_sent_ms} ms, before the rollout ended at $((rollout_end * 1000)) ms, so later events may be lost"
+  restart_failed=1
 else
-  record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost"
+  record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost, covering the rollout"
 fi
 
 # The summary: one line for each phase with its delivery p99 and the peaks of the samples taken during it.
