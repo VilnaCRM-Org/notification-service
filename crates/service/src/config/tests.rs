@@ -4,9 +4,13 @@ use rstest::rstest;
 
 use super::*;
 
-/// The arguments with only the required `KAFKA_BOOTSTRAP_SERVERS` set.
+/// The arguments with only the required `DATABASE_URL` and `KAFKA_BOOTSTRAP_SERVERS` set.
 fn valid() -> ServeArgs {
     ServeArgs {
+        database: DatabaseArgs {
+            url: Some("postgres://app:secret@db:5432/app".to_owned()),
+            ..DatabaseArgs::default()
+        },
         kafka: KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..KafkaArgs::default()
@@ -75,6 +79,10 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.request_timeout, Duration::from_secs(10));
     assert_eq!(config.max_body_bytes, 65_536);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(30));
+    assert_eq!(config.database.url, "postgres://app:secret@db:5432/app");
+    assert_eq!(config.database.max_connections, 10);
+    assert_eq!(config.database.acquire_timeout, Duration::from_secs(2));
+    assert_eq!(config.database.statement_timeout, Duration::from_secs(5));
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -116,6 +124,12 @@ fn every_variable_accepts_a_valid_value() {
         app_host: some("127.0.0.1"),
         app_port: some("9000"),
         log_level: some("service=debug,warn"),
+        database: DatabaseArgs {
+            url: some("postgresql://app:secret@db.internal:6432/history?sslmode=require"),
+            max_connections: some("25"),
+            acquire_timeout: some("1500ms"),
+            statement_timeout: some("8s"),
+        },
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
         http_max_body_bytes: some("2048"),
@@ -162,6 +176,13 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.request_timeout, Duration::from_secs(60));
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(25));
+    assert_eq!(
+        config.database.url,
+        "postgresql://app:secret@db.internal:6432/history?sslmode=require"
+    );
+    assert_eq!(config.database.max_connections, 25);
+    assert_eq!(config.database.acquire_timeout, Duration::from_millis(1500));
+    assert_eq!(config.database.statement_timeout, Duration::from_secs(8));
     assert_eq!(
         config.streams.catalog,
         catalog(&["order.paid", "user.created"])
@@ -333,10 +354,13 @@ fn kafka_bootstrap_servers_is_required() {
 }
 
 #[test]
-fn an_empty_environment_lacks_only_kafka_bootstrap_servers() {
+fn an_empty_environment_lacks_only_the_database_url_and_kafka_bootstrap_servers() {
     assert_eq!(
         problems(ServeArgs::default()),
-        [("KAFKA_BOOTSTRAP_SERVERS", "is required".to_owned())]
+        [
+            ("DATABASE_URL", "is required".to_owned()),
+            ("KAFKA_BOOTSTRAP_SERVERS", "is required".to_owned()),
+        ]
     );
 }
 
@@ -625,6 +649,7 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
         [
             "APP_ENV",
             "APP_PORT",
+            "DATABASE_URL",
             "KAFKA_BOOTSTRAP_SERVERS",
             "CORS_ALLOWED_ORIGINS",
             "KAFKA_SASL_PASSWORD",
@@ -632,7 +657,7 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
     );
     assert_eq!(
         errors.to_string(),
-        "the configuration is invalid (5 problem(s))"
+        "the configuration is invalid (6 problem(s))"
     );
     assert!(
         errors
@@ -758,11 +783,31 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 34] = [
+const FIELDS: [(&str, Mutator, &str); 38] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
     ("LOG_LEVEL", |a| a.log_level = some("x=y"), "LOG_LEVEL"),
+    (
+        "DATABASE_URL",
+        |a| a.database.url = some("x"),
+        "DATABASE_URL",
+    ),
+    (
+        "DATABASE_MAX_CONNECTIONS",
+        |a| a.database.max_connections = some("x"),
+        "DATABASE_MAX_CONNECTIONS",
+    ),
+    (
+        "DATABASE_ACQUIRE_TIMEOUT",
+        |a| a.database.acquire_timeout = some("x"),
+        "DATABASE_ACQUIRE_TIMEOUT",
+    ),
+    (
+        "DATABASE_STATEMENT_TIMEOUT",
+        |a| a.database.statement_timeout = some("x"),
+        "DATABASE_STATEMENT_TIMEOUT",
+    ),
     (
         "HEALTH_PROBE_TIMEOUT",
         |a| a.health_probe_timeout = some("x"),
@@ -929,6 +974,7 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
     }
 }
 
+mod database;
 mod env_file;
 mod kafka;
 mod origins;

@@ -6,13 +6,18 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::support::{READINESS, Scratch, Server, is_file_limit, messages_of, serve, stack};
+use crate::support::{
+    DEAD_DATABASE_URL, READINESS, Scratch, Server, is_file_limit, messages_of, serve, stack,
+};
 
 const REQUEST_ID: &str = "serve-test-1";
 
 /// The configuration of a service that starts but whose broker does not answer: the Kafka broker on
 /// port 1, where nothing listens.
-const DEAD_DEPENDENCIES: [(&str, &str); 1] = [("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:1")];
+const DEAD_DEPENDENCIES: [(&str, &str); 2] = [
+    ("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:1"),
+    ("DATABASE_URL", DEAD_DATABASE_URL),
+];
 
 /// Messages written outside a request. `event record rejected` is written by the tail task: at
 /// start-up it reads the last records of the topic of the stack (`EVENT_WINDOW_START_EVENTS`),
@@ -360,6 +365,7 @@ fn an_invalid_variable_is_one_json_entry_per_problem_and_exit_status_2() {
         named,
         [
             "APP_PORT",
+            "DATABASE_URL",
             "KAFKA_BOOTSTRAP_SERVERS",
             "CORS_ALLOWED_ORIGINS"
         ]

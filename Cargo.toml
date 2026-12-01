@@ -69,6 +69,14 @@ rlimit = "0.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 socket2 = { version = "0.6.5", features = ["all"] }
+sqlx = { version = "0.9.0", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
+    "postgres",
+    "macros",
+    "migrate",
+    "uuid",
+] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = [
     "macros",

@@ -16,6 +16,10 @@ fn config_with_catalog() -> Config {
     let args = ServeArgs {
         app_env: Some("test".to_owned()),
         event_types: Some(TYPE.to_owned()),
+        database: crate::cli::DatabaseArgs {
+            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
+            ..crate::cli::DatabaseArgs::default()
+        },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..crate::cli::KafkaArgs::default()

@@ -12,7 +12,7 @@ Read these files, in this order, before you change anything:
 
 - A Rust 1.99.1 workspace with one crate per bounded-context layer.
 - REST and GraphQL interfaces served with axum.
-- Kafka as the only shared state, read through krafka; no database.
+- Kafka as the shared state of event delivery, read through krafka; PostgreSQL through sqlx for the notification history only (ADR 0030).
 - Contract snapshots under `.github/`.
 - Load tests under `tests/Load/`.
 - The architecture model in `workspace.dsl`.

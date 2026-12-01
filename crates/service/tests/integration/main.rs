@@ -21,6 +21,8 @@ mod limit;
 #[cfg(test)]
 mod metrics;
 #[cfg(test)]
+mod migrate;
+#[cfg(test)]
 mod panic;
 #[cfg(test)]
 mod private_ca;

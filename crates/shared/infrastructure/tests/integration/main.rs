@@ -1,4 +1,5 @@
-//! Integration tests of the in-process adapters that need real time.
+//! Integration tests of the in-process adapters that need real time, and of the PostgreSQL adapter
+//! that needs the test stack.
 
 #[cfg(test)]
 mod cache;
@@ -6,3 +7,7 @@ mod cache;
 mod clock;
 #[cfg(test)]
 mod id;
+#[cfg(test)]
+mod persistence;
+#[cfg(test)]
+mod support;

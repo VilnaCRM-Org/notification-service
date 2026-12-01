@@ -19,8 +19,14 @@ const COMPOSE_FILE: &str = include_str!("../../../../../docker-compose.yml");
 /// The address of the local broker: the `EXTERNAL` listener of the compose stack.
 const LOCAL_BROKER: &str = "localhost:9095";
 
-/// The FR-29 variables that have a default, and the required `KAFKA_BOOTSTRAP_SERVERS`.
-const DEFAULTED: [&str; 18] = [
+/// The address of the local database: the published port of the `database` service of the compose
+/// stack, with the user, the password and the name its variables give it.
+const LOCAL_DATABASE: &str = "postgres://app:local-dev-only@localhost:5432/app";
+
+/// The FR-29 variables that have a default, and the required `KAFKA_BOOTSTRAP_SERVERS` and
+/// `DATABASE_URL`.
+const DEFAULTED: [&str; 19] = [
+    "DATABASE_URL",
     "KAFKA_BOOTSTRAP_SERVERS",
     "KAFKA_TOPIC",
     "KAFKA_SECURITY_PROTOCOL",
@@ -60,9 +66,10 @@ fn env_file_variables(contents: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The arguments of `serve` when only `variable` and the required `KAFKA_BOOTSTRAP_SERVERS` (the
-/// local broker, unless `variable` is that one) are set: the value reaches the field that clap binds
-/// to the variable, and the process environment is not read.
+/// The arguments of `serve` when only `variable` and the required `DATABASE_URL` and
+/// `KAFKA_BOOTSTRAP_SERVERS` (the local database and broker, unless `variable` is one of them) are
+/// set: the value reaches the field that clap binds to the variable, and the process environment is
+/// not read.
 fn serve_args_with(variable: &str, value: &str) -> ServeArgs {
     let command = ServeArgs::augment_args(Command::new("serve"));
     let flag = command
@@ -73,9 +80,12 @@ fn serve_args_with(variable: &str, value: &str) -> ServeArgs {
         .to_owned();
     let assignment = format!("--{flag}={value}");
     let broker = format!("--kafka-bootstrap-servers={LOCAL_BROKER}");
-    let required = (variable != "KAFKA_BOOTSTRAP_SERVERS").then_some(broker.as_str());
+    let database = format!("--database-url={LOCAL_DATABASE}");
+    let broker = (variable != "KAFKA_BOOTSTRAP_SERVERS").then_some(broker.as_str());
+    let database = (variable != "DATABASE_URL").then_some(database.as_str());
     let arguments = std::iter::once("serve")
-        .chain(required)
+        .chain(broker)
+        .chain(database)
         .chain(std::iter::once(assignment.as_str()));
     let matches = command
         .mut_args(|argument| argument.env(None::<&'static str>))
@@ -116,6 +126,14 @@ fn the_env_file_holds_every_default_the_local_broker_and_no_unset_variable() {
     assert_eq!(drift(REPOSITORY_ENV_FILE), Vec::<&str>::new());
 }
 
+#[test]
+fn the_env_file_points_the_database_url_at_the_local_database() {
+    let variables = env_file_variables(REPOSITORY_ENV_FILE);
+
+    assert_eq!(variables["DATABASE_URL"], LOCAL_DATABASE);
+    assert_eq!(variables["DB_PORT"], "5432");
+}
+
 #[rstest]
 #[case::a_changed_default(None, "STREAM_KEEP_ALIVE=20s", &["STREAM_KEEP_ALIVE"])]
 #[case::an_invalid_value(None, "EVENT_REPLAY_PERMITS=0", &["EVENT_REPLAY_PERMITS"])]
@@ -125,6 +143,8 @@ fn the_env_file_holds_every_default_the_local_broker_and_no_unset_variable() {
     &["KAFKA_BOOTSTRAP_SERVERS"]
 )]
 #[case::a_missing_line(Some("KAFKA_TOPIC"), "", &["KAFKA_TOPIC"])]
+#[case::a_missing_database_url(Some("DATABASE_URL"), "", &["DATABASE_URL"])]
+#[case::an_invalid_database_url(None, "DATABASE_URL=mysql://app@db/app", &["DATABASE_URL"])]
 #[case::an_event_types_line(None, "EVENT_TYPES=user.created", &["EVENT_TYPES"])]
 #[case::a_sasl_mechanism_line(None, "KAFKA_SASL_MECHANISM=PLAIN", &["KAFKA_SASL_MECHANISM"])]
 #[case::a_sasl_username_line(None, "KAFKA_SASL_USERNAME=reader", &["KAFKA_SASL_USERNAME"])]

@@ -16,7 +16,7 @@ Real-time event delivery hub for VilnaCRM frontends over Server-Sent Events and 
 
 - Rust 1.99.1, pinned in `rust-toolchain.toml`, in a workspace with domain, application and infrastructure crates per bounded context
 - REST and GraphQL endpoints with generated OpenAPI and GraphQL contract snapshots under `.github/`
-- No database: the events live in one Kafka topic that every node reads, and the service stores nothing
+- Delivery stores nothing: the events live in one Kafka topic that every node reads. Only the notification history (issue #17) uses a PostgreSQL database, and a database outage never stops the delivery of events
 - An architecture gate (`make architecture`) that keeps domain crates free of frameworks
 - Unit, integration, end-to-end, mutation and load tests
 - A Make command surface that runs natively or in containers

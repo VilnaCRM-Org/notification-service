@@ -12,9 +12,17 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// Every variable of a valid configuration that has no default: the Kafka brokers.
-pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 1] =
-    [("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")];
+/// Every variable of a valid configuration that has no default: the Kafka brokers and the database.
+pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 2] = [
+    ("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+    (
+        "DATABASE_URL",
+        "postgres://app:local-dev-only@127.0.0.1:5432/app",
+    ),
+];
+
+/// URL that nothing listens on: the "unreachable database" case. No container is stopped.
+pub(crate) const DEAD_DATABASE_URL: &str = "postgres://app:unused@127.0.0.1:1/app";
 
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
@@ -112,6 +120,21 @@ pub(crate) fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
+/// The URL of the database a `#[sqlx::test]` gave the test: its name from the server, the rest
+/// from `DATABASE_URL`.
+pub(crate) async fn database_url(pool: &sqlx::PgPool) -> String {
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let base = from_environment("DATABASE_URL")
+        .expect("DATABASE_URL is not set; run the tests through `make`")
+        .into_string()
+        .unwrap();
+    let (server, _database) = base.rsplit_once('/').unwrap();
+    format!("{server}/{name}")
+}
+
 /// A listener on a free loopback port that accepts connections (the kernel does) and never
 /// answers: the peer connects and then waits.
 #[expect(
@@ -132,11 +155,13 @@ pub(crate) fn stack_variable(name: &str) -> String {
 }
 
 /// The variables that let `serve` start against the compose services: the Kafka broker of the
-/// test stack (its topic `notifications` is the default), with long budgets so that a request that
+/// test stack (its topic `notifications` is the default) and a database that nothing listens on,
+/// because delivery never depends on the database (NFR-1), with long budgets so that a request that
 /// must succeed does not depend on how fast a loaded machine answers (request > probe, as the
 /// configuration requires).
 pub(crate) fn stack() -> Vec<(&'static str, String)> {
     vec![
+        ("DATABASE_URL", DEAD_DATABASE_URL.to_owned()),
         (
             "KAFKA_BOOTSTRAP_SERVERS",
             stack_variable("KAFKA_BOOTSTRAP_SERVERS"),
@@ -265,9 +290,15 @@ pub(crate) fn serve_with_soft_file_limit(
     started(scratch.service_with_soft_file_limit(soft, &["serve"], &all))
 }
 
-/// `variables` after the loopback host and the ephemeral port.
+/// `variables` after the loopback host, the ephemeral port and a database that nothing listens on:
+/// delivery never depends on the database (NFR-1), so a node serves with the database down, and a
+/// test that names `DATABASE_URL` itself overrides it.
 fn serve_variables<'a>(variables: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-    let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
+    let mut all = vec![
+        ("APP_PORT", "0"),
+        ("APP_HOST", "127.0.0.1"),
+        ("DATABASE_URL", DEAD_DATABASE_URL),
+    ];
     all.extend_from_slice(variables);
     all
 }

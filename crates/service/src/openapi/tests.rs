@@ -623,6 +623,10 @@ fn the_route_oracle_skips_the_test_sources() {
 fn config(app_env: &str) -> Config {
     let args = ServeArgs {
         app_env: Some(app_env.to_owned()),
+        database: crate::cli::DatabaseArgs {
+            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
+            ..crate::cli::DatabaseArgs::default()
+        },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..crate::cli::KafkaArgs::default()

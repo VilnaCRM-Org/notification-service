@@ -236,3 +236,28 @@ async fn a_ready_binary_keeps_its_streams_through_a_broker_outage_and_continues_
     assert!(failed < recovered, "{messages:?}");
     assert_eq!(finished.code, Some(0));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-database", 1).await;
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let mut all = variables(&bootstrap, &topic.name);
+    all.push(("DATABASE_URL", crate::support::DEAD_DATABASE_URL));
+    let server = serve(&scratch, &all);
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let mut open = Sse::open(address, &subscription(TYPE), None).await;
+    topic.produce(&envelopes(1..=2)).await;
+
+    let health = get(address, "/api/health").await;
+    let delivered = open.events(2).await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(health.status, 204, "{}", health.body);
+    assert_eq!(ids(&delivered), [1, 2]);
+    assert_eq!(finished.code, Some(0));
+    assert_eq!(finished.stderr, "");
+}

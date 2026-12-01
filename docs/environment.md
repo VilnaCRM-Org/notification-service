@@ -14,6 +14,10 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `APP_HOST` | IP address | `0.0.0.0` | no | `service serve`; `service healthcheck` (probes this address, or the loopback address when this one is `0.0.0.0` or `::`) | none (Caddy) |
 | `APP_PORT` | integer 0 to 65535 (0 = any free port, for tests) | `8081` | no | `service serve`, `service healthcheck`; compose | listener `:8081` in the Caddyfile |
 | `LOG_LEVEL` | `tracing` filter directives | `info` | no | `service serve` (the other commands write plain text) | none |
+| `DATABASE_URL` | `postgres://` or `postgresql://` URL; carries the password, so it is never printed or logged (a rejected value is not echoed) | none | yes for `serve`, `migrate`, `migrate revert`, `check-config` | `service` (the PostgreSQL pool of the notification history, built lazily: a node starts while the database is down, [ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md)); `#[sqlx::test]`; compose | none |
+| `DATABASE_MAX_CONNECTIONS` | integer 1 to 100 | `10` | no | `service` (the upper bound of open connections) | none |
+| `DATABASE_ACQUIRE_TIMEOUT` | duration | `2s` | no | `service` (how long a caller waits for a free connection) | none |
+| `DATABASE_STATEMENT_TIMEOUT` | duration, `1ms` to `24d` (`0`, a value below `1ms` and a value above `24d` are rejected, because PostgreSQL reads 0 as no limit and refuses more than about 24.8 days) | `5s` | no | `service` (the `statement_timeout` of every connection), including `service migrate` | none |
 | `HEALTH_PROBE_TIMEOUT` | duration | `3s` | no | `service` | none |
 | `HTTP_REQUEST_TIMEOUT` | duration | `10s` | no | `service` | none |
 | `HTTP_MAX_BODY_BYTES` | integer 1 024 to 10 485 760 | `65536` | no | `service` | none |
@@ -45,6 +49,8 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | base URL of an OTLP/HTTP collector: `http` or `https`, a host, no credentials, query or fragment, at most 2 048 characters; the node appends `/v1/traces` | unset (no traces are exported and no exporter is built) | no | `service` (the trace export; see [Tracing](operations.md#tracing)) | none |
 | `OTEL_TRACES_SAMPLER_ARG` | number from 0 to 1 | `1` | no | `service` (the share of the traces this node starts that is exported; a trace that a producer or the gateway started follows their decision, as the sampler `parentbased_traceidratio` does; checked also while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset) | none |
 
+**The wait of `migrate`.** `service migrate` and `service migrate revert` also read `DATABASE_WAIT_TIMEOUT` (a duration, default `30s`, flag `--wait-timeout`): they try to open a connection once per second until it elapses and then fail with exit status 1. The other commands do not read it.
+
 **No variable for scoped subscriptions.** The `userId` and `projectId` of a subscription and of an event ([ADR 0025](adr/0025-scoped-subscriptions.md)) have no setting: the bounds are fixed (1 to 128 characters of `A-Z a-z 0-9 . _ : -`), and a scoped event adds the bytes of its ids to what it costs in `EVENT_WINDOW_MAX_BYTES`. The service does not check who may subscribe for a scope; the API gateway does, and the pods must be reachable only from it (see [The edge proxy](operations.md#the-edge-proxy)).
 
 Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIMEOUT`. `KAFKA_CONNECT_TIMEOUT` is not longer than `KAFKA_REQUEST_TIMEOUT`; the three `KAFKA_SASL_*` variables are each required when `KAFKA_SECURITY_PROTOCOL` is `sasl_plaintext` or `sasl_ssl` and must be unset otherwise; `KAFKA_TLS_CA_FILE` must be unset unless `KAFKA_SECURITY_PROTOCOL` is `ssl` or `sasl_ssl`, and must name a file the service can read that holds at least one PEM certificate (`check-config` and `serve` check this at start-up and read the file; they open no connection). The rules between variables are reported after the problems of single variables. A configuration problem never prints the value of a variable.
@@ -53,6 +59,12 @@ Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIME
 
 | Name | Type | Default | Required | Consumer | PHP name |
 | --- | --- | --- | --- | --- | --- |
+| `DB_VERSION` | string | `16` | no | compose (the tag of the `postgres` image of the `database` service) | none |
+| `DB_HOST` | host name | `localhost` | no | `.env` interpolation of `DATABASE_URL`; compose sets `database` inside containers | none |
+| `DB_PORT` | integer | `5432` | no | compose (the host port of `database`); `.env` interpolation of `DATABASE_URL`; compose sets `5432`, the port inside the compose network, in the `app` and `migrate` containers | none |
+| `DB_NAME` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` (the test URL appends `_test`) | none |
+| `DB_USER` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
+| `DB_PASSWORD` | string | `local-dev-only` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
 | `STRUCTURIZR_PORT` | integer | `8080` | no | compose | `STRUCTURIZR_PORT` |
 | `KAFKA_TLS_TEST_DIR` | directory | `$(CURDIR)/target/kafka-tls` from `make/service.mk` (absolute, so that a test run in a copy of the tree, as cargo-mutants makes, finds it); `/app/target/kafka-tls` in the development container (`docker-compose.override.yml`) | no | the integration tests (not the service): where the TLS test broker's setup service wrote `ca.pem` and `other-ca.pem` | none |
 | `KAFKA_TLS_TEST_PASSWORD` | string | `local-dev-only` from `make/service.mk` | no | the integration tests and the TLS test broker (not the service): the password of the SCRAM-SHA-512 user `notification-service` that the broker's health check in `docker-compose.yml` creates; a local-only value | none |
@@ -133,7 +145,7 @@ Four names that the `Makefile` computes are not rows of the table, because the d
 | --- | --- | --- |
 | `APP_ENV`, `STRUCTURIZR_PORT` | same names | kept |
 
-PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. The service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
+PHP variables that are not carried over: `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` are carried over for the notification history database ([ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md)), and `DB_URL` is `DATABASE_URL`. The delivery path has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and the service has no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
 
 ## Committed environment files
 
@@ -145,4 +157,4 @@ PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_
 - The test targets run with the variables of `.env` and then of `.env.test` exported (`scripts/with-env.sh .env .env.test --`); a variable the caller has already set overrides both. The `Makefile` includes neither file.
 - `scripts/with-env.sh` reads a value like the service and Compose do, for the forms the three read the same way: `NAME=value`, a value in double quotes (`\"`, `\\` and `\n` are unescaped) or in single quotes (literal), and an inline comment after whitespace (`NAME=value # comment`). It refuses with status 2 the forms they read differently: an unquoted value that holds whitespace, a quote or a backslash, a `$` that does not start `${NAME}`, an unknown escape, a quote that does not close on its line, and a comment right after the `=`. Write such a value in quotes.
 - Sourcing a file in a shell (`set -a; . ./.env`) overrides the caller's values and must not be used.
-- The production image contains no env file. Supply every required variable at run time: `KAFKA_BOOTSTRAP_SERVERS` has no default.
+- The production image contains no env file. Supply every required variable at run time: `KAFKA_BOOTSTRAP_SERVERS` and `DATABASE_URL` have no default.

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use serde_json::json;
 use service::background::Running;
 use service::bootstrap::{Adapters, Application, application};
-use service::cli::{KafkaArgs, ServeArgs, StreamArgs};
+use service::cli::{DatabaseArgs, KafkaArgs, ServeArgs, StreamArgs};
 use service::config::Config;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -22,6 +22,10 @@ use crate::limit::{bounded, listen_on};
 fn config(topic: &str) -> Config {
     Config::from_args(ServeArgs {
         event_types: Some(TYPE.to_owned()),
+        database: DatabaseArgs {
+            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
+            ..DatabaseArgs::default()
+        },
         kafka: KafkaArgs {
             bootstrap_servers: Some(bootstrap_servers()),
             topic: Some(topic.to_owned()),
