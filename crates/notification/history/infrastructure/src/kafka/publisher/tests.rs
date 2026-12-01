@@ -280,3 +280,61 @@ async fn the_debug_output_names_the_type_only() {
     assert_eq!(format!("{producer:?}"), "UnreadProducer { .. }");
     drop(producer);
 }
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_writes_with_no_producer_build_exactly_one() {
+    let broker = Broker::start();
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let fake = Arc::clone(&broker.fake);
+    let connector = Connector::with_builder(settings(KafkaSecurity::Plaintext), move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        fake.kafka()
+    });
+    let producer = UnreadProducer::on(
+        connector,
+        Arc::new(SettableClock::at(noon())),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    );
+    let (a, b) = (owner("owner-a"), owner("owner-b"));
+
+    let results = bounded_test(async {
+        tokio::join!(
+            producer.publish(&a, UnreadCount::new(1)),
+            producer.publish(&b, UnreadCount::new(2)),
+            producer.publish(&a, UnreadCount::new(3)),
+            producer.publish(&b, UnreadCount::new(4)),
+            producer.publish(&a, UnreadCount::new(5)),
+        )
+    })
+    .await;
+
+    assert_eq!(results, (Ok(()), Ok(()), Ok(()), Ok(()), Ok(())));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(written(&broker).len(), 5);
+    drop(producer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_forgets_only_the_producer_it_used() {
+    let broker = Broker::start();
+    let (producer, _) = producer_on(&broker);
+    let first = bounded_test(producer.producer()).await.unwrap();
+    *producer.producer.lock().await = None;
+    let second = bounded_test(producer.producer()).await.unwrap();
+
+    producer.forget(None).await;
+    let after_none = producer.producer.lock().await.is_some();
+    producer.forget(Some(Arc::clone(&first))).await;
+    let after_stale = producer.producer.lock().await.is_some();
+    producer.forget(Some(Arc::clone(&second))).await;
+    let after_current = producer.producer.lock().await.is_some();
+
+    assert!(after_none, "nothing used, nothing forgotten");
+    assert!(
+        after_stale,
+        "a producer that was replaced is not the kept one"
+    );
+    assert!(!after_current, "the producer that was used is forgotten");
+    drop((first, second, producer));
+}

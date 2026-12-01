@@ -12,7 +12,7 @@
 //! a constraint violation can hold the owner id.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -254,7 +254,10 @@ fn outcomes(
     live: &[bool],
     inserted: &[(String, Uuid)],
 ) -> Vec<StoreOutcome> {
-    let mut remaining: Vec<&(String, Uuid)> = inserted.iter().collect();
+    let mut remaining: HashSet<(&str, Uuid)> = inserted
+        .iter()
+        .map(|(owner, id)| (owner.as_str(), *id))
+        .collect();
     batch
         .iter()
         .zip(live)
@@ -262,13 +265,12 @@ fn outcomes(
             if !live {
                 return StoreOutcome::Expired;
             }
-            let position = remaining.iter().position(|(owner, id)| {
-                owner == notification.owner.as_str() && *id == notification.id.as_uuid()
-            });
-            position.map_or(StoreOutcome::Duplicate, |index| {
-                remaining.swap_remove(index);
+            let pair = (notification.owner.as_str(), notification.id.as_uuid());
+            if remaining.remove(&pair) {
                 StoreOutcome::Stored
-            })
+            } else {
+                StoreOutcome::Duplicate
+            }
         })
         .collect()
 }

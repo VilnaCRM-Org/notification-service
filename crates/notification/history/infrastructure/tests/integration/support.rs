@@ -94,6 +94,39 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bootstrap address that nothing listens on: the "unreachable broker" case.
 pub(crate) const DEAD_BOOTSTRAP_SERVERS: &str = "127.0.0.1:1";
 
+/// A broker that accepts every connection and never answers: the listener is bound, so a connect
+/// starts and nothing reads. Its time-outs are short, so that the tests that wait for them are
+/// quick; the connect time-out is the request time-out, the most the client accepts.
+pub(crate) struct BlackHole {
+    listener: std::net::TcpListener,
+}
+
+impl BlackHole {
+    pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+    pub(crate) const FETCH_WAIT: Duration = Duration::from_millis(500);
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the black hole is a socket of an integration test"
+    )]
+    pub(crate) fn start() -> Self {
+        Self {
+            listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        }
+    }
+
+    /// The plaintext settings of a client of the black hole.
+    pub(crate) fn settings(&self) -> KafkaSettings {
+        KafkaSettings {
+            bootstrap_servers: self.listener.local_addr().unwrap().to_string(),
+            request_timeout: Self::REQUEST_TIMEOUT,
+            connect_timeout: Self::REQUEST_TIMEOUT,
+            fetch_wait: Self::FETCH_WAIT,
+            ..Cluster::Plain.settings("notifications")
+        }
+    }
+}
+
 /// The SCRAM user of the TLS test broker, created by its health check.
 const TLS_USER: &str = "notification-service";
 

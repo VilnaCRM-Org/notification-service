@@ -261,7 +261,7 @@ where
 
 /// The failure of a call whose limit elapsed. It is a function, not a closure of [`bounded`],
 /// which would be one more uncovered function for every type that `bounded` is used with.
-const fn timed_out(_elapsed: Elapsed) -> Failure {
+pub(crate) const fn timed_out(_elapsed: Elapsed) -> Failure {
     Failure::Timeout
 }
 

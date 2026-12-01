@@ -522,3 +522,63 @@ async fn a_commit_the_broker_refuses_is_a_broker_failure_and_the_batch_comes_aga
     assert_eq!(again, ["r0", "r1"]);
     assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_gap_between_polls_longer_than_the_limits_does_not_fail_the_next_poll() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 1).await, ["r0"]);
+    bounded_test(source.commit()).await.unwrap();
+    let gap = REQUEST_TIMEOUT.saturating_add(FETCH_WAIT).saturating_mul(3);
+    tokio::time::sleep(gap).await;
+
+    let after = poll_some(&mut source, 10).await;
+    bounded_test(source.commit()).await.unwrap();
+    tokio::time::sleep(gap).await;
+    let idle = bounded_test(source.poll(10)).await;
+
+    assert_eq!(after, ["r1"]);
+    assert_eq!(idle, Ok(Vec::new()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invalid_generation_at_the_commit_delivers_the_batch_again() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 2).await, ["r0", "r1"]);
+    broker.fake.on_once(ApiKey::OffsetCommit, |_| {
+        Control::Error(ErrorCode::IllegalGeneration)
+    });
+
+    let refused = bounded_test(source.commit()).await;
+    let committed_after_refusal = broker.fake.committed_offset(GROUP, TOPIC, 0);
+    let again = poll_some(&mut source, 2).await;
+    bounded_test(source.commit()).await.unwrap();
+    let next = poll_some(&mut source, 2).await;
+
+    assert_eq!(refused, Err(HistoryError::Unavailable));
+    assert_eq!(committed_after_refusal, None);
+    assert_eq!(again, ["r0", "r1"]);
+    assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), Some(2));
+    assert_eq!(next, ["r2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rebalance_at_the_commit_is_retried_by_the_client_and_nothing_is_lost_or_skipped() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(poll_some(&mut source, 2).await, ["r0", "r1"]);
+    broker.fake.on_once(ApiKey::OffsetCommit, |_| {
+        Control::Error(ErrorCode::RebalanceInProgress)
+    });
+
+    let retried = bounded_test(source.commit()).await;
+    let next = poll_some(&mut source, 2).await;
+
+    assert_eq!(retried, Ok(()));
+    assert_eq!(broker.fake.committed_offset(GROUP, TOPIC, 0), Some(2));
+    assert_eq!(next, ["r2"]);
+}

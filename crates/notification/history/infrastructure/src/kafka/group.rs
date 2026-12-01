@@ -6,6 +6,8 @@
 //! that failed: the failed consumer is closed in the background, which leaves the group, and the
 //! new one resumes after the last commit, so nothing is skipped because a batch failed.
 //!
+//! A poll, the connect of its first call included, ends within the request time-out plus the wait.
+//!
 //! A poll that returns nothing while the broker has not answered a fetch for longer than the
 //! request time-out plus the wait fails, because the client retries a lost broker for ever.
 //!
@@ -27,7 +29,7 @@ use krafka::consumer::{
 };
 use krafka::{ConsumerRecord, Offset, PartitionId};
 
-use super::{BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, bounded};
+use super::{BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, bounded, timed_out};
 
 /// The offsets of the uncommitted records of one partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,9 +142,16 @@ impl GroupSource {
     }
 
     /// One poll: rewinds to the uncommitted batch, reads, keeps `max_records` and reports the lag.
+    /// The whole poll, a connect and a join included, shares one deadline of the request time-out
+    /// plus the wait.
     async fn read(&mut self, max_records: usize) -> Result<Vec<SourceRecord>, Failure> {
         let settings = Arc::clone(&self.connector.settings);
-        let (records, lag) = fetch(self.session().await?, &settings, max_records).await?;
+        let limit = settings.request_timeout.saturating_add(settings.fetch_wait);
+        let outcome = tokio::time::timeout(limit, self.fetched(&settings, max_records)).await;
+        let (records, lag) = match outcome {
+            Ok(fetched) => fetched?,
+            Err(elapsed) => return Err(timed_out(elapsed)),
+        };
         self.metrics.consumer_lag(lag);
         Ok(records
             .into_iter()
@@ -150,6 +159,15 @@ impl GroupSource {
                 value: record.value.map(Vec::from),
             })
             .collect())
+    }
+
+    /// Joins when there is no session, then rewinds, polls and answers the records and the lag.
+    async fn fetched(
+        &mut self,
+        settings: &KafkaSettings,
+        max_records: usize,
+    ) -> Result<(Vec<ConsumerRecord>, u64), Failure> {
+        fetch(self.session().await?, settings, max_records).await
     }
 
     /// One commit of the offsets after the records of the last poll.
@@ -187,8 +205,7 @@ async fn fetch(
         .collect();
     seek(&session.consumer, &settings.topic, rewind).await?;
     session.uncommitted.clear();
-    let limit = settings.request_timeout.saturating_add(settings.fetch_wait);
-    let mut records = bounded(limit, session.consumer.poll(settings.fetch_wait)).await?;
+    let mut records = session.consumer.poll(settings.fetch_wait).await?;
     if records.is_empty() && is_silent(&session.consumer).await {
         return Err(Failure::Broker);
     }

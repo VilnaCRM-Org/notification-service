@@ -12,8 +12,8 @@ use test_support::log::{LogLine, LogRecorder};
 use tokio::time::Instant;
 
 use crate::support::{
-    Cluster, DEAD_BOOTSTRAP_SERVERS, REQUEST_TIMEOUT, TestTopic, bounded, certificate, credentials,
-    numbered, unique_name,
+    BlackHole, Cluster, DEAD_BOOTSTRAP_SERVERS, REQUEST_TIMEOUT, TestTopic, bounded, certificate,
+    credentials, numbered, unique_name,
 };
 
 fn group_of(test: &str) -> ConsumerGroup {
@@ -209,4 +209,23 @@ async fn wrong_credentials_are_a_credentials_refusal_and_never_a_tls_one() {
         refusal_of(unknown_user, "group-unknown-user").await,
         "credentials"
     );
+}
+
+#[tokio::test]
+async fn a_broker_that_accepts_and_never_answers_fails_the_first_poll_within_the_limits() {
+    let hole = BlackHole::start();
+    let (mut source, _) = source(hole.settings(), group_of("group-black-hole"), 500);
+    let started = Instant::now();
+
+    let result = bounded(source.poll(10)).await;
+
+    let limit = BlackHole::REQUEST_TIMEOUT.saturating_add(BlackHole::FETCH_WAIT);
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert!(
+        started.elapsed() < limit.saturating_add(Duration::from_secs(1)),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(source);
+    drop(hole);
 }

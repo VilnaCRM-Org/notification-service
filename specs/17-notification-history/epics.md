@@ -199,7 +199,7 @@ As the history consumer, I want a krafka consumer-group adapter of `EventSource`
 - **Given** `HISTORY_CONSUMER_GROUP` (default `notification-history`, 1 to 255 characters of `A-Za-z0-9._-`) and `HISTORY_BATCH_MAX_RECORDS` (default 500, 1 to 10000), **When** the adapter polls the krafka test broker, **Then** a new group starts at the earliest retained offset and a poll returns at most the batch maximum.
 - **Given** a polled batch, **When** it is committed, **Then** a new consumer of the same group resumes after the committed offset, and without the commit it receives the batch again (at-least-once).
 - **Given** a broker that is unreachable or refuses TLS or credentials, **When** a poll runs, **Then** it returns `Unavailable` within the request time-out, names the refusal as the topic adapter does and logs no credential.
-- **Given** the Kafka settings of the node, **When** the adapter is built, **Then** it reuses `KAFKA_*` settings (security protocol, SASL, CA file, client id, time-outs) and adds only the two variables above, with rows in `docs/environment.md`.
+- **Given** the Kafka settings of the node, **When** the adapter is built, **Then** it reuses `KAFKA_*` settings (security protocol, SASL, CA file, client id, time-outs) and adds only the two variables above. Their rows in `docs/environment.md` move to story 4.1: docs-check rule 5 rejects a row that `service serve --help` does not read, and `serve` reads the two variables only once story 4.1 wires them.
 - **Given** the consumer lag, **When** it is read, **Then** the adapter reports it for `notification_history_consumer_lag`.
 
 **Depends on:** 2.1
@@ -226,6 +226,7 @@ As an operator, I want the history consumer and the sweep supervised apart from 
 **Acceptance Criteria:**
 
 - **Given** the settings of stories 1.3, 2.5 and 3.2 and `HISTORY_EVENT_TYPES`, **When** `service serve` starts, **Then** it builds the repository, source, publisher and use cases, registers them in `AppState`, and `service check-config` validates the history settings.
+- **Given** `HISTORY_CONSUMER_GROUP` and `HISTORY_BATCH_MAX_RECORDS` of story 3.2, **When** `service serve --help` reads them, **Then** `docs/environment.md` holds a row for each (default, bounds and effect), and `make docs-check` passes.
 - **Given** a history supervisor with the consumer loop and the sweep loop, **When** a loop returns an error, **Then** it is logged, counted and restarted after `KAFKA_RETRY_DELAY`, and the node does not stop and the tail is not touched (paused-time test).
 - **Given** PostgreSQL is down while the tail runs, **When** the stream, health and history routes are called, **Then** streams deliver, `GET /api/health` is ready and history routes answer 503 (an integration test with the real tail and an unreachable URL).
 - **Given** a shutdown signal, **When** the node stops, **Then** the history loops end within `SHUTDOWN_GRACE_PERIOD` and no offset of an unstored batch is committed.

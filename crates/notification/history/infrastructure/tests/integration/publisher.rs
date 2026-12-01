@@ -12,7 +12,7 @@ use test_support::log::LogRecorder;
 use tokio::time::Instant;
 
 use crate::support::{
-    Cluster, DEAD_BOOTSTRAP_SERVERS, REQUEST_TIMEOUT, TestTopic, bounded, numbered,
+    BlackHole, Cluster, DEAD_BOOTSTRAP_SERVERS, REQUEST_TIMEOUT, TestTopic, bounded, numbered,
 };
 
 fn owner(name: &str) -> OwnerId {
@@ -104,4 +104,22 @@ async fn a_broker_that_nothing_listens_on_fails_the_publish_within_the_request_t
     assert_eq!(lines[0].field("operation"), Some("publish"));
     assert!(!format!("{lines:?}").contains("owner-secret"));
     drop(producer);
+}
+
+#[tokio::test]
+async fn a_broker_that_accepts_and_never_answers_fails_the_publish_within_the_request_timeout() {
+    let hole = BlackHole::start();
+    let producer = producer(hole.settings());
+    let started = Instant::now();
+
+    let result = bounded(producer.publish(&owner("owner-a"), UnreadCount::new(1))).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert!(
+        started.elapsed() < BlackHole::REQUEST_TIMEOUT.saturating_add(Duration::from_secs(1)),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(producer);
+    drop(hole);
 }
