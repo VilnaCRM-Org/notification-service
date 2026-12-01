@@ -44,13 +44,9 @@ pub fn delivery_span(
         return Span::none();
     };
     let sequence = event.sequence.value();
-    let span = tracing::info_span!(
-        "event.deliver",
-        event.r#type = %event.event_type,
-        event.id = %event.id,
-        event.sequence = sequence,
-        subscribers.behind = tracing::field::Empty,
-    );
+    let (kind, id) = (&event.event_type, event.id);
+    let behind = tracing::field::Empty;
+    let span = tracing::info_span!("event.deliver", event.r#type = %kind, event.id = %id, event.sequence = sequence, subscribers.behind = behind);
     link.adopt(&span, parent);
     span
 }

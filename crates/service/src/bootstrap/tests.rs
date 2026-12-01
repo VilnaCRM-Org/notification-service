@@ -586,6 +586,20 @@ async fn a_failing_cache_behind_the_cache_probe_is_reported() {
     );
 }
 
+#[test]
+fn with_probe_of_a_dependency_that_is_not_registered_changes_nothing() {
+    let mut adapters = adapters();
+    adapters.probes = vec![Arc::new(StubProbe::healthy(Dependency::Cache))];
+    let adapters = adapters.with_probe(Arc::new(StubProbe::failing(Dependency::EventStream)));
+
+    let dependencies: Vec<_> = adapters
+        .probes
+        .iter()
+        .map(|probe| probe.dependency())
+        .collect();
+    assert_eq!(dependencies, [Dependency::Cache]);
+}
+
 #[tokio::test]
 async fn with_probe_keeps_the_order_and_the_other_probes() {
     let mut adapters = adapters();

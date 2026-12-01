@@ -631,12 +631,8 @@ fn log_topic_missing(topic: &str) {
 /// The entry names the topic and the number of partitions it has, so that an operator sees what
 /// to fix without reading the broker.
 fn log_partitions_invalid(topic: &str, partitions: u32) {
-    tracing::error!(
-        reason = "partition-count",
-        topic,
-        partitions,
-        "event topic invalid"
-    );
+    let reason = "partition-count";
+    tracing::error!(reason, topic, partitions, "event topic invalid");
 }
 
 fn log_partitions_recovered(topic: &str) {
