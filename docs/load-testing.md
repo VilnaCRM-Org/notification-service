@@ -196,7 +196,7 @@ Results of the first complete run, GitHub Actions run 46545451364 of 2026-12-01 
 What the results do and do not say:
 
 - `S_max` stays `pending` as a final figure. By the rule above, a lower bound is not entered as `S_max`, so `MAX_SUBSCRIBERS`, the memory request and limit, the CPU request and limit and the autoscaler settings below cannot be derived yet, and no number for them is given here.
-- The service pod was not the limit of the event-rate runs: its CPU stayed between 0.1 and 0.3 cores, far below the limit of 2 CPU. The ceiling moved between 10 and 500 events per second from run to run, because the single node of four vCPU is shared with Kafka, Strimzi, the publisher and K6. The event-rate ceiling is therefore not stable on the hosted runner. The trigger of ADR 0029 cannot use it until a run on a node of the target size exists.
+- The service pod was not the limit of the event-rate runs: its CPU stayed between 0.1 and 0.3 cores, far below the limit of 2 CPU. The ceiling moved between 10 and 500 events per second from run to run, most likely because the single node of four vCPU is shared with Kafka, Strimzi, the publisher and K6. The event-rate ceiling is therefore not stable on the hosted runner. The trigger of ADR 0029 cannot use it until a run on a node of the target size exists.
 - The restart result (no old pod with a non-zero status, no event lost, the rollout covered by load) holds on this platform and does not depend on `S_max`.
 - The open work is a run on a node of the target size and a `saturation` profile with more subscribers, so that a profile crosses 100 ms.
 
