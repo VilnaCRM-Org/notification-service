@@ -27,7 +27,8 @@ use crate::config::TracingConfig;
 /// The `service.name` of every exported span.
 pub const SERVICE_NAME: &str = "notification-service";
 
-/// The time one export, and the flush at shutdown, may take.
+/// The time one export, and the stop of the exporter at shutdown, may take; the SDK waits up to
+/// 5 seconds of its own for a flush.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The path the OTLP/HTTP protocol appends to the base URL of the collector.
@@ -104,8 +105,8 @@ impl Tracing {
         (Self { provider }, tracer)
     }
 
-    /// Exports every finished span still in the buffer and keeps the exporter running, within
-    /// 3 seconds.
+    /// Exports every finished span still in the buffer and keeps the exporter running. The SDK
+    /// waits at most 5 seconds for the flush, each export having its own 3-second timeout.
     ///
     /// # Errors
     ///
@@ -114,15 +115,23 @@ impl Tracing {
         Ok(self.provider.force_flush()?)
     }
 
-    /// Exports every finished span still in the buffer and stops the exporter, within
-    /// 3 seconds; the result says whether it succeeded. Call it outside an asynchronous
-    /// runtime.
+    /// Exports every finished span still in the buffer and stops the exporter; the result says
+    /// whether the spans were sent. Call it outside an asynchronous runtime.
+    ///
+    /// The shutdown of the SDK does not report a failed export, only its own timeout, so the
+    /// buffer is flushed first, which does report it. The exporter is stopped whatever the flush
+    /// returned. It lasts at most the 5 seconds the SDK waits for the flush, plus the 3 seconds of
+    /// the stop.
     ///
     /// # Errors
     ///
-    /// Returns the error of the exporter when the spans could not be sent in time.
+    /// Returns the error of the exporter when the spans could not be sent in time, else the one
+    /// of the stop.
     pub fn shutdown(self) -> Result<(), BoxError> {
-        Ok(self.provider.shutdown_with_timeout(EXPORT_TIMEOUT)?)
+        let flushed = self.provider.force_flush();
+        let stopped = self.provider.shutdown_with_timeout(EXPORT_TIMEOUT);
+        flushed.and(stopped)?;
+        Ok(())
     }
 }
 

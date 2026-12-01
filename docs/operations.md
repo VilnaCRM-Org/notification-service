@@ -119,7 +119,7 @@ Fixed messages:
 | `subscribers fell behind` | WARN | `count` | once per batch of the tail in which subscribers fell more than `SUBSCRIBER_BUFFER` events behind; they catch up on their own connections |
 | `subscriber evicted` | WARN | `transport` (`ws`), `types` (the number of event types of the connection), `last_id` | a WebSocket write missed its deadline of `STREAM_KEEP_ALIVE`; best effort, because the send bound of the operating system usually ends such a connection first, without an entry |
 | `subscription rejected` | WARN | `detail` | a subscription request of any transport, a GraphQL subscription included, got a 503: `the node is starting`, `the node is at its subscriber capacity` or `the node is shutting down` |
-| `trace export did not flush` | WARN | `error` | at shutdown, the spans still buffered could not be sent to the collector within 3 seconds; the exit status does not change (see [Tracing](#tracing)) |
+| `trace export did not flush` | WARN | `error` | at shutdown, the spans still buffered could not be sent to the collector in time (3 seconds for each export, at most 5 seconds for the flush); the exit status does not change (see [Tracing](#tracing)) |
 | `shutdown signal received` | INFO | `signal` | start of the shutdown sequence |
 | `background task failed` | ERROR | `task` (`tail`) | the tail loop died; the shutdown sequence runs and `serve` then logs `serve failed` and exits with status 1 |
 | `grace period elapsed, forcing shutdown` | WARN | `grace_period` | `serve` then exits with status 1 |
@@ -467,7 +467,7 @@ A trace that a producer or the gateway started keeps their sampling decision; of
 
 No request or response body, no header but the request id and the trace context, no value of an event and no log entry becomes an attribute or an event of a span. The level of `LOG_LEVEL` does not change what is exported.
 
-At shutdown the node sends the spans still in its buffer after the server drained, for at most 3 seconds, and then exits; a collector that does not answer costs those 3 seconds and one `trace export did not flush` entry, never the exit status. Allow `SHUTDOWN_GRACE_PERIOD` plus 5 seconds in the termination grace period of the container.
+At shutdown the node sends the spans still in its buffer after the server drained, then stops the exporter and exits. Each export has a 3-second timeout, the SDK waits at most 5 seconds for the whole flush and the stop takes at most 3 more; a collector that does not answer usually costs the 3 seconds of one export and one `trace export did not flush` entry, never the exit status. Allow `SHUTDOWN_GRACE_PERIOD` plus 8 seconds in the termination grace period of the container.
 
 ## Toolchain update procedure
 
