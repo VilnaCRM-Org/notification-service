@@ -1,7 +1,7 @@
 //! Storing the records of a batch as notifications.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use history_domain::{
     HistoryError, HistoryMetrics, Notification, NotificationRepository, OwnerId, ParameterValue,
@@ -120,11 +120,7 @@ impl StoreNotifications {
 
     /// The oldest time that is stored: now minus the retention period.
     fn not_before(&self) -> SystemTime {
-        self.ports
-            .clock
-            .now()
-            .checked_sub(self.settings.retention.period())
-            .unwrap_or(UNIX_EPOCH)
+        self.settings.retention.cutoff(self.ports.clock.now())
     }
 
     /// Counts the outcomes that are no new notification and lists, once each and in order, the
