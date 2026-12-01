@@ -154,11 +154,8 @@ fn an_unreachable_database_is_retried_once_per_second_and_then_fails() {
     let started = Instant::now();
 
     let output = scratch.run(
-        &["migrate"],
-        &[
-            ("DATABASE_URL", DEAD_DATABASE_URL),
-            ("DATABASE_WAIT_TIMEOUT", "2s"),
-        ],
+        &["migrate", "--wait-timeout", "2s"],
+        &[("DATABASE_URL", DEAD_DATABASE_URL)],
     );
 
     let elapsed = started.elapsed();
@@ -187,11 +184,8 @@ fn an_unreachable_database_is_retried_once_per_second_and_then_fails() {
 #[test]
 fn a_wait_shorter_than_a_second_still_makes_one_attempt() {
     let output = Scratch::new().run(
-        &["migrate", "revert"],
-        &[
-            ("DATABASE_URL", DEAD_DATABASE_URL),
-            ("DATABASE_WAIT_TIMEOUT", "100ms"),
-        ],
+        &["migrate", "--wait-timeout", "100ms", "revert"],
+        &[("DATABASE_URL", DEAD_DATABASE_URL)],
     );
 
     let log = stderr(&output);
@@ -230,10 +224,9 @@ fn migrate_against_a_silent_database(wait: &str, acquire: &str) -> (String, Opti
     let started = Instant::now();
 
     let output = Scratch::new().run(
-        &["migrate"],
+        &["migrate", "--wait-timeout", wait],
         &[
             ("DATABASE_URL", &url),
-            ("DATABASE_WAIT_TIMEOUT", wait),
             ("DATABASE_ACQUIRE_TIMEOUT", acquire),
         ],
     );
@@ -299,16 +292,13 @@ fn a_missing_database_url_is_named_and_rejected() {
 #[test]
 fn an_invalid_wait_timeout_is_named_and_rejected() {
     let output = Scratch::new().run(
-        &["migrate", "revert"],
-        &[
-            ("DATABASE_URL", DEAD_DATABASE_URL),
-            ("DATABASE_WAIT_TIMEOUT", "soon"),
-        ],
+        &["migrate", "--wait-timeout", "soon", "revert"],
+        &[("DATABASE_URL", DEAD_DATABASE_URL)],
     );
 
     assert_eq!(output.status.code(), Some(2));
     let log = stderr(&output);
-    assert!(log.starts_with("DATABASE_WAIT_TIMEOUT: "), "{log}");
+    assert!(log.starts_with("--wait-timeout: "), "{log}");
     assert!(!log.contains("soon"), "the value is not echoed: {log}");
 }
 

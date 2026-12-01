@@ -79,10 +79,19 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.request_timeout, Duration::from_secs(10));
     assert_eq!(config.max_body_bytes, 65_536);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(30));
-    assert_eq!(config.database.url, "postgres://app:secret@db:5432/app");
-    assert_eq!(config.database.max_connections, 10);
-    assert_eq!(config.database.acquire_timeout, Duration::from_secs(2));
-    assert_eq!(config.database.statement_timeout, Duration::from_secs(5));
+    assert_eq!(
+        config.database.as_ref().unwrap().url,
+        "postgres://app:secret@db:5432/app"
+    );
+    assert_eq!(config.database.as_ref().unwrap().max_connections, 10);
+    assert_eq!(
+        config.database.as_ref().unwrap().acquire_timeout,
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        config.database.as_ref().unwrap().statement_timeout,
+        Duration::from_secs(5)
+    );
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -177,12 +186,18 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(25));
     assert_eq!(
-        config.database.url,
+        config.database.as_ref().unwrap().url,
         "postgresql://app:secret@db.internal:6432/history?sslmode=require"
     );
-    assert_eq!(config.database.max_connections, 25);
-    assert_eq!(config.database.acquire_timeout, Duration::from_millis(1500));
-    assert_eq!(config.database.statement_timeout, Duration::from_secs(8));
+    assert_eq!(config.database.as_ref().unwrap().max_connections, 25);
+    assert_eq!(
+        config.database.as_ref().unwrap().acquire_timeout,
+        Duration::from_millis(1500)
+    );
+    assert_eq!(
+        config.database.as_ref().unwrap().statement_timeout,
+        Duration::from_secs(8)
+    );
     assert_eq!(
         config.streams.catalog,
         catalog(&["order.paid", "user.created"])
@@ -354,13 +369,10 @@ fn kafka_bootstrap_servers_is_required() {
 }
 
 #[test]
-fn an_empty_environment_lacks_only_the_database_url_and_kafka_bootstrap_servers() {
+fn an_empty_environment_lacks_only_kafka_bootstrap_servers() {
     assert_eq!(
         problems(ServeArgs::default()),
-        [
-            ("DATABASE_URL", "is required".to_owned()),
-            ("KAFKA_BOOTSTRAP_SERVERS", "is required".to_owned()),
-        ]
+        [("KAFKA_BOOTSTRAP_SERVERS", "is required".to_owned())]
     );
 }
 
@@ -649,7 +661,6 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
         [
             "APP_ENV",
             "APP_PORT",
-            "DATABASE_URL",
             "KAFKA_BOOTSTRAP_SERVERS",
             "CORS_ALLOWED_ORIGINS",
             "KAFKA_SASL_PASSWORD",
@@ -657,7 +668,7 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
     );
     assert_eq!(
         errors.to_string(),
-        "the configuration is invalid (6 problem(s))"
+        "the configuration is invalid (5 problem(s))"
     );
     assert!(
         errors

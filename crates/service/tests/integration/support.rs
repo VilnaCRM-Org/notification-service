@@ -279,6 +279,13 @@ pub(crate) fn serve(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
     started(scratch.service(&["serve"], &all))
 }
 
+/// Starts `service serve` as [`serve`] does, but with no `DATABASE_URL` at all: the history is disabled.
+pub(crate) fn serve_without_database(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
+    let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
+    all.extend_from_slice(variables);
+    started(scratch.service(&["serve"], &all))
+}
+
 /// Starts `service serve` as [`serve`] does, with its soft open file limit lowered to `soft`
 /// before the binary runs.
 pub(crate) fn serve_with_soft_file_limit(

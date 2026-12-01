@@ -80,9 +80,9 @@ As an operator, I want the service to hold a lazy PostgreSQL pool and a migrate 
 **Acceptance Criteria:**
 
 - **Given** the template's `persistence.rs`, **When** the pool factory is added to `shared-infrastructure`, **Then** `connect_lazy` builds the pool without opening a connection, bounds the statement timeout between `MIN_STATEMENT_TIMEOUT` and `MAX_STATEMENT_TIMEOUT`, and `MIGRATOR` embeds `migrations/`, a directory this story creates with a `.gitkeep` so that the macro compiles until story 3.1 adds the first migration.
-- **Given** `DATABASE_URL`, `DATABASE_MAX_CONNECTIONS` (default 10), `DATABASE_ACQUIRE_TIMEOUT` (2s), `DATABASE_STATEMENT_TIMEOUT` (5s) and `DATABASE_WAIT_TIMEOUT` (30s), **When** the settings are loaded, **Then** a missing or non-PostgreSQL URL is an invalid configuration (exit status 2) that never prints the value, and `docs/environment.md` has one row per variable.
-- **Given** `service migrate` and `service migrate revert`, **When** they run against PostgreSQL, **Then** they apply or revert the embedded migrations with one attempt per second up to `DATABASE_WAIT_TIMEOUT`.
-- **Given** PostgreSQL is stopped, **When** `service serve` starts, **Then** it starts, `GET /api/health` answers as before and `GET /api/events/stream` delivers (NFR-1), shown by a test with an unreachable URL.
+- **Given** `DATABASE_URL`, `DATABASE_MAX_CONNECTIONS` (default 10), `DATABASE_ACQUIRE_TIMEOUT` (2s), `DATABASE_STATEMENT_TIMEOUT` (5s) **When** the settings of `serve` are loaded, **Then** `DATABASE_URL` is optional (unset or blank disables the history: no pool, no consumer, no sweep, and the history routes of story 4.x answer the 503 problem `The notification history is unavailable.`), a non-PostgreSQL URL is an invalid configuration (exit status 2) that never prints the value, and `docs/environment.md` has one row per variable. `service migrate` requires `DATABASE_URL` and takes its wait as the flag `--wait-timeout` (30s), which is no environment variable. Decision of the orchestrator after story 1.4: a delivery-only deployment must keep working with no PostgreSQL.
+- **Given** `service migrate` and `service migrate revert`, **When** they run against PostgreSQL, **Then** they apply or revert the embedded migrations with one attempt per second up to `--wait-timeout`.
+- **Given** PostgreSQL is stopped, **When** `service serve` starts, **Then** it starts, `GET /api/health` answers as before and `GET /api/events/stream` delivers (NFR-1), shown by a test with an unreachable URL and by a test with no `DATABASE_URL` at all.
 - **Given** `Cargo.toml`, **When** `sqlx` is added to `[workspace.dependencies]`, **Then** `make.check_security` passes without a `deny.toml` edit, or the story stops with an escalation that names the advisory or licence.
 
 **Depends on:** 1.1, 1.2
@@ -273,7 +273,7 @@ As an operator, I want the history observable and deployable, so that a database
 - **Given** the metrics of D16, **When** the history runs, **Then** the Prometheus registry exports them with fixed labels only and a test asserts that no label or value holds an owner id, a type or a parameter.
 - **Given** `deploy/observability/prometheusrule.yaml`, **When** the alert `NotificationHistoryDown` is added (the database or the consumer down for 5 minutes, severity warning), **Then** `scripts/validate-alerts.sh` and `deploy/observability/tests/alerts.test.yaml` pass, with a test case that fires it and one that does not.
 - **Given** the Helm chart, **When** values for the database secret (`databaseUrlSecret.name` and `key`), the `HISTORY_*` settings and a pre-upgrade migrate Job are added, **Then** `values.schema.json`, the `ci/` values and the chart tests pass, and the network policy allows the egress to the PostgreSQL port.
-- **Given** the chart without a database secret, **When** it is rendered, **Then** rendering fails with a clear message (history is a required component of a deployment that serves the bell).
+- **Given** the chart without a database secret, **When** it is rendered, **Then** it renders with `DATABASE_URL` unset and the history disabled (a delivery-only deployment); with the history enabled in the values, rendering without the secret fails with a clear message.
 
 **Depends on:** 4.1
 

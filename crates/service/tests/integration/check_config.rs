@@ -105,12 +105,11 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
     assert_eq!(stdout(&output), "");
     let errors = stderr(&output);
     let lines: Vec<&str> = errors.lines().collect();
-    assert_eq!(lines.len(), 5, "{errors}");
+    assert_eq!(lines.len(), 4, "{errors}");
     assert!(lines[0].starts_with("APP_ENV: "));
     assert!(lines[1].starts_with("APP_PORT: "));
-    assert!(lines[2].starts_with("DATABASE_URL: "));
-    assert!(lines[3].starts_with("KAFKA_BOOTSTRAP_SERVERS: "));
-    assert!(lines[4].starts_with("CORS_ALLOWED_ORIGINS: "));
+    assert!(lines[2].starts_with("KAFKA_BOOTSTRAP_SERVERS: "));
+    assert!(lines[3].starts_with("CORS_ALLOWED_ORIGINS: "));
     assert!(!errors.contains("hunter2"));
     assert!(!errors.contains("99999"));
     assert!(!errors.contains("staging"));
@@ -626,10 +625,7 @@ fn a_directory_without_an_env_file_has_no_configuration() {
     let output = scratch.run(&["check-config"], &[]);
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "DATABASE_URL: is required\nKAFKA_BOOTSTRAP_SERVERS: is required\n"
-    );
+    assert_eq!(stderr(&output), "KAFKA_BOOTSTRAP_SERVERS: is required\n");
 }
 
 #[test]
@@ -671,4 +667,40 @@ fn a_failed_write_of_the_help_exits_1() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_configuration_without_a_database_url_is_valid() {
+    let scratch = Scratch::new();
+
+    let missing = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
+    let blank = scratch.run(
+        &["check-config"],
+        &[VALID_ENVIRONMENT[0], ("DATABASE_URL", "")],
+    );
+
+    for output in [missing, blank] {
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(stdout(&output), "configuration OK\n");
+        assert_eq!(stderr(&output), "");
+    }
+}
+
+#[test]
+fn an_invalid_database_url_is_named_without_its_value() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config"],
+        &[
+            VALID_ENVIRONMENT[0],
+            ("DATABASE_URL", "mysql://app:hunter2@db/app"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "DATABASE_URL: must be a postgres:// or postgresql:// URL\n"
+    );
 }

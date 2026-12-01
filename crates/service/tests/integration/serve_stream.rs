@@ -261,3 +261,27 @@ async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_deli
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binary_without_a_database_url_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-database-url", 1).await;
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let server =
+        crate::support::serve_without_database(&scratch, &variables(&bootstrap, &topic.name));
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let mut open = Sse::open(address, &subscription(TYPE), None).await;
+    topic.produce(&envelopes(1..=2)).await;
+
+    let health = get(address, "/api/health").await;
+    let delivered = open.events(2).await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(health.status, 204, "{}", health.body);
+    assert_eq!(ids(&delivered), [1, 2]);
+    assert_eq!(finished.code, Some(0));
+    assert_eq!(finished.stderr, "");
+}

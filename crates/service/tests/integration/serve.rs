@@ -365,7 +365,6 @@ fn an_invalid_variable_is_one_json_entry_per_problem_and_exit_status_2() {
         named,
         [
             "APP_PORT",
-            "DATABASE_URL",
             "KAFKA_BOOTSTRAP_SERVERS",
             "CORS_ALLOWED_ORIGINS"
         ]

@@ -78,8 +78,9 @@ pub struct Config {
     pub max_body_bytes: usize,
     /// Time the in-flight requests get to finish after a termination signal.
     pub shutdown_grace_period: Duration,
-    /// Settings of the PostgreSQL pool of the notification history.
-    pub database: PostgresSettings,
+    /// Settings of the PostgreSQL pool of the notification history; `None` while `DATABASE_URL` is
+    /// unset, which disables the history.
+    pub database: Option<PostgresSettings>,
     /// Settings of the Kafka connection.
     pub kafka: KafkaSettings,
     /// Settings of the event stream.
@@ -165,7 +166,7 @@ impl Config {
     pub fn from_args(args: ServeArgs) -> Result<Self, ConfigErrors> {
         let mut collector = Collector::default();
         let server = server(&mut collector, &args);
-        let database = database(&mut collector, &args.database);
+        let database = database(&mut collector, &args.database, false);
         let limits = limits(&mut collector, &args);
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
@@ -205,20 +206,20 @@ pub struct MigrateSettings {
 }
 
 impl MigrateSettings {
-    /// Parses and validates the database variables and `DATABASE_WAIT_TIMEOUT`.
+    /// Parses and validates the database variables and the wait timeout.
     ///
     /// # Errors
     ///
     /// Returns every problem found, each naming its environment variable.
     pub fn from_args(args: &MigrateArgs) -> Result<Self, ConfigErrors> {
         let mut collector = Collector::default();
-        let database = database(&mut collector, &args.database);
+        let database = database(&mut collector, &args.database, true);
         let wait = collector.collect(
-            "DATABASE_WAIT_TIMEOUT",
+            "--wait-timeout",
             duration(args.wait_timeout.as_deref(), Duration::from_secs(30)),
         );
         match (database, wait) {
-            (Some(database), Some(wait_timeout)) => Ok(Self {
+            (Ok(Some(database)), Some(wait_timeout)) => Ok(Self {
                 database,
                 wait_timeout,
             }),
@@ -230,7 +231,7 @@ impl MigrateSettings {
 /// The groups of a configuration, each `None` when one of its variables is invalid.
 struct Parts {
     server: Option<Server>,
-    database: Option<PostgresSettings>,
+    database: Result<Option<PostgresSettings>, Invalid>,
     limits: Option<Limits>,
     kafka: Option<KafkaSettings>,
     streams: Option<StreamConfig>,
@@ -251,7 +252,7 @@ impl Parts {
             request_timeout: limits.request_timeout,
             max_body_bytes: limits.max_body_bytes,
             shutdown_grace_period: limits.shutdown_grace_period,
-            database: self.database?,
+            database: self.database.ok()?,
             kafka: self.kafka?,
             streams: self.streams?,
             allowed_origins: self.allowed_origins?,
@@ -383,8 +384,20 @@ fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
     })
 }
 
-fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSettings> {
-    let url = collector.collect("DATABASE_URL", database_url(args.url.as_deref()));
+/// The database variables. `DATABASE_URL` is required for `migrate` and optional for `serve`, where an
+/// unset or blank value disables the notification history, which is `Ok(None)`.
+fn database(
+    collector: &mut Collector,
+    args: &DatabaseArgs,
+    required_url: bool,
+) -> Result<Option<PostgresSettings>, Invalid> {
+    let url = if required_url {
+        collector
+            .collect("DATABASE_URL", database_url(args.url.as_deref()))
+            .map(Some)
+    } else {
+        collector.collect("DATABASE_URL", optional_database_url(args.url.as_deref()))
+    };
     let max_connections = collector.collect(
         "DATABASE_MAX_CONNECTIONS",
         bounded(args.max_connections.as_deref(), 10, 1..=100),
@@ -397,13 +410,21 @@ fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSe
         "DATABASE_STATEMENT_TIMEOUT",
         statement_timeout(args.statement_timeout.as_deref()),
     );
-    Some(PostgresSettings {
-        url: url?,
-        max_connections: max_connections?,
-        acquire_timeout: acquire?,
-        statement_timeout: statement?,
-    })
+    let (Some(url), Some(max_connections), Some(acquire_timeout), Some(statement_timeout)) =
+        (url, max_connections, acquire, statement)
+    else {
+        return Err(Invalid);
+    };
+    Ok(url.map(|url| PostgresSettings {
+        url,
+        max_connections,
+        acquire_timeout,
+        statement_timeout,
+    }))
 }
+
+/// A group of variables of which at least one is invalid; the problems are in the collector.
+struct Invalid;
 
 fn limits(collector: &mut Collector, args: &ServeArgs) -> Option<Limits> {
     let probe = collector.collect(
@@ -438,6 +459,14 @@ fn limits(collector: &mut Collector, args: &ServeArgs) -> Option<Limits> {
         max_body_bytes: body?,
         shutdown_grace_period: grace?,
     })
+}
+
+/// `DATABASE_URL` of `serve`: unset or blank (compose passes an empty value through) means no history.
+fn optional_database_url(raw: Option<&str>) -> Parsed<Option<String>> {
+    match raw {
+        Some(value) if !value.trim().is_empty() => database_url(raw).map(Some),
+        _ => Ok(None),
+    }
 }
 
 fn database_url(raw: Option<&str>) -> Parsed<String> {

@@ -380,11 +380,7 @@ pub struct MigrateArgs {
     #[command(flatten)]
     pub database: DatabaseArgs,
     /// How long to wait for the database, one attempt per second (default 30s).
-    #[arg(
-        long = "wait-timeout",
-        env = "DATABASE_WAIT_TIMEOUT",
-        hide_env_values = true
-    )]
+    #[arg(long = "wait-timeout")]
     pub wait_timeout: Option<String>,
     /// Revert instead of apply.
     #[command(subcommand)]

@@ -509,9 +509,14 @@ fn the_migrate_settings_are_bound_to_their_variables() {
             "DATABASE_MAX_CONNECTIONS",
             "DATABASE_STATEMENT_TIMEOUT",
             "DATABASE_URL",
-            "DATABASE_WAIT_TIMEOUT"
         ]
     );
+    let wait = migrate
+        .get_arguments()
+        .find(|argument| argument.get_id() == "wait_timeout")
+        .unwrap();
+    assert_eq!(wait.get_long(), Some("wait-timeout"));
+    assert!(wait.get_env().is_none());
     assert!(
         migrate
             .get_arguments()

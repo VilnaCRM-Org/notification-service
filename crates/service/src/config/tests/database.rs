@@ -29,19 +29,55 @@ fn migrate_args() -> MigrateArgs {
 fn the_database_url_accepts_the_postgres_schemes(#[case] raw: &str) {
     let args = with_database(|database| database.url = some(raw));
 
-    assert_eq!(Config::from_args(args).unwrap().database.url, raw);
+    assert_eq!(Config::from_args(args).unwrap().database.unwrap().url, raw);
 }
 
 #[rstest]
-#[case("")]
-#[case("   ")]
-fn a_blank_database_url_is_refused(#[case] raw: &str) {
-    let args = with_database(|database| database.url = some(raw));
+#[case(None)]
+#[case(Some(""))]
+#[case(Some("   "))]
+fn an_unset_or_blank_database_url_disables_the_history(#[case] raw: Option<&str>) {
+    let args = with_database(|database| database.url = raw.map(str::to_owned));
 
-    assert_eq!(
-        problems(args),
-        [("DATABASE_URL", "must not be empty".to_owned())]
-    );
+    assert!(Config::from_args(args).unwrap().database.is_none());
+}
+
+#[test]
+fn the_other_database_variables_are_checked_while_the_history_is_disabled() {
+    let args = with_database(|database| {
+        database.url = None;
+        database.max_connections = some("0");
+    });
+
+    assert_eq!(variables(args), ["DATABASE_MAX_CONNECTIONS"]);
+}
+
+#[test]
+fn migrate_needs_a_database_url() {
+    for raw in [None, some(""), some("  ")] {
+        let args = MigrateArgs {
+            database: DatabaseArgs {
+                url: raw.clone(),
+                ..DatabaseArgs::default()
+            },
+            ..migrate_args()
+        };
+
+        let errors = MigrateSettings::from_args(&args).unwrap_err();
+
+        let reason = if raw.is_none() {
+            "is required"
+        } else {
+            "must not be empty"
+        };
+        assert_eq!(
+            errors.problems(),
+            [ConfigProblem {
+                variable: "DATABASE_URL",
+                reason: reason.to_owned()
+            }]
+        );
+    }
 }
 
 #[rstest]
@@ -72,7 +108,11 @@ fn the_pool_size_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
     let args = with_database(|database| database.max_connections = some(raw));
 
     assert_eq!(
-        Config::from_args(args).unwrap().database.max_connections,
+        Config::from_args(args)
+            .unwrap()
+            .database
+            .unwrap()
+            .max_connections,
         expected
     );
 }
@@ -103,7 +143,11 @@ fn the_acquire_timeout_reads_as_a_duration(#[case] raw: &str, #[case] expected: 
     let args = with_database(|database| database.acquire_timeout = some(raw));
 
     assert_eq!(
-        Config::from_args(args).unwrap().database.acquire_timeout,
+        Config::from_args(args)
+            .unwrap()
+            .database
+            .unwrap()
+            .acquire_timeout,
         expected
     );
 }
@@ -135,7 +179,11 @@ fn the_statement_timeout_accepts_both_ends_of_its_range(
     let args = with_database(|database| database.statement_timeout = some(raw));
 
     assert_eq!(
-        Config::from_args(args).unwrap().database.statement_timeout,
+        Config::from_args(args)
+            .unwrap()
+            .database
+            .unwrap()
+            .statement_timeout,
         expected
     );
 }
@@ -245,7 +293,7 @@ fn migrate_settings_report_every_problem_in_the_order_of_the_variables() {
             "DATABASE_MAX_CONNECTIONS",
             "DATABASE_ACQUIRE_TIMEOUT",
             "DATABASE_STATEMENT_TIMEOUT",
-            "DATABASE_WAIT_TIMEOUT",
+            "--wait-timeout",
         ]
     );
 }
@@ -262,7 +310,7 @@ fn an_unparsable_wait_timeout_names_its_variable_and_not_its_value() {
     assert_eq!(
         errors.problems(),
         [ConfigProblem {
-            variable: "DATABASE_WAIT_TIMEOUT",
+            variable: "--wait-timeout",
             reason: "must be a duration such as 500ms, 2s or 1m".to_owned(),
         }]
     );
