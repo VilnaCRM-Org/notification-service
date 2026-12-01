@@ -4,11 +4,12 @@
 //! This crate depends on the domain layer of its own context and of the shared kernel, never on the
 //! application layer. Clients of external systems live here and nowhere else.
 //!
-//! - [`kafka`]: [`GroupSource`], the consumer group that feeds the store.
+//! - [`kafka`]: [`GroupSource`], the consumer group that feeds the store, and [`UnreadProducer`],
+//!   the writer of the unread count.
 //! - [`postgres`]: [`PgNotificationRepository`], the store of the notifications.
 
 pub mod kafka;
 pub mod postgres;
 
-pub use kafka::GroupSource;
+pub use kafka::{GroupSource, UnreadProducer};
 pub use postgres::PgNotificationRepository;

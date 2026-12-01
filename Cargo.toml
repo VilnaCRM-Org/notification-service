@@ -40,6 +40,7 @@ health-check-domain = { path = "crates/internal/health-check/domain" }
 health-check-infrastructure = { path = "crates/internal/health-check/infrastructure" }
 history-application = { path = "crates/notification/history/application" }
 history-domain = { path = "crates/notification/history/domain" }
+history-infrastructure = { path = "crates/notification/history/infrastructure" }
 service = { path = "crates/service" }
 shared-application = { path = "crates/shared/application" }
 shared-domain = { path = "crates/shared/domain" }

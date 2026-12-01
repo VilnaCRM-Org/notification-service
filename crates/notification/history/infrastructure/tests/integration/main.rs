@@ -7,4 +7,6 @@ mod group;
 #[cfg(test)]
 mod postgres;
 #[cfg(test)]
+mod publisher;
+#[cfg(test)]
 mod support;

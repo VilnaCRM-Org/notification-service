@@ -16,6 +16,12 @@ const SEPARATORS: [(usize, u8); 5] = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':
 /// The first year of a time.
 const FIRST_YEAR: u16 = 1970;
 
+/// The last year of a time.
+const LAST_YEAR: u16 = 9999;
+
+/// The last whole second of 9999-12-31T23:59:59Z, since 1970.
+const LAST_SECOND: u64 = 253_402_300_799;
+
 /// The digits of a fraction that are kept: nanoseconds.
 const NANO_DIGITS: usize = 9;
 
@@ -52,6 +58,34 @@ impl OccurredAt {
             seconds,
             nanos,
         })
+    }
+
+    /// The time of `instant` to the millisecond, written `YYYY-MM-DDTHH:MM:SS.mmmZ`. An instant
+    /// before 1970 is the epoch and one after the last millisecond of 9999 is that millisecond.
+    #[must_use]
+    pub fn from_instant(instant: SystemTime) -> Self {
+        let last = Duration::new(LAST_SECOND, 999_000_000);
+        let elapsed = instant
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .min(last);
+        let (seconds, millis) = (elapsed.as_secs(), elapsed.subsec_millis());
+        let days = seconds / SECONDS_PER_DAY;
+        let time_of_day = seconds % SECONDS_PER_DAY;
+        let year = year_of(days);
+        let (month, day) = month_and_day(year, days.saturating_sub(days_before_year(year)));
+        let (hour, minute, second) = (
+            time_of_day / 3600,
+            time_of_day % 3600 / 60,
+            time_of_day % 60,
+        );
+        Self {
+            text: format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
+            ),
+            seconds,
+            nanos: millis.saturating_mul(1_000_000),
+        }
     }
 
     /// The time as written.
@@ -160,6 +194,26 @@ fn digits(body: &[u8], range: Range<usize>) -> Option<u16> {
                 .saturating_add(u16::from(byte.saturating_sub(b'0')))
         })
     })
+}
+
+/// The year that holds the day `days` after 1970-01-01.
+fn year_of(days: u64) -> u16 {
+    (FIRST_YEAR..=LAST_YEAR)
+        .take_while(|year| days_before_year(*year) <= days)
+        .last()
+        .unwrap_or(FIRST_YEAR)
+}
+
+/// The month and the day of the month of the day `day_of_year` (counted from 0) of `year`.
+fn month_and_day(year: u16, day_of_year: u64) -> (u16, u16) {
+    let month = (1..=12)
+        .take_while(|month| days_before_month(year, *month) <= day_of_year)
+        .last()
+        .unwrap_or(1);
+    let day = day_of_year
+        .saturating_sub(days_before_month(year, month))
+        .saturating_add(1);
+    (month, u16::try_from(day).unwrap_or(1))
 }
 
 /// The days from 1970-01-01 to January 1st of `year`.

@@ -46,6 +46,7 @@ utoipa-swagger-ui.workspace = true
 [dev-dependencies]
 history-application.workspace = true
 history-domain.workspace = true
+history-infrastructure.workspace = true
 http-body-util.workspace = true
 krafka.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

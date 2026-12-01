@@ -255,6 +255,34 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// The values of the first `count` records of partition 0, read without a group.
+    pub(crate) async fn read(&self, count: usize) -> Vec<String> {
+        let consumer = bounded(self.kafka.consumer_without_group().build())
+            .await
+            .unwrap();
+        bounded(consumer.assign(&self.name, vec![0])).await.unwrap();
+        bounded(consumer.seek_to_beginning(&self.name, 0))
+            .await
+            .unwrap();
+        let mut values = Vec::new();
+        for _ in 0..60 {
+            let records = bounded(consumer.poll(Duration::from_millis(500)))
+                .await
+                .unwrap();
+            values.extend(
+                records
+                    .into_iter()
+                    .map(|record| String::from_utf8(record.value.unwrap().to_vec()).unwrap()),
+            );
+            if values.len() >= count {
+                break;
+            }
+        }
+        bounded(consumer.close()).await.unwrap();
+        drop(consumer);
+        values
+    }
+
     /// Removes the topic.
     pub(crate) async fn delete(&self) {
         bounded(

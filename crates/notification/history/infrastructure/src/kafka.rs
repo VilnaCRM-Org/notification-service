@@ -1,4 +1,5 @@
-//! The Kafka adapters of the history: the consumer group that feeds the store ([`GroupSource`]).
+//! The Kafka adapters of the history: the consumer group that feeds the store ([`GroupSource`]) and
+//! the writer of the unread count ([`UnreadProducer`]).
 //!
 //! The adapters reuse the `KAFKA_*` settings of the node ([`KafkaSettings`]); the history adds the two
 //! variables of [`ConsumerGroup`] and [`BatchMax`] and nothing else. The settings are a copy of
@@ -10,6 +11,7 @@
 //! name a user or a host; the port's error is [`HistoryError::Unavailable`].
 
 pub mod group;
+pub mod publisher;
 
 use std::fmt;
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use krafka::{Kafka, KafkaBuilder, KrafkaError};
 use tokio::time::error::Elapsed;
 
 pub use group::GroupSource;
+pub use publisher::UnreadProducer;
 
 /// How long a handle may answer a metadata request from its cache.
 const METADATA_MAX_AGE: Duration = Duration::from_secs(5);

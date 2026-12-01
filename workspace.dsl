@@ -114,7 +114,8 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 historyApplication -> historyDomain "Turns event records into notifications and runs the owner operations through the ports of the history"
                 historyApplication -> sharedApplication "Uses extractors, problem documents and the GraphQL error helper"
                 historyApplication -> sharedDomain "Reads the time from the Clock port"
-                historyInfrastructure -> historyDomain "Implements the NotificationRepository port"
+                historyInfrastructure -> historyDomain "Implements the NotificationRepository, EventSource and UnreadPublisher ports"
+                historyInfrastructure -> sharedDomain "Reads the time and the identifiers of the unread count through the Clock and UuidGenerator ports"
             }
         }
         apiClient -> system.service "Calls the REST and GraphQL API and subscribes to events over SSE, WebSocket and GraphQL subscriptions over SSE" "HTTP, JSON, Server-Sent Events, WebSocket"

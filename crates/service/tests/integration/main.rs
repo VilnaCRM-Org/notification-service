@@ -40,3 +40,5 @@ mod serve_stream;
 mod support;
 #[cfg(test)]
 mod tracing;
+#[cfg(test)]
+mod unread_count;
