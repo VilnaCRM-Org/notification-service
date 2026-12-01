@@ -344,7 +344,9 @@ else
   record "restart-load" "FAILED: no K6 subscribers connected within four minutes, the restart would not run under load"
   restart_failed=1
 fi
-rollout_begin="$(date +%s)"
+# The rollout window in milliseconds (GNU date), for the publish times of the client check, and in seconds.
+rollout_begin_ms="$(date +%s%3N)"
+rollout_begin=$((rollout_begin_ms / 1000))
 "${kube[@]}" rollout restart "deployment/${release}"
 "${kube[@]}" rollout status "deployment/${release}" --timeout=300s
 no_terminating_pods() {
@@ -352,7 +354,8 @@ no_terminating_pods() {
     --output 'jsonpath={range .items[*]}{.metadata.deletionTimestamp}{end}')" ]]
 }
 retry 180 no_terminating_pods || { record "restart-pods" "a pod was still terminating three minutes after the rollout"; restart_failed=1; }
-rollout_end="$(date +%s)"
+rollout_end_ms="$(date +%s%3N)"
+rollout_end=$((rollout_end_ms / 1000))
 # The kubelet writes the terminated state of a pod before the pod object is deleted; the watch gets it first.
 sleep 15
 touch "${load_stop}" "${client_stop}"
@@ -414,11 +417,11 @@ elif [[ $((last_seq - first + 1)) -ne "${received}" ]]; then
 elif [[ -z "${first_sent_ms}" || -z "${last_sent_ms}" ]]; then
   record "restart-client" "FAILED: the received events carry no publish time, the rollout window cannot be checked"
   restart_failed=1
-elif [[ "${first_sent_ms}" -gt $((rollout_begin * 1000)) ]]; then
-  record "restart-client" "FAILED: the earliest received event was published at ${first_sent_ms} ms, after the rollout began at $((rollout_begin * 1000)) ms, so earlier events may be lost"
+elif [[ "${first_sent_ms}" -gt "${rollout_begin_ms}" ]]; then
+  record "restart-client" "FAILED: the earliest received event was published at ${first_sent_ms} ms, after the rollout began at ${rollout_begin_ms} ms, so earlier events may be lost"
   restart_failed=1
-elif [[ "${last_sent_ms}" -lt $((rollout_end * 1000)) ]]; then
-  record "restart-client" "FAILED: the latest received event was published at ${last_sent_ms} ms, before the rollout ended at $((rollout_end * 1000)) ms, so later events may be lost"
+elif [[ "${last_sent_ms}" -lt "${rollout_end_ms}" ]]; then
+  record "restart-client" "FAILED: the latest received event was published at ${last_sent_ms} ms, before the rollout ended at ${rollout_end_ms} ms, so later events may be lost"
   restart_failed=1
 else
   record "restart-client" "${received} events from ${first} to ${last_seq} over ${connections} connections, none lost, covering the rollout"
