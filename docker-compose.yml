@@ -12,12 +12,17 @@ services:
     image: ${APP_IMAGE:-service:prod}
     build: *build
     depends_on:
+      # The migration finishes first. The app does not wait for the database itself: the pool is lazy and the
+      # node serves its streams while PostgreSQL is down (ADR 0030).
+      migrate:
+        condition: service_completed_successfully
       kafka:
         condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-prod}
       APP_PORT: '8081'
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${DB_USER:-app}:${DB_PASSWORD:-local-dev-only}@database:5432/${DB_NAME:-app}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     ports:
       - '${APP_PORT:-8081}:8081'
@@ -36,6 +41,42 @@ services:
       start_interval: 1s
     restart: unless-stopped
     stop_grace_period: 15s
+
+  migrate:
+    <<: *hardening
+    image: ${APP_IMAGE:-service:prod}
+    build: *build
+    command: ['migrate']
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${DB_USER:-app}:${DB_PASSWORD:-local-dev-only}@database:5432/${DB_NAME:-app}
+    restart: 'no'
+
+  database:
+    # The one image without a digest: its tag is DB_VERSION, and a digest would override the tag.
+    image: postgres:${DB_VERSION:-16}-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-app}
+      POSTGRES_USER: ${DB_USER:-app}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-local-dev-only}
+      # From PostgreSQL 18 the image keeps the cluster in /var/lib/postgresql/<major>/docker and refuses a
+      # mount at /var/lib/postgresql/data. Naming the old path keeps the data in db_data for every DB_VERSION.
+      # A change of the major version still needs a fresh volume or pg_upgrade.
+      PGDATA: /var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:${DB_PORT:-5432}:5432'
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
 
   kafka:
     image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
@@ -147,4 +188,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  db_data:
   kafka_data:

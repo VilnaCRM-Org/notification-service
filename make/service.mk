@@ -5,7 +5,7 @@
 # not in make/tool-versions.mk, which is protected configuration.
 export PROMTOOL_IMAGE := prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
 
-.PHONY: ensure-kafka kafka-tls-dir validate-alerts
+.PHONY: ensure-kafka kafka-tls-dir validate-alerts ensure-database migrate migrate-rollback create-migration setup-test-db setup-load-test-db
 
 # Where the tests read the certificates of the TLS test broker. Absolute, so that a test run in a copy of the tree
 # (cargo-mutants) finds them; the development container sets its own value (docker-compose.override.yml).
@@ -25,6 +25,40 @@ start: kafka-tls-dir
 
 # The test targets that need services (integration, coverage, end-to-end, mutation) start the broker first.
 ensure-deps: ensure-kafka
+
+# ---------------------------------------------------------------------------------------------------------------
+# Database of the notification history (ADR 0030)
+# ---------------------------------------------------------------------------------------------------------------
+ensure-database: ## Start PostgreSQL unless this shell is the development container
+	@[ "$(IN_DEV_CONTAINER)" = 1 ] || $(MAKE) --no-print-directory start-deps DEPS=database
+
+migrate: ensure-database ## Apply all pending migrations to the development database
+	$(EXEC) cargo run --locked --quiet -p service -- migrate
+
+migrate-rollback: ensure-database ## Revert the most recently applied migration
+	$(EXEC) cargo run --locked --quiet -p service -- migrate revert
+
+create-migration: ## Create a reversible migration pair: name=<snake_case_description>
+	@test -n "$(name)" || { echo 'Usage: make create-migration name=<snake_case_description>' >&2; exit 2; }
+	@printf '%s\n' "$(name)" | grep -Eq '^[a-z][a-z0-9_]*$$' || { echo 'create-migration: name must match ^[a-z][a-z0-9_]*$$' >&2; exit 2; }
+	@version=$$(date -u +%Y%m%d%H%M%S); \
+	for kind in up down; do \
+	  printf -- '-- Add the %s migration script here\n' "$$kind" > "migrations/$${version}_$(name).$$kind.sql"; \
+	done; \
+	echo "created migrations/$${version}_$(name).up.sql and migrations/$${version}_$(name).down.sql"
+
+setup-test-db: ensure-database ## Drop, create and migrate the test database
+	$(REQUIRE_DOCKER)
+	$(TEST_ENV) scripts/setup-test-db.sh
+	$(EXEC) $(TEST_ENV) cargo run --locked --quiet -p service -- migrate
+
+setup-load-test-db: ## Drop, create and migrate the database of the isolated load-test environment
+	$(REQUIRE_DOCKER)
+	scripts/setup-load-test-db.sh
+
+# The targets that run the integration tests (directly or through coverage and mutation testing) and the
+# end-to-end suite use the test database, so a fresh one is prepared first.
+integration-tests e2e-tests tests-with-coverage coverage-xml coverage-html mutation-tests mutation-tests-diff: setup-test-db
 
 # ---------------------------------------------------------------------------------------------------------------
 # Helm chart (deploy/helm/notification-service) and the Strimzi examples (deploy/strimzi)

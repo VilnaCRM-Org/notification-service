@@ -68,15 +68,16 @@ The file [`requests.http`](requests.http) holds one ready-made request for every
 
 ## Native mode
 
-By default every target runs its tools directly on the host. The backing service (the Kafka broker) runs in Docker; targets that need them start them through `ensure-deps`, which also runs `ensure-kafka`, and never stop a service that already runs. To work without the containerised service:
+By default every target runs its tools directly on the host. The backing services (the Kafka broker and PostgreSQL) run in Docker; targets that need them start them through `ensure-deps`, which also runs `ensure-kafka`, and never stop a service that already runs. To work without the containerised service:
 
 ```bash
 make start-deps
 make ensure-kafka
+make migrate
 cargo run -p service -- serve
 ```
 
-The binary loads `.env` itself, so no wrapper is needed. `make start-deps` starts only the services named in `DEPS`; `make ensure-kafka` starts the broker with the host listener that `.env` names (`localhost:9095`), and the TLS test broker that the private-CA tests use (`localhost:9097`, see [`make-targets-service.md`](make-targets-service.md)). The service has no database, so nothing has to be prepared before `serve`.
+The binary loads `.env` itself, so no wrapper is needed. `make start-deps` starts only the services named in `DEPS`; `make ensure-kafka` starts the broker with the host listener that `.env` names (`localhost:9095`), and the TLS test broker that the private-CA tests use (`localhost:9097`, see [`make-targets-service.md`](make-targets-service.md)). `make migrate` starts PostgreSQL and applies the migrations of the notification history; `serve` itself needs only that `DATABASE_URL` is set, which `.env` does, and starts while the database is down.
 
 ## Container mode
 

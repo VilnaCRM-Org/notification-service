@@ -22,6 +22,8 @@ docs/requests.http
 .env.test
 .github/dependabot.yml
 .claude/skills/README.md
+.claude/skills/api-resource-development/SKILL.md
+.claude/skills/testing-workflow/SKILL.md
 .cargo/mutants.toml
 .gitleaksignore
 .trivyignore

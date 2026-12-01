@@ -128,8 +128,8 @@ All 68 targets of the PHP template are accounted for. "Kept" means the same name
 | `check-requirements`, `check-security` | kept | `service check-config`; `cargo deny --locked check` |
 | `commands` | dropped | `make help` and `service --help` list everything |
 | `cache-clear`, `cache-warmup` | dropped | no framework cache exists |
-| `doctrine-migrations-migrate`, `doctrine-migrations-generate` | dropped | the service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) |
-| `setup-test-db`, `setup-load-test-db` | dropped | the service has no database |
+| `doctrine-migrations-migrate`, `doctrine-migrations-generate` | renamed `migrate` and `create-migration` | the notification history has a PostgreSQL database again ([ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md)); the targets are in [`make-targets-service.md`](make-targets-service.md) |
+| `setup-test-db`, `setup-load-test-db` | kept | in [`make-targets-service.md`](make-targets-service.md), for the same reason |
 | `load-fixtures` | dropped | the PHP fixture loaded nothing |
 | `phpcsfixer` | renamed `format` (fix) and `format-check` (gate) | fix-style and check-style targets are separate |
 | `psalm` | renamed `static-analysis` | |

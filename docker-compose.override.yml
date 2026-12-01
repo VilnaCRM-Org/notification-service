@@ -16,18 +16,32 @@ services:
     <<: *dev
     environment:
       IN_DEV_CONTAINER: '1'
+      # The database inside the compose network, at its in-network port: DB_PORT of .env is the published host
+      # port, and the URLs of .env and .env.test are built from these two values.
+      DB_HOST: database
+      DB_PORT: '5432'
       # The SASL_SSL listener of the TLS test broker on the compose network (the host uses .env).
       KAFKA_TLS_TEST_BOOTSTRAP_SERVERS: kafka-tls:9096
       KAFKA_TLS_TEST_DIR: /app/target/kafka-tls
       # Removed so that the binary reads .env and the test targets read .env.test.
       APP_ENV: !reset null
       LOG_LEVEL: !reset null
+      DATABASE_URL: !reset null
     ports: !override
       - '127.0.0.1:${APP_PORT:-8081}:8081'
     healthcheck:
       test: ['CMD', '/cargo-target/debug/service', 'healthcheck']
-      start_period: 600s # the first compile of the service happens in this container
+      start_period: 600s # the first compile of the service happens in the migrate step or in this container
       start_interval: 5s
+
+  migrate:
+    <<: *dev
+    command: ['cargo', 'run', '--locked', '--quiet', '-p', 'service', '--', 'migrate']
+    environment:
+      # The database inside the compose network, at its in-network port (DB_PORT of .env is the host port).
+      DB_HOST: database
+      DB_PORT: '5432'
+      DATABASE_URL: !reset null
 
   structurizr:
     image: structurizr/structurizr:2026.10.26@sha256:8aebde645a7cc8d3b9e1e774cd6d75a84ce45d74ae70eb783876182fe7db31a2

@@ -9,6 +9,7 @@ Most seams change files that the template sync keeps in step with the template. 
 - [Redis adapter through the `Cache` port](#redis-adapter-through-the-cache-port)
 - [Tracing and metrics at the request span](#tracing-and-metrics-at-the-request-span)
 - [Authentication layer](#authentication-layer)
+- [The database of the notification history](#the-database-of-the-notification-history)
 - [Seams and the template sync](#seams-and-the-template-sync)
 
 ## Redis adapter through the `Cache` port
@@ -63,6 +64,12 @@ The template has no authentication: every route is public. The seam is the route
 Synchronised files this seam changes: `crates/service/src/http/router.rs`, and `crates/service/src/graphql/handler.rs` when a resolver needs the identity (its `execute` passes the request to the schema). The middleware itself and the feature file of step 6 are new files of your own, which the sync never touches; the module declaration of the middleware goes into `crates/service/src/http.rs`, the OpenAPI changes into the OpenAPI module and the snapshots, all of which the template already ignores. `features/health_check.feature` is not among the files this seam changes: it changes only together with the PHP template, and the test "FR55(a): features/health_check.feature is the PHP template file without its database and queue scenarios" of `make_general.bats` fails when its content differs from that file. The `Makefile` and the workflows are synchronised too: give Schemathesis its credentials through `SCHEMATHESIS_FLAGS` instead of changing the recipe.
 
 Rate limiting, CORS and similar edge concerns belong to the same stack and follow the same pattern: one layer, placed deliberately in the order, with a test.
+
+## The database of the notification history
+
+This service stores the notification history of issue #17 in PostgreSQL ([ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md)), and the template's database wiring returns in the form the history needs: the lazy pool and the embedded migrations of `shared-infrastructure`, the settings `DATABASE_*` and the command `service migrate [revert]`, the compose services `database` and `migrate`, the Make targets of `make/service.mk` (`migrate`, `migrate-rollback`, `create-migration`, `setup-test-db`, `setup-load-test-db`, `ensure-database`) and the scripts behind them. The queries use `sqlx::query` and `query_as` with bound parameters, so the service has no offline query metadata (`.sqlx/`), no `sqlx prepare` target and no gate for it, and no `sqlx-cli` is needed: `make create-migration` writes the file pair itself and `scripts/setup-test-db.sh` works inside the `database` container.
+
+Synchronised files that differ from the template for this reason, all on the `.templatesyncignore` list of this service: `Cargo.toml` and `Cargo.lock` (the `sqlx` dependency), `crates/shared/infrastructure/Cargo.toml`, `build.rs`, `src/lib.rs` and `src/persistence.rs` with its tests, `crates/service/Cargo.toml`, `src/cli.rs`, `src/config.rs`, `src/command.rs`, `src/command/migrate.rs` and their tests, `crates/service/tests/integration/migrate.rs`, `check_config.rs`, `serve.rs` and `support.rs`, `docker-compose.yml`, `docker-compose.override.yml`, `docker-compose.prod.yml`, `docker-compose.load_test.override.yml`, `.env`, `.env.test`, the `Makefile` (`EXEC_ENV` and `TEST_ENV`), `scripts/setup-test-db.sh`, `scripts/setup-load-test-db.sh` and `docs/environment.md`.
 
 ## Seams and the template sync
 
