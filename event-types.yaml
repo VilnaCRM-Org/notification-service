@@ -24,3 +24,16 @@ types:
         level:
           type: string
           enum: [info, warning, critical]
+  - name: notification.unread-count
+    owner: notification-service
+    scope: user
+    description: The number of unread notifications of a user, written by the notification service itself after a change of the history
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [unread]
+      properties:
+        unread:
+          type: integer
+          minimum: 0

@@ -3,6 +3,8 @@
 use std::fs;
 use std::process::ExitCode;
 
+use rstest::rstest;
+
 use super::registry::{self, Scope};
 use super::run;
 
@@ -408,4 +410,461 @@ fn main_reads_the_process_arguments_and_refuses_those_of_the_test_harness() {
     // The test harness passes its own arguments (a test name, `--exact`, or none), which name no
     // command of this tool: `main` reports a usage error with the could-not-run status.
     assert_eq!(super::main(), ExitCode::from(2));
+}
+
+const WITH_HISTORY: &str = "\
+version: 1
+types:
+  - name: crm.broadcast
+    owner: core-service
+    scope: none
+    description: A message for every subscriber
+    data:
+      type: object
+      additionalProperties: false
+  - name: order.paid
+    owner: core-service
+    scope: user
+    description: An order was paid
+    history:
+      parameters: [orderNumber, amount, paid]
+    data:
+      type: object
+      additionalProperties: true
+      properties:
+        orderNumber: {type: string}
+        amount: {type: number}
+        paid: {type: boolean}
+        items: {type: array}
+  - name: user.registered
+    owner: user-service
+    scope: user
+    description: A user registered
+    history: {}
+    data:
+      type: object
+      additionalProperties: true
+  - name: account.locked
+    owner: user-service
+    scope: user
+    description: An account was locked
+    history:
+      parameters: [attempts, reason]
+    data:
+      type: object
+      additionalProperties: true
+      properties:
+        attempts: {type: integer}
+        reason: {type: string}
+";
+
+fn with_history() -> registry::Registry {
+    registry::parse(WITH_HISTORY).unwrap()
+}
+
+#[test]
+fn a_registry_with_history_members_parses_and_a_type_without_one_is_unchanged() {
+    let registry = with_history();
+    let history = |name: &str| {
+        registry
+            .types
+            .iter()
+            .find(|entry| entry.name == name)
+            .and_then(|entry| entry.history.as_ref())
+            .map(|history| history.parameters.clone())
+    };
+
+    assert_eq!(history("crm.broadcast"), None);
+    assert_eq!(
+        history("order.paid"),
+        Some(vec![
+            "orderNumber".to_owned(),
+            "amount".to_owned(),
+            "paid".to_owned()
+        ])
+    );
+    assert_eq!(history("user.registered"), Some(Vec::new()));
+}
+
+#[test]
+fn an_unknown_member_of_history_does_not_parse() {
+    let text = WITH_HISTORY.replace("history: {}", "history: {params: []}");
+
+    assert!(registry::parse(&text).unwrap_err().contains("params"));
+}
+
+#[test]
+fn history_parameters_that_are_scalar_properties_of_data_are_accepted() {
+    assert_eq!(registry::check(&with_history()), Vec::<String>::new());
+}
+
+#[test]
+fn a_parameter_listed_twice_is_reported_with_its_type() {
+    let text = WITH_HISTORY.replace(
+        "parameters: [attempts, reason]",
+        "parameters: [attempts, reason, attempts]",
+    );
+
+    assert_eq!(
+        registry::check(&registry::parse(&text).unwrap()),
+        ["`account.locked`: history parameter `attempts` is listed more than once"]
+    );
+}
+
+fn history_problems_of(parameters: &str, properties: &str) -> Vec<String> {
+    let text = format!(
+        "\
+version: 1
+types:
+  - name: order.paid
+    owner: core-service
+    scope: user
+    description: An order was paid
+    history:
+      parameters: {parameters}
+    data:
+      type: object
+      additionalProperties: true
+      properties: {properties}
+"
+    );
+    registry::check(&registry::parse(&text).unwrap())
+}
+
+#[rstest]
+#[case::password("password")]
+#[case::password_in_mixed_case("passWORD")]
+#[case::token("accessToken")]
+#[case::secret("clientSecret")]
+#[case::code("code")]
+#[case::code_inside("postCodeValue")]
+#[case::otp("otp")]
+#[case::recovery("recoveryKey")]
+#[case::email("email")]
+#[case::email_in_mixed_case("contactEMail")]
+#[case::mail("mailbox")]
+fn a_parameter_named_like_a_credential_or_an_address_fails_the_gate_and_is_named(
+    #[case] member: &str,
+) {
+    let problems = history_problems_of(
+        &format!("[{member}]"),
+        &format!("{{{member}: {{type: string}}}}"),
+    );
+
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with(&format!(
+            "`order.paid`: history parameter `{member}` is named like a credential or an address"
+        )),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_forbidden_word_that_is_named_is_the_first_of_the_list_found() {
+    assert_eq!(registry::forbidden_word("userEmail"), Some("email"));
+    assert_eq!(registry::forbidden_word("passwordToken"), Some("password"));
+    assert_eq!(registry::forbidden_word("name"), None);
+    assert_eq!(registry::forbidden_word(""), None);
+}
+
+#[rstest]
+#[case::upper_first("Amount")]
+#[case::digit_first("1amount")]
+#[case::underscore("order_number")]
+#[case::dash("order-number")]
+#[case::dot("order.number")]
+#[case::blank("order number")]
+fn a_parameter_that_is_no_member_name_is_reported(#[case] member: &str) {
+    let problems = history_problems_of(
+        &format!("['{member}']"),
+        &format!("{{'{member}': {{type: string}}}}"),
+    );
+
+    assert_eq!(
+        problems,
+        [format!(
+            "`order.paid`: history parameter `{member}` is not a member name (^[a-z][A-Za-z0-9]*$)"
+        )]
+    );
+}
+
+#[test]
+fn the_empty_name_is_no_member_name() {
+    assert!(!registry::is_member_name(""));
+    assert!(registry::is_member_name("a"));
+    assert!(registry::is_member_name("orderId2"));
+}
+
+#[test]
+fn a_parameter_that_is_not_a_property_of_data_is_reported() {
+    assert_eq!(
+        history_problems_of("[amount]", "{other: {type: string}}"),
+        ["`order.paid`: history parameter `amount` is not a property of data"]
+    );
+}
+
+#[test]
+fn a_parameter_of_data_without_properties_is_reported() {
+    let text = "\
+version: 1
+types:
+  - name: order.paid
+    owner: core-service
+    scope: user
+    description: An order was paid
+    history: {parameters: [amount]}
+    data: {type: object, additionalProperties: true}
+";
+
+    assert_eq!(
+        registry::check(&registry::parse(text).unwrap()),
+        ["`order.paid`: history parameter `amount` is not a property of data"]
+    );
+}
+
+#[rstest]
+#[case::array("{type: array}")]
+#[case::object("{type: object}")]
+#[case::null("{type: 'null'}")]
+#[case::union("{type: [string, 'null']}")]
+#[case::no_type("{enum: [a, b]}")]
+#[case::not_a_schema("7")]
+fn a_parameter_that_is_not_a_scalar_is_reported(#[case] schema: &str) {
+    assert_eq!(
+        history_problems_of("[amount]", &format!("{{amount: {schema}}}")),
+        [
+            "`order.paid`: history parameter `amount` is not a scalar (string, number, integer or boolean)"
+        ]
+    );
+}
+
+#[rstest]
+#[case::string("string")]
+#[case::number("number")]
+#[case::integer("integer")]
+#[case::boolean("boolean")]
+fn a_string_a_number_an_integer_and_a_boolean_are_scalars(#[case] kind: &str) {
+    assert_eq!(
+        history_problems_of("[amount]", &format!("{{amount: {{type: {kind}}}}}")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_parameter_with_several_faults_reports_each() {
+    let problems = history_problems_of("[Email]", "{}");
+
+    assert_eq!(problems.len(), 3, "{problems:?}");
+}
+
+#[test]
+fn the_value_of_history_event_types_lists_the_types_with_history_in_byte_order() {
+    assert_eq!(
+        registry::history_types_value(&with_history()),
+        "account.locked:attempts+reason,order.paid:amount+orderNumber+paid,user.registered"
+    );
+    assert_eq!(registry::history_types_value(&valid()), "");
+}
+
+#[test]
+fn a_generated_value_passes_the_check_of_the_configuration() {
+    let registry = with_history();
+    let value = registry::history_types_value(&registry);
+
+    assert_eq!(
+        registry::history_problems(&registry, &format!("HISTORY_EVENT_TYPES={value}\n")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_order_of_the_configured_parameters_does_not_matter_and_blanks_are_ignored() {
+    let registry = with_history();
+    let text = "\
+export HISTORY_EVENT_TYPES=\"order.paid:paid+amount+orderNumber, user.registered ,\"
+  - HISTORY_EVENT_TYPES: account.locked:reason+attempts
+";
+
+    assert_eq!(
+        registry::history_problems(&registry, text),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn lines_that_do_not_set_history_event_types_are_ignored() {
+    let registry = with_history();
+    let text = "\
+EVENT_TYPES=nope
+HISTORY_EVENT_TYPES=${FROM_OUTSIDE}
+HISTORY_EVENT_TYPES_OTHER=nope
+OTHER=HISTORY_EVENT_TYPES=nope
+HISTORY_EVENT_TYPES=
+# HISTORY_EVENT_TYPES=nope
+";
+
+    assert_eq!(
+        registry::history_problems(&registry, text),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_type_that_is_not_in_the_registry_is_reported() {
+    assert_eq!(
+        registry::history_problems(&with_history(), "HISTORY_EVENT_TYPES=nope.type\n"),
+        ["sets HISTORY_EVENT_TYPES to `nope.type`, which is not in the registry"]
+    );
+}
+
+#[test]
+fn a_type_that_the_registry_does_not_mark_with_history_is_reported() {
+    assert_eq!(
+        registry::history_problems(&with_history(), "HISTORY_EVENT_TYPES=crm.broadcast\n"),
+        [
+            "sets HISTORY_EVENT_TYPES to `crm.broadcast`, which the registry does not mark with `history`"
+        ]
+    );
+}
+
+#[rstest]
+#[case::missing_member(
+    "order.paid:amount+orderNumber",
+    "amount+orderNumber",
+    "amount+orderNumber+paid"
+)]
+#[case::extra_member(
+    "order.paid:amount+orderNumber+paid+items",
+    "amount+items+orderNumber+paid",
+    "amount+orderNumber+paid"
+)]
+#[case::other_member(
+    "order.paid:amount+orderNumber+total",
+    "amount+orderNumber+total",
+    "amount+orderNumber+paid"
+)]
+#[case::none_for_a_type_with_parameters("order.paid", "", "amount+orderNumber+paid")]
+#[case::some_for_a_type_without("user.registered:name", "name", "")]
+fn a_parameter_list_that_differs_from_the_registry_is_reported(
+    #[case] entry: &str,
+    #[case] configured: &str,
+    #[case] registered: &str,
+) {
+    let name = entry.split(':').next().unwrap();
+
+    assert_eq!(
+        registry::history_problems(&with_history(), &format!("HISTORY_EVENT_TYPES={entry}\n")),
+        [format!(
+            "sets HISTORY_EVENT_TYPES to `{name}` with the parameters [{configured}], the registry lists [{registered}]"
+        )]
+    );
+}
+
+#[rstest]
+#[case::empty_list("order.paid:")]
+#[case::empty_member("order.paid:amount++paid")]
+#[case::trailing_plus("order.paid:amount+")]
+#[case::bad_member_name("order.paid:Amount")]
+#[case::dash_in_a_member("order.paid:order-number")]
+fn a_malformed_entry_is_reported_whole(#[case] entry: &str) {
+    assert_eq!(
+        registry::history_problems(&with_history(), &format!("HISTORY_EVENT_TYPES={entry}\n")),
+        [format!(
+            "sets HISTORY_EVENT_TYPES to `{entry}`, which is not `<type>` or `<type>:<member>+<member>` with member names of ^[a-z][A-Za-z0-9]*$"
+        )]
+    );
+}
+
+#[test]
+fn a_configured_parameter_named_like_a_credential_is_reported_with_the_difference() {
+    let problems = registry::history_problems(
+        &with_history(),
+        "HISTORY_EVENT_TYPES=order.paid:amount+orderNumber+paid+userEmail\n",
+    );
+
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(
+        problems[0],
+        "sets HISTORY_EVENT_TYPES to `order.paid:amount+orderNumber+paid+userEmail`, whose parameter `userEmail` is named like a credential or an address"
+    );
+    assert!(problems[1].contains("the registry lists [amount+orderNumber+paid]"));
+}
+
+#[test]
+fn every_faulty_entry_of_a_value_is_reported() {
+    let problems = registry::history_problems(
+        &with_history(),
+        "HISTORY_EVENT_TYPES=nope,crm.broadcast,order.paid:amount\nHISTORY_EVENT_TYPES=other\n",
+    );
+
+    assert_eq!(problems.len(), 4, "{problems:?}");
+}
+
+#[test]
+fn the_command_checks_history_event_types_and_prints_the_generated_value() {
+    let dir = std::env::temp_dir().join(format!("event-types-history-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let registry_path = dir.join("event-types.yaml");
+    let contract_path = dir.join("contract.md");
+    let config_path = dir.join("env");
+    fs::write(&registry_path, WITH_HISTORY).unwrap();
+    fs::write(
+        &contract_path,
+        format!(
+            "{}\n{}{}\n",
+            registry::TABLE_START,
+            registry::table(&with_history()),
+            registry::TABLE_END
+        ),
+    )
+    .unwrap();
+    let registry_arg = registry_path.to_str().unwrap();
+    let args = [
+        "check",
+        "--registry",
+        registry_arg,
+        "--contract",
+        contract_path.to_str().unwrap(),
+        "--config-file",
+        config_path.to_str().unwrap(),
+    ];
+
+    let (code, out, _) = command(&["history-value", "--registry", registry_arg]);
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(
+        out,
+        "account.locked:attempts+reason,order.paid:amount+orderNumber+paid,user.registered\n"
+    );
+
+    fs::write(
+        &config_path,
+        format!("HISTORY_EVENT_TYPES={}\n", out.trim_end()),
+    )
+    .unwrap();
+    let (code, out, _) = command(&args);
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert!(out.contains("event type registry valid: 4 type(s)"));
+
+    fs::write(
+        &config_path,
+        "HISTORY_EVENT_TYPES=crm.broadcast,order.paid:email\n",
+    )
+    .unwrap();
+    let (code, out, _) = command(&args);
+    assert_eq!(code, ExitCode::FAILURE);
+    assert!(out.contains(&format!(
+        "error: {} sets HISTORY_EVENT_TYPES to `crm.broadcast`, which the registry does not mark with `history`",
+        config_path.display()
+    )));
+    assert!(out.contains("whose parameter `email` is named like a credential or an address"));
+
+    let (code, _, err) = command(&[
+        "history-value",
+        "--registry",
+        dir.join("missing").to_str().unwrap(),
+    ]);
+    assert_eq!(code, ExitCode::from(2));
+    assert!(err.contains("could not run: cannot read"));
+    fs::remove_dir_all(&dir).unwrap();
 }
