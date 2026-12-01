@@ -8,8 +8,9 @@ use utoipa::openapi::path::ParameterIn;
 use utoipa::{IntoParams, PartialSchema as _};
 
 use super::{
-    HistoryStatusResponse, IdPath, ListParams, ListQuery, NotificationPageResponse,
-    NotificationResponse, OwnedId, OwnerParams, UnreadCountResponse, owned_id, parameters_schema,
+    EXAMPLE_ID, HistoryStatusResponse, IdPath, ListParams, ListQuery, NotificationPageResponse,
+    NotificationResponse, OwnedId, OwnerParams, UnreadCountResponse, example_notification,
+    owned_id, parameters_schema,
 };
 use crate::error::HistoryFailure;
 use crate::owner::NotificationPage;
@@ -316,4 +317,32 @@ fn the_response_schemas_are_named_as_the_document_names_them() {
     assert_eq!(UnreadCountResponse::name(), "UnreadCount");
     assert_eq!(HistoryStatusResponse::name(), "NotificationHistoryStatus");
     drop(NotificationResponse::schema());
+}
+
+#[test]
+fn the_example_of_the_document_is_a_notification_as_the_service_writes_it() {
+    let example = Notification {
+        id: NotificationId::parse(EXAMPLE_ID).unwrap(),
+        owner: owner("user-42"),
+        type_code: TypeCode::new("order.paid".to_owned()).unwrap(),
+        occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
+        parameters: Parameters::new(
+            [
+                (
+                    "orderNumber".to_owned(),
+                    ParameterValue::number("1043".to_owned()).unwrap(),
+                ),
+                ("paid".to_owned(), ParameterValue::flag(true)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap(),
+        read: false,
+    };
+
+    assert_eq!(
+        serde_json::to_value(NotificationResponse::from(example)).unwrap(),
+        example_notification()
+    );
 }
