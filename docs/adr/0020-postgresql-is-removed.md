@@ -1,5 +1,7 @@
 # 0020. PostgreSQL is removed
 
+> Superseded for the notification history by [ADR 0030](0030-notification-history-is-stored-in-postgresql.md); the delivery path of the service still stores nothing.
+
 Planning decisions: D10 (PostgreSQL and the example context leave the service) of the design input; FR-31, FR-32, FR-33 and FR-34 of the PRD in `specs/4-realtime-event-delivery-hub/prd.md`. Supersedes [ADR 0005](0005-persistence-and-migrations.md).
 
 ## Context

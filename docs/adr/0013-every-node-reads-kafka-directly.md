@@ -1,5 +1,7 @@
 # 0013. Every node reads Kafka directly
 
+> Amended by [ADR 0030](0030-notification-history-is-stored-in-postgresql.md): the history consumer reads the topic in its own consumer group, and the service writes the record type `notification.unread-count`; the tail of each node is unchanged.
+
 Planning decisions: D1 (every node receives every event and filters it itself) of the design input; FR-17, FR-22 and NFR-12 of the PRD in `specs/4-realtime-event-delivery-hub/prd.md`.
 
 ## Context

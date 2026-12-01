@@ -1,0 +1,32 @@
+# 0030. The notification history is stored in PostgreSQL
+
+Planning decisions: issue #17 (a per-user notification history) and the owner's decisions of 2026-12-01 on the store, the context, the consumer and the retention; D1, D2, D8, D12, D13 and D14 of `specs/17-notification-history/architecture.md`; FR-13, FR-14, FR-17 and NFR-1 of its PRD. Supersedes [ADR 0020](0020-postgresql-is-removed.md) for the notification history only, and amends [ADR 0013](0013-every-node-reads-kafka-directly.md), [ADR 0014](0014-no-election-lock-or-link-between-nodes.md) and [ADR 0021](0021-graphql-subscriptions-over-server-sent-events.md) in the points named below.
+
+## Context
+
+[ADR 0020](0020-postgresql-is-removed.md) removed PostgreSQL because no requirement of the service read or wrote a row: the events live only in Kafka and each node keeps its window in memory. Issue #17 adds such a requirement. The CRM bell lists the notifications of one user, newest first, with the unread count, and lets the user mark one or all as read and delete one. A client that was offline must see every notification it missed, for the retention period, and a read or deleted flag must survive a restart of every node. Kafka offers no per-owner query, no per-owner flag and no delete of one record, so the history needs a store with these properties. Live delivery stays as [ADR 0013](0013-every-node-reads-kafka-directly.md) and [ADR 0017](0017-at-least-once-with-client-side-deduplication.md) define it, and it must not start to depend on the new store.
+
+## Decision
+
+The notification history is stored in PostgreSQL, accessed through sqlx, and the store serves the history only. ADR 0020 stays in force for the delivery path: the event stream stores nothing, reads Kafka without a consumer group and keeps its position and window in memory.
+
+- **Wiring.** The wiring of the template returns for this purpose: a pool factory in `shared-infrastructure` that builds the pool with `connect_lazy`, the embedded migrations of `migrations/`, the command `service migrate` with `revert`, the compose services `database` and `migrate`, the Make targets of the database and the database service of the test jobs of CI. Queries use `sqlx::query` and `query_as` with bound parameters and no compile-time checked macros, so the service needs no offline query metadata and no gate for it.
+- **Delivery never depends on the database (D2).** The pool is lazy, so a node starts and serves its streams while PostgreSQL is down. A history operation that cannot reach the database answers the 503 problem `The notification history is unavailable.`; the history consumer pauses without committing an offset and retries; `GET /api/health` has no history probe, so a database outage never removes a node from a load balancer. The readiness of the history is reported by its own status route, its metrics and one alert. The history tasks run in their own supervisor, and the death of one of them is logged and restarted, never a stop of the node.
+- **Own context.** The history is the bounded context `notification/history`, which uses itself and the shared kernel only and never imports the event stream.
+- **Idempotent consumer (D8, D12).** A consumer group reads the topic; a notification is keyed by owner and envelope `id`, so a replayed batch stores nothing twice, and a delete is a tombstone that a replay does not undo. The offsets are committed after the transaction, so delivery to the store is at least once.
+- **Retention (D14).** Notifications older than the retention period are skipped at insert and removed by a sweep in bounded batches.
+
+### Amendments
+
+- **ADR 0013 and ADR 0014 (D13).** The sentence of ADR 0014 that the service writes nothing to Kafka no longer holds in one point: after a change of the store the service writes one record per affected owner with the type `notification.unread-count`, scoped by `userId`, with `data` `{"unread": N}`. It is the only type the service writes, it is never stored in the history (a guard against a loop), and the publish is best effort. Every node still reads every record directly and the existing scoped path of [ADR 0025](0025-scoped-subscriptions.md) delivers the record to the owner's streams, so no transport and no link between nodes is added. ADR 0013 and ADR 0014 stand for everything else: no election, no lock and no link between nodes, and the history consumer group serves the store only, while the tail of each node still joins no group.
+- **ADR 0021 point 9.** The sentence that the GraphQL schema has no mutation root no longer holds. The schema has a mutation root with the fields `markNotificationRead`, `markAllNotificationsRead` and `deleteNotification`. A mutation sent with the event stream is still refused as a document error, as the streaming transport accepts queries and subscriptions only; the text of `docs/streaming-protocol.md` follows in the documentation story of the bundle.
+
+## Consequences
+
+The service has a database again: a container and a volume in the development stack, a migration step before the application starts, the database variables, Make targets and scripts, and a database service in the test jobs of CI. The template keeps this wiring, so a template sync does not conflict with it, and `.templatesyncignore` lists the files that differ. The workspace gains the dependency `sqlx`, admitted to the infrastructure layer in `architecture.toml` with the label `approved-config-change`.
+
+A database outage degrades the history operations and the history consumer, and nothing else. Notifications accumulate in Kafka for its retention while the consumer waits, and the consumer stores them when the database returns, so the outage must be shorter than the retention of the topic for the history to stay complete.
+
+The history holds the type code and allow-listed parameters of an event, never a sentence, a secret or an e-mail address, and no log line, metric label or answer holds a parameter value or an owner id.
+
+Alternatives rejected: a store in Kafka compaction (no per-owner query, no flag that changes and no delete of one notification, and a flag change would be another record to read back), a per-service history in each producer (every producer would build the same list, the CRM would merge many lists, and the unread count would not be one number), and an in-memory history on each node (it is lost at a restart, differs between nodes and cannot serve a client that reconnects to another node).
