@@ -31,6 +31,7 @@ pub(crate) fn adapters_on(topic: &StaticTopic, tail: Box<dyn TopicTail>) -> Adap
         topic_probe: Arc::new(topic.clone()),
         topic_tail: tail,
         topic_replay: Arc::new(topic.clone()),
+        history: None,
     }
 }
 

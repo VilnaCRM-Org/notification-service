@@ -18,7 +18,7 @@ use crate::http::{AppState, docs, metrics, ping};
 ///
 /// It changes only in a pull request that changes the contract: the major number when a breaking
 /// change is approved, the minor number when operations or fields are added.
-pub const API_VERSION: &str = "2.2.0";
+pub const API_VERSION: &str = "2.3.0";
 
 /// Static metadata of the document; title, description, contact URL and version are set in
 /// [`api_router`].
@@ -35,6 +35,7 @@ pub const API_VERSION: &str = "2.2.0";
         (name = "GraphQL", description = "GraphQL queries and subscriptions over Server-Sent Events."),
         (name = "HealthCheck", description = "Runtime health-check endpoints."),
         (name = "Metrics", description = "The Prometheus metrics of the node, for the monitoring system."),
+        (name = "Notification", description = "The per-user notification history: status and owner operations."),
     )
 )]
 pub struct ApiDoc;
@@ -74,6 +75,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(metrics::scrape))
         .nest("/api", health_check_application::router())
         .nest("/api", event_stream_application::http::router())
+        .nest("/api", history_application::http::router())
 }
 
 /// `/api/graphql`: `subscribe` on GET and `execute` on POST, in every `APP_ENV`.

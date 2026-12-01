@@ -36,6 +36,24 @@ fn route(route: &str) -> String {
     format!("/api/events/{route}{}", subscription(TYPE))
 }
 
+/// Polls the status route of the history until its `state` is `state`, within the limit of the
+/// tests, and returns the status.
+async fn history_status(address: std::net::SocketAddr, state: &str) -> Value {
+    let waited = tokio::time::timeout(crate::limit::LIMIT, async {
+        loop {
+            let answer = get(address, "/api/notifications/status").await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            let body: Value = serde_json::from_str(&answer.body).unwrap();
+            if body["state"] == state {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_elapsed| panic!("the history never became {state}"))
+}
+
 /// Asserts the 503 problem of a node that is starting.
 fn assert_starting(answer: &Answer) {
     assert_eq!(answer.status, 503, "{}", answer.body);
@@ -252,12 +270,18 @@ async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_deli
 
     let health = get(address, "/api/health").await;
     let delivered = open.events(2).await;
+    let history = history_status(address, "degraded").await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
 
     assert_eq!(health.status, 204, "{}", health.body);
     assert_eq!(ids(&delivered), [1, 2]);
+    assert_eq!(history["state"], "degraded");
+    assert_eq!(
+        history["databaseReachable"], false,
+        "the sweep found the database down"
+    );
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
 }
@@ -267,8 +291,7 @@ async fn a_binary_without_a_database_url_starts_serves_its_health_and_delivers_i
     let mut topic = TestTopic::create("serve-no-database-url", 1).await;
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
-    let server =
-        crate::support::serve_without_database(&scratch, &variables(&bootstrap, &topic.name));
+    let server = serve(&scratch, &variables(&bootstrap, &topic.name));
     let address = local(server.port);
     wait_for(address, "state", &json!("ready")).await;
     let mut open = Sse::open(address, &subscription(TYPE), None).await;
@@ -276,12 +299,18 @@ async fn a_binary_without_a_database_url_starts_serves_its_health_and_delivers_i
 
     let health = get(address, "/api/health").await;
     let delivered = open.events(2).await;
+    let history = history_status(address, "degraded").await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
 
     assert_eq!(health.status, 204, "{}", health.body);
     assert_eq!(ids(&delivered), [1, 2]);
+    assert_eq!(
+        history,
+        json!({"state": "degraded", "databaseReachable": false, "consumerRunning": false}),
+        "the history is disabled: no consumer runs"
+    );
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
 }

@@ -1,3 +1,4 @@
+mod history;
 mod metrics;
 pub(crate) mod wiring;
 

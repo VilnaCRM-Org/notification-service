@@ -18,11 +18,15 @@ shared-domain.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
 rstest.workspace = true
 test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
 
 [lints]
 workspace = true

@@ -9,7 +9,7 @@ info:
   license:
     name: CC0-1.0
     url: https://creativecommons.org/publicdomain/zero/1.0/
-  version: 2.2.0
+  version: 2.3.0
 servers:
 - url: /
   description: Current host
@@ -879,6 +879,34 @@ paths:
                 status: 500
                 title: Internal Server Error
                 type: about:blank
+  /api/notifications/status:
+    get:
+      tags:
+      - Notification
+      summary: Retrieves the notification history status.
+      description: Returns whether the history is ready on the answering instance, whether its database answered the last call and whether its consumer runs. It holds no owner data and answers while the database is down or when the history is disabled; `GET /api/health` does not depend on it.
+      operationId: api_notifications_status_get
+      responses:
+        '200':
+          description: NotificationHistoryStatus resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationHistoryStatus'
+              example:
+                consumerRunning: true
+                databaseReachable: true
+                state: ready
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
   /metrics:
     get:
       tags:
@@ -1147,6 +1175,27 @@ components:
         extensions:
           type: object
           description: Protocol extensions of the result.
+    NotificationHistoryStatus:
+      type: object
+      description: The status of the notification history on the answering instance. It holds no owner data.
+      required:
+      - state
+      - databaseReachable
+      - consumerRunning
+      properties:
+        consumerRunning:
+          type: boolean
+          description: Whether the consumer of the history is running.
+        databaseReachable:
+          type: boolean
+          description: Whether the last use of the database succeeded.
+        state:
+          type: string
+          description: |-
+            `ready`: the database answers and the consumer runs. `starting`: the history started and
+            has not yet used the database. `degraded`: the history is disabled, or the database or the
+            consumer is down.
+          example: ready
     Problem:
       type: object
       description: An RFC 9457 problem document.
@@ -1271,3 +1320,5 @@ tags:
   description: Runtime health-check endpoints.
 - name: Metrics
   description: The Prometheus metrics of the node, for the monitoring system.
+- name: Notification
+  description: 'The per-user notification history: status and owner operations.'

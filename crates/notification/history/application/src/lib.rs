@@ -5,8 +5,10 @@
 //! infrastructure layer. The use-case modules (`envelope`, `error`, `owner`, `settings`, `types`, `unread`, `store`, `sweep`)
 //! do not import `axum`, `utoipa` or `async_graphql`; only `http` and `graphql` may.
 
+pub mod consume;
 pub mod envelope;
 pub mod error;
+pub mod http;
 pub mod owner;
 pub mod settings;
 pub mod store;
@@ -14,8 +16,10 @@ pub mod sweep;
 pub mod types;
 pub mod unread;
 
+pub use consume::ConsumeHistory;
 pub use envelope::{Envelope, read_envelope};
 pub use error::HistoryFailure;
+pub use http::{HistoryApi, HistoryOperations};
 pub use owner::{
     DeleteNotification, ListNotifications, MarkAllRead, MarkRead, NotificationPage,
     UnreadCountQuery,

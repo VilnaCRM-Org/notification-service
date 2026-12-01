@@ -28,9 +28,9 @@ const SNAPSHOT: &str = include_str!("../../../../.github/openapi-spec/spec.yaml"
 /// The bound of every request of these tests.
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// The twelve operations of FR-26 and ADR 0027: method, path, operation id and tag, in the order of
-/// the document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 12] = [
+/// The operations of FR-26, ADR 0027 and ADR 0030: method, path, operation id and tag, in the order
+/// of the document (paths sorted, then methods).
+const OPERATIONS: [(&str, &str, &str, &str); 13] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -66,6 +66,12 @@ const OPERATIONS: [(&str, &str, &str, &str); 12] = [
     ("get", "/api/graphql", "api_graphql_get", "GraphQL"),
     ("post", "/api/graphql", "api_graphql_post", "GraphQL"),
     ("get", "/api/health", "api_health_get", "HealthCheck"),
+    (
+        "get",
+        "/api/notifications/status",
+        "api_notifications_status_get",
+        "Notification",
+    ),
     ("get", "/metrics", "metrics_get", "Metrics"),
     ("get", "/ping", "ping_get", "HealthCheck"),
 ];
@@ -85,10 +91,11 @@ const UNDOCUMENTED_REGISTRATIONS: [&str; 3] = [".route(", ".route_service(", ".n
 
 /// The source roots the route oracle reads, relative to the workspace: the composition root and
 /// the application crates whose routers `api_router()` nests.
-const ROUTE_SOURCE_ROOTS: [&str; 3] = [
+const ROUTE_SOURCE_ROOTS: [&str; 4] = [
     "crates/service/src",
     "crates/internal/health-check/application/src",
     "crates/notification/event-stream/application/src",
+    "crates/notification/history/application/src",
 ];
 
 fn json_document() -> Value {
@@ -144,6 +151,13 @@ fn json_document() -> Value {
     "api_graphql_get",
     "GraphQL",
     ("Runs the GraphQL operation of the query string as an event stream.", GET_TEXT, "200 400 405 414 422 503 default")
+)]
+#[case(
+    "/api/notifications/status",
+    "get",
+    "api_notifications_status_get",
+    "Notification",
+    ("Retrieves the notification history status.", "Returns whether the history is ready on the answering instance, whether its database answered the last call and whether its consumer runs. It holds no owner data and answers while the database is down or when the history is disabled; `GET /api/health` does not depend on it.", "200 default")
 )]
 #[case(
     "/metrics",
@@ -342,7 +356,7 @@ fn documentation_faults(operation: &Value) -> Vec<String> {
 }
 
 #[test]
-fn documents_exactly_the_twelve_operations() {
+fn documents_exactly_the_operations_of_the_table() {
     let json = json_document();
 
     let found: Vec<(String, String, String, Value)> = operations(&json)
@@ -826,7 +840,7 @@ fn carries_the_service_identity_and_the_contract_version() {
             env!("CARGO_PKG_DESCRIPTION")
         )
     );
-    assert_eq!(info["version"], "2.2.0");
+    assert_eq!(info["version"], "2.3.0");
     assert_eq!(info["version"], API_VERSION);
     assert_eq!(
         info["contact"],
@@ -867,6 +881,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
             { "name": "GraphQL", "description": "GraphQL queries and subscriptions over Server-Sent Events." },
             { "name": "HealthCheck", "description": "Runtime health-check endpoints." },
             { "name": "Metrics", "description": "The Prometheus metrics of the node, for the monitoring system." },
+            { "name": "Notification", "description": "The per-user notification history: status and owner operations." },
         ])
     );
     assert!(json["components"].get("securitySchemes").is_none());
@@ -874,7 +889,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
 }
 
 #[test]
-fn defines_exactly_the_nine_schemas() {
+fn defines_exactly_the_schemas_of_the_table() {
     let json = json_document();
     let schemas = json["components"]["schemas"].as_object().unwrap();
 
@@ -888,6 +903,7 @@ fn defines_exactly_the_nine_schemas() {
             "GraphQLEvent",
             "GraphQLRequest",
             "GraphQLResponse",
+            "NotificationHistoryStatus",
             "Problem",
             "SseFrame",
             "Violation"

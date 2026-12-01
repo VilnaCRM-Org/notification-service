@@ -1,0 +1,250 @@
+//! The notification history of a node: its adapters, its readiness and the supervised background
+//! work of its consumer and its sweep (ADR 0030).
+//!
+//! The history never reaches delivery. With `DATABASE_URL` unset there are no adapters, no
+//! background work and the owner operations answer the 503 problem; with it set, the pool is lazy,
+//! so a node starts while the database is down, and the loops here are supervised apart from the
+//! tail: the death of one is logged and restarted, never a stop of the node.
+
+pub mod health;
+pub mod supervisor;
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use event_stream_infrastructure::{
+    KafkaSecurity as StreamSecurity, KafkaSettings as StreamSettings,
+    SaslCredentials as StreamSasl, SaslMechanism as StreamMechanism,
+};
+use history_application::{
+    HistoryApi, HistoryOperations, StoreNotifications, StorePorts, StoreSettings, SweepExpired,
+    SweepSettings, UnreadNotifier,
+};
+use history_domain::{
+    EventSource, HistoryMetrics, NoMetrics, NotificationRepository, UnreadPublisher,
+};
+use history_infrastructure::kafka::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
+use history_infrastructure::{GroupSource, PgNotificationRepository, UnreadProducer};
+use shared_domain::Clock;
+use shared_infrastructure::clock::SystemClock;
+use shared_infrastructure::id::UuidV7Generator;
+use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+
+use crate::bootstrap::BootstrapError;
+use crate::config::Config;
+pub use health::{HistoryHealth, StatusMetrics};
+pub use supervisor::HistoryBackground;
+
+/// The wait between two statements of a sweep, so that a long sweep leaves the database room.
+pub const SWEEP_PAUSE: Duration = Duration::from_millis(100);
+
+/// Makes a source of the consumer group each time the consumer starts, so that a consumer that
+/// died is replaced by a fresh one.
+#[derive(Clone)]
+pub struct SourceFactory(Arc<dyn Fn() -> Box<dyn EventSource> + Send + Sync>);
+
+impl SourceFactory {
+    /// A factory that calls `make`.
+    pub fn new<F>(make: F) -> Self
+    where
+        F: Fn() -> Box<dyn EventSource> + Send + Sync + 'static,
+    {
+        Self(Arc::new(make))
+    }
+
+    /// A new source.
+    #[must_use]
+    pub fn make(&self) -> Box<dyn EventSource> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for SourceFactory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SourceFactory")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The driven ports of the history, present while `DATABASE_URL` is set.
+#[derive(Debug, Clone)]
+pub struct HistoryAdapters {
+    /// The store of the notifications.
+    pub repository: Arc<dyn NotificationRepository>,
+    /// Writes the unread count to the topic.
+    pub publisher: Arc<dyn UnreadPublisher>,
+    /// Starts the readers of the consumer group.
+    pub source: SourceFactory,
+    /// The metrics of the history; the adapters report to them, and [`StatusMetrics`] keeps
+    /// `health` up to date from them.
+    pub metrics: Arc<dyn HistoryMetrics>,
+    /// The readiness the status route reports.
+    pub health: Arc<HistoryHealth>,
+}
+
+/// What the composition root takes from the history: the state of its routes and its background
+/// work, which is absent while the history is disabled.
+#[derive(Debug)]
+pub struct History {
+    /// The state of the history routes.
+    pub api: HistoryApi,
+    /// The consumer and the sweep; `None` while the history is disabled.
+    pub background: Option<HistoryBackground>,
+}
+
+/// The production adapters of the history, on the `KAFKA_*` settings of the node.
+///
+/// They are a lazy pool behind the store, the producer of the unread count and a factory of
+/// consumer-group sources. Nothing here touches the network: the pool and the clients connect when
+/// first used, so a node starts while PostgreSQL or the broker is down.
+///
+/// # Errors
+///
+/// Returns [`BootstrapError::Database`] when the database URL cannot be parsed.
+pub fn connect(
+    config: &Config,
+    database: &PostgresSettings,
+) -> Result<HistoryAdapters, BootstrapError> {
+    let pool = connect_lazy(database)?;
+    let health = Arc::new(HistoryHealth::enabled());
+    let metrics: Arc<dyn HistoryMetrics> =
+        Arc::new(StatusMetrics::new(Arc::clone(&health), Arc::new(NoMetrics)));
+    let kafka = kafka_settings(&config.kafka);
+    let publisher = UnreadProducer::new(
+        kafka.clone(),
+        Arc::new(SystemClock),
+        Arc::new(UuidV7Generator),
+    );
+    let (group, batch_max) = (
+        config.history.consumer_group.clone(),
+        config.history.batch_max,
+    );
+    let source_metrics = Arc::clone(&metrics);
+    Ok(HistoryAdapters {
+        repository: Arc::new(PgNotificationRepository::new(pool, Arc::clone(&metrics))),
+        publisher: Arc::new(publisher),
+        source: SourceFactory::new(move || {
+            Box::new(GroupSource::new(
+                kafka.clone(),
+                group.clone(),
+                batch_max,
+                Arc::clone(&source_metrics),
+            ))
+        }),
+        metrics,
+        health,
+    })
+}
+
+/// The `KAFKA_*` settings of the node as the settings of the history adapters, which keep a copy
+/// of the type because a context never imports another one.
+#[must_use]
+pub fn kafka_settings(settings: &StreamSettings) -> KafkaSettings {
+    KafkaSettings {
+        bootstrap_servers: settings.bootstrap_servers.clone(),
+        topic: settings.topic.clone(),
+        client_id: settings.client_id.clone(),
+        security: security(&settings.security),
+        tls_ca_file: settings.tls_ca_file.clone(),
+        request_timeout: settings.request_timeout,
+        connect_timeout: settings.connect_timeout,
+        fetch_wait: settings.fetch_wait,
+    }
+}
+
+fn security(security: &StreamSecurity) -> KafkaSecurity {
+    match security {
+        StreamSecurity::Plaintext => KafkaSecurity::Plaintext,
+        StreamSecurity::Ssl => KafkaSecurity::Ssl,
+        StreamSecurity::SaslPlaintext(credentials) => {
+            KafkaSecurity::SaslPlaintext(credentials_of(credentials))
+        }
+        StreamSecurity::SaslSsl(credentials) => KafkaSecurity::SaslSsl(credentials_of(credentials)),
+    }
+}
+
+fn credentials_of(credentials: &StreamSasl) -> SaslCredentials {
+    SaslCredentials {
+        mechanism: match credentials.mechanism {
+            StreamMechanism::Plain => SaslMechanism::Plain,
+            StreamMechanism::ScramSha256 => SaslMechanism::ScramSha256,
+            StreamMechanism::ScramSha512 => SaslMechanism::ScramSha512,
+        },
+        username: credentials.username.clone(),
+        password: credentials.password.clone(),
+    }
+}
+
+impl History {
+    /// The disabled history: the owner operations answer the 503 problem, the status is
+    /// `degraded` and nothing runs.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            api: HistoryApi {
+                operations: None,
+                status: Arc::new(HistoryHealth::disabled()),
+            },
+            background: None,
+        }
+    }
+}
+
+/// Wires the use cases over `adapters`, or the disabled history without them. `clock` dates the
+/// retention; the settings come from `config`.
+#[must_use]
+pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn Clock>) -> History {
+    let Some(adapters) = adapters else {
+        return History::disabled();
+    };
+    let settings = &config.history;
+    let notifier = UnreadNotifier::new(
+        Arc::clone(&adapters.repository),
+        adapters.publisher,
+        Arc::clone(&adapters.metrics),
+    );
+    let operations = HistoryOperations::new(&adapters.repository, &notifier);
+    let store = StoreNotifications::new(
+        StorePorts {
+            repository: Arc::clone(&adapters.repository),
+            notifier,
+            metrics: Arc::clone(&adapters.metrics),
+            clock: Arc::clone(&clock),
+        },
+        settings.types.clone(),
+        StoreSettings {
+            max_record_bytes: config.streams.max_data_bytes,
+            retention: settings.retention,
+        },
+    );
+    let sweep = SweepExpired::new(
+        adapters.repository,
+        adapters.metrics,
+        clock,
+        SweepSettings {
+            retention: settings.retention,
+            batch: settings.sweep_batch,
+            pause: SWEEP_PAUSE,
+        },
+    );
+    History {
+        api: HistoryApi {
+            operations: Some(operations),
+            status: Arc::<HistoryHealth>::clone(&adapters.health),
+        },
+        background: Some(HistoryBackground {
+            source: adapters.source,
+            store,
+            batch_max: usize::try_from(settings.batch_max.get()).unwrap_or(usize::MAX),
+            sweep,
+            sweep_interval: settings.sweep_interval.get(),
+            retry_delay: config.streams.retry_delay,
+            health: adapters.health,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

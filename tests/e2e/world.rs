@@ -706,7 +706,9 @@ impl AppWorld {
 
     /// The production wiring with the failing probes of the scenario.
     async fn adapters(&self, config: &Config) -> Adapters {
-        let mut adapters = Adapters::connect(config).await;
+        let mut adapters = Adapters::connect(config)
+            .await
+            .expect("the production wiring");
         for dependency in &self.failing {
             adapters = adapters.with_probe(Arc::new(StubProbe::failing(*dependency)));
         }

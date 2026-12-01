@@ -3,6 +3,7 @@
 use axum::extract::FromRef;
 use event_stream_application::http::EventStreamState;
 use health_check_application::HealthCheckState;
+use history_application::HistoryApi;
 
 use crate::http::metrics::MetricsState;
 
@@ -24,6 +25,8 @@ pub struct AppState {
     pub health_check: HealthCheckState,
     /// State of the event stream's routes.
     pub event_stream: EventStreamState,
+    /// State of the notification history's routes.
+    pub history: HistoryApi,
     /// State of the metrics route.
     pub metrics: MetricsState,
 }

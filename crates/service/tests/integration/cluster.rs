@@ -53,7 +53,7 @@ struct Node {
 impl Node {
     /// Wires a node from `config` with the production adapters, serves it and starts its tail.
     async fn start(config: &Config) -> Self {
-        let adapters = bounded(Box::pin(Adapters::connect(config))).await;
+        let adapters = bounded(Box::pin(Adapters::connect(config))).await.unwrap();
         let Application { router, background } = application(adapters, config).unwrap();
         let listener = listen_on(local(0)).await;
         let address = listener.local_addr().unwrap();

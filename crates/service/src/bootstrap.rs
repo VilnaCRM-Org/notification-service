@@ -20,6 +20,7 @@ use health_check_application::HealthCheckState;
 use health_check_application::HealthService;
 use health_check_domain::HealthProbe;
 use health_check_infrastructure::CacheProbe;
+use history_application::HistoryApi;
 use shared_domain::{Clock, EventBus, QueryBus, UuidGenerator};
 use shared_infrastructure::bus::{DuplicateHandler, InMemoryEventBus, InMemoryQueryBus};
 use shared_infrastructure::cache::MokaCache;
@@ -32,6 +33,7 @@ use crate::config::{Config, StreamConfig};
 use crate::event_stream_probe::EventStreamProbe;
 use crate::graphql::handler::ExplorerPage;
 use crate::graphql::{QueryStringLimit, schema};
+use crate::history::{self, HistoryAdapters};
 use crate::http::AppState;
 use crate::http::metrics::{MetricsPorts, MetricsSource, MetricsState};
 use crate::http::router::assemble;
@@ -55,6 +57,9 @@ pub struct Adapters {
     pub topic_tail: Box<dyn TopicTail>,
     /// Reader of pages of older records of the event topic, shared by the replays.
     pub topic_replay: Arc<dyn TopicReplay>,
+    /// The ports of the notification history; `None` while `DATABASE_URL` is unset, which
+    /// disables the history without touching delivery.
+    pub history: Option<HistoryAdapters>,
 }
 
 /// The application could not be wired.
@@ -63,19 +68,35 @@ pub enum BootstrapError {
     /// A message has two handlers.
     #[error(transparent)]
     DuplicateHandler(#[from] DuplicateHandler),
+    /// The database URL of the history cannot be parsed.
+    #[error("the database settings of the notification history are invalid")]
+    Database(#[from] sqlx::Error),
 }
 
 impl Adapters {
     /// The production wiring: an in-process cache behind the cache probe, the in-process event
-    /// bus and the three readers of the event topic.
+    /// bus, the three readers of the event topic and, with `DATABASE_URL`, the adapters of the
+    /// notification history.
     ///
     /// Nothing here touches the network, so the future is ready at once; each reader of the topic
-    /// connects when it is first called. The start-up path awaits it, so an adapter that must
-    /// connect first needs no caller change.
-    pub fn connect(config: &Config) -> impl Future<Output = Self> + use<> {
+    /// connects when it is first called and the pool of the history is lazy. The start-up path
+    /// awaits it, so an adapter that must connect first needs no caller change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BootstrapError::Database`] when the database URL cannot be parsed, which a
+    /// validated configuration never holds.
+    pub fn connect(config: &Config) -> impl Future<Output = Result<Self, BootstrapError>> + use<> {
+        std::future::ready(Self::wired(config))
+    }
+
+    fn wired(config: &Config) -> Result<Self, BootstrapError> {
         let cache = Arc::new(MokaCache::new());
         let topic = KafkaTopic::new(config.kafka.clone());
-        std::future::ready(Self {
+        let history = (config.database.as_ref())
+            .map(|database| history::connect(config, database))
+            .transpose()?;
+        Ok(Self {
             probes: vec![Arc::new(CacheProbe::new(cache))],
             event_bus: event_bus(),
             clock: Arc::new(SystemClock),
@@ -83,6 +104,7 @@ impl Adapters {
             topic_probe: Arc::new(topic.probe()),
             topic_tail: Box::new(topic.tail()),
             topic_replay: Arc::new(topic.replay()),
+            history,
         })
     }
 
@@ -239,6 +261,7 @@ fn event_stream(
             tail,
             hub,
             retry_delay: streams.retry_delay,
+            history: None,
         },
     }
 }
@@ -252,11 +275,12 @@ pub struct Application {
     pub background: Background,
 }
 
-/// Builds the router and the background work of the event stream from `adapters`.
+/// Builds the router and the background work of the event stream and the history from `adapters`.
 ///
-/// It registers every handler, builds the query bus, the event stream, the state, the `GraphQL`
-/// schema and the router with its middleware. Nothing here touches the network. The
-/// health probes are those of `adapters` followed by the probe of the event stream.
+/// It registers every handler, builds the query bus, the event stream, the history, the state, the
+/// `GraphQL` schema and the router with its middleware. Nothing here touches the network. The
+/// health probes are those of `adapters` followed by the probe of the event stream; the history
+/// has no probe, so a database outage never fails the health answer.
 ///
 /// # Errors
 ///
@@ -270,6 +294,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         tail: adapters.topic_tail,
         clock: Arc::clone(&adapters.clock),
     };
+    let history = history::wire(adapters.history, config, Arc::clone(&adapters.clock));
     let registry = metrics_registry(&config.streams.catalog);
     let stream = event_stream(
         queries,
@@ -300,11 +325,22 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
             config.streams.max_subscribers,
         )),
     };
-    let router = assemble_router(stream.state, adapters.probes, probe(), metrics, config);
-    Ok(Application {
-        router,
-        background: stream.background,
-    })
+    let states = States {
+        event_stream: stream.state,
+        history: history.api,
+        metrics,
+    };
+    let router = assemble_router(states, adapters.probes, probe(), config);
+    let mut background = stream.background;
+    background.history = history.background;
+    Ok(Application { router, background })
+}
+
+/// The state of the routes of the contexts and of the metrics route.
+struct States {
+    event_stream: EventStreamState,
+    history: HistoryApi,
+    metrics: MetricsState,
 }
 
 /// The health service over `probes` and the probe of the event stream, the `GraphQL` schema and
@@ -313,12 +349,16 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
 /// HTTP server lets through on an HTTP/1.1 connection (decision M6), and whether a GET that does
 /// not negotiate the event stream gets the explorer page, in `dev` only (FR-5).
 fn assemble_router(
-    event_stream: EventStreamState,
+    states: States,
     mut probes: Vec<Arc<dyn HealthProbe>>,
     readiness: EventStreamProbe,
-    metrics: MetricsState,
     config: &Config,
 ) -> Router {
+    let States {
+        event_stream,
+        history,
+        metrics,
+    } = states;
     probes.push(Arc::new(readiness));
     let service = HealthService::new(probes, config.health_probe_timeout);
     let health_check = HealthCheckState {
@@ -334,6 +374,7 @@ fn assemble_router(
     let state = AppState {
         health_check,
         event_stream,
+        history,
         metrics,
     };
     assemble(state, schema, config)

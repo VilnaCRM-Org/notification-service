@@ -144,6 +144,9 @@ pub struct ServeArgs {
     /// Limits of the event stream.
     #[command(flatten)]
     pub streams: StreamArgs,
+    /// Settings of the notification history.
+    #[command(flatten)]
+    pub history: HistoryArgs,
     /// `*`, or comma-separated origins such as `https://app.example.com` whose pages may use the
     /// service (default: none).
     #[arg(
@@ -371,6 +374,56 @@ pub struct StreamArgs {
         hide_env_values = true
     )]
     pub keep_alive: Option<String>,
+}
+
+/// Settings of the notification history. They only matter while `DATABASE_URL` is set; they are
+/// validated either way.
+#[derive(Debug, Clone, Default, Args)]
+pub struct HistoryArgs {
+    /// Consumer group of the history, 1 to 255 characters of `A-Za-z0-9._-` (default
+    /// `notification-history`).
+    #[arg(
+        long = "history-consumer-group",
+        env = "HISTORY_CONSUMER_GROUP",
+        hide_env_values = true
+    )]
+    pub consumer_group: Option<String>,
+    /// Most records one round of the history consumer reads, 1 to 10000 (default 500).
+    #[arg(
+        long = "history-batch-max-records",
+        env = "HISTORY_BATCH_MAX_RECORDS",
+        hide_env_values = true
+    )]
+    pub batch_max_records: Option<String>,
+    /// Comma-separated `<type>` or `<type>:<member>+<member>` entries: the event types the history
+    /// stores and the members of `data` that become parameters (default: none).
+    #[arg(
+        long = "history-event-types",
+        env = "HISTORY_EVENT_TYPES",
+        hide_env_values = true
+    )]
+    pub types: Option<String>,
+    /// Days a notification is kept, 1 to 3650 (default 90).
+    #[arg(
+        long = "history-retention-days",
+        env = "HISTORY_RETENTION_DAYS",
+        hide_env_values = true
+    )]
+    pub retention_days: Option<String>,
+    /// Time between two retention sweeps, `1m` to `24h` (default 1h).
+    #[arg(
+        long = "history-sweep-interval",
+        env = "HISTORY_SWEEP_INTERVAL",
+        hide_env_values = true
+    )]
+    pub sweep_interval: Option<String>,
+    /// Most rows one delete statement of the sweep removes, 1 to 100000 (default 1000).
+    #[arg(
+        long = "history-sweep-batch",
+        env = "HISTORY_SWEEP_BATCH",
+        hide_env_values = true
+    )]
+    pub sweep_batch: Option<String>,
 }
 
 /// Settings of `migrate` and `migrate revert`.

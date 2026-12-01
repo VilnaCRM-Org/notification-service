@@ -195,7 +195,7 @@ async fn drain(
 /// the tail loop connects on its first round.
 async fn serve(config: &Config) -> Result<Shutdown, BoxError> {
     let signals = Signals::install()?;
-    let adapters = Adapters::connect(config).await;
+    let adapters = Adapters::connect(config).await?;
     let application = bootstrap::application(adapters, config)?;
     let listener = listen_on(SocketAddr::new(config.host, config.port))?;
     run_until(application, listener, config, signals.received()).await

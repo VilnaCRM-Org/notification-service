@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use rstest::rstest;
 
 use super::*;
+use crate::cli::HistoryArgs;
 
 /// The arguments with only the required `DATABASE_URL` and `KAFKA_BOOTSTRAP_SERVERS` set.
 fn valid() -> ServeArgs {
@@ -170,6 +171,14 @@ fn every_variable_accepts_a_valid_value() {
             max_subscribers: some("50"),
             keep_alive: some("20s"),
         },
+        history: HistoryArgs {
+            consumer_group: some("history-b"),
+            batch_max_records: some("50"),
+            types: some("order.paid:amount+orderNumber,user.registered"),
+            retention_days: some("30"),
+            sweep_interval: some("10m"),
+            sweep_batch: some("200"),
+        },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
         otel_traces_sampler_arg: some("0.5"),
@@ -202,6 +211,12 @@ fn every_variable_accepts_a_valid_value() {
         config.streams.catalog,
         catalog(&["order.paid", "user.created"])
     );
+    assert_eq!(config.history.consumer_group.as_str(), "history-b");
+    assert_eq!(config.history.batch_max.get(), 50);
+    assert_eq!(config.history.types.len(), 2);
+    assert_eq!(config.history.retention.days(), 30);
+    assert_eq!(config.history.sweep_interval.get(), Duration::from_mins(10));
+    assert_eq!(config.history.sweep_batch.get(), 200);
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -794,7 +809,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 38] = [
+const FIELDS: [(&str, Mutator, &str); 44] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -947,6 +962,36 @@ const FIELDS: [(&str, Mutator, &str); 38] = [
         "STREAM_KEEP_ALIVE",
     ),
     (
+        "HISTORY_CONSUMER_GROUP",
+        |a| a.history.consumer_group = some(""),
+        "HISTORY_CONSUMER_GROUP",
+    ),
+    (
+        "HISTORY_BATCH_MAX_RECORDS",
+        |a| a.history.batch_max_records = some("x"),
+        "HISTORY_BATCH_MAX_RECORDS",
+    ),
+    (
+        "HISTORY_EVENT_TYPES",
+        |a| a.history.types = some("X"),
+        "HISTORY_EVENT_TYPES",
+    ),
+    (
+        "HISTORY_RETENTION_DAYS",
+        |a| a.history.retention_days = some("x"),
+        "HISTORY_RETENTION_DAYS",
+    ),
+    (
+        "HISTORY_SWEEP_INTERVAL",
+        |a| a.history.sweep_interval = some("x"),
+        "HISTORY_SWEEP_INTERVAL",
+    ),
+    (
+        "HISTORY_SWEEP_BATCH",
+        |a| a.history.sweep_batch = some("x"),
+        "HISTORY_SWEEP_BATCH",
+    ),
+    (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),
         "CORS_ALLOWED_ORIGINS",
@@ -987,6 +1032,7 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
 
 mod database;
 mod env_file;
+mod history;
 mod kafka;
 mod origins;
 mod streams;

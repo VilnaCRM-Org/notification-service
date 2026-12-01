@@ -96,6 +96,18 @@ fn serve_takes_every_setting_as_a_flag() {
         "9",
         "--stream-keep-alive",
         "30s",
+        "--history-consumer-group",
+        "history-b",
+        "--history-batch-max-records",
+        "50",
+        "--history-event-types",
+        "order.paid:amount",
+        "--history-retention-days",
+        "30",
+        "--history-sweep-interval",
+        "10m",
+        "--history-sweep-batch",
+        "200",
         "--cors-allowed-origins",
         "*",
     ])
@@ -140,6 +152,13 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(streams.subscriber_buffer.as_deref(), Some("8"));
     assert_eq!(streams.max_subscribers.as_deref(), Some("9"));
     assert_eq!(streams.keep_alive.as_deref(), Some("30s"));
+    let history = &args.history;
+    assert_eq!(history.consumer_group.as_deref(), Some("history-b"));
+    assert_eq!(history.batch_max_records.as_deref(), Some("50"));
+    assert_eq!(history.types.as_deref(), Some("order.paid:amount"));
+    assert_eq!(history.retention_days.as_deref(), Some("30"));
+    assert_eq!(history.sweep_interval.as_deref(), Some("10m"));
+    assert_eq!(history.sweep_batch.as_deref(), Some("200"));
     assert_eq!(args.cors_allowed_origins.as_deref(), Some("*"));
 }
 
@@ -255,9 +274,11 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
              database: {database:?}, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
+             history: {:?}, \
              cors_allowed_origins: Some(\"*\"), otel_exporter_otlp_endpoint: None, \
              otel_traces_sampler_arg: None }}",
-            StreamArgs::default()
+            StreamArgs::default(),
+            HistoryArgs::default()
         )
     );
 }
@@ -447,6 +468,12 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "EVENT_WINDOW_MAX_EVENTS",
         "EVENT_WINDOW_START_EVENTS",
         "HEALTH_PROBE_TIMEOUT",
+        "HISTORY_BATCH_MAX_RECORDS",
+        "HISTORY_CONSUMER_GROUP",
+        "HISTORY_EVENT_TYPES",
+        "HISTORY_RETENTION_DAYS",
+        "HISTORY_SWEEP_BATCH",
+        "HISTORY_SWEEP_INTERVAL",
         "HTTP_MAX_BODY_BYTES",
         "HTTP_REQUEST_TIMEOUT",
         "KAFKA_BOOTSTRAP_SERVERS",

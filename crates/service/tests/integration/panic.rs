@@ -55,6 +55,7 @@ fn adapters(probe: Arc<dyn HealthProbe>) -> Adapters {
         topic_probe: Arc::new(StaticTopic::empty()),
         topic_tail: Box::new(StaticTopic::empty()),
         topic_replay: Arc::new(StaticTopic::empty()),
+        history: None,
     }
 }
 

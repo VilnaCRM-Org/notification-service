@@ -1616,6 +1616,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
     let state = crate::http::AppState {
         health_check,
         event_stream,
+        history: crate::history::History::disabled().api,
         metrics,
     };
     assemble(state, schema, config)

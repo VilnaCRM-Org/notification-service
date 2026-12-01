@@ -25,6 +25,10 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cli::{DatabaseArgs, KafkaArgs, MigrateArgs, ServeArgs, StreamArgs};
 
+mod history;
+
+pub use history::HistoryConfig;
+
 /// Deployment environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEnv {
@@ -85,6 +89,8 @@ pub struct Config {
     pub kafka: KafkaSettings,
     /// Settings of the event stream.
     pub streams: StreamConfig,
+    /// Settings of the notification history, validated while the history is disabled too.
+    pub history: HistoryConfig,
     /// The browser origins whose pages may use the service (`CORS_ALLOWED_ORIGINS`).
     pub allowed_origins: AllowedOrigins,
     /// The trace export, `None` while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
@@ -170,6 +176,7 @@ impl Config {
         let limits = limits(&mut collector, &args);
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
+        let history = history::history_settings(&mut collector, &args.history);
         let allowed_origins = allowed_origins(&mut collector, &args);
         let tracing = tracing_config(&mut collector, &args);
         collector.cross_field_rules(
@@ -186,6 +193,7 @@ impl Config {
             database,
             limits,
             streams,
+            history,
             allowed_origins,
             tracing,
         };
@@ -235,6 +243,7 @@ struct Parts {
     limits: Option<Limits>,
     kafka: Option<KafkaSettings>,
     streams: Option<StreamConfig>,
+    history: Option<HistoryConfig>,
     allowed_origins: Option<AllowedOrigins>,
     tracing: Option<Export>,
 }
@@ -255,6 +264,7 @@ impl Parts {
             database: self.database.ok()?,
             kafka: self.kafka?,
             streams: self.streams?,
+            history: self.history?,
             allowed_origins: self.allowed_origins?,
             tracing: self.tracing?.into_config(),
         })

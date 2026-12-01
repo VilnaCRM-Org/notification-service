@@ -155,13 +155,11 @@ pub(crate) fn stack_variable(name: &str) -> String {
 }
 
 /// The variables that let `serve` start against the compose services: the Kafka broker of the
-/// test stack (its topic `notifications` is the default) and a database that nothing listens on,
-/// because delivery never depends on the database (NFR-1), with long budgets so that a request that
+/// test stack (its topic `notifications` is the default), with long budgets so that a request that
 /// must succeed does not depend on how fast a loaded machine answers (request > probe, as the
 /// configuration requires).
 pub(crate) fn stack() -> Vec<(&'static str, String)> {
     vec![
-        ("DATABASE_URL", DEAD_DATABASE_URL.to_owned()),
         (
             "KAFKA_BOOTSTRAP_SERVERS",
             stack_variable("KAFKA_BOOTSTRAP_SERVERS"),
@@ -279,13 +277,6 @@ pub(crate) fn serve(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
     started(scratch.service(&["serve"], &all))
 }
 
-/// Starts `service serve` as [`serve`] does, but with no `DATABASE_URL` at all: the history is disabled.
-pub(crate) fn serve_without_database(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
-    let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
-    all.extend_from_slice(variables);
-    started(scratch.service(&["serve"], &all))
-}
-
 /// Starts `service serve` as [`serve`] does, with its soft open file limit lowered to `soft`
 /// before the binary runs.
 pub(crate) fn serve_with_soft_file_limit(
@@ -297,15 +288,11 @@ pub(crate) fn serve_with_soft_file_limit(
     started(scratch.service_with_soft_file_limit(soft, &["serve"], &all))
 }
 
-/// `variables` after the loopback host, the ephemeral port and a database that nothing listens on:
-/// delivery never depends on the database (NFR-1), so a node serves with the database down, and a
-/// test that names `DATABASE_URL` itself overrides it.
+/// `variables` after the loopback host and the ephemeral port. There is no `DATABASE_URL` unless
+/// a test names one: the notification history is disabled then, so the log of the node holds only
+/// what the tail and the server write. A test of the history names a database itself.
 fn serve_variables<'a>(variables: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-    let mut all = vec![
-        ("APP_PORT", "0"),
-        ("APP_HOST", "127.0.0.1"),
-        ("DATABASE_URL", DEAD_DATABASE_URL),
-    ];
+    let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
     all.extend_from_slice(variables);
     all
 }

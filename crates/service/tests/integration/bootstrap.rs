@@ -44,7 +44,7 @@ async fn dispatch(router: &Router, request: Request<Body>) -> (StatusCode, Value
 
 /// Builds a new application instance from the production wiring and sends one request to it.
 async fn send(config: &Config, request: Request<Body>) -> (StatusCode, Value) {
-    let adapters = Adapters::connect(config).await;
+    let adapters = Adapters::connect(config).await.unwrap();
     dispatch(&router(adapters, config).unwrap(), request).await
 }
 
@@ -68,7 +68,7 @@ async fn wait_until_ready(router: &Router) {
 /// Builds a new application instance from the production wiring, runs its tail on the broker of
 /// the stack until the node is ready, sends one request and shuts the background work down.
 async fn send_when_ready(config: &Config, request: Request<Body>) -> (StatusCode, Value) {
-    let adapters = Adapters::connect(config).await;
+    let adapters = Adapters::connect(config).await.unwrap();
     let application = application(adapters, config).unwrap();
     let running = application.background.spawn();
     wait_until_ready(&application.router).await;
@@ -113,7 +113,7 @@ async fn connect_makes_no_network_access_and_orders_the_probes() {
     let mut config = config();
     config.kafka.bootstrap_servers = format!("127.0.0.1:{port}");
 
-    let adapters = Adapters::connect(&config).await;
+    let adapters = Adapters::connect(&config).await.unwrap();
 
     let servers = format!("bootstrap_servers: \"127.0.0.1:{port}\"");
     let readers = [

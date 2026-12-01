@@ -21,6 +21,9 @@ futures-util.workspace = true
 health-check-application.workspace = true
 health-check-domain.workspace = true
 health-check-infrastructure.workspace = true
+history-application.workspace = true
+history-domain.workspace = true
+history-infrastructure.workspace = true
 jiff.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
@@ -44,9 +47,6 @@ utoipa-axum.workspace = true
 utoipa-swagger-ui.workspace = true
 
 [dev-dependencies]
-history-application.workspace = true
-history-domain.workspace = true
-history-infrastructure.workspace = true
 http-body-util.workspace = true
 krafka.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

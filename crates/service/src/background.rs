@@ -15,6 +15,8 @@ use event_stream_application::tail::TailEvents;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 
+use crate::history::HistoryBackground;
+
 /// How long the shutdown of a node waits for the streams to end after the hub was closed (FR-27).
 pub const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -30,6 +32,9 @@ pub struct Background {
     pub hub: Arc<Hub>,
     /// The pause after a failed round (`KAFKA_RETRY_DELAY`).
     pub retry_delay: Duration,
+    /// The consumer and the sweep of the notification history, supervised apart from the tail;
+    /// `None` while the history is disabled.
+    pub history: Option<HistoryBackground>,
 }
 
 impl Background {
@@ -37,15 +42,20 @@ impl Background {
     #[must_use]
     pub fn spawn(self) -> Running {
         let (stop, stopping) = watch::channel(false);
+        let stopping_history = stopping.clone();
         let mut tasks = JoinSet::new();
         start(
             &mut tasks,
             TAIL,
             tail(self.tail, self.retry_delay, stopping),
         );
+        let history = self
+            .history
+            .map_or_else(JoinSet::new, |history| history.spawn(&stopping_history));
         Running {
             stop,
             tasks,
+            history,
             hub: self.hub,
         }
     }
@@ -83,7 +93,7 @@ pub struct BackgroundTaskFailed {
 }
 
 /// The stop flag as the loop sees it.
-type Stop = watch::Receiver<bool>;
+pub(crate) type Stop = watch::Receiver<bool>;
 
 /// What a supervised task reports when it ends: its name and how its inner task ended.
 type Ended = (&'static str, Result<(), JoinError>);
@@ -93,6 +103,8 @@ type Ended = (&'static str, Result<(), JoinError>);
 pub struct Running {
     stop: watch::Sender<bool>,
     tasks: JoinSet<Ended>,
+    /// The supervisors of the history. Their end never stops the node: only `tasks` are watched.
+    history: JoinSet<()>,
     hub: Arc<Hub>,
 }
 
@@ -115,6 +127,7 @@ impl Running {
     pub async fn shutdown(mut self) {
         self.stop.send_replace(true);
         while self.tasks.join_next().await.is_some() {}
+        while self.history.join_next().await.is_some() {}
         self.hub.close();
         drop(tokio::time::timeout(STREAM_DRAIN_TIMEOUT, self.hub.drained()).await);
     }
@@ -133,7 +146,7 @@ impl Running {
 
 /// `work`, unless the stop flag is set first (biased: the flag is checked before every poll of
 /// `work`); `None` when stopped, also when the flag's sender is gone.
-async fn until_stopped<F: Future + Send>(stop: &mut Stop, work: F) -> Option<F::Output> {
+pub(crate) async fn until_stopped<F: Future + Send>(stop: &mut Stop, work: F) -> Option<F::Output> {
     tokio::select! {
         biased;
         _stopped = stop.wait_for(|stopped| *stopped) => None,

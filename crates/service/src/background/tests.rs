@@ -10,7 +10,9 @@ use event_stream_application::{
 use event_stream_domain::{
     Batch, Cursor, EventType, Scope, TopicError, TopicProbe, TopicTail, Watermarks,
 };
+use history_domain::NoMetrics;
 use test_support::clock::FixedClock;
+use test_support::history::{FakeNotificationRepository, RecordingUnreadPublisher};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::topic::{PanickingTopicProbe, ScriptedTopicProbe, ScriptedTopicTail};
 use tokio::sync::watch;
@@ -18,6 +20,9 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::Level;
 
 use super::{Background, BackgroundTaskFailed, Cause, Running, STREAM_DRAIN_TIMEOUT, after_round};
+use crate::cli::{KafkaArgs, ServeArgs};
+use crate::config::Config;
+use crate::history::{HistoryAdapters, HistoryBackground, HistoryHealth, SourceFactory, wire};
 
 /// `KAFKA_RETRY_DELAY` of the tests.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -169,6 +174,7 @@ fn node(ports: TailPorts) -> Node {
             tail,
             hub: Arc::clone(&hub),
             retry_delay: RETRY_DELAY,
+            history: None,
         },
         hub,
         state,
@@ -472,4 +478,46 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
 
     assert_eq!(took, ending);
     assert_eq!(node.hub.subscriber_count(), 0);
+}
+
+/// The background of a history whose consumer dies at every start, and whose sweep runs on the
+/// fake store.
+fn dying_history() -> HistoryBackground {
+    let config = Config::from_args(ServeArgs {
+        kafka: KafkaArgs {
+            bootstrap_servers: Some("localhost:9092".to_owned()),
+            ..KafkaArgs::default()
+        },
+        ..ServeArgs::default()
+    })
+    .unwrap();
+    let adapters = HistoryAdapters {
+        repository: Arc::new(FakeNotificationRepository::new()),
+        publisher: Arc::new(RecordingUnreadPublisher::new()),
+        source: SourceFactory::new(|| panic!("the consumer dies")),
+        metrics: Arc::new(NoMetrics),
+        health: Arc::new(HistoryHealth::enabled()),
+    };
+    wire(
+        Some(adapters),
+        &config,
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    )
+    .background
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dying_history_never_stops_the_node_and_its_shutdown_ends_the_history_too() {
+    let fakes = Fakes::new();
+    let mut node = node(fakes.ports());
+    node.background.history = Some(dying_history());
+
+    let mut running = node.background.spawn();
+    let cause = timeout(LIMIT, running.stopped(std::future::pending())).await;
+    let took = timed_shutdown(running).await;
+
+    assert!(cause.is_err(), "no cause: the tail still runs, {cause:?}");
+    assert!(node.hub.is_closed());
+    assert_eq!(took, Duration::ZERO);
 }
