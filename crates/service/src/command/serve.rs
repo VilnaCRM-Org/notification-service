@@ -293,7 +293,6 @@ fn failed(error: &BoxError) -> ExitCode {
 /// The status is 0 when everything ended within the grace period after a signal, and 1 when the
 /// grace period ended first, the loop died or the service failed (an entry `serve failed` says
 /// why).
-#[must_use]
 pub fn run(config: &Config) -> ExitCode {
     match start(config) {
         Ok(Shutdown::Drained) => ExitCode::SUCCESS,
@@ -309,7 +308,6 @@ fn report(errors: &ConfigErrors) -> Result<(), BoxError> {
 }
 
 /// Reports an invalid configuration as one JSON entry per problem and returns 2.
-#[must_use]
 pub fn reject(errors: &ConfigErrors) -> ExitCode {
     drop(report(errors));
     ExitCode::from(crate::command::REJECTED)

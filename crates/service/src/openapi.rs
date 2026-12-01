@@ -67,9 +67,9 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         env!("CARGO_PKG_DESCRIPTION")
     ));
     API_VERSION.clone_into(&mut document.info.version);
-    if let Some(contact) = document.info.contact.as_mut() {
+    document.info.contact.iter_mut().for_each(|contact| {
         contact.url = Some(env!("CARGO_PKG_REPOSITORY").to_owned());
-    }
+    });
     OpenApiRouter::with_openapi(document)
         .routes(routes!(metrics::scrape))
         .nest("/api", health_check_application::router())

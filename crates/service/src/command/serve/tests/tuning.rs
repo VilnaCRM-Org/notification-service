@@ -244,11 +244,8 @@ fn the_socket_has_the_address_family_of_the_address(
     // Branch-free, so that every line runs in both environments: without IPv6 loopback the v6 case
     // checks that no socket was inspected, and with it the family of the socket.
     let available = !address.is_ipv6() || ipv6_loopback_is_available();
-    let domain = available.then(|| {
-        SockRef::from(&socket_for(address).unwrap())
-            .domain()
-            .unwrap()
-    });
+    let socket = socket_for(address);
+    let domain = available.then(|| SockRef::from(&socket.unwrap()).domain().unwrap());
 
     assert_eq!(domain, available.then_some(family));
 }

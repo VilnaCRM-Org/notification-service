@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
+use async_graphql::registry::Registry;
 use async_graphql::{
     Context, EmptyMutation, EmptySubscription, Json, Object, OutputType, Request, Response,
-    SDLExportOptions, Schema, Variables,
+    SDLExportOptions, Schema, SubscriptionType as _, Variables,
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{
@@ -27,7 +28,10 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::Level;
 
-use super::{EventData, EventObject, EventStreamSubscription, StreamLink, StreamPhase};
+use super::{
+    EventData, EventObject, EventStreamSubscription, Events, StreamLink, StreamPhase,
+    declare_arguments,
+};
 use crate::graphql::EventStreamQuery;
 use crate::http::frame::Frame;
 use crate::http::hub::{Delivery, Hub, HubError, HubSettings};
@@ -387,6 +391,15 @@ fn the_sdl_has_the_events_field_with_its_one_line_description_and_its_signature(
     for forbidden in ["node", "Connection", "update", "delete", "input "] {
         assert!(!SUBSCRIPTION_SDL.contains(forbidden), "{forbidden}");
     }
+}
+
+#[test]
+fn a_registry_without_the_events_type_gets_no_arguments_declared() {
+    let mut registry = Registry::default();
+
+    declare_arguments(&mut registry);
+
+    assert!(!registry.types.contains_key(&*Events::type_name()));
 }
 
 // ---- StreamLink ----

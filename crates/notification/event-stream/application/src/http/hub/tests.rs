@@ -618,6 +618,41 @@ async fn a_dropped_subscriber_frees_its_slot_and_drained_completes_at_zero() {
     assert!(timeout(WAIT, hub.drained()).await.is_ok());
 }
 
+#[test]
+fn a_subscriber_whose_entry_is_gone_leaves_the_count_and_the_registry_alone_when_dropped() {
+    let hub = started(SETTINGS, 0);
+    let subscriber = register(&hub, &["a"]);
+    hub.lock().subscribers.remove(&subscriber.id);
+
+    drop(subscriber);
+
+    assert_eq!(hub.subscriber_count(), 0);
+    assert_eq!(published_count(&hub), 0);
+}
+
+#[test]
+fn an_id_without_entry_does_not_fall_behind() {
+    let hub = started(SETTINGS, 0);
+    let _subscriber = register(&hub, &["a"]);
+
+    hub.lock().fall_behind(99);
+
+    assert_eq!(hub.subscriber_count(), 1);
+    assert_eq!(hub.type_count(), 1);
+}
+
+#[test]
+fn a_subscriber_whose_entry_is_gone_resumes_without_getting_an_entry_again() {
+    let hub = started(SETTINGS, 0);
+    let mut subscriber = register(&hub, &["a"]);
+    hub.lock().subscribers.remove(&subscriber.id);
+
+    assert!(subscriber.resume().is_ok());
+
+    assert!(hub.lock().subscribers.is_empty());
+    assert_eq!(hub.type_count(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn drained_completes_at_once_without_subscriber() {
     let hub = Hub::new(SETTINGS);
