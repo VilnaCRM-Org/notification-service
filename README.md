@@ -48,6 +48,7 @@ When the stack is running, these addresses answer:
 | <http://localhost:8081/api/graphql> | GraphQL endpoint |
 | <http://localhost:8081/api/health> | Readiness report |
 | <http://localhost:8081/ping> | Liveness probe |
+| <http://localhost:8081/metrics> | Prometheus metrics (for the monitoring system, not for clients) |
 | <http://localhost:8080> | Architecture model viewer |
 
 [`docs/getting-started.md`](docs/getting-started.md) covers native mode, container mode, the development container, stopping and cleaning.
@@ -74,7 +75,7 @@ Create a repository from this template and follow [`docs/new-service.md`](docs/n
 
 ## Cloud load testing
 
-The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and `make aws-load-tests` runs them on a temporary AWS instance that `make aws-load-tests-cleanup` removes. Profiles, budgets, the isolated environment and costs are in [`docs/load-testing.md`](docs/load-testing.md).
+The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and `make k8s-load-tests` runs one as a Kubernetes Job against the service deployed in a cluster. Profiles, budgets, the isolated environment and the Job are in [`docs/load-testing.md`](docs/load-testing.md).
 
 ## Documentation
 

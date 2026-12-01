@@ -16,6 +16,11 @@ impl EventCatalog {
         Self(types.into_iter().collect())
     }
 
+    /// The names, in byte order.
+    pub fn iter(&self) -> impl Iterator<Item = &EventType> {
+        self.0.iter()
+    }
+
     /// The page `page` of `items_per_page` names; empty after the last page.
     #[must_use]
     pub fn page(&self, request: PageRequest) -> Vec<EventType> {

@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use event_stream_domain::{Cursor, EventType, Scope, StoredEvent, TopicReplay};
+use event_stream_domain::{Cursor, EventType, Scope, StoredEvent, TopicReplay, Transport};
 use test_support::fixture::{scope, stored_event};
+use test_support::metrics::RecordingMetrics;
 use test_support::static_topic::StaticTopic;
 use tokio::sync::watch;
 
@@ -54,6 +55,8 @@ pub(crate) struct Node {
     pub(crate) window: Arc<Window>,
     pub(crate) tail: watch::Sender<TailState>,
     pub(crate) subscriptions: Subscriptions,
+    /// Every metric the hub and the subscriptions of the node recorded.
+    pub(crate) metrics: RecordingMetrics,
 }
 
 /// The node of the session and pump tests: hub position and window floor [`POSITION`], a window
@@ -77,7 +80,8 @@ impl Node {
         hub: HubSettings,
         window_events: usize,
     ) -> Self {
-        let hub = Hub::new(hub);
+        let metrics = RecordingMetrics::new();
+        let hub = Hub::with_metrics(hub, Arc::new(metrics.clone()));
         hub.start(Cursor::new(floor));
         let window = Arc::new(Window::new(window_events, usize::MAX));
         window.restart(Cursor::new(floor));
@@ -88,16 +92,38 @@ impl Node {
             replay,
             receiver,
             settings,
-        );
+        )
+        .with_metrics(Arc::new(metrics.clone()));
         Self {
             hub,
             window,
             tail,
             subscriptions,
+            metrics,
         }
     }
 
-    /// Opens the subscription of `types` resuming after `cursor`; the hub must accept it.
+    /// Opens the subscription of `types` of `scope` resuming after `cursor` on `transport`; the hub
+    /// must accept it.
+    fn open_on(
+        &self,
+        transport: Transport,
+        types: &[&str],
+        scope: Scope,
+        cursor: Option<u64>,
+    ) -> Subscription {
+        self.subscriptions
+            .open(SubscriptionRequest {
+                types: names(types),
+                cursor: cursor.map(Cursor::new),
+                transport,
+                scope,
+            })
+            .unwrap()
+    }
+
+    /// Opens the subscription of `types` resuming after `cursor` as an SSE stream does; the hub
+    /// must accept it.
     pub(crate) fn open(&self, types: &[&str], cursor: Option<u64>) -> Subscription {
         self.open_scoped(types, Scope::default(), cursor)
     }
@@ -109,18 +135,12 @@ impl Node {
         scope: Scope,
         cursor: Option<u64>,
     ) -> Subscription {
-        self.subscriptions
-            .open(SubscriptionRequest {
-                types: names(types),
-                cursor: cursor.map(Cursor::new),
-                scope,
-            })
-            .unwrap()
+        self.open_on(Transport::Sse, types, scope, cursor)
     }
 
-    /// The session of the subscription [`Node::open`] opens.
+    /// The session of a WebSocket connection of `types` resuming after `cursor`.
     pub(crate) fn session(&self, types: &[&str], cursor: Option<u64>) -> Session {
-        Session::new(self.open(types, cursor))
+        Session::new(self.open_on(Transport::Ws, types, Scope::default(), cursor))
     }
 
     /// What the tail does with a valid event: the window first, then the hub.

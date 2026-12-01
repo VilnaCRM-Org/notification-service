@@ -236,7 +236,8 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
             "ServeArgs {{ app_env: None, app_host: None, app_port: Some(\"9000\"), log_level: None, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
-             cors_allowed_origins: Some(\"*\") }}",
+             cors_allowed_origins: Some(\"*\"), otel_exporter_otlp_endpoint: None, \
+             otel_traces_sampler_arg: None }}",
             StreamArgs::default()
         )
     );
@@ -401,6 +402,8 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "KAFKA_TOPIC",
         "LOG_LEVEL",
         "MAX_SUBSCRIBERS",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_TRACES_SAMPLER_ARG",
         "SHUTDOWN_GRACE_PERIOD",
         "STREAM_KEEP_ALIVE",
         "SUBSCRIBER_BUFFER",

@@ -9,7 +9,7 @@ info:
   license:
     name: CC0-1.0
     url: https://creativecommons.org/publicdomain/zero/1.0/
-  version: 2.1.0
+  version: 2.2.0
 servers:
 - url: /
   description: Current host
@@ -879,6 +879,39 @@ paths:
                 status: 500
                 title: Internal Server Error
                 type: about:blank
+  /metrics:
+    get:
+      tags:
+      - Metrics
+      summary: Serves the Prometheus metrics of this node.
+      description: 'Serves the metrics of this node in the Prometheus text exposition format: subscribers by transport, events in and delivered by type, the fan-out latency histogram, the lag of the tail, rejected records by reason, retention losses, slow-client disconnects, the replay queue depth and failed Kafka reads. The gauges are read from the state of the node when the route is scraped; a scrape never reads the broker. No label holds a value that a client chose. The route is for the monitoring system: the gateway must not route it to clients (docs/operations.md, section "Metrics").'
+      operationId: metrics_get
+      responses:
+        '200':
+          description: The metrics in the Prometheus text exposition format, version 0.0.4.
+          headers:
+            cache-control:
+              schema:
+                type: string
+              description: Always `no-store`.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP notification_subscribers_limit The most connections the node accepts (MAX_SUBSCRIBERS).
+                # TYPE notification_subscribers_limit gauge
+                notification_subscribers_limit 100000
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
   /ping:
     get:
       tags:
@@ -1236,3 +1269,5 @@ tags:
   description: GraphQL queries and subscriptions over Server-Sent Events.
 - name: HealthCheck
   description: Runtime health-check endpoints.
+- name: Metrics
+  description: The Prometheus metrics of the node, for the monitoring system.

@@ -275,7 +275,10 @@ fn a_request_in_flight_completes_and_new_connections_are_refused() {
 #[test]
 fn a_connection_open_at_the_end_of_the_grace_period_forces_exit_status_1() {
     let scratch = Scratch::new();
-    let mut server = dead_server(&scratch, &[("SHUTDOWN_GRACE_PERIOD", "1s")]);
+    let mut server = dead_server(
+        &scratch,
+        &[("SHUTDOWN_GRACE_PERIOD", "2s"), ("STREAM_KEEP_ALIVE", "1s")],
+    );
     let mut stream = server.begin("/ping");
     wait_until_accepted(&server);
     let started = Instant::now();
@@ -288,12 +291,12 @@ fn a_connection_open_at_the_end_of_the_grace_period_forces_exit_status_1() {
     let read = stream.read_to_string(&mut rest);
 
     assert_eq!(finished.code, Some(1));
-    assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
     let last = finished.lines.last().unwrap();
     assert_eq!(last["message"], "grace period elapsed, forcing shutdown");
     assert_eq!(last["level"], "WARN");
-    assert_eq!(last["grace_period"], "1s");
+    assert_eq!(last["grace_period"], "2s");
     assert!(!finished.messages().contains(&"stopped"));
     assert!(
         read.is_err() || rest.is_empty(),

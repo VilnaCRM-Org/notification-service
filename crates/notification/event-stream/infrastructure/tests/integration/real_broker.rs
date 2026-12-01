@@ -60,6 +60,44 @@ async fn the_partition_count_is_read_for_one_and_three_partitions_and_absent_for
 }
 
 #[tokio::test]
+async fn the_partition_count_is_two_for_a_topic_of_two_partitions() {
+    let two = TestTopic::create("count-two", 2).await;
+
+    let count = bounded(two.readers().probe().partition_count()).await;
+
+    assert_eq!(count.unwrap(), Some(2));
+    two.delete().await;
+    drop(two);
+}
+
+#[tokio::test]
+async fn a_partition_added_to_a_topic_is_counted_by_the_probe_that_counted_one_before() {
+    let topic = TestTopic::create("count-grown", 1).await;
+    let probe = topic.readers().probe();
+    let before = bounded(probe.partition_count()).await.unwrap();
+
+    topic.add_partitions(2).await;
+    // The reader answers from its metadata cache for METADATA_MAX_AGE (5 s), so the new count is
+    // read within a few polls.
+    let after = bounded(async {
+        loop {
+            let count = bounded(probe.partition_count()).await.unwrap();
+            if count != before {
+                return count;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await;
+
+    assert_eq!(before, Some(1));
+    assert_eq!(after, Some(2));
+    drop(probe);
+    topic.delete().await;
+    drop(topic);
+}
+
+#[tokio::test]
 async fn the_watermarks_of_an_empty_and_of_a_filled_topic_are_those_of_the_broker() {
     let topic = TestTopic::create("watermarks", 1).await;
     let probe = topic.readers().probe();

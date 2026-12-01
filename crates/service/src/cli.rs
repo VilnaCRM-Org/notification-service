@@ -71,7 +71,7 @@ pub struct ServeArgs {
         hide_env_values = true
     )]
     pub http_max_body_bytes: Option<String>,
-    /// How long in-flight requests may finish after a termination signal (default 10s).
+    /// How long in-flight requests may finish after a termination signal (default 30s; must be longer than the stream keep-alive).
     #[arg(
         long = "shutdown-grace-period",
         env = "SHUTDOWN_GRACE_PERIOD",
@@ -96,6 +96,22 @@ pub struct ServeArgs {
         hide_env_values = true
     )]
     pub cors_allowed_origins: Option<String>,
+    /// Base URL of the OTLP/HTTP collector that receives the traces, `http` or `https` without
+    /// credentials or query (default: unset, no traces are exported).
+    #[arg(
+        long = "otel-exporter-otlp-endpoint",
+        env = "OTEL_EXPORTER_OTLP_ENDPOINT",
+        hide_env_values = true
+    )]
+    pub otel_exporter_otlp_endpoint: Option<String>,
+    /// Share of the traces that this node starts and exports, 0 to 1 (default 1); a trace that a
+    /// producer or the gateway started follows their decision.
+    #[arg(
+        long = "otel-traces-sampler-arg",
+        env = "OTEL_TRACES_SAMPLER_ARG",
+        hide_env_values = true
+    )]
+    pub otel_traces_sampler_arg: Option<String>,
 }
 
 /// Settings of the Kafka connection of the event stream.

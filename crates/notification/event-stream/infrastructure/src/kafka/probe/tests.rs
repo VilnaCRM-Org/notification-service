@@ -10,10 +10,10 @@ use crate::kafka::tests::{
 };
 use crate::kafka::{KafkaSecurity, KafkaSettings};
 
-/// Longer than the client's metadata max age of 300 s (`krafka` `client.rs:82`) and shorter than its
-/// idle-connection time-out of 540 s: after it the next partition count asks the broker again
-/// instead of answering from the client's cache.
-const METADATA_STALE_AFTER: Duration = Duration::from_secs(301);
+/// Longer than the metadata max age the readers set (`METADATA_MAX_AGE`, 5 s) and shorter than the
+/// client's idle-connection time-out of 540 s: after it the next partition count asks the broker
+/// again instead of answering from the client's cache.
+const METADATA_STALE_AFTER: Duration = Duration::from_secs(6);
 
 #[tokio::test(start_paused = true)]
 async fn the_partition_count_of_a_topic_of_one_partition_is_one() {
@@ -236,4 +236,19 @@ async fn a_crash_after_a_successful_call_is_unavailable_and_the_probe_recovers_a
             .fake
             .with_state(|state| state.partition(TOPIC, 0).is_some())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_added_to_the_topic_is_counted_once_the_cached_metadata_is_stale() {
+    let broker = Broker::start();
+    let probe = broker.topic().probe();
+    let before = bounded_test(probe.partition_count()).await.unwrap();
+
+    assert!(broker.fake.add_partitions(TOPIC, 3) > 0);
+    tokio::time::advance(METADATA_STALE_AFTER).await;
+    let after = bounded_test(probe.partition_count()).await.unwrap();
+    drop(probe);
+
+    assert_eq!(before, Some(1));
+    assert_eq!(after, Some(3));
 }

@@ -16,6 +16,7 @@ pub mod event_stream_probe;
 pub mod graphql;
 pub mod http;
 pub mod openapi;
+pub mod otel;
 pub mod telemetry;
 
 /// Runs the service command line and maps the outcome to a process exit status.

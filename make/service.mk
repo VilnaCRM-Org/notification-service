@@ -1,7 +1,11 @@
 # Targets of this service. The Makefile loads this file with `-include`; the template ships none, so a template
 # sync never changes it. Every target here has a row in docs/make-targets-service.md.
 
-.PHONY: ensure-kafka kafka-tls-dir
+# The image of promtool, tag and digest (the digest was read from the registry on 2026-11-29). It is pinned here and
+# not in make/tool-versions.mk, which is protected configuration.
+export PROMTOOL_IMAGE := prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+
+.PHONY: ensure-kafka kafka-tls-dir validate-alerts
 
 # Where the tests read the certificates of the TLS test broker. Absolute, so that a test run in a copy of the tree
 # (cargo-mutants) finds them; the development container sets its own value (docker-compose.override.yml).
@@ -36,3 +40,7 @@ HELM_EXAMPLES_DIR ?= deploy/strimzi
 validate-helm-chart: ## Lint, unit-test and schema-check the Helm chart and the Strimzi examples
 	$(REQUIRE_DOCKER)
 	scripts/validate-helm-chart.sh "$(HELM_CHART_DIR)" "$(HELM_EXAMPLES_DIR)"
+
+validate-alerts: ## Check the alert rules of deploy/observability with promtool: rules, rule tests, runbook sections
+	$(REQUIRE_DOCKER)
+	scripts/validate-alerts.sh

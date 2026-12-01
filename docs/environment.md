@@ -17,7 +17,7 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `HEALTH_PROBE_TIMEOUT` | duration | `3s` | no | `service` | none |
 | `HTTP_REQUEST_TIMEOUT` | duration | `10s` | no | `service` | none |
 | `HTTP_MAX_BODY_BYTES` | integer 1 024 to 10 485 760 | `65536` | no | `service` | none |
-| `SHUTDOWN_GRACE_PERIOD` | duration | `10s` | no | `service` | none |
+| `SHUTDOWN_GRACE_PERIOD` | duration, longer than `STREAM_KEEP_ALIVE` (a value that is not longer is an invalid configuration, exit status 2) | `30s` | no | `service` (the time the in-flight requests and streams get to finish after a termination signal; the orchestrator's termination timeout must exceed it, see the shutdown sequence in `docs/operations.md`) | none |
 | `EVENT_TYPES` | comma-separated event type names, 1 to 1 000 distinct names, each 1 to 128 characters matching `^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`; no empty value or entry; a repeated name counts once | unset (an empty catalog) | no | `service` (the catalog of `GET /api/event-types`) | none |
 | `KAFKA_BOOTSTRAP_SERVERS` | comma-separated `host:port`, 1 to 16 entries; host a DNS name, an IPv4 address or a bracketed IPv6 address; port 1 to 65 535; no empty entry | none | yes for `serve`, `check-config` | `service`; compose (`docker-compose.yml` sets `kafka:9092` in the `app` container, `docker-compose.prod.yml` requires it from the environment); `.env` holds `localhost:9095`, the host listener of the local broker that `make ensure-kafka` publishes | none |
 | `KAFKA_TOPIC` | Kafka topic name: 1 to 249 characters of `A-Z a-z 0-9 . _ -`, not `.` or `..` | `notifications` | no | `service` (the topic of the events) | none |
@@ -42,6 +42,8 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `MAX_SUBSCRIBERS` | integer 1 to 1 000 000 | `100000` (the production reference `docker-compose.prod.yml` defaults to `5000`) | no | `service` (the subscriber cap of a node); compose | none |
 | `STREAM_KEEP_ALIVE` | duration, `1s` to `5m` | `15s` | no | `service` (keep-alive, WebSocket ping, send bound and write deadline of the streams) | none |
 | `CORS_ALLOWED_ORIGINS` | exactly `*`, or comma-separated origins as a browser sends them: scheme `http` or `https`, a host, an optional port, lower case, nothing else; `*` inside a list and an empty entry are invalid | unset (no other origin: no CORS header, and a WebSocket handshake with an `Origin` header is refused) | no | `service` (the CORS layer of the HTTP routes and the origin check of the WebSocket handshake) | none |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | base URL of an OTLP/HTTP collector: `http` or `https`, a host, no credentials, query or fragment, at most 2 048 characters; the node appends `/v1/traces` | unset (no traces are exported and no exporter is built) | no | `service` (the trace export; see [Tracing](operations.md#tracing)) | none |
+| `OTEL_TRACES_SAMPLER_ARG` | number from 0 to 1 | `1` | no | `service` (the share of the traces this node starts that is exported; a trace that a producer or the gateway started follows their decision, as the sampler `parentbased_traceidratio` does; checked also while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset) | none |
 
 **No variable for scoped subscriptions.** The `userId` and `projectId` of a subscription and of an event ([ADR 0025](adr/0025-scoped-subscriptions.md)) have no setting: the bounds are fixed (1 to 128 characters of `A-Z a-z 0-9 . _ : -`), and a scoped event adds the bytes of its ids to what it costs in `EVENT_WINDOW_MAX_BYTES`. The service does not check who may subscribe for a scope; the API gateway does, and the pods must be reachable only from it (see [The edge proxy](operations.md#the-edge-proxy)).
 
@@ -93,21 +95,18 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `LOAD_TEST_PROJECT` | `$(PROJECT_NAME)-load` | exported; compose project of the isolated production-image environment | none |
 | `LOAD_TEST_APP_PORT` | `18081` | exported; host port of the service in that environment | none |
 | `SCHEMATHESIS_URL` | `http://localhost:$(LOAD_TEST_APP_PORT)` | target of Schemathesis; when the caller sets it nothing is started | `SCHEMATHESIS_URL` |
-| `scenario` | empty | parameter of `execute-load-tests-script` | `scenario` |
+| `scenario` | empty | parameter of `execute-load-tests-script` and `k8s-load-tests` (passed as `-s`) | `scenario` |
 | `runSmoke` | `true` | parameter of `execute-load-tests-script` | `runSmoke` |
 | `runAverage` | `true` | parameter of `execute-load-tests-script` | `runAverage` |
 | `runStress` | `true` | parameter of `execute-load-tests-script` | `runStress` |
 | `runSpike` | `true` | parameter of `execute-load-tests-script` | `runSpike` |
-| `LOCAL_MODE_ENV` | `false` | `true`: a dry run; the AWS load scripts call the stub AWS CLI `tests/Load/stub-aws.sh` instead of AWS | none |
-| `region` | empty (the script default applies) | `aws-load-tests`, passed as `-r` | none |
-| `ami` | empty (the script default applies) | `aws-load-tests`, passed as `-a` | none |
-| `instance_type` | empty (the script default applies) | `aws-load-tests`, passed as `-t` | none |
-| `instance_tag` | empty (the script default applies) | `aws-load-tests`, passed as `-i` | none |
-| `role` | empty (the script default applies) | `aws-load-tests`, passed as `-o` | none |
-| `branch` | empty (the script default applies) | `aws-load-tests`, passed as `-b` | none |
-| `repo_url` | empty (the `origin` remote is used) | `aws-load-tests`, passed as `-u` | none |
-| `security_group` | empty (the script default applies) | `aws-load-tests`, passed as `-s` | none |
-| `load_target` | empty (the script default applies) | `aws-load-tests`, passed as `-l` | none |
+| `profile` | empty (`smoke` applies) | `k8s-load-tests`, passed as `-p` | none |
+| `namespace` | empty (the namespace of the kubectl context) | `k8s-load-tests`, passed as `-n` | none |
+| `api_host` | empty (`notification-service` applies) | `k8s-load-tests`, passed as `-H` | none |
+| `api_port` | empty (`8081` applies) | `k8s-load-tests`, passed as `-P` | none |
+| `remote_write_url` | empty (no export) | `k8s-load-tests`, passed as `-r` | none |
+| `job_timeout` | empty (900 seconds apply) | `k8s-load-tests`, passed as `-t` | none |
+| `keep_job` | empty (the Job is deleted) | `k8s-load-tests`; `true` passes `-k` | none |
 | `group` | empty | parameter of `new-context` | none |
 | `context` | empty | parameter of `new-context` | none |
 | `MUTANTS_SHARD` | empty | `k/n`: adds `--shard k/n` to `mutation-tests` and `mutation-tests-diff` | none |
@@ -126,6 +125,7 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `BMALPH_DRY_RUN` | `false` | `true`: the bmalph targets preview without changing files | none |
 
 Four names that the `Makefile` computes are not rows of the table, because the drift check keeps the table equal to the `?=` declarations. `PROJECT_NAME` is the Compose project name and the prefix of the image names: the caller's `COMPOSE_PROJECT_NAME` when set, else the checkout directory name, lower-cased with characters outside `a-z0-9_-` replaced by `-`; a value from the command line or the environment wins. `EXEC` is the prefix of every class TOOL command: empty, or `docker compose exec -T --user <uid>:<gid> -e … app`; it is computed and not meant to be set. `EXEC_ENV` lists the variables that `EXEC` forwards into the container (`TEST_SEED PROPTEST_RNG_SEED CONFIG_CHANGE_APPROVED CARGO_BUILD_WARNINGS`). `TEST_ENV` is the prefix of commands that need the test configuration (`scripts/with-env.sh .env .env.test --`; see "Committed environment files").
+`K8S_LOAD_RESULTS_DIR` is read by `tests/Load/k8s/run-k8s-load-test.sh` only, so it is not a row either. It is the directory that the log of a `make k8s-load-tests` run is written to; the default is `tests/Load/results/k8s`.
 
 ## PHP-to-Rust name mapping
 
@@ -133,7 +133,7 @@ Four names that the `Makefile` computes are not rows of the table, because the d
 | --- | --- | --- |
 | `APP_ENV`, `STRUCTURIZR_PORT` | same names | kept |
 
-PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_SECRET`, `AWS_SQS_VERSION`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, `AWS_SQS_REGION`, `AWS_SQS_KEY`, `AWS_SQS_SECRET`, `AWS_SQS_ENDPOINT_BASE` and `LOCALSTACK_PORT`. The service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
+PHP variables that are not carried over: `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. The service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
 
 ## Committed environment files
 

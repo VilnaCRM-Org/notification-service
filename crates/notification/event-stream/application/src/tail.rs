@@ -9,14 +9,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
-    Batch, Cursor, Offset, Refusal, StoredEvent, TopicError, TopicProbe, TopicRecord, TopicTail,
-    Watermarks,
+    Batch, Cursor, NoMetrics, Offset, ReadOperation, Refusal, StoredEvent, StreamMetrics,
+    TopicError, TopicProbe, TopicRecord, TopicTail, TraceParent, Watermarks,
 };
 use shared_domain::{Clock, error_chain};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::envelope::{RejectReason, parse_event};
+use crate::trace::{NoTraceLink, TraceLink, delivery_span};
 use crate::window::Window;
 
 /// The receiver of the events the tail reads: the hub of this node.
@@ -44,6 +45,8 @@ pub struct TailSettings {
 /// The ports the tail uses; one struct so that its constructor stays under five arguments.
 #[derive(Debug)]
 pub struct TailPorts {
+    /// The name of the topic the ports read; the log entries about the topic name it.
+    pub topic: Arc<str>,
     /// The metadata reads of the topic.
     pub probe: Arc<dyn TopicProbe>,
     /// The reader of the tail of the topic.
@@ -62,7 +65,7 @@ pub enum TopicFault {
     #[error("the topic does not exist")]
     Missing,
     /// The topic has this number of partitions instead of one.
-    #[error("the topic must have exactly one partition")]
+    #[error("the topic must have exactly one partition, it has {0}")]
     Partitions(u32),
 }
 
@@ -70,7 +73,8 @@ pub enum TopicFault {
 /// sender when it stops).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TailState {
-    /// Why the topic cannot be read, `None` when it can.
+    /// Why the topic cannot be read, `None` when it can. A started node sets it to `Partitions`
+    /// when a later check finds more than one partition (ADR 0029); it keeps reading partition 0.
     pub fault: Option<TopicFault>,
     /// Why the broker refused the connection of the last failed round for its security (a TLS or a
     /// credential failure); `None` after a round that succeeded or failed for another reason.
@@ -209,15 +213,34 @@ pub struct TailEvents {
     sender: watch::Sender<TailState>,
     state: TailState,
     settings: TailSettings,
+    metrics: Arc<dyn StreamMetrics>,
+    trace_link: Arc<dyn TraceLink>,
     goal: Cursor,
     last_attempt: Instant,
     health: Health,
     last_fault: Option<TopicFault>,
+    topic: Arc<str>,
+    last_partition_check: Instant,
+    partitions_entry: Option<PartitionsEntry>,
+}
+
+/// The log entry a round writes, once it has published the state, about a change of the partition
+/// count of a started node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartitionsEntry {
+    /// The topic has this number of partitions instead of one.
+    Invalid(u32),
+    /// The topic has one partition again.
+    Recovered,
 }
 
 impl TailEvents {
     /// The watermark period of the tail rounds (FR-21).
     pub const OBSERVE_EVERY: Duration = Duration::from_secs(1);
+
+    /// How often a started node reads the partition count of the topic again (ADR 0029): a
+    /// partition added while the node runs fails its readiness within this period.
+    pub const PARTITIONS_CHECK_EVERY: Duration = Duration::from_secs(10);
 
     /// The tail and the receiver of the state it publishes after every round.
     #[must_use]
@@ -237,12 +260,34 @@ impl TailEvents {
             sender,
             state: TailState::default(),
             settings,
+            metrics: Arc::new(NoMetrics),
+            trace_link: Arc::new(NoTraceLink),
             goal: Cursor::START,
             last_attempt: Instant::now(),
             health: Health::Unproven,
             last_fault: None,
+            topic: ports.topic,
+            last_partition_check: Instant::now(),
+            partitions_entry: None,
         };
         (events, receiver)
+    }
+
+    /// The tail with its counts recorded in `metrics`: events in, rejected records per reason,
+    /// jumps because of retention and failed reads of the topic per operation.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<dyn StreamMetrics>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// The tail whose delivery spans are children of the producer's trace through `link`: an event
+    /// whose record carries a valid `traceparent` is held and published inside the span
+    /// `event.deliver`.
+    #[must_use]
+    pub fn with_trace_link(mut self, link: Arc<dyn TraceLink>) -> Self {
+        self.trace_link = link;
+        self
     }
 
     /// One round: the start-up steps until the first seek, then a tail round. The state is
@@ -268,8 +313,9 @@ impl TailEvents {
         self.state.refusal = result.as_ref().err().and_then(RoundError::refusal);
         self.sender.send_replace(self.state.clone());
         if fault_changed && let Err(error) = &result {
-            log_fault(error);
+            log_fault(&self.topic, error);
         }
+        self.log_partitions();
         self.log_ready(was_started);
         self.note_health(&result);
         if result.is_ok() {
@@ -288,17 +334,28 @@ impl TailEvents {
 
     /// The metadata check, the first observation, the start position and the first seek.
     async fn first_seek(&mut self) -> Result<Cursor, RoundError> {
-        check_topic(self.probe.as_ref()).await?;
+        check_topic(self.probe.as_ref(), self.metrics.as_ref()).await?;
         let watermarks = self.observe().await?;
         let start = watermarks
             .earliest
             .max(watermarks.end.rewound_by(self.settings.start_events));
         self.window.restart(start);
-        self.tail.seek(start).await?;
+        self.seek(start).await?;
         self.state.position = Some(start);
         self.state.fault = None;
+        self.last_fault = None;
+        self.last_partition_check = Instant::now();
         self.catch_up(start);
         Ok(start)
+    }
+
+    /// Moves the reader to `position`; a refused seek is counted.
+    async fn seek(&mut self, position: Cursor) -> Result<(), TopicError> {
+        let sought = self.tail.seek(position).await;
+        if sought.is_err() {
+            self.metrics.kafka_read_failed(ReadOperation::Seek);
+        }
+        sought
     }
 
     /// Records the fault of a failed start-up round; returns whether it differs from the last, so
@@ -324,6 +381,7 @@ impl TailEvents {
                 Fetched::Jumped,
             ),
             Err(error) => {
+                self.metrics.kafka_read_failed(ReadOperation::Fetch);
                 errors.keep(Err(error));
                 (from, Fetched::Failed)
             }
@@ -331,9 +389,43 @@ impl TailEvents {
         self.state.position = Some(position);
         let observed = self.observe_when_due(fetched, &mut errors).await;
         if reseek_due(fetched, observed, position) {
-            errors.keep(self.tail.seek(position).await);
+            errors.keep(self.seek(position).await);
         }
+        self.recheck_partitions().await;
         errors.into_result(position)
+    }
+
+    /// Reads the partition count again when [`Self::PARTITIONS_CHECK_EVERY`] has passed since the
+    /// last read: a count other than one is the fault `Partitions`, which fails the readiness probe
+    /// while the node keeps reading partition 0; one partition again clears it. A topic that is
+    /// missing or a read that fails changes nothing, because the watermark reads report it.
+    async fn recheck_partitions(&mut self) {
+        if self.last_partition_check.elapsed() < Self::PARTITIONS_CHECK_EVERY {
+            return;
+        }
+        self.last_partition_check = Instant::now();
+        let Ok(Some(count)) = self.probe.partition_count().await else {
+            return;
+        };
+        let fault = (count != 1).then_some(TopicFault::Partitions(count));
+        if self.last_fault == fault {
+            return;
+        }
+        self.last_fault = fault;
+        self.state.fault = fault;
+        self.partitions_entry = Some(fault.map_or(PartitionsEntry::Recovered, |_| {
+            PartitionsEntry::Invalid(count)
+        }));
+    }
+
+    /// Writes the entry of a change of the partition count that the round found, once the state
+    /// is published.
+    fn log_partitions(&mut self) {
+        match self.partitions_entry.take() {
+            Some(PartitionsEntry::Invalid(count)) => log_partitions_invalid(&self.topic, count),
+            Some(PartitionsEntry::Recovered) => log_partitions_recovered(&self.topic),
+            None => {}
+        }
     }
 
     /// Hands the records of the batch to the window and, once started, to the publisher; the
@@ -362,7 +454,10 @@ impl TailEvents {
     fn take_record(&mut self, record: &TopicRecord) -> usize {
         let value = record.value.as_deref();
         match parse_event(record.offset, value, self.settings.max_data_bytes) {
-            Ok(event) => self.hold(event),
+            Ok(event) => {
+                self.metrics.event_in(&event.event_type);
+                self.hold(event, record.traceparent.as_ref())
+            }
             Err(reason) => {
                 self.reject(record.offset, reason);
                 0
@@ -370,19 +465,25 @@ impl TailEvents {
         }
     }
 
-    /// Pushes the event to the window first and then, once started, publishes it.
-    fn hold(&self, event: StoredEvent) -> usize {
+    /// Pushes the event to the window first and then, once started, publishes it; all inside the
+    /// span of its delivery when the record carried a trace.
+    fn hold(&self, event: StoredEvent, traceparent: Option<&TraceParent>) -> usize {
+        let span = delivery_span(&event, traceparent, self.trace_link.as_ref());
+        let _delivery = span.enter();
         let event = Arc::new(event);
         self.window.push(Arc::clone(&event));
-        if self.state.started {
+        let behind = if self.state.started {
             self.publisher.publish(&event)
         } else {
             0
-        }
+        };
+        span.record("subscribers.behind", behind);
+        behind
     }
 
     fn reject(&mut self, offset: Offset, reason: RejectReason) {
         self.state.rejected = self.state.rejected.saturating_add(1);
+        self.metrics.record_rejected(reason.label());
         log_record_rejected(offset, reason);
     }
 
@@ -390,7 +491,8 @@ impl TailEvents {
     async fn jump(&mut self, from: Cursor, earliest: Cursor, errors: &mut FirstError) -> Cursor {
         log_lost_to_retention(from, earliest);
         self.state.retention_losses = self.state.retention_losses.saturating_add(1);
-        errors.keep(self.tail.seek(earliest).await);
+        self.metrics.retention_loss();
+        errors.keep(self.seek(earliest).await);
         self.publisher.advance(earliest);
         earliest
     }
@@ -420,9 +522,14 @@ impl TailEvents {
         let read = self.probe.watermarks().await;
         match &read {
             Ok(watermarks) => self.note_watermarks(*watermarks),
-            Err(_) => self.state.broker_reachable = false,
+            Err(_) => self.note_watermarks_failed(),
         }
         read
+    }
+
+    fn note_watermarks_failed(&mut self) {
+        self.state.broker_reachable = false;
+        self.metrics.kafka_read_failed(ReadOperation::Watermarks);
     }
 
     fn note_watermarks(&mut self, watermarks: Watermarks) {
@@ -475,12 +582,20 @@ impl TailEvents {
     }
 }
 
-/// The topic must exist with exactly one partition; the node never creates it (FR-17).
-async fn check_topic(probe: &dyn TopicProbe) -> Result<(), RoundError> {
-    match probe.partition_count().await? {
-        Some(1) => Ok(()),
-        Some(count) => Err(RoundError::Fault(TopicFault::Partitions(count))),
-        None => Err(RoundError::Fault(TopicFault::Missing)),
+/// The topic must exist with exactly one partition; the node never creates it (FR-17). A failed
+/// metadata read is counted in `metrics`, a topic that cannot be used is not.
+async fn check_topic(
+    probe: &dyn TopicProbe,
+    metrics: &dyn StreamMetrics,
+) -> Result<(), RoundError> {
+    match probe.partition_count().await {
+        Ok(Some(1)) => Ok(()),
+        Ok(Some(count)) => Err(RoundError::Fault(TopicFault::Partitions(count))),
+        Ok(None) => Err(RoundError::Fault(TopicFault::Missing)),
+        Err(error) => {
+            metrics.kafka_read_failed(ReadOperation::Metadata);
+            Err(error.into())
+        }
     }
 }
 
@@ -497,11 +612,11 @@ fn reseek_due(fetched: Fetched, observed: Observed, position: Cursor) -> bool {
     }
 }
 
-fn log_fault(error: &RoundError) {
+fn log_fault(topic: &str, error: &RoundError) {
     match error.fault() {
         TopicFault::Unreachable => log_topic_unreachable(error),
-        TopicFault::Missing => log_topic_invalid("topic-not-found"),
-        TopicFault::Partitions(_) => log_topic_invalid("partition-count"),
+        TopicFault::Missing => log_topic_missing(topic),
+        TopicFault::Partitions(count) => log_partitions_invalid(topic, count),
     }
 }
 
@@ -509,8 +624,23 @@ fn log_topic_unreachable(error: &RoundError) {
     tracing::warn!(error = %error_chain(error), "event topic unreachable");
 }
 
-fn log_topic_invalid(reason: &'static str) {
-    tracing::error!(reason, "event topic invalid");
+fn log_topic_missing(topic: &str) {
+    tracing::error!(reason = "topic-not-found", topic, "event topic invalid");
+}
+
+/// The entry names the topic and the number of partitions it has, so that an operator sees what
+/// to fix without reading the broker.
+fn log_partitions_invalid(topic: &str, partitions: u32) {
+    tracing::error!(
+        reason = "partition-count",
+        topic,
+        partitions,
+        "event topic invalid"
+    );
+}
+
+fn log_partitions_recovered(topic: &str) {
+    tracing::info!(topic, partitions = 1_u32, "event topic valid again");
 }
 
 fn log_tail_ready(position: Cursor) {

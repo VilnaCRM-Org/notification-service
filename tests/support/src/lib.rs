@@ -7,8 +7,10 @@ pub mod clock;
 pub mod fixture;
 pub mod id;
 pub mod log;
+pub mod metrics;
 pub mod probe;
 pub mod seed;
+pub mod span;
 pub mod static_topic;
 pub mod topic;
 

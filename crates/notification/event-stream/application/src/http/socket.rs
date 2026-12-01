@@ -234,7 +234,10 @@ impl<C: Connection> Pump<C> {
     async fn finish(&mut self, stop: Stop) {
         match stop {
             Stop::Gone => {}
-            Stop::Stalled => log_evicted(self.session.type_count(), self.session.position()),
+            Stop::Stalled => {
+                self.session.note_slow_disconnect();
+                log_evicted(self.session.type_count(), self.session.position());
+            }
             Stop::ClientClosed => self.linger().await,
             Stop::Ended(reason) => self.close(reason).await,
         }

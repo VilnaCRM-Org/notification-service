@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::http::StatusCode;
-use event_stream_domain::{Cursor, EventType, Scope, StoredEvent};
+use event_stream_domain::{Cursor, EventType, NoMetrics, Scope, StoredEvent, StreamMetrics};
 use shared_application::http::Problem;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::http::frame::Frame;
 use crate::status::SubscriberCount;
@@ -165,18 +166,27 @@ pub struct Hub {
     /// Set with [`Registry::closed`], under the mutex; read without it.
     closed: AtomicBool,
     replay_capped: AtomicU64,
+    metrics: Arc<dyn StreamMetrics>,
 }
 
 impl Hub {
     /// An empty hub without a position: it refuses subscribers until [`Hub::start`].
     #[must_use]
     pub fn new(settings: HubSettings) -> Arc<Self> {
+        Self::with_metrics(settings, Arc::new(NoMetrics))
+    }
+
+    /// An empty hub that records, for every event it queues, the frames delivered by type, the
+    /// subscribers that fell behind and the time the fan-out took.
+    #[must_use]
+    pub fn with_metrics(settings: HubSettings, metrics: Arc<dyn StreamMetrics>) -> Arc<Self> {
         Arc::new(Self {
             settings,
             registry: Mutex::new(Registry::default()),
             count: watch::Sender::new(0),
             closed: AtomicBool::new(false),
             replay_capped: AtomicU64::new(0),
+            metrics,
         })
     }
 
@@ -227,6 +237,7 @@ impl Hub {
     /// reaches, with `try_send`. `None` when no subscriber of the type is reached: nothing is
     /// encoded, and the position has still moved. Before [`Hub::start`] the position stays unset.
     pub fn deliver(&self, event: &StoredEvent) -> Option<Delivery> {
+        let started = Instant::now();
         let mut registry = self.lock();
         if let Some(position) = registry.position.as_mut() {
             *position = Cursor::from(event.sequence);
@@ -252,10 +263,20 @@ impl Hub {
             registry.fall_behind(*id);
         }
         drop(registry);
-        Some(Delivery {
+        let delivery = Delivery {
             delivered: reached.saturating_sub(behind.len()),
             behind: behind.len(),
-        })
+        };
+        self.record(event, delivery, started);
+        Some(delivery)
+    }
+
+    /// Counts what one delivery did and how long it took since `started`.
+    fn record(&self, event: &StoredEvent, delivery: Delivery, started: Instant) {
+        self.metrics
+            .event_delivered(&event.event_type, delivery.delivered);
+        self.metrics.subscribers_behind(delivery.behind);
+        self.metrics.fan_out(started.elapsed());
     }
 
     /// Refuses every later subscriber and ends every queue after its queued frames; the entries

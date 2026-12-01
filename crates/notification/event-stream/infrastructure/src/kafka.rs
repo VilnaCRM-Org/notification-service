@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use event_stream_domain::{
-    Batch, Cursor, Offset, Refusal, Refused, TopicError, TopicRecord, Watermarks,
+    Batch, Cursor, Offset, Refusal, Refused, TopicError, TopicRecord, TraceParent, Watermarks,
 };
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
-use krafka::{ConsumerRecord, Kafka, KafkaBuilder, KrafkaError};
+use krafka::{ConsumerRecord, Headers, Kafka, KafkaBuilder, KrafkaError};
 use shared_domain::BoxError;
 
 pub use probe::KafkaProbe;
@@ -36,6 +36,12 @@ const MAX_BYTES: i32 = 1_048_576;
 
 /// The only partition of the topic.
 const PARTITION: i32 = 0;
+
+/// How long a reader may answer a metadata request from its cache. The client's default is five
+/// minutes, which would delay the discovery of a partition added to the topic by that long: the
+/// tail rereads the partition count every 10 seconds, so a cache entry older than 5 seconds is
+/// fetched again.
+const METADATA_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// The SASL mechanism of `KAFKA_SASL_MECHANISM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +337,7 @@ async fn connect_consumer(
 ) -> Result<Reader, TopicError> {
     let connect = builder
         .client_id(settings.client_id.as_str())
+        .metadata_max_age(METADATA_MAX_AGE)
         .security(auth_config(
             &settings.security,
             settings.tls_ca_file.as_deref(),
@@ -477,8 +484,19 @@ fn to_position(offset: i64) -> Result<u64, TopicError> {
         .ok_or_else(|| unavailable(NegativeOffset(offset)))
 }
 
+/// The first `traceparent` header of a record, when it is a valid one of version `00`. No other
+/// header is read.
+fn traceparent_of(headers: &Headers) -> Option<TraceParent> {
+    headers
+        .iter()
+        .find(|(name, _value)| name == "traceparent")
+        .and_then(|(_name, value)| value.as_deref())
+        .and_then(TraceParent::parse)
+}
+
 /// The batch of a poll that read from `from`: the records at or above `from`, in the order of the
-/// client, without key and headers, and the reader position after them, which is at least `from`,
+/// client, with their `traceparent` header and without their key and other headers, and the reader
+/// position after them, which is at least `from`,
 /// at least the last offset plus 1 and at least the client's `position`.
 fn batch(
     from: Cursor,
@@ -493,6 +511,7 @@ fn batch(
             next = next.max(Cursor::new(offset).advanced_by(1));
             kept.push(TopicRecord {
                 offset: Offset::new(offset),
+                traceparent: traceparent_of(&record.headers),
                 // Takes the allocation over when the record owns it alone, else copies it.
                 value: record.value.map(Vec::from),
             });

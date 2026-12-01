@@ -1,0 +1,39 @@
+# The chart values of the capacity run (scripts/ci/capacity.sh, .github/workflows/capacity.yml, issue #23): the image
+# that the run built and loaded into the cluster, next to the single-node Strimzi cluster of deploy/strimzi/kafka.yaml
+# in the namespace notification-capacity.
+#
+# The limits are well above the production reference (one CPU, 256 MiB) so that the run shows what a pod uses and where
+# it saturates, instead of where a limit cuts it: the sizing of a deployment is derived from the measurement afterwards
+# (docs/load-testing.md, "Target-platform baseline"). The NetworkPolicy is off because the K6 Job is not the API
+# gateway. One replica: the profiles measure one pod; the script raises it to two for the rolling restart.
+image:
+  repository: notification-service
+  tag: capacity
+  pullPolicy: Never
+  allowUnpinned: true
+replicaCount: 1
+kafka:
+  bootstrapServers: kafka-kafka-bootstrap.notification-capacity.svc:9092
+  securityProtocol: sasl_plaintext
+  sasl:
+    username: notification-service
+    existingSecret: notification-service
+config:
+  LOG_LEVEL: info
+  MAX_SUBSCRIBERS: '50000'
+  EVENT_WINDOW_MAX_BYTES: '67108864'
+  EVENT_WINDOW_MAX_EVENTS: '100000'
+  EVENT_WINDOW_START_EVENTS: '20000'
+# The request is small so that the rolling restart (two replicas and the surge pod) fits on the single kind node next
+# to Kafka, the Strimzi operators, the publisher and the K6 Job; the limit decides what a pod may use.
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: '2'
+    memory: 2Gi
+podDisruptionBudget:
+  enabled: false
+networkPolicy:
+  enabled: false

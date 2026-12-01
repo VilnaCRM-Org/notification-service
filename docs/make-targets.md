@@ -7,7 +7,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 ## Classes and execution
 
 - **TOOL** targets run cargo, `xtask`, the `service` binary, `taplo`, `typos` or `zizmor`. They run natively in the current environment by default. With `RUN_IN_CONTAINER=1` (or `true`) they run as `docker compose exec` in the development container, so no toolchain is needed on the host; the environment must be up (`make start`). The opt-in is ignored, and the command runs natively, when `CI` is non-empty or when `IN_DEV_CONTAINER=1` (set in the `app` container, so also in a `make sh` shell).
-- **HOST** targets drive Docker themselves (lifecycle, image-based tools, load tests, Bats) or are plain host commands. They always run where Make runs and print nothing special in container mode. A HOST target that calls the container engine exits with status 2 and `This target needs a reachable container engine (docker).` when `docker info` fails; `aws-load-tests` and `aws-load-tests-cleanup` skip that check in the dry run (`LOCAL_MODE_ENV=true`), which needs no Docker.
+- **HOST** targets drive Docker themselves (lifecycle, image-based tools, load tests, Bats) or are plain host commands. They always run where Make runs and print nothing special in container mode. A HOST target that calls the container engine exits with status 2 and `This target needs a reachable container engine (docker).` when `docker info` fails; `k8s-load-tests` talks to a cluster through `kubectl` and needs no Docker.
 - **Needs** names the compose services that must be healthy: `kafka` is the Kafka broker, `app` is the development container. Targets that need services start them through their prerequisite `ensure-deps` with `docker compose up --no-recreate`, so a service that already runs is never stopped or altered; `ensure-deps` starts the broker through `ensure-kafka` (see [`make-targets-service.md`](make-targets-service.md)). "The isolated environment" means the target starts and removes the production-image environment of the load tests itself.
 - **The test configuration.** The targets that run tests against the backing services (`integration-tests`, `e2e-tests`, the coverage and mutation targets) run behind `scripts/with-env.sh .env .env.test --`, so they read the values of `.env.test` on top of those of `.env`; a variable of the caller still wins over the two files. The service has no database, so no target prepares one.
 - **In `make ci`** says whether the aggregate runs the target; the gate in brackets is the gate it passes (G1 to G31; there is no G30 any more, because the gate of the query metadata went with the database).
@@ -20,8 +20,6 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 | `all-tests` | TOOL | none | no | Run unit, integration and end-to-end tests |
 | `architecture` | TOOL | none | yes (G4) | Check layer and bounded-context boundaries |
 | `average-load-tests` | HOST | the isolated environment (the target starts and removes it) | no | Run every load scenario with the average profile |
-| `aws-load-tests` | HOST | Docker and AWS credentials in the environment, or nothing in local mode (the stub AWS CLI answers) | no | Run the load tests on a temporary AWS instance |
-| `aws-load-tests-cleanup` | HOST | Docker and AWS credentials in the environment, or nothing in local mode (the stub AWS CLI answers) | no | Remove everything aws-load-tests created |
 | `bats` | HOST | Docker | yes (G16) | Run the Makefile tests |
 | `bmalph-claude` | HOST | none | no | Install and verify bmalph for Claude Code |
 | `bmalph-codex` | HOST | none | no | Install and verify bmalph for Codex |
@@ -69,6 +67,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 | `install` | HOST | none | no | Install the pinned tools and Bats on this machine and fetch dependencies from the lock file |
 | `install-hooks` | HOST | none | no | Activate the git hooks of .githooks |
 | `integration-tests` | TOOL | kafka | via coverage (G12) | Run the integration tests against Kafka |
+| `k8s-load-tests` | HOST | `kubectl` and a cluster with the service deployed; no Docker | no | Run a load scenario as a Kubernetes Job against the deployed service |
 | `lint-actions` | HOST + TOOL | none | via `lint-repo` | Lint the workflows (syntax and security) |
 | `lint-code` | TOOL | none | via `static-analysis` | Lint production code, then all targets with tests relaxed |
 | `lint-docker` | HOST | none | via `lint-repo` | Lint the Dockerfile |
@@ -153,7 +152,6 @@ All 68 targets of the PHP template are accounted for. "Kept" means the same name
 | `build-k6-docker` | dropped | the stock K6 image is used |
 | `smoke-load-tests`, `average-load-tests`, `stress-load-tests`, `spike-load-tests`, `load-tests` | kept | isolated environment |
 | `execute-load-tests-script` | kept | starts the isolated environment; rejects an empty `scenario` |
-| `aws-load-tests`, `aws-load-tests-cleanup` | kept | options can be passed through Make, `repo_url` (`-u`) among them |
 | `ci`, `all`, `ci-sequential` | kept | the seven stages in order |
 | `ci-preflight`, `ci-static-analysis`, `ci-mutation` | kept | contents redefined; no mutating step |
 | `ci-deptrac` | merged into `ci-static-analysis` | |
@@ -221,7 +219,6 @@ A gate target has its negative test in the Bats suite and no second passing run 
 
 The suite tests the targets that are not gates and the surface behaviour; the passing run of a gate is not repeated (see above). These targets have no Bats test, each with its reason. A test of `make_execution_mode.bats` fails when a target of `make help` is neither invoked by a Bats test nor named in the gate table above or in this section.
 
-- `aws-load-tests` without local mode and `aws-load-tests-cleanup` against AWS: no credentials in CI. The dry run with `LOCAL_MODE_ENV=true`, which calls the stub AWS CLI `tests/Load/stub-aws.sh`, is tested.
 - `average-load-tests`, `stress-load-tests`, `spike-load-tests` and `load-tests`: minutes of load. The shared runner path is tested through `smoke-load-tests` and `execute-load-tests-script`.
 - `mutation-tests`: up to an hour. It is the mutation command without the diff, and the same command line is tested through `mutation-tests-diff`.
 - `coverage-xml` and `coverage-html`: a second and a third instrumented run of the suites. Their report commands are part of the tested `tests-with-coverage` sequence or differ from it in the output format only.
@@ -229,6 +226,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `update`: rewrites the lock file.
 - `build`: minutes of image build. Its command line is tested with a Make dry run (`-n`) in `make_execution_mode.bats`, together with the `--build` and `--no-build` forms of `start`.
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
+- `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `alerts` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request that changes code.
 - `format`, `format-repo`, `static-analysis-fix` and `unused-dependencies-fix`: fix-style targets that rewrite tracked files.
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
 
@@ -245,7 +243,7 @@ These inputs are not Make variables, so they are not in the environment referenc
 | --- | --- | --- |
 | `COMMIT_TITLE` | `check-commit-message` | the pull-request title to check; read from the environment so that a title cannot inject shell text into a recipe |
 | `COMMIT_MSG_FILE` | `check-commit-message` | the file of the commit message, set by the commit-msg hook |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` | `aws-load-tests` | credentials of the cloud load run; the instance and bucket it creates cost money until `aws-load-tests-cleanup` removes them |
+| `KUBECTL` | `k8s-load-tests` | the Kubernetes client the target calls (default `kubectl`); `KUBECONFIG` and the current context select the cluster |
 | `MAKE_COMMAND` | `doctor` | the GNU Make that runs the Makefile, set by the `doctor` and `bootstrap` recipes; without it the doctor checks the `make` on `PATH` (on macOS, with Homebrew, run `gmake` or put its `gnubin` directory first on `PATH`) |
 | `MAKE` | the git hooks | the make the hooks run; without it they use `gmake` when it exists, else `make` |
 | `ALLOW_PROTECTED_CONFIG_EDIT` | the assistant hook | set to `1` to allow an assistant edit of a protected configuration file |

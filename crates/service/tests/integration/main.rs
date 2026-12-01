@@ -19,6 +19,8 @@ mod healthcheck;
 #[cfg(test)]
 mod limit;
 #[cfg(test)]
+mod metrics;
+#[cfg(test)]
 mod panic;
 #[cfg(test)]
 mod private_ca;
@@ -32,3 +34,5 @@ mod serve;
 mod serve_stream;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod tracing;

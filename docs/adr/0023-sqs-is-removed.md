@@ -17,7 +17,7 @@ The service runs on Kafka only. SQS and LocalStack leave the service, the stacks
 - the crates `aws-config`, `aws-sdk-sqs` and `aws-smithy-mocks`, their entries in `architecture.toml`, and the advisory exception of `deny.toml` that existed only for the test dependency of the SQS mocks;
 - the LocalStack service, its volume and port 4566 in the four compose files, `DEPS=localstack` (the default of `start-deps` is `kafka`), the forwarded port of the dev container and the Dependabot rule of the LocalStack image.
 
-The dry run of the EC2 load-test runner (`make aws-load-tests LOCAL_MODE_ENV=true`) used LocalStack for EC2, S3, IAM and STS. It stays, but calls a stub of the AWS CLI, `tests/Load/stub-aws.sh`, which answers the calls of the runner and of its cleanup with canned values and needs neither an emulator nor Docker. The real runner is unchanged: it never used SQS.
+The dry run of the EC2 load-test runner used LocalStack for EC2, S3, IAM and STS. It stayed at the time, calling a stub of the AWS CLI. The runner and its stub were removed later (issue 28): the scenarios run as a Kubernetes Job (`make k8s-load-tests`), because the service runs on Kubernetes without AWS.
 
 ## Consequences
 

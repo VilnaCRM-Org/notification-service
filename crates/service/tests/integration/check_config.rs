@@ -13,7 +13,7 @@ const FULL_ENVIRONMENT: [(&str, &str); 31] = [
     ("HEALTH_PROBE_TIMEOUT", "2s"),
     ("HTTP_REQUEST_TIMEOUT", "5s"),
     ("HTTP_MAX_BODY_BYTES", "2048"),
-    ("SHUTDOWN_GRACE_PERIOD", "3s"),
+    ("SHUTDOWN_GRACE_PERIOD", "30s"),
     ("EVENT_TYPES", "user.created,order.paid"),
     ("KAFKA_BOOTSTRAP_SERVERS", "a:9092,[::1]:9093"),
     ("KAFKA_TOPIC", "notifications"),
@@ -225,6 +225,69 @@ fn a_fetch_wait_outside_its_range_is_rejected(#[case] value: &str) {
         stderr(&output),
         "KAFKA_FETCH_MAX_WAIT: must be a duration from 50ms to 5s\n"
     );
+}
+
+const GRACE_PROBLEM: &str = "SHUTDOWN_GRACE_PERIOD: must be longer than STREAM_KEEP_ALIVE, so that \
+                             a stalled stream ends before the grace period does and the shutdown \
+                             exits with status 0";
+
+#[rstest]
+#[case::equal("15s", "15s")]
+#[case::below("10s", "15s")]
+#[case::the_old_default_beside_a_long_keep_alive("10s", "1m")]
+fn a_grace_period_not_longer_than_the_keep_alive_is_rejected_and_named(
+    #[case] grace: &str,
+    #[case] keep_alive: &str,
+) {
+    let scratch = Scratch::new();
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("SHUTDOWN_GRACE_PERIOD", grace),
+        ("STREAM_KEEP_ALIVE", keep_alive),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), format!("{GRACE_PROBLEM}\n"));
+}
+
+#[test]
+fn serve_refuses_to_start_when_the_grace_period_is_not_longer_than_the_keep_alive() {
+    let scratch = Scratch::new();
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("SHUTDOWN_GRACE_PERIOD", "15s"),
+        ("STREAM_KEEP_ALIVE", "15s"),
+    ];
+
+    let output = scratch.run(&["serve"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    let printed = stdout(&output);
+    assert!(
+        printed.contains("\"message\":\"invalid configuration\""),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("\"variable\":\"SHUTDOWN_GRACE_PERIOD\""),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("must be longer than STREAM_KEEP_ALIVE"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn check_config_accepts_the_defaults_of_both_variables() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "configuration OK\n");
 }
 
 const EVENT_TYPES_PROBLEM: &str =

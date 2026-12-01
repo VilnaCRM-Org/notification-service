@@ -10,7 +10,10 @@ use event_stream_infrastructure::{
     KafkaSecurity, KafkaSettings, KafkaTopic, SaslCredentials, SaslMechanism,
 };
 use krafka::Kafka;
-use krafka::admin::{CreateTopicsOptions, DeleteRecordsOptions, DeleteTopicsOptions, NewTopic};
+use krafka::admin::{
+    CreatePartitionsOptions, CreateTopicsOptions, DeleteRecordsOptions, DeleteTopicsOptions,
+    NewTopic,
+};
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::TopicPartition;
 use krafka::producer::{Acks, Producer, Record};
@@ -180,6 +183,18 @@ impl TestTopic {
         };
         topic.wait_for_partitions(partitions).await;
         topic
+    }
+
+    /// Grows the topic to `partitions` partitions, the operation an operator must never run on the
+    /// topic of the service.
+    pub(crate) async fn add_partitions(&self, partitions: i32) {
+        let grown = bounded(self.kafka.admin().create_partitions(
+            [(self.name.as_str(), partitions)],
+            CreatePartitionsOptions::default(),
+        ))
+        .await
+        .unwrap();
+        grown[&self.name].clone().unwrap();
     }
 
     async fn wait_for_partitions(&self, partitions: i32) {

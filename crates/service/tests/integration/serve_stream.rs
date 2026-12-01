@@ -1,5 +1,6 @@
 //! `service serve` as a process against the broker of the stack (FR-17, FR-20, FR-21, NFR-6): a
-//! topic that does not exist yet, a topic of three partitions, and a broker outage produced by a
+//! topic that does not exist yet, topics of two and of three partitions, a partition added while
+//! the node runs, and a broker outage produced by a
 //! forwarder of the test, because stopping the shared broker would break the tests that run in
 //! parallel.
 
@@ -92,6 +93,7 @@ async fn a_served_binary_waits_for_a_missing_topic_and_becomes_ready_once_it_exi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_served_binary_on_a_topic_of_three_partitions_stays_starting() {
     let mut topic = TestTopic::create("serve-partitions", 3).await;
+    let name = topic.name.clone();
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
     let mut server = serve(&scratch, &variables(&bootstrap, &topic.name));
@@ -107,6 +109,8 @@ async fn a_served_binary_on_a_topic_of_three_partitions_stays_starting() {
 
     assert_eq!(invalid["level"], "ERROR");
     assert_eq!(invalid["reason"], "partition-count");
+    assert_eq!(invalid["topic"], name);
+    assert_eq!(invalid["partitions"], 3);
     assert_eq!(later["state"], "starting");
     assert_eq!(later["reason"], "partition-count");
     assert_starting(&stream);
@@ -117,6 +121,66 @@ async fn a_served_binary_on_a_topic_of_three_partitions_stays_starting() {
         finished.lines
     );
     assert_eq!(messages_of(&finished.lines, "event tail ready").len(), 0);
+    assert_eq!(finished.code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_served_binary_on_a_topic_of_two_partitions_reports_the_topic_and_the_count_and_stays_starting()
+ {
+    let mut topic = TestTopic::create("serve-two-partitions", 2).await;
+    let name = topic.name.clone();
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let mut server = serve(&scratch, &variables(&bootstrap, &topic.name));
+    let invalid = server.read_until("event topic invalid").pop().unwrap();
+    let address = local(server.port);
+    let health = get(address, "/api/health").await;
+    let later = status(address).await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(invalid["level"], "ERROR");
+    assert_eq!(invalid["reason"], "partition-count");
+    assert_eq!(invalid["topic"], name);
+    assert_eq!(invalid["partitions"], 2);
+    assert_eq!(health.status, 500, "{}", health.body);
+    assert_eq!(later["state"], "starting");
+    assert_eq!(later["reason"], "partition-count");
+    assert_eq!(messages_of(&finished.lines, "event tail ready").len(), 0);
+    assert_eq!(finished.code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_binary_fails_its_readiness_when_a_partition_is_added_and_keeps_serving_partition_zero()
+ {
+    let mut topic = TestTopic::create("serve-grown", 1).await;
+    let name = topic.name.clone();
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let mut server = serve(&scratch, &variables(&bootstrap, &topic.name));
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let healthy = get(address, "/api/health").await;
+    let mut open = Sse::open(address, &subscription(TYPE), None).await;
+
+    topic.add_partitions(2).await;
+    // The tail reads the partition count again every 10 seconds and the entry follows at once.
+    let invalid = server.read_until("event topic invalid").pop().unwrap();
+    let unhealthy = get(address, "/api/health").await;
+    topic.produce(&envelopes(1..=2)).await;
+    let delivered = open.events(2).await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(healthy.status, 204, "{}", healthy.body);
+    assert_eq!(invalid["level"], "ERROR");
+    assert_eq!(invalid["reason"], "partition-count");
+    assert_eq!(invalid["topic"], name);
+    assert_eq!(invalid["partitions"], 2);
+    assert_eq!(unhealthy.status, 500, "{}", unhealthy.body);
+    assert_eq!(envelope_ids(&delivered).len(), 2);
     assert_eq!(finished.code, Some(0));
 }
 
