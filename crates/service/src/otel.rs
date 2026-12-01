@@ -104,8 +104,8 @@ impl Tracing {
         (Self { provider }, tracer)
     }
 
-    /// Exports every finished span still in the buffer and keeps the exporter running, within
-    /// 3 seconds.
+    /// Exports every finished span still in the buffer and keeps the exporter running. The SDK
+    /// waits at most 5 seconds for the flush, each export having its own 3-second timeout.
     ///
     /// # Errors
     ///
@@ -119,7 +119,8 @@ impl Tracing {
     ///
     /// The shutdown of the SDK does not report a failed export, only its own timeout, so the
     /// buffer is flushed first, which does report it. The exporter is stopped whatever the flush
-    /// returned. It lasts at most the 3 seconds of the export timeout, plus the stop.
+    /// returned. It lasts at most the 5 seconds the SDK waits for the flush, plus the 3 seconds of
+    /// the stop.
     ///
     /// # Errors
     ///
