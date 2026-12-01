@@ -81,10 +81,10 @@ impl Window {
         inner.bytes = inner.bytes.saturating_add(event.cost());
         inner.events.push_back(event);
         while inner.events.len() > 1 && self.exceeded(&inner) {
-            if let Some(popped) = inner.events.pop_front() {
+            inner.events.pop_front().into_iter().for_each(|popped| {
                 inner.bytes = inner.bytes.saturating_sub(popped.cost());
                 inner.start = Cursor::from(popped.sequence);
-            }
+            });
         }
         drop(inner);
     }

@@ -654,8 +654,7 @@ async fn answer(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>, S
         let content_type = response
             .headers()
             .get(CONTENT_TYPE)
-            .map(|value| value.to_str().unwrap().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|value| value.to_str().unwrap().to_owned());
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, body.to_vec(), content_type)
     })

@@ -26,10 +26,6 @@ fn pick(rng: &mut TestRng, alphabet: &[u8]) -> char {
 /// # Panics
 ///
 /// Never in practice: the generated name follows the grammar of event type names.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated name follows the grammar; a failure is a defect of the fixture"
-)]
 pub fn event_type(rng: &mut TestRng) -> EventType {
     let mut name = String::new();
     name.push(pick(rng, LETTERS));
@@ -51,10 +47,6 @@ pub fn event_type(rng: &mut TestRng) -> EventType {
 /// # Panics
 ///
 /// When `sequence` is 0 or `event_type` is not a valid event type name: a defect of the test.
-#[expect(
-    clippy::expect_used,
-    reason = "the arguments are literals of the calling test; a failure is a defect of that test"
-)]
 #[must_use]
 pub fn stored_event(sequence: u64, event_type: &str, json: &str) -> StoredEvent {
     StoredEvent {
@@ -71,10 +63,6 @@ pub fn stored_event(sequence: u64, event_type: &str, json: &str) -> StoredEvent 
 /// # Panics
 ///
 /// When an id breaks the grammar of scope ids: a defect of the test.
-#[expect(
-    clippy::expect_used,
-    reason = "the arguments are literals of the calling test; a failure is a defect of that test"
-)]
 #[must_use]
 pub fn scope(user: Option<&str>, project: Option<&str>) -> Scope {
     let id = |value: &str| ScopeId::new(value.to_owned()).expect("a valid test scope id");

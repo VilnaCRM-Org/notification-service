@@ -1,7 +1,9 @@
 //! Unit tests of the parent module.
 
 use super::super::Fault;
-use super::{add_members, members};
+use toml_edit::{Array, Value};
+
+use super::{add_members, members, move_suffix};
 
 fn add(manifest: &str, paths: &[&str]) -> String {
     let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
@@ -159,4 +161,15 @@ fn the_members_are_listed_as_written_and_a_manifest_without_any_lists_none() {
     assert_eq!(members("[workspace]\nmembers = [1, \"a\"]\n"), ["a"]);
     assert_eq!(members("[workspace]\n"), Vec::<String>::new());
     assert_eq!(members("[workspace\n"), Vec::<String>::new());
+}
+
+#[test]
+fn the_suffix_of_an_entry_that_does_not_exist_moves_nowhere() {
+    let mut members = Array::new();
+    let mut value = Value::from("zz");
+
+    move_suffix(&mut members, 0, &mut value);
+
+    assert!(members.is_empty());
+    assert_eq!(value.decor().suffix(), None);
 }

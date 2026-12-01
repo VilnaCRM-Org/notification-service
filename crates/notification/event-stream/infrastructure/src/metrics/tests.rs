@@ -1,9 +1,10 @@
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use event_stream_domain::{EventType, ReadOperation, StreamMetrics as _, Transport};
 use rstest::rstest;
 
-use super::{Exposition, OTHER_TYPE, PrometheusMetrics, seconds};
+use super::{Counters, Exposition, OTHER_TYPE, PrometheusMetrics, seconds};
 
 fn event_type(name: &str) -> EventType {
     EventType::new(name.to_owned()).unwrap()
@@ -446,4 +447,32 @@ fn the_registry_is_shared_between_threads() {
         ),
         "1000"
     );
+}
+
+#[test]
+fn a_key_outside_the_fixed_set_of_a_counter_group_is_ignored() {
+    let counters = Counters::new([1_u8]);
+
+    counters.add(2, 5);
+    counters.add(1, 3);
+
+    assert_eq!(counters.0.len(), 1);
+    assert_eq!(counters.0[&1].load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_connection_of_a_transport_that_is_not_registered_changes_nothing() {
+    let mut metrics = registry();
+    metrics.connections.remove(&Transport::Ws);
+
+    metrics.connection_opened(Transport::Ws);
+    metrics.connection_opened(Transport::Sse);
+    metrics.connection_closed(Transport::Ws);
+
+    let text = exposition(&metrics);
+    assert_eq!(
+        sample(&text, "notification_subscribers{transport=\"sse\"}"),
+        "1"
+    );
+    assert!(!text.contains("notification_subscribers{transport=\"ws\"}"));
 }

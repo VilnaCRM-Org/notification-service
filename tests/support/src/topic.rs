@@ -110,7 +110,6 @@ impl TopicProbe for ScriptedTopicProbe {
 pub struct PanickingTopicProbe;
 
 impl PanickingTopicProbe {
-    #[expect(clippy::panic, reason = "the panicking probe exists to panic")]
     fn panic() -> ! {
         panic!("the round panics")
     }

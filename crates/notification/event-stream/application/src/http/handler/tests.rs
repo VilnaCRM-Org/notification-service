@@ -201,8 +201,7 @@ async fn send_request(state: EventStreamState, request: Request<Body>) -> Reply 
         let content_type = parts
             .headers
             .get(CONTENT_TYPE)
-            .map(|value| value.to_str().unwrap().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|value| value.to_str().unwrap().to_owned());
         Reply {
             status: parts.status,
             content_type,
