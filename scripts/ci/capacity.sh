@@ -306,11 +306,12 @@ client_loop &
 client_pid=$!
 background_pids+=("${client_pid}")
 
-# One line for each change of a pod: name, deletion time and exit status of the container, tab separated.
+# One line for each change of a pod: name, deletion time and exit status of the container, separated by `|`. Not by
+# tabs: `kubectl get --watch` aligns its output and turns a tab into spaces.
 pods_log="${results}/restart-pods.tsv"
 : > "${pods_log}"
 "${kube[@]}" get pods --selector "app.kubernetes.io/name=notification-service" --watch \
-  --output 'jsonpath={.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}' \
+  --output 'jsonpath={.metadata.name}{"|"}{.metadata.deletionTimestamp}{"|"}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}' \
   > "${pods_log}" 2> /dev/null &
 watch_pid=$!
 background_pids+=("${watch_pid}")
@@ -379,7 +380,7 @@ else
   record "restart-load" "the K6 runs covered ${covered} of the ${window} seconds of the rollout"
 fi
 
-exits="$(awk -F '\t' '$3 != "" { print $1, $3 }' "${pods_log}" | sort -u)"
+exits="$(awk -F '|' '{ gsub(/[[:space:]]/, "") } $3 != "" { print $1, $3 }' "${pods_log}" | sort -u)"
 old_pods="$(awk '{ print $1 }' <<< "${exits}" | grep -c . || true)"
 if [[ -z "${exits}" || "${old_pods}" -lt 2 ]]; then
   record "restart-exit-status" "FAILED: the watch saw ${old_pods} terminated pods, two were expected"
