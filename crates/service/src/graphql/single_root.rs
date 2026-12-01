@@ -53,6 +53,19 @@ pub(crate) fn check(request: &mut async_graphql::Request) -> Result<(), ServerEr
     breach(&operation.selection_set.node.items).map_or(Ok(()), |pos| Err(violation(pos)))
 }
 
+/// Whether the operation that runs is a mutation. `false` when the document does not parse or
+/// names no runnable operation, which async-graphql answers.
+///
+/// The document is parsed once and cached in `request`, which the execution then reuses.
+pub(crate) fn runs_a_mutation(request: &mut async_graphql::Request) -> bool {
+    let operation_name = request.operation_name.clone();
+    let Ok(document) = request.parsed_query() else {
+        return false;
+    };
+    runnable(document, operation_name.as_deref())
+        .is_some_and(|operation| operation.ty == OperationType::Mutation)
+}
+
 /// The operation that runs, chosen as async-graphql's `prepare_request` chooses it: the operation
 /// that `operation_name` names among named operations, or the only operation when no name is
 /// given. `None` where async-graphql reports an error instead: a name for an anonymous operation,

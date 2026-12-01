@@ -16,6 +16,7 @@
 
 use std::convert::Infallible;
 use std::io::Write as _;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -30,7 +31,7 @@ use futures_util::future::{self, FutureExt as _};
 use futures_util::stream::{self, BoxStream, Fuse, Stream, StreamExt as _};
 use shared_application::http::Problem;
 
-use crate::graphql::schema::ApiSchema;
+use crate::graphql::schema::{ApiSchema, RefusalSchema, refusal};
 use crate::graphql::single_root;
 
 /// The comment block: the first block of every event stream (FR-17).
@@ -45,6 +46,11 @@ const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering
 /// The result written if a result could not be encoded, which `serde_json` never refuses for an
 /// execution result.
 const UNENCODABLE: &[u8] = br#"{"data":null,"errors":[{"message":"Internal server error"}]}"#;
+
+/// The schema that answers a mutation, which an event stream never runs: the schema as it was
+/// before the mutation root existed, so that the document error is the one clients have always
+/// got (ADR 0030). Built once.
+static REFUSAL: LazyLock<RefusalSchema> = LazyLock::new(refusal);
 
 /// The first capacity of the buffer of a chunk, in bytes.
 const BLOCK_CAPACITY: usize = 512;
@@ -69,7 +75,8 @@ struct MissingStreamState;
 ///
 /// A subscription that breaks the one-root-field rule is answered as a single result with the
 /// rule's error, after the keep-alive read and before any resolver runs; it logs nothing (FR-14,
-/// FR-22).
+/// FR-22). A mutation is never run on an event stream: it is answered as a single result with the
+/// document error of a schema without a mutation root, as before the root existed (ADR 0030).
 ///
 /// The link carries `last_event_id` to the field and reports its phase back. Dropping this future
 /// before it answers, as the request budget does, drops the operation and with it any subscriber
@@ -84,6 +91,10 @@ pub(crate) async fn respond(
         return Problem::internal(&MissingStreamState).into_response();
     };
     let keep_alive = state.settings.keep_alive;
+    if single_root::runs_a_mutation(&mut request) {
+        let result = REFUSAL.execute(request).await;
+        return stream_answer(single_result(Some(result)));
+    }
     if let Err(error) = single_root::check(&mut request) {
         let result = async_graphql::Response::from_errors(vec![error]);
         return stream_answer(single_result(Some(result)));

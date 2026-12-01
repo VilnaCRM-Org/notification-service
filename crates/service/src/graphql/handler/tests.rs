@@ -32,7 +32,7 @@ use tracing::Level;
 use super::*;
 use crate::config::AppEnv;
 use crate::graphql::QueryStringLimit;
-use crate::graphql::schema::{MAX_COMPLEXITY, Query, Subscription, builder};
+use crate::graphql::schema::{MAX_COMPLEXITY, Mutation, Query, Subscription, builder};
 use crate::http::security_headers;
 
 /// The bound of every awaited call of the tests on a node's state.
@@ -45,8 +45,7 @@ const TRANSPORT_ERROR: &str = "Subscriptions are not supported on this transport
 const SUBSCRIPTION: &str = r#"subscription { events(types: ["a"]) { id } }"#;
 
 /// A builder of the schema, before its data is complete.
-type ApiSchemaBuilder =
-    async_graphql::SchemaBuilder<Query, async_graphql::EmptyMutation, Subscription>;
+type ApiSchemaBuilder = async_graphql::SchemaBuilder<Query, Mutation, Subscription>;
 
 fn router_of(schema: ApiSchema) -> Router {
     Router::new()

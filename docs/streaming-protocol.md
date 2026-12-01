@@ -318,7 +318,7 @@ The GraphQL endpoint `/api/graphql` serves the subscription `events`, and every 
 
 ### The field and the event object
 
-The schema has a subscription root with one field and no mutation root; the query root is unchanged:
+The schema has a subscription root with one field; the query root and the mutation root are those of the notification history (see [Mutations](#mutations)), which the subscription does not touch:
 
 ```graphql
 type Subscription {
@@ -407,7 +407,7 @@ A `GET /api/graphql` that gets the event stream (see [Choosing the event stream]
 - `operationName`, optional;
 - `variables` and `extensions`, optional, each a JSON-encoded object.
 
-Unknown parameters are ignored. The `Last-Event-ID` header is read as on POST; a browser sends it by itself when it reconnects. A GET that runs a query is answered as on POST (see [Queries over Server-Sent Events](#queries-over-server-sent-events)); a mutation cannot run, because the schema has no mutation root. The subscription of the POST example, as a GET:
+Unknown parameters are ignored. The `Last-Event-ID` header is read as on POST; a browser sends it by itself when it reconnects. A GET that runs a query is answered as on POST (see [Queries over Server-Sent Events](#queries-over-server-sent-events)); a mutation does not run on an event stream (see [Mutations](#mutations)). The subscription of the POST example, as a GET:
 
 ```http
 GET /api/graphql?query=subscription%20(%24types%3A%20%5BString!%5D!)%20%7B%20events(types%3A%20%24types)%20%7B%20id%20type%20data%20%7D%20%7D&variables=%7B%22types%22%3A%5B%22user.created%22%2C%22order.paid%22%5D%7D HTTP/1.1
@@ -446,7 +446,7 @@ The body is a sequence of blocks, UTF-8 with LF line ends, each ending with an e
 
 ### Queries over Server-Sent Events
 
-A query sent with the event stream, in either form, runs completely before the head, inside `HTTP_REQUEST_TIMEOUT`. It is answered with the head, the comment, exactly one `next` with its execution result, then `complete`, then the end of the body. The result is the one the JSON transport answers for the same request in the same state, field errors included (for example the `VALIDATION_FAILED` of the page limits of `eventTypes`); introspection queries are answered the same way. A query ignores `Last-Event-ID`, takes no subscriber slot and is never refused by the hub, also not on a node that is starting. A mutation is answered as a document error, because the schema has no mutation root. With `EVENT_TYPES` holding `user.created` and `order.paid`, the query `{ eventTypes { name } }` is answered with these blocks after the head:
+A query sent with the event stream, in either form, runs completely before the head, inside `HTTP_REQUEST_TIMEOUT`. It is answered with the head, the comment, exactly one `next` with its execution result, then `complete`, then the end of the body. The result is the one the JSON transport answers for the same request in the same state, field errors included (for example the `VALIDATION_FAILED` of the page limits of `eventTypes`); introspection queries are answered the same way. A query ignores `Last-Event-ID`, takes no subscriber slot and is never refused by the hub, also not on a node that is starting. A mutation is answered as a document error and does not run (see [Mutations](#mutations)). With `EVENT_TYPES` holding `user.created` and `order.paid`, the query `{ eventTypes { name } }` is answered with these blocks after the head:
 
 ```text
 :
@@ -511,9 +511,13 @@ data:
 - a variable that cannot be coerced;
 - more than one operation without `operationName`, or an unknown `operationName`;
 - a depth above 16 or a complexity above 1 000, among them a second selection of `Event.data` (see [The field and the event object](#the-field-and-the-event-object));
-- a mutation, because the schema has no mutation root.
+- a mutation, which an event stream never runs (see [Mutations](#mutations)); the error is the one of a schema without a mutation root, `Schema is not configured for mutations.`, as it was before the history added its mutation root.
 
 These messages may quote parts of the client's own request (a source line of a parse error; a field, argument, variable, fragment or operation name), exactly as on the JSON transport, and they are returned only to the requesting client. The errors that the service writes itself, of invalid arguments and of the root rule, hold no value of the request.
+
+### Mutations
+
+The schema has a mutation root since [ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md): `markNotificationRead(userId: String!, id: ID!): Boolean!`, `markAllNotificationsRead(userId: String!): Boolean!` and `deleteNotification(userId: String!, id: ID!): Boolean!`, the operations of the owner on the notification history, next to the query fields `notifications(userId: String!, cursor: String, limit: Int! = 30)` and `unreadNotificationCount(userId: String!)`. The JSON transport (`POST /api/graphql` without a negotiated event stream) runs them. A mutation never runs on an event stream, whether a POST or a GET asks for it: the transport answers it as one `next` block that holds the document error `Schema is not configured for mutations.` and then `complete`, exactly as before the root existed, so a client that opens an event stream for a mutation, for example an `EventSource` whose URL is a link, cannot change the history. An operation that fails is an error of the result with `extensions.code`: `VALIDATION_FAILED` with the violations of the REST problem for an input that breaks its rules, `NOT_FOUND` with the one text `The notification was not found.` for a notification that does not exist, belongs to another user or is deleted, and `SERVICE_UNAVAILABLE` with the text `The notification history is unavailable.` while the history is disabled or its database cannot be reached.
 
 ### The cursor of a GraphQL subscription
 

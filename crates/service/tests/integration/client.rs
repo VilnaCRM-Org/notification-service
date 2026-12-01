@@ -43,6 +43,19 @@ pub(crate) async fn send(address: SocketAddr, method: &str, path: &str) -> Answe
     Answer::parse(&String::from_utf8(raw).unwrap())
 }
 
+/// Posts the JSON `body` to `path` with `connection: close` and reads the whole answer.
+pub(crate) async fn post_json(address: SocketAddr, path: &str, body: &str) -> Answer {
+    let mut stream = dial(address).await;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    bounded(stream.write_all(request.as_bytes())).await.unwrap();
+    let mut raw = Vec::new();
+    bounded(stream.read_to_end(&mut raw)).await.unwrap();
+    Answer::parse(&String::from_utf8(raw).unwrap())
+}
+
 /// The body of the status route of the node at `address`.
 pub(crate) async fn status(address: SocketAddr) -> Value {
     let answer = get(address, "/api/events/status").await;

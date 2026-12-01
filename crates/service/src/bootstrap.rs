@@ -344,7 +344,8 @@ struct States {
 }
 
 /// The health service over `probes` and the probe of the event stream, the `GraphQL` schema and
-/// the router with its middleware. The schema data holds the state of the event stream, the bound
+/// the router with its middleware. The schema data holds the state of the event stream and of the
+/// history, the bound
 /// of a GET query string, `HTTP_MAX_BODY_BYTES` (FR-4), which applies below the 65 521 bytes the
 /// HTTP server lets through on an HTTP/1.1 connection (decision M6), and whether a GET that does
 /// not negotiate the event stream gets the explorer page, in `dev` only (FR-5).
@@ -366,6 +367,7 @@ fn assemble_router(
     };
     let schema = schema::builder()
         .data(event_stream.clone())
+        .data(history.clone())
         .data(QueryStringLimit {
             max_bytes: config.max_body_bytes,
         })

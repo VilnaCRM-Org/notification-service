@@ -16,11 +16,20 @@ use event_stream_application::{
     Subscriptions, TailState, Window,
 };
 use event_stream_domain::{Cursor, Sequence, TopicReplay};
+use history_application::{HistoryApi, HistoryOperations, UnreadNotifier};
+use history_domain::{
+    HistoryState, HistoryStatus, Notification, NotificationId, NotificationRepository, OccurredAt,
+    OwnerId, Parameters, TypeCode,
+};
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use serde_json::{Value, json};
 use test_support::bus::FakeQueryBus;
 use test_support::fixture::stored_event;
+use test_support::history::{
+    FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
+    StaticHistoryStatus,
+};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
 use test_support::topic::ScriptedTopicReplay;
@@ -29,7 +38,7 @@ use tokio::time::{Instant, timeout};
 use tracing::Level;
 
 use super::{COMPLETE, KEEP_ALIVE, next_block, push_next_block, respond};
-use crate::graphql::schema::{ApiSchema, MAX_COMPLEXITY, MAX_DEPTH, builder};
+use crate::graphql::schema::{ApiSchema, MAX_COMPLEXITY, MAX_DEPTH, builder, refusal};
 
 /// The bound of every awaited call of these tests; the clock is paused where a wait must pass.
 const WAIT: Duration = Duration::from_secs(5);
@@ -637,7 +646,6 @@ fn of_complexity(complexity: usize) -> String {
 #[case::a_query("{ eventTypes { name } }")]
 #[case::the_status_query("{ eventStreamStatus { state subscribers } }")]
 #[case::an_introspection_query("{ __schema { queryType { name } subscriptionType { name } } }")]
-#[case::a_mutation("mutation { eventTypes { name } }")]
 #[case::a_document_that_does_not_parse("{ eventTypes { name }")]
 #[case::an_unknown_field("{ unknownField }")]
 #[case::a_field_error("{ eventTypes(page: 0) { name } }")]
@@ -656,6 +664,114 @@ async fn a_query_or_a_document_error_is_one_next_block_then_complete_like_the_js
     assert_eq!(written, single(&expected));
     assert_only_protocol_blocks(&written);
     assert_eq!(node.subscribers(), 0);
+}
+
+/// A history over the fakes whose owner `owner-a` has two unread notifications.
+fn history_with_two_unread() -> (
+    HistoryApi,
+    FakeNotificationRepository,
+    RecordingUnreadPublisher,
+) {
+    let repository = FakeNotificationRepository::new();
+    for number in 1..=2_u32 {
+        repository.seed(Notification {
+            id: NotificationId::parse(&format!("00000000-0000-4000-8000-{number:012}")).unwrap(),
+            owner: OwnerId::new("owner-a".to_owned()).unwrap(),
+            type_code: TypeCode::new("order.paid".to_owned()).unwrap(),
+            occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
+            parameters: Parameters::default(),
+            read: false,
+        });
+    }
+    let publisher = RecordingUnreadPublisher::new();
+    let shared: Arc<dyn NotificationRepository> = Arc::new(repository.clone());
+    let notifier = UnreadNotifier::new(
+        Arc::clone(&shared),
+        Arc::new(publisher.clone()),
+        Arc::new(RecordingHistoryMetrics::new()),
+    );
+    let api = HistoryApi {
+        operations: Some(HistoryOperations::new(&shared, &notifier)),
+        status: Arc::new(StaticHistoryStatus(HistoryStatus {
+            state: HistoryState::Ready,
+            database_reachable: true,
+            consumer_running: true,
+        })),
+    };
+    (api, repository, publisher)
+}
+
+#[rstest]
+#[case::a_valid_mutation(r#"mutation { markAllNotificationsRead(userId: "owner-a") }"#, None)]
+#[case::a_delete(
+    r#"mutation { deleteNotification(userId: "owner-a", id: "00000000-0000-4000-8000-000000000001") }"#,
+    None
+)]
+#[case::an_unknown_field("mutation { eventTypes { name } }", None)]
+#[case::a_named_mutation_among_queries(
+    r#"query Q { __typename } mutation M { markAllNotificationsRead(userId: "owner-a") }"#,
+    Some("M")
+)]
+#[tokio::test]
+async fn a_mutation_is_the_document_error_of_a_schema_without_a_mutation_root_and_runs_nothing(
+    #[case] document: &str,
+    #[case] operation: Option<&str>,
+) {
+    let (history, repository, publisher) = history_with_two_unread();
+    let node = Node::ready();
+    let schema = builder().data(node.state.clone()).data(history).finish();
+    let request = || {
+        let request = Request::new(document);
+        operation.map_or_else(
+            || request,
+            |name| Request::new(document).operation_name(name),
+        )
+    };
+    let before_root_existed = serde_json::to_string(&refusal().execute(request()).await).unwrap();
+
+    let response = timeout(WAIT, respond(&schema, request(), None))
+        .await
+        .expect("respond answers in time");
+
+    assert_event_stream_head(&response);
+    let written = chunks(response).await;
+    assert_eq!(written, single(&before_root_existed));
+    let result = single_result(&written);
+    assert_eq!(result["data"], Value::Null);
+    assert_eq!(
+        result["errors"][0]["message"],
+        "Schema is not configured for mutations."
+    );
+    assert_eq!(
+        repository
+            .notifications()
+            .iter()
+            .filter(|n| !n.read)
+            .count(),
+        2
+    );
+    assert!(publisher.published().is_empty(), "the mutation did not run");
+    assert_eq!(node.subscribers(), 0);
+}
+
+#[tokio::test]
+async fn a_query_of_a_document_with_a_mutation_runs_when_the_operation_name_picks_it() {
+    let (history, _repository, _publisher) = history_with_two_unread();
+    let node = Node::ready();
+    let schema = builder().data(node.state.clone()).data(history).finish();
+    let request = Request::new(
+        r#"query Q { unreadNotificationCount(userId: "owner-a") } mutation M { markAllNotificationsRead(userId: "owner-a") }"#,
+    )
+    .operation_name("Q");
+
+    let response = timeout(WAIT, respond(&schema, request, None))
+        .await
+        .expect("respond answers in time");
+
+    assert_eq!(
+        single_result(&chunks(response).await),
+        json!({"data": {"unreadNotificationCount": 2}})
+    );
 }
 
 #[tokio::test]

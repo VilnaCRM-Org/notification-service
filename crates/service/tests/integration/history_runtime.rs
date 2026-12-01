@@ -8,7 +8,7 @@ use shared_infrastructure::persistence::MIGRATOR;
 use sqlx::PgPool;
 
 use crate::broker::{TYPE, TestTopic, bootstrap_servers, envelope_id, unique_name};
-use crate::client::{get, local, send, wait_for};
+use crate::client::{get, local, post_json, send, wait_for};
 use crate::limit::LIMIT;
 use crate::support::{Scratch, database_url, serve};
 
@@ -108,6 +108,12 @@ async fn the_consumer_stores_the_records_once_the_owner_operations_work_and_the_
         .get("/api/notifications/unread-count?userId=owner-b")
         .await;
     let last_page = owner.get("/api/notifications?userId=owner-a").await;
+    let graphql_page = owner
+        .graphql(r#"{ notifications(userId: "owner-a") { items { id parameters } nextCursor } }"#)
+        .await;
+    let graphql_mark = owner
+        .graphql(r#"mutation { markAllNotificationsRead(userId: "owner-a") }"#)
+        .await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
@@ -144,6 +150,23 @@ async fn the_consumer_stores_the_records_once_the_owner_operations_work_and_the_
     assert_eq!(other_owner.body, r#"{"unread":0}"#);
     let remaining: Value = serde_json::from_str(&last_page.body).unwrap();
     assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
+    let graphql: Value = serde_json::from_str(&graphql_page.body).unwrap();
+    let rest_item = &remaining["items"][0];
+    let graphql_item = &graphql["data"]["notifications"]["items"][0];
+    assert_eq!(graphql_item["id"], rest_item["id"]);
+    assert_eq!(graphql_item["parameters"], rest_item["parameters"]);
+    assert_eq!(
+        graphql["data"]["notifications"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(graphql["data"]["notifications"]["nextCursor"], Value::Null);
+    assert_eq!(
+        serde_json::from_str::<Value>(&graphql_mark.body).unwrap(),
+        json!({"data": {"markAllNotificationsRead": true}})
+    );
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
 }
@@ -168,6 +191,16 @@ impl Owner {
 
     async fn send(&self, method: &str, path: &str) -> crate::support::Answer {
         send(self.address, method, path).await
+    }
+
+    /// The answer of the GraphQL endpoint to `query` on the JSON transport.
+    async fn graphql(&self, query: &str) -> crate::support::Answer {
+        post_json(
+            self.address,
+            "/api/graphql",
+            &json!({ "query": query }).to_string(),
+        )
+        .await
     }
 
     /// The unread count of `owner-a`.

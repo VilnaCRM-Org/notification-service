@@ -8,6 +8,7 @@
 pub mod consume;
 pub mod envelope;
 pub mod error;
+pub mod graphql;
 pub mod http;
 pub mod owner;
 pub mod settings;
@@ -19,6 +20,7 @@ pub mod unread;
 pub use consume::ConsumeHistory;
 pub use envelope::{Envelope, read_envelope};
 pub use error::HistoryFailure;
+pub use graphql::{NotificationsMutation, NotificationsQuery};
 pub use http::{HistoryApi, HistoryOperations};
 pub use owner::{
     DeleteNotification, ListNotifications, MarkAllRead, MarkRead, NotificationPage,

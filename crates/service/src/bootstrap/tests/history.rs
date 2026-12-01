@@ -158,3 +158,179 @@ async fn a_database_url_that_cannot_be_parsed_stops_the_wiring_with_a_bootstrap_
 
     assert!(matches!(error, BootstrapError::Database(_)));
 }
+
+/// The unread count of owner `u1` as the router's GraphQL answers it.
+async fn graphql_unread(app: &Router) -> Value {
+    send(app, graphql(r#"{ unreadNotificationCount(userId: "u1") }"#))
+        .await
+        .json()
+}
+
+/// A history over the fakes with two unread notifications of `u1`, and the router that serves it
+/// with the background work not running.
+fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnreadPublisher) {
+    let repository = FakeNotificationRepository::new();
+    let publisher = RecordingUnreadPublisher::new();
+    for number in [1_u32, 2] {
+        let record = paid(number);
+        let text = String::from_utf8(record.value.unwrap()).unwrap();
+        let envelope: Value = serde_json::from_str(&text).unwrap();
+        repository.seed(history_domain::Notification {
+            id: history_domain::NotificationId::parse(envelope["id"].as_str().unwrap()).unwrap(),
+            owner: history_domain::OwnerId::new("u1".to_owned()).unwrap(),
+            type_code: history_domain::TypeCode::new("order.paid".to_owned()).unwrap(),
+            occurred_at: history_domain::OccurredAt::parse("2026-11-14T10:00:00Z".to_owned())
+                .unwrap(),
+            parameters: history_domain::Parameters::default(),
+            read: false,
+        });
+    }
+    let health = Arc::new(HistoryHealth::enabled());
+    let mut adapters = adapters();
+    adapters.history = Some(HistoryAdapters {
+        repository: Arc::new(repository.clone()),
+        publisher: Arc::new(publisher.clone()),
+        source: SourceFactory::new(|| Box::new(ScriptedEventSource::new())),
+        metrics: Arc::new(StatusMetrics::new(
+            Arc::clone(&health),
+            Arc::new(RecordingHistoryMetrics::new()),
+        )),
+        health,
+    });
+    (
+        router(adapters, &config_with_history()).unwrap(),
+        repository,
+        publisher,
+    )
+}
+
+#[tokio::test]
+async fn the_json_transport_runs_the_queries_and_the_mutations_of_the_history() {
+    let (app, repository, publisher) = router_with_two_unread();
+
+    let page = send(
+        &app,
+        graphql(
+            r#"{ notifications(userId: "u1") { items { id type occurredAt read parameters } nextCursor } }"#,
+        ),
+    )
+    .await;
+    let before = graphql_unread(&app).await;
+    let marked = send(
+        &app,
+        graphql(r#"mutation { markAllNotificationsRead(userId: "u1") }"#),
+    )
+    .await;
+    let after = graphql_unread(&app).await;
+
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(
+        page.json()["data"]["notifications"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{}",
+        page.body
+    );
+    assert!(page.json().get("errors").is_none(), "{}", page.body);
+    assert_eq!(before["data"]["unreadNotificationCount"], 2);
+    assert_eq!(
+        marked.json(),
+        serde_json::json!({"data": {"markAllNotificationsRead": true}})
+    );
+    assert_eq!(after["data"]["unreadNotificationCount"], 0);
+    assert!(repository.notifications().iter().all(|n| n.read));
+    assert_eq!(publisher.published(), vec![("u1".to_owned(), 0)]);
+}
+
+fn event_stream_post(query: &str) -> Request<Body> {
+    Request::post("/api/graphql")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::from(
+            serde_json::json!({ "query": query }).to_string(),
+        ))
+        .unwrap()
+}
+
+fn event_stream_get(query: &str) -> Request<Body> {
+    let encoded: String = query
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect();
+    Request::get(format!("/api/graphql?query={encoded}"))
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_mutation_that_asks_for_an_event_stream_is_refused_as_before_the_root_existed() {
+    let (app, repository, publisher) = router_with_two_unread();
+    let document = r#"mutation { markAllNotificationsRead(userId: "u1") }"#;
+
+    let posted = send(&app, event_stream_post(document)).await;
+    let fetched = send(&app, event_stream_get(document)).await;
+    let counted = graphql_unread(&app).await;
+
+    for answer in [&posted, &fetched] {
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(
+            answer
+                .headers
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|value| value == "text/event-stream"),
+            "{:?}",
+            answer.headers
+        );
+        assert!(
+            answer
+                .body
+                .contains(r#""message":"Schema is not configured for mutations.""#),
+            "{}",
+            answer.body
+        );
+        assert!(
+            answer.body.contains(r#"{"data":null,"errors":["#),
+            "{}",
+            answer.body
+        );
+    }
+    assert_eq!(counted["data"]["unreadNotificationCount"], 2);
+    assert!(repository.notifications().iter().all(|n| !n.read));
+    assert_eq!(publisher.published(), Vec::<(String, u64)>::new());
+}
+
+#[tokio::test]
+async fn a_query_that_asks_for_an_event_stream_runs_and_a_disabled_history_is_unavailable() {
+    let (app, _repository, _publisher) = router_with_two_unread();
+    let disabled = router(adapters(), &config_with_history()).unwrap();
+    let document = r#"{ unreadNotificationCount(userId: "u1") }"#;
+
+    let enabled = send(&app, event_stream_post(document)).await;
+    let refused = send(&app, graphql(document)).await;
+    let refused_mutation = send(
+        &disabled,
+        graphql(r#"mutation { markAllNotificationsRead(userId: "u1") }"#),
+    )
+    .await;
+
+    assert!(
+        enabled
+            .body
+            .contains(r#"{"data":{"unreadNotificationCount":2}}"#),
+        "{}",
+        enabled.body
+    );
+    assert_eq!(refused.json()["data"]["unreadNotificationCount"], 2);
+    let error = &refused_mutation.json()["errors"][0];
+    assert_eq!(error["extensions"]["code"], "SERVICE_UNAVAILABLE");
+    assert_eq!(error["message"], "The notification history is unavailable.");
+}
