@@ -68,6 +68,23 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                         }
                     }
                 }
+                group "Notification/History" {
+                    group "Notification/History/Domain" {
+                        historyDomain = component "history-domain" "The history domain errors." "Rust crate" {
+                            tags "Domain"
+                        }
+                    }
+                    group "Notification/History/Application" {
+                        historyApplication = component "history-application" "The application layer of the notification history." "Rust crate" {
+                            tags "Application"
+                        }
+                    }
+                    group "Notification/History/Infrastructure" {
+                        historyInfrastructure = component "history-infrastructure" "The adapters of the notification history." "Rust crate" {
+                            tags "Infrastructure"
+                        }
+                    }
+                }
                 compositionRoot -> sharedApplication "Uses fallbacks and middleware"
                 compositionRoot -> sharedInfrastructure "Builds buses and cache"
                 compositionRoot -> healthCheckApplication "Mounts the health route"

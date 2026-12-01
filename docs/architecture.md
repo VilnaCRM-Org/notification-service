@@ -20,13 +20,14 @@ Application and Infrastructure never depend on each other. A handler therefore c
 
 ## Crates and bounded contexts
 
-The workspace has thirteen crates: nine layer crates (three bounded contexts times three layers), the composition root `service` (a library plus the binary), the test-double crate `test-support`, the Gherkin suite `e2e-tests` and the tooling crate `xtask`.
+The workspace has sixteen crates: twelve layer crates (four bounded contexts times three layers), the composition root `service` (a library plus the binary), the test-double crate `test-support`, the Gherkin suite `e2e-tests` and the tooling crate `xtask`.
 
 | Bounded context | Purpose | Crates |
 | --- | --- | --- |
 | `shared` | The shared kernel: aggregate root, domain event, bus ports and their in-process adapters, technical ports and adapters, the problem type and the problem-aware extractors | `shared-domain`, `shared-application`, `shared-infrastructure` |
 | `health-check` | The readiness check: the probe port, the orchestration of the probes, and the cache probe (the probe of the event stream lives in the composition root, because the two contexts may not depend on each other) | `health-check-domain`, `health-check-application`, `health-check-infrastructure` |
 | `event-stream` | The event delivery hub: the catalog of event types (`EVENT_TYPES`), the tail of the Kafka topic, the memory window, the hub that fans events out to subscribers, the subscriptions with resume and replay, the SSE and WebSocket routes, the GraphQL subscription field, the node status, and the Kafka adapter behind the topic ports (see [The event stream](#the-event-stream)) | `event-stream-domain`, `event-stream-application`, `event-stream-infrastructure` |
+| `history` | The per-user notification history (issue #17): scaffolded as an empty context, it will hold the stored notifications, their use cases and the PostgreSQL adapter | `history-domain`, `history-application`, `history-infrastructure` |
 
 A crate belongs to the context named by the text its layer pattern matches in `architecture.toml` (`event-stream-domain` belongs to `event-stream`). A context may use itself and the shared kernel and nothing else, so adding a context changes no rule file. `cargo xtask new-context <group> <context>` creates the three crates and registers them in the workspace. The layer crates live at `crates/<group>/<context>/<layer>`; the shared kernel lives at `crates/shared/<layer>`; `service` is at `crates/service`, `test-support` at `tests/support/`, `e2e-tests` at `tests/e2e/` and `xtask` at `xtask/`.
 
