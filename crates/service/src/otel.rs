@@ -27,7 +27,8 @@ use crate::config::TracingConfig;
 /// The `service.name` of every exported span.
 pub const SERVICE_NAME: &str = "notification-service";
 
-/// The time one export, and the flush at shutdown, may take.
+/// The time one export, and the stop of the exporter at shutdown, may take; the SDK waits up to
+/// 5 seconds of its own for a flush.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The path the OTLP/HTTP protocol appends to the base URL of the collector.
