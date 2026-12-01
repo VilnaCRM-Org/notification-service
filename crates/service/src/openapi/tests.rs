@@ -30,7 +30,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 /// The operations of FR-26, ADR 0027 and ADR 0030: method, path, operation id and tag, in the order
 /// of the document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 13] = [
+const OPERATIONS: [(&str, &str, &str, &str); 18] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -68,8 +68,38 @@ const OPERATIONS: [(&str, &str, &str, &str); 13] = [
     ("get", "/api/health", "api_health_get", "HealthCheck"),
     (
         "get",
+        "/api/notifications",
+        "api_notifications_get",
+        "Notification",
+    ),
+    (
+        "post",
+        "/api/notifications/mark-all-read",
+        "api_notifications_mark_all_read_post",
+        "Notification",
+    ),
+    (
+        "get",
         "/api/notifications/status",
         "api_notifications_status_get",
+        "Notification",
+    ),
+    (
+        "get",
+        "/api/notifications/unread-count",
+        "api_notifications_unread_count_get",
+        "Notification",
+    ),
+    (
+        "delete",
+        "/api/notifications/{id}",
+        "api_notifications_id_delete",
+        "Notification",
+    ),
+    (
+        "put",
+        "/api/notifications/{id}/read",
+        "api_notifications_id_read_put",
         "Notification",
     ),
     ("get", "/metrics", "metrics_get", "Metrics"),
@@ -151,6 +181,41 @@ fn json_document() -> Value {
     "api_graphql_get",
     "GraphQL",
     ("Runs the GraphQL operation of the query string as an event stream.", GET_TEXT, "200 400 405 414 422 503 default")
+)]
+#[case(
+    "/api/notifications",
+    "get",
+    "api_notifications_get",
+    "Notification",
+    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/unread-count",
+    "get",
+    "api_notifications_unread_count_get",
+    "Notification",
+    ("Retrieves the unread count of an owner.", "Returns the exact number of the unread, not deleted notifications of `userId`. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/{id}/read",
+    "put",
+    "api_notifications_id_read_put",
+    "Notification",
+    ("Marks a notification read.", "Marks the notification `id` of `userId` read; marking one that is read already succeeds. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).", "204 400 404 422 503 default")
+)]
+#[case(
+    "/api/notifications/mark-all-read",
+    "post",
+    "api_notifications_mark_all_read_post",
+    "Notification",
+    ("Marks every notification of an owner read.", "Marks every unread notification of `userId` read. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503).", "204 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/{id}",
+    "delete",
+    "api_notifications_id_delete",
+    "Notification",
+    ("Deletes a notification.", "Deletes the notification `id` of `userId`; a replay of its event does not bring it back. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).", "204 400 404 422 503 default")
 )]
 #[case(
     "/api/notifications/status",
@@ -903,9 +968,12 @@ fn defines_exactly_the_schemas_of_the_table() {
             "GraphQLEvent",
             "GraphQLRequest",
             "GraphQLResponse",
+            "Notification",
             "NotificationHistoryStatus",
+            "NotificationPage",
             "Problem",
             "SseFrame",
+            "UnreadCount",
             "Violation"
         ]
     );

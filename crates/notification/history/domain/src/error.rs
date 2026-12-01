@@ -4,6 +4,9 @@
 /// rejected value, because a value may be an owner id or a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidValue {
+    /// The request names no owner: the `userId` parameter is missing.
+    #[error("A user id is required.")]
+    OwnerRequired,
     /// The owner id has fewer than 1 or more than 128 characters.
     #[error("A user id must contain between 1 and 128 characters.")]
     OwnerLength,
@@ -47,7 +50,7 @@ impl InvalidValue {
     #[must_use]
     pub const fn field(self) -> &'static str {
         match self {
-            Self::OwnerLength | Self::OwnerPattern => "userId",
+            Self::OwnerRequired | Self::OwnerLength | Self::OwnerPattern => "userId",
             Self::NotificationId => "id",
             Self::TypeLength | Self::TypePattern => "type",
             Self::OccurredAt => "occurredAt",
@@ -60,10 +63,11 @@ impl InvalidValue {
         }
     }
 
-    /// The machine-readable violation code: `length`, `pattern`, `format` or `range`.
+    /// The machine-readable violation code: `required`, `length`, `pattern`, `format` or `range`.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::OwnerRequired => "required",
             Self::OwnerLength | Self::TypeLength | Self::ParameterText => "length",
             Self::OwnerPattern | Self::TypePattern | Self::ParameterName => "pattern",
             Self::NotificationId | Self::OccurredAt | Self::ParameterNumber | Self::Cursor => {

@@ -1,5 +1,6 @@
 //! The history of `service serve` against the broker and the database of the stack: the consumer
 //! group stores the scoped records of the configured type, a replay stores nothing twice, the
+//! owner operations of the REST routes read and change them, the
 //! status route reports it and the node leaves cleanly (ADR 0030, decisions D2, D8 and D12).
 
 use serde_json::{Value, json};
@@ -7,7 +8,7 @@ use shared_infrastructure::persistence::MIGRATOR;
 use sqlx::PgPool;
 
 use crate::broker::{TYPE, TestTopic, bootstrap_servers, envelope_id, unique_name};
-use crate::client::{get, local, wait_for};
+use crate::client::{get, local, send, wait_for};
 use crate::limit::LIMIT;
 use crate::support::{Scratch, database_url, serve};
 
@@ -42,7 +43,7 @@ async fn wait_for_rows(pool: &PgPool, owner: &str, expected: i64) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_consumer_group_stores_the_scoped_records_once_and_the_node_leaves_cleanly(
+async fn the_consumer_stores_the_records_once_the_owner_operations_work_and_the_node_leaves_cleanly(
     pool: PgPool,
 ) {
     MIGRATOR.run(&pool).await.unwrap();
@@ -86,6 +87,27 @@ async fn the_consumer_group_stores_the_scoped_records_once_and_the_node_leaves_c
     .await
     .unwrap();
     let status = get(address, "/api/notifications/status").await;
+    let owner = Owner { address };
+    let listed = owner.get("/api/notifications?userId=owner-a").await;
+    let before = owner.unread().await;
+    let foreign = owner.send("PUT", &read_path(3)).await;
+    let unknown = owner.send("PUT", &read_path(99)).await;
+    let marked = owner.send("PUT", &read_path(1)).await;
+    let after_one = owner.unread().await;
+    let deleted = owner
+        .send(
+            "DELETE",
+            &format!("/api/notifications/{}?userId=owner-a", envelope_id(2)),
+        )
+        .await;
+    let after_delete = owner.unread().await;
+    let marked_all = owner
+        .send("POST", "/api/notifications/mark-all-read?userId=owner-b")
+        .await;
+    let other_owner = owner
+        .get("/api/notifications/unread-count?userId=owner-b")
+        .await;
+    let last_page = owner.get("/api/notifications?userId=owner-a").await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
@@ -96,6 +118,66 @@ async fn the_consumer_group_stores_the_scoped_records_once_and_the_node_leaves_c
     assert_eq!(body["state"], "ready", "{body}");
     assert_eq!(body["databaseReachable"], true);
     assert_eq!(body["consumerRunning"], true);
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let page: Value = serde_json::from_str(&listed.body).unwrap();
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [envelope_id(2), envelope_id(1)], "newest first");
+    assert_eq!(page["items"][0]["parameters"], json!({"n": 2}));
+    assert_eq!(page["nextCursor"], Value::Null);
+    assert_eq!(before, 2);
+    assert_eq!(foreign.status, 404, "{}", foreign.body);
+    assert_eq!(unknown.status, 404);
+    assert_eq!(
+        foreign.body, unknown.body,
+        "no oracle on the owner of an id"
+    );
+    assert_eq!(marked.status, 204, "{}", marked.body);
+    assert_eq!(after_one, 1);
+    assert_eq!(deleted.status, 204, "{}", deleted.body);
+    assert_eq!(after_delete, 0);
+    assert_eq!(marked_all.status, 204, "{}", marked_all.body);
+    assert_eq!(other_owner.body, r#"{"unread":0}"#);
+    let remaining: Value = serde_json::from_str(&last_page.body).unwrap();
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
+}
+
+/// The path that marks the notification of the envelope `number` read for `owner-a`.
+fn read_path(number: u64) -> String {
+    format!(
+        "/api/notifications/{}/read?userId=owner-a",
+        envelope_id(number)
+    )
+}
+
+/// The REST routes of the history of the served node.
+struct Owner {
+    address: std::net::SocketAddr,
+}
+
+impl Owner {
+    async fn get(&self, path: &str) -> crate::support::Answer {
+        get(self.address, path).await
+    }
+
+    async fn send(&self, method: &str, path: &str) -> crate::support::Answer {
+        send(self.address, method, path).await
+    }
+
+    /// The unread count of `owner-a`.
+    async fn unread(&self) -> u64 {
+        let answer = self
+            .get("/api/notifications/unread-count?userId=owner-a")
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        serde_json::from_str::<Value>(&answer.body).unwrap()["unread"]
+            .as_u64()
+            .unwrap()
+    }
 }

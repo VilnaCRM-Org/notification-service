@@ -54,6 +54,23 @@ async fn history_status(address: std::net::SocketAddr, state: &str) -> Value {
     waited.unwrap_or_else(|_elapsed| panic!("the history never became {state}"))
 }
 
+/// Asserts the 503 problem of a history that cannot be used.
+fn assert_unavailable(answer: &Answer) {
+    assert_eq!(answer.status, 503, "{}", answer.body);
+    assert!(
+        answer
+            .head
+            .contains("content-type: application/problem+json"),
+        "{}",
+        answer.head
+    );
+    let problem: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(
+        problem["detail"], "The notification history is unavailable.",
+        "{problem}"
+    );
+}
+
 /// Asserts the 503 problem of a node that is starting.
 fn assert_starting(answer: &Answer) {
     assert_eq!(answer.status, 503, "{}", answer.body);
@@ -271,12 +288,14 @@ async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_deli
     let health = get(address, "/api/health").await;
     let delivered = open.events(2).await;
     let history = history_status(address, "degraded").await;
+    let listed = get(address, "/api/notifications?userId=user-42").await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
 
     assert_eq!(health.status, 204, "{}", health.body);
     assert_eq!(ids(&delivered), [1, 2]);
+    assert_unavailable(&listed);
     assert_eq!(history["state"], "degraded");
     assert_eq!(
         history["databaseReachable"], false,
@@ -300,12 +319,14 @@ async fn a_binary_without_a_database_url_starts_serves_its_health_and_delivers_i
     let health = get(address, "/api/health").await;
     let delivered = open.events(2).await;
     let history = history_status(address, "degraded").await;
+    let listed = get(address, "/api/notifications?userId=user-42").await;
     let finished = server.terminate();
     topic.delete().await;
     drop(topic);
 
     assert_eq!(health.status, 204, "{}", health.body);
     assert_eq!(ids(&delivered), [1, 2]);
+    assert_unavailable(&listed);
     assert_eq!(
         history,
         json!({"state": "degraded", "databaseReachable": false, "consumerRunning": false}),

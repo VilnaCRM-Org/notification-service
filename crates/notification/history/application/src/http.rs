@@ -71,12 +71,19 @@ impl HistoryApi {
 /// The routes of the history, to be nested under `/api`.
 ///
 /// Every route is registered through `routes!`, so it is an operation of the `OpenAPI` document.
+/// The static paths `status`, `unread-count` and `mark-all-read` take precedence over `{id}`.
 pub fn router<S>() -> OpenApiRouter<S>
 where
     S: Clone + Send + Sync + 'static,
     HistoryApi: FromRef<S>,
 {
-    OpenApiRouter::new().routes(routes!(handler::history_status))
+    OpenApiRouter::new()
+        .routes(routes!(handler::list_notifications))
+        .routes(routes!(handler::unread_count))
+        .routes(routes!(handler::history_status))
+        .routes(routes!(handler::mark_all_notifications_read))
+        .routes(routes!(handler::mark_notification_read))
+        .routes(routes!(handler::delete_notification))
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ fn unavailable_is_the_503_problem_with_a_fixed_text() {
 }
 
 #[rstest]
+#[case::owner_required(InvalidValue::OwnerRequired, "userId", "required")]
 #[case::owner_length(InvalidValue::OwnerLength, "userId", "length")]
 #[case::owner_pattern(InvalidValue::OwnerPattern, "userId", "pattern")]
 #[case::notification_id(InvalidValue::NotificationId, "id", "format")]
@@ -62,4 +63,14 @@ fn a_history_error_converts_into_a_failure_that_reads_like_it() {
 
     assert_eq!(failure, HistoryFailure(HistoryError::NotFound));
     assert_eq!(failure.to_string(), HistoryError::NotFound.to_string());
+}
+
+#[test]
+fn an_invalid_value_converts_into_a_failure_with_invalid_input() {
+    let failure = HistoryFailure::from(InvalidValue::OwnerRequired);
+
+    assert_eq!(
+        failure,
+        HistoryFailure(HistoryError::InvalidInput(InvalidValue::OwnerRequired))
+    );
 }

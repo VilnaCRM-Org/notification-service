@@ -1,7 +1,7 @@
 //! The failure of a history operation and its conversion to a problem document.
 
 use axum::http::StatusCode;
-use history_domain::HistoryError;
+use history_domain::{HistoryError, InvalidValue};
 use shared_application::http::{Problem, Violation};
 
 /// A [`HistoryError`] on its way to an answer. The type exists because a conversion into the
@@ -13,6 +13,12 @@ pub struct HistoryFailure(pub HistoryError);
 impl From<HistoryError> for HistoryFailure {
     fn from(error: HistoryError) -> Self {
         Self(error)
+    }
+}
+
+impl From<InvalidValue> for HistoryFailure {
+    fn from(invalid: InvalidValue) -> Self {
+        Self(HistoryError::InvalidInput(invalid))
     }
 }
 

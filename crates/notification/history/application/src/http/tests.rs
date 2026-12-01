@@ -20,6 +20,7 @@ pub(crate) const READY: HistoryStatus = HistoryStatus {
 
 /// What a test of the routes keeps after it hands the state to the router.
 pub(crate) struct Fixture {
+    pub(crate) repository: FakeNotificationRepository,
     pub(crate) publisher: RecordingUnreadPublisher,
     pub(crate) api: HistoryApi,
 }
@@ -28,7 +29,7 @@ pub(crate) struct Fixture {
 pub(crate) fn fixture(status: HistoryStatus) -> Fixture {
     let repository = FakeNotificationRepository::new();
     let publisher = RecordingUnreadPublisher::new();
-    let shared: Arc<dyn NotificationRepository> = Arc::new(repository);
+    let shared: Arc<dyn NotificationRepository> = Arc::new(repository.clone());
     let notifier = UnreadNotifier::new(
         Arc::clone(&shared),
         Arc::new(publisher.clone()),
@@ -38,7 +39,11 @@ pub(crate) fn fixture(status: HistoryStatus) -> Fixture {
         operations: Some(HistoryOperations::new(&shared, &notifier)),
         status: Arc::new(StaticHistoryStatus(status)),
     };
-    Fixture { publisher, api }
+    Fixture {
+        repository,
+        publisher,
+        api,
+    }
 }
 
 /// A history that is disabled: no operations, the status `degraded`.
@@ -84,5 +89,5 @@ async fn the_operations_share_one_store_and_one_notifier() {
     operations.mark_all_read.run(&owner).await.unwrap();
 
     assert_eq!(fixture.publisher.published(), vec![("u1".to_owned(), 0)]);
-    assert_eq!(operations.unread.run(&owner).await.unwrap().value(), 0,);
+    assert_eq!(operations.unread.run(&owner).await.unwrap().value(), 0);
 }

@@ -20,6 +20,28 @@ GET {{baseUrl}}/api/event-types?page=1&itemsPerPage=30
 ### Event stream status of the answering instance: 200 in every life stage (state, reason, reader position, window, subscribers; 64-bit values as strings)
 GET {{baseUrl}}/api/events/status
 
+### List the notifications of a user, newest first: 200 with items and nextCursor (null on the last page); limit is 1 to 100 (default 30); 400 for a repeated parameter, 422 for a missing or malformed userId, cursor or limit (one violation, never the value), 503 while the history is disabled (DATABASE_URL unset) or its database is down
+# userId is authorized by the API gateway; the service reads no token. A notification is a stable type code plus allow-listed parameters, never a sentence.
+GET {{baseUrl}}/api/notifications?userId=user-42&limit=30
+
+### The next page of the list: cursor is the nextCursor of the previous page, ASCII digits only
+GET {{baseUrl}}/api/notifications?userId=user-42&limit=30&cursor=1043
+
+### Unread count of a user: 200 with the exact number of unread, not deleted notifications; 422, 503 as above
+GET {{baseUrl}}/api/notifications/unread-count?userId=user-42
+
+### Mark one notification read: 204, also when it is read already; 404 for a notification that does not exist, belongs to another user or is deleted (one body for the three); 422 for an id that is not a hyphenated UUID; the streams of the user get the new unread count
+PUT {{baseUrl}}/api/notifications/0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10/read?userId=user-42
+
+### Mark every notification of a user read: 204
+POST {{baseUrl}}/api/notifications/mark-all-read?userId=user-42
+
+### Delete one notification of a user: 204; 404 as for the read mark; a replay of its event does not bring it back
+DELETE {{baseUrl}}/api/notifications/0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10?userId=user-42
+
+### Status of the notification history on the answering instance: 200 with state (ready, starting or degraded), databaseReachable and consumerRunning; no owner data, answers while the database is down or the history is disabled
+GET {{baseUrl}}/api/notifications/status
+
 ### Event stream (SSE) of the listed event types: 200 text/event-stream that stays open, one frame per event, a comment line ":" after STREAM_KEEP_ALIVE without a frame; 400 for a missing types or an invalid cursor, 422 for invalid types, 503 while the node is starting, at its subscriber capacity or shutting down
 # The protocol of both streaming routes is specified in docs/streaming-protocol.md; both are operations of the OpenAPI document, which the Swagger page at /api/docs renders.
 # Each frame is "id: <id>", "event: <type>" and "data: <event>", where <event> is {"id":"<uuid>","type":"<type>","occurredAt":"<time>","data":<data>}; deduplicate by its "id".

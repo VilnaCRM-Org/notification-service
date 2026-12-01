@@ -42,6 +42,7 @@ fn an_invalid_value_converts_into_invalid_input_and_stays_its_source() {
 }
 
 #[rstest]
+#[case::owner_required(InvalidValue::OwnerRequired, "userId", "required")]
 #[case::owner_length(InvalidValue::OwnerLength, "userId", "length")]
 #[case::owner_pattern(InvalidValue::OwnerPattern, "userId", "pattern")]
 #[case::notification_id(InvalidValue::NotificationId, "id", "format")]
@@ -61,4 +62,12 @@ fn a_violation_names_its_field_and_its_code(
 ) {
     assert_eq!(invalid.field(), field);
     assert_eq!(invalid.code(), code);
+}
+
+#[test]
+fn a_missing_owner_has_its_own_fixed_text() {
+    assert_eq!(
+        InvalidValue::OwnerRequired.to_string(),
+        "A user id is required."
+    );
 }
