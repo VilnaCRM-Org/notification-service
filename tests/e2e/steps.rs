@@ -4,4 +4,5 @@ mod event_catalog;
 mod event_stream;
 mod graphql;
 mod health_check;
+mod history;
 mod http;

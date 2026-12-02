@@ -19,16 +19,22 @@ Feature: API documentation
     When GET request is sent to "/api/docs/openapi.json"
     Then the response status code should be 200
     And the OpenAPI document should hold exactly these operations:
-      | method | path                   | operationId               | tag           |
-      | GET    | /api/docs              | api_docs_get              | Documentation |
-      | GET    | /api/docs/openapi.json | api_docs_openapi_json_get | Documentation |
-      | GET    | /api/docs/{file}       | api_docs_file_get         | Documentation |
-      | GET    | /api/event-types       | api_event_types_get       | EventStream   |
-      | GET    | /api/events/status     | api_events_status_get     | EventStream   |
-      | GET    | /api/events/stream     | api_events_stream_get     | EventStream   |
-      | GET    | /api/events/ws         | api_events_ws_get         | EventStream   |
-      | GET    | /api/graphql           | api_graphql_get           | GraphQL       |
-      | POST   | /api/graphql           | api_graphql_post          | GraphQL       |
-      | GET    | /api/health            | api_health_get            | HealthCheck   |
-      | GET    | /metrics               | metrics_get               | Metrics       |
-      | GET    | /ping                  | ping_get                  | HealthCheck   |
+      | method | path                             | operationId                          | tag           |
+      | GET    | /api/docs                        | api_docs_get                         | Documentation |
+      | GET    | /api/docs/openapi.json           | api_docs_openapi_json_get            | Documentation |
+      | GET    | /api/docs/{file}                 | api_docs_file_get                    | Documentation |
+      | GET    | /api/event-types                 | api_event_types_get                  | EventStream   |
+      | GET    | /api/events/status               | api_events_status_get                | EventStream   |
+      | GET    | /api/events/stream               | api_events_stream_get                | EventStream   |
+      | GET    | /api/events/ws                   | api_events_ws_get                    | EventStream   |
+      | GET    | /api/graphql                     | api_graphql_get                      | GraphQL       |
+      | POST   | /api/graphql                     | api_graphql_post                     | GraphQL       |
+      | GET    | /api/health                      | api_health_get                       | HealthCheck   |
+      | GET    | /api/notifications               | api_notifications_get                | Notification  |
+      | POST   | /api/notifications/mark-all-read | api_notifications_mark_all_read_post | Notification  |
+      | GET    | /api/notifications/status        | api_notifications_status_get         | Notification  |
+      | GET    | /api/notifications/unread-count  | api_notifications_unread_count_get   | Notification  |
+      | DELETE | /api/notifications/{id}          | api_notifications_id_delete          | Notification  |
+      | PUT    | /api/notifications/{id}/read     | api_notifications_id_read_put        | Notification  |
+      | GET    | /metrics                         | metrics_get                          | Metrics       |
+      | GET    | /ping                            | ping_get                             | HealthCheck   |

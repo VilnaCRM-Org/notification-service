@@ -975,6 +975,7 @@ dependencies = [
  "krafka",
  "serde_json",
  "service",
+ "sqlx",
  "test-support",
  "tokio",
  "tokio-tungstenite 0.30.0",
