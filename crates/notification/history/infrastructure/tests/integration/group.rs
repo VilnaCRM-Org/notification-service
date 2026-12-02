@@ -195,7 +195,9 @@ async fn a_missing_ca_file_is_a_tls_refusal() {
 #[tokio::test]
 async fn wrong_credentials_are_a_credentials_refusal_and_never_a_tls_one() {
     let mut wrong_password = Cluster::PrivateCa.settings("notifications");
-    wrong_password.security = KafkaSecurity::SaslSsl(credentials("not-the-password"));
+    // A password derived from the real one, so that no credential is written in the source.
+    let wrong = format!("{}-wrong", crate::support::tls_password());
+    wrong_password.security = KafkaSecurity::SaslSsl(credentials(&wrong));
     let mut unknown_user = Cluster::PrivateCa.settings("notifications");
     let mut login = credentials(&crate::support::tls_password());
     "no-such-user".clone_into(&mut login.username);
