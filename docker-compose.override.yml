@@ -12,8 +12,23 @@ x-dev: &dev
     - cargo_home:/cargo
 
 services:
-  app: # no command: the dev image's CMD (watchexec) applies
+  app:
     <<: *dev
+    # Migrate the development database, then run what the dev image's CMD runs. The migration is a step of this
+    # container, not a service of its own, so that the stack starts from one image (the first compile happens here).
+    command:
+      - sh
+      - -c
+      - >-
+        cargo run --locked --quiet -p service -- migrate &&
+        exec watchexec --restart --stop-signal SIGTERM --watch crates --watch Cargo.toml --watch Cargo.lock --
+        cargo run --locked -p service -- serve
+    # Replaces the dependency of docker-compose.yml on the one-shot migrate service, which is not started here.
+    depends_on: !override
+      database:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
     environment:
       IN_DEV_CONTAINER: '1'
       # The database inside the compose network, at its in-network port: DB_PORT of .env is the published host
@@ -31,17 +46,13 @@ services:
       - '127.0.0.1:${APP_PORT:-8081}:8081'
     healthcheck:
       test: ['CMD', '/cargo-target/debug/service', 'healthcheck']
-      start_period: 600s # the first compile of the service happens in the migrate step or in this container
+      start_period: 600s # the first compile of the service happens in this container
       start_interval: 5s
 
   migrate:
-    <<: *dev
-    command: ['cargo', 'run', '--locked', '--quiet', '-p', 'service', '--', 'migrate']
-    environment:
-      # The database inside the compose network, at its in-network port (DB_PORT of .env is the host port).
-      DB_HOST: database
-      DB_PORT: '5432'
-      DATABASE_URL: !reset null
+    # The one-shot migration of the production image, for the isolated load-test stack; the development app
+    # migrates in its own command, so this service is never started with the development files.
+    profiles: [migrate]
 
   structurizr:
     image: structurizr/structurizr:2026.10.26@sha256:8aebde645a7cc8d3b9e1e774cd6d75a84ce45d74ae70eb783876182fe7db31a2
