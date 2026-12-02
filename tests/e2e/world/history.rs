@@ -213,6 +213,28 @@ impl AppWorld {
         );
     }
 
+    /// Reads the history of `user` until it lists exactly the notifications `numbers`, in that
+    /// order, at most [`STREAM_TIMEOUT`].
+    pub(crate) async fn wait_for_listed_numbers(&mut self, user: &str, numbers: &[u64]) {
+        let expected = Self::ids_of(numbers.iter().copied());
+        let reached = tokio::time::timeout(STREAM_TIMEOUT, async {
+            loop {
+                self.send_as(user, "GET", "/api/notifications?limit=100")
+                    .await;
+                if self.listed_ids() == expected {
+                    return;
+                }
+                tokio::time::sleep(STATUS_POLL).await;
+            }
+        })
+        .await;
+        assert!(
+            reached.is_ok(),
+            "the history never listed exactly {numbers:?}: {}",
+            self.reply().body
+        );
+    }
+
     /// Adds the ids that the last answer lists to the collected ones.
     pub(crate) fn collect_listed(&mut self) {
         let ids = self.listed_ids();

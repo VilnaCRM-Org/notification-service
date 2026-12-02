@@ -62,6 +62,8 @@ Every operation takes the required parameter `userId` and acts on the notificati
 | Delete one | `DELETE /api/notifications/{id}?userId=` | `deleteNotification(id, userId)` | 204 |
 | Status of the history | `GET /api/notifications/status` | none | `{"state": "ready", "databaseReachable": true, "consumerRunning": true}` |
 
+`consumerRunning` becomes true when a consumer round has succeeded (an empty poll counts) and is false again after a failed round or a restart, so it never flips back to true on a retry alone.
+
 The unread count is exact: it counts the notifications of the owner that are not read and not deleted. Marking a notification that is read already succeeds, so a client may repeat the call.
 
 An id that does not exist, belongs to another owner or is deleted gives the same 404 problem, `The notification was not found.`, byte for byte, so the answer tells nobody whether an id exists for somebody else. A missing or malformed `userId`, `cursor`, `limit` or `id` is a 422 problem with one violation named after the parameter, which never echoes the value. A repeated parameter is a 400 problem. The history routes and the other routes share the problem types of [the architecture overview](architecture.md#error-model).

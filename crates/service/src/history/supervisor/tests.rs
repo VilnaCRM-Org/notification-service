@@ -222,6 +222,30 @@ async fn a_failed_round_is_logged_counted_and_retried_after_the_retry_delay() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_consumer_that_fails_every_round_never_reports_running() {
+    let source = ScriptedEventSource::new();
+    for _ in 0..4 {
+        source.push_poll(Err(HistoryError::Unavailable));
+    }
+    let (fixture, background) = background(scripted(&source), at_now());
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    for round in 1..=4 {
+        assert!(
+            !fixture.health.status().consumer_running,
+            "running after failed round {round}"
+        );
+        assert_eq!(fixture.health.restarts(), round);
+        advance(RETRY).await;
+    }
+
+    assert_eq!(source.requested().len(), 5, "four failures, then a wait");
+    assert!(!fixture.health.status().consumer_running);
+    stop(&stopper, tasks).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_dead_consumer_is_logged_counted_and_started_again_after_the_retry_delay() {
     let (logs, _guard) = LogRecorder::install();
     let source = ScriptedEventSource::new();
@@ -376,7 +400,10 @@ async fn a_stop_ends_a_round_in_flight_and_both_loops_at_once() {
     let (stopper, tasks) = start(background);
     settle().await;
     assert_eq!(source.requested().len(), 1, "the poll waits for ever");
-    assert!(fixture.health.status().consumer_running);
+    assert!(
+        !fixture.health.status().consumer_running,
+        "not running before a round has succeeded"
+    );
 
     stop(&stopper, tasks).await;
 
@@ -513,17 +540,14 @@ async fn a_store_that_never_answers_fails_the_round_and_the_consumer_is_not_runn
     let (stopper, tasks) = start(background);
     settle().await;
     assert!(
-        fixture.health.status().consumer_running,
-        "running until the store times out"
+        !fixture.health.status().consumer_running,
+        "not running while the first round has not succeeded"
     );
     advance(STORE_TIMEOUT.saturating_sub(Duration::from_millis(1))).await;
-    let before = fixture.health.status().consumer_running;
+    assert!(!fixture.health.status().consumer_running);
+    assert_eq!(fixture.health.restarts(), 0, "just before the limit");
     advance(Duration::from_millis(1)).await;
 
-    assert!(
-        before,
-        "the store is still waited for just before its limit"
-    );
     assert!(!fixture.health.status().consumer_running);
     assert_eq!(fixture.health.restarts(), 1);
     assert_eq!(source.commits(), 0, "nothing was committed");

@@ -6,8 +6,7 @@ kind: Job
 metadata:
   name: {{ include "notification-service.fullname" . }}-migrate
   labels:
-    {{- include "notification-service.labels" . | nindent 4 }}
-    app.kubernetes.io/component: migrate
+    {{- include "notification-service.migrateLabels" . | nindent 4 }}
   annotations:
     # The schema is migrated before the pods of the release start, on install and on upgrade. The Job is replaced
     # at the next run and removed when it succeeds; a failed one stays for `kubectl logs`.
@@ -20,12 +19,14 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "notification-service.labels" . | nindent 8 }}
-        app.kubernetes.io/component: migrate
+        {{- include "notification-service.migrateLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
       # A hook runs before the release objects exist, so the ServiceAccount of the release is not there yet.
       automountServiceAccountToken: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -59,4 +60,16 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 {{- end }}

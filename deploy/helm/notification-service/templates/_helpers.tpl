@@ -37,6 +37,24 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{/*
+The labels of the migrate hook pod. They carry no selector label of the release: the Service, the PodDisruptionBudget,
+the ServiceMonitor and the NetworkPolicy of the release select pods by `selectorLabels`, and none of them may match a hook
+pod (it would be routed traffic, counted as an app pod and bound by the egress rules of the app).
+*/}}
+{{- define "notification-service.migrateSelectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-migrate" (include "notification-service.name" .) | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: migrate
+{{- end -}}
+
+{{- define "notification-service.migrateLabels" -}}
+helm.sh/chart: {{ include "notification-service.chart" . }}
+{{ include "notification-service.migrateSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
 {{- define "notification-service.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "notification-service.fullname" .) .Values.serviceAccount.name -}}

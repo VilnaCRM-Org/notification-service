@@ -70,14 +70,63 @@ tests:
           path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
           value: true
 
-  - it: carries the labels of the release so that the network policy of the release applies to it
+  - it: carries no selector label of the release, so that no object of the release selects the pod
     asserts:
       - equal:
           path: spec.template.metadata.labels["app.kubernetes.io/name"]
-          value: notification-service
+          value: notification-service-migrate
       - equal:
           path: spec.template.metadata.labels["app.kubernetes.io/component"]
           value: migrate
+      - notEqual:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: notification-service
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: notification-service-migrate
+
+  - it: passes the scheduling of the deployment through
+    set:
+      priorityClassName: high
+      nodeSelector:
+        disk: ssd
+      tolerations:
+        - key: dedicated
+          operator: Exists
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: zone
+                    operator: In
+                    values: [a]
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: high
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            disk: ssd
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: dedicated
+              operator: Exists
+      - exists:
+          path: spec.template.spec.affinity.nodeAffinity
+
+  - it: sets no scheduling by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.nodeSelector
+      - notExists:
+          path: spec.template.spec.tolerations
+      - notExists:
+          path: spec.template.spec.affinity
+      - notExists:
+          path: spec.template.spec.priorityClassName
 
   - it: bounds the retries and the run time
     set:

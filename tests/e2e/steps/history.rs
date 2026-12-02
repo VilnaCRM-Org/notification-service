@@ -67,6 +67,12 @@ async fn history_lists(world: &mut AppWorld, user: String, count: usize) {
     world.wait_for_listed(&user, count).await;
 }
 
+#[when(expr = "the history of the user {string} lists exactly the numbers {string}")]
+async fn history_lists_numbers(world: &mut AppWorld, user: String, numbers: String) {
+    let numbers: Vec<u64> = numbers.split(',').map(|part| number(part.trim())).collect();
+    world.wait_for_listed_numbers(&user, &numbers).await;
+}
+
 #[when(expr = "the user {string} sends {word} to {string}")]
 async fn user_sends(world: &mut AppWorld, user: String, method: String, path: String) {
     world.send_as(&user, &method, &path).await;

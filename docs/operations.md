@@ -408,7 +408,7 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_history_swept_total` | counter | none | expired notifications the retention sweep removed |
 | `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
 | `notification_history_database_up` | gauge | none | 1 while the last use of the history database succeeded; 0 until the first success |
-| `notification_history_consumer_running` | gauge | none | 1 while the history consumer runs |
+| `notification_history_consumer_running` | gauge | none | 1 once a consumer round has succeeded, 0 at the start, after a failed round and after a restart; a consumer that fails every round stays at 0 |
 | `notification_history_consumer_lag` | gauge | none | records the history consumer is behind the end of the topic |
 | `notification_history_restarts_total` | counter | none | restarts of the history consumer or sweep after a failure |
 
@@ -492,7 +492,7 @@ The notification history of a node cannot reach PostgreSQL, or its consumer has 
 
 1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is the database, `consumerRunning` false with a reachable database is the consumer.
 2. Database: check the PostgreSQL pods or service, the Secret behind `DATABASE_URL`, the `NetworkPolicy` towards the database port and `DATABASE_ACQUIRE_TIMEOUT`; the log lines of the history carry the error class and never a connection string.
-3. Consumer: `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running.
+3. Consumer: `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running, because its empty polls succeed. A consumer that has not yet completed a round, or fails every round, reports `consumerRunning` false and holds the gauge at 0, so the alert counts its whole outage.
 4. When the database returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
 
 The alert clears when both the database and the consumer have been up for one evaluation.

@@ -14,6 +14,7 @@ Feature: Notification history
       | 1      | order.paid | owner | {"orderId": "A"}    |
       | 2      | order.paid | owner | {"orderId": "B"}    |
       | 3      | order.paid | other | {"orderId": "C"}    |
+    And the history of the user "other" lists 1 notification
     And the history of the user "owner" lists 2 notifications
     Then the listed notifications are the numbers "2, 1"
     And the unread count of the user "owner" is 2
@@ -84,7 +85,7 @@ Feature: Notification history
     When these notifications are produced:
       | number | type       | user  | data             |
       | 1      | order.paid | owner | {"orderId": "A"} |
-    And the history of the user "owner" lists 1 notification
+    And the history of the user "owner" lists exactly the numbers "1"
     Then the listed notifications are the numbers "1"
 
   Scenario: A mark-all reaches the stream of its owner as an unread count of zero

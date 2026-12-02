@@ -118,7 +118,8 @@ async fn consume(parts: Arc<ConsumerParts>, mut stop: Stop) {
     let health = &parts.restart.health;
     let mut consumer =
         ConsumeHistory::new(parts.source.make(), parts.store.clone(), parts.batch_max);
-    health.consumer_running(true);
+    // Not running until a round has succeeded: a consumer that fails every round (or dies at every
+    // start) must hold the gauge at 0, or the alert on it would never get past its `for` window.
     loop {
         let Some(outcome) = until_stopped(&mut stop, consumer.round()).await else {
             break;
