@@ -69,27 +69,60 @@ impl PgNotificationRepository {
         })
     }
 
-    /// Inserts the columns in one transaction and answers the pairs of the rows it made.
-    async fn insert(&self, columns: Columns) -> Result<Vec<(String, Uuid)>, HistoryError> {
-        let result = self.insert_rows(columns).await;
-        self.settle("store", result)
+    /// Inserts the columns in one transaction and answers the pairs of the rows it made. When the
+    /// database refuses the batch as data (SQLSTATE class 22 or 23), the rows are inserted one by
+    /// one, each in a transaction of its own, and the refused ones are listed: a record that the
+    /// database can never take must not stop the consumer for good.
+    async fn insert(&self, columns: Columns) -> Result<Inserted, HistoryError> {
+        match self.insert_rows(&columns).await {
+            Err(error) if is_data_error(&error) => {
+                self.refused(&error);
+                self.insert_one_by_one(&columns).await
+            }
+            other => self.settle("store", other).map(|pairs| Inserted {
+                pairs,
+                rejected: Vec::new(),
+            }),
+        }
     }
 
-    async fn insert_rows(&self, columns: Columns) -> Result<Vec<(String, Uuid)>, Error> {
+    async fn insert_one_by_one(&self, columns: &Columns) -> Result<Inserted, HistoryError> {
+        let mut inserted = Inserted::default();
+        for position in 0..columns.owners.len() {
+            match self.insert_rows(&columns.row(position)).await {
+                Err(error) if is_data_error(&error) => {
+                    self.refused(&error);
+                    inserted.rejected.push(position);
+                }
+                other => inserted.pairs.extend(self.settle("store", other)?),
+            }
+        }
+        Ok(inserted)
+    }
+
+    async fn insert_rows(&self, columns: &Columns) -> Result<Vec<(String, Uuid)>, Error> {
         let mut transaction = self.pool.begin().await?;
         let rows = sqlx::query(STORE)
-            .bind(columns.owners)
-            .bind(columns.ids)
-            .bind(columns.types)
-            .bind(columns.micros)
-            .bind(columns.parameters)
-            .bind(columns.read)
+            .bind(&columns.owners)
+            .bind(&columns.ids)
+            .bind(&columns.types)
+            .bind(&columns.micros)
+            .bind(&columns.parameters)
+            .bind(&columns.read)
             .fetch_all(&mut *transaction)
             .await?;
         transaction.commit().await?;
         rows.iter()
             .map(|row| Ok((row.try_get("owner_id")?, row.try_get("id")?)))
             .collect()
+    }
+
+    /// The database answered and refused a row as data: the gauge stays up, and the log names the
+    /// SQLSTATE, never the message of the driver.
+    fn refused(&self, error: &Error) {
+        self.metrics.database_up(true);
+        let sqlstate = sqlstate(error);
+        tracing::warn!(sqlstate, "history database refused a row as data");
     }
 
     /// A row that does not read back as a notification: the table holds what the checks and the
@@ -120,6 +153,16 @@ const fn is_connection(error: &Error) -> bool {
     matches!(error, Error::Io(_) | Error::Tls(_) | Error::PoolClosed)
 }
 
+/// Whether the database refused the data it was given: SQLSTATE class 22 (data exception, such as
+/// `22P05` for a character that `jsonb` cannot hold) or 23 (integrity constraint violation). Such an
+/// error repeats for the same row for ever, unlike a lost connection or a timeout.
+fn is_data_error(error: &Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(DatabaseError::code)
+        .is_some_and(|code| code.starts_with("22") || code.starts_with("23"))
+}
+
 /// The SQLSTATE of a database error, `none` for any other error.
 fn sqlstate(error: &Error) -> String {
     error
@@ -146,7 +189,32 @@ struct Columns {
     read: Vec<bool>,
 }
 
+/// The entry of `values` at `position` as a list of one.
+fn only<T: Clone>(values: &[T], position: usize) -> Vec<T> {
+    values.iter().skip(position).take(1).cloned().collect()
+}
+
+/// What the insert of a batch made: the pairs of the new rows and the positions, among the rows
+/// that were bound, that the database refused as data.
+#[derive(Default)]
+struct Inserted {
+    pairs: Vec<(String, Uuid)>,
+    rejected: Vec<usize>,
+}
+
 impl Columns {
+    /// The columns of the row at `position` alone.
+    fn row(&self, position: usize) -> Self {
+        Self {
+            owners: only(&self.owners, position),
+            ids: only(&self.ids, position),
+            types: only(&self.types, position),
+            micros: only(&self.micros, position),
+            parameters: only(&self.parameters, position),
+            read: only(&self.read, position),
+        }
+    }
+
     fn push(&mut self, notification: &Notification) {
         self.owners.push(notification.owner.as_str().to_owned());
         self.ids.push(notification.id.as_uuid());
@@ -173,7 +241,7 @@ impl NotificationRepository for PgNotificationRepository {
             columns.push(notification);
         }
         let inserted = if columns.owners.is_empty() {
-            Vec::new()
+            Inserted::default()
         } else {
             self.insert(columns).await?
         };
@@ -247,32 +315,32 @@ impl NotificationRepository for PgNotificationRepository {
     }
 }
 
-/// One outcome per notification of the batch: expired, or stored when its pair was inserted (the
-/// first time it occurs), or a duplicate.
-fn outcomes(
-    batch: &[Notification],
-    live: &[bool],
-    inserted: &[(String, Uuid)],
-) -> Vec<StoreOutcome> {
+/// One outcome per notification of the batch: expired, or refused as data, or stored when its pair
+/// was inserted (the first time it occurs), or a duplicate.
+fn outcomes(batch: &[Notification], live: &[bool], inserted: &Inserted) -> Vec<StoreOutcome> {
     let mut remaining: HashSet<(&str, Uuid)> = inserted
+        .pairs
         .iter()
         .map(|(owner, id)| (owner.as_str(), *id))
         .collect();
-    batch
-        .iter()
-        .zip(live)
-        .map(|(notification, live)| {
-            if !live {
-                return StoreOutcome::Expired;
-            }
-            let pair = (notification.owner.as_str(), notification.id.as_uuid());
-            if remaining.remove(&pair) {
-                StoreOutcome::Stored
-            } else {
-                StoreOutcome::Duplicate
-            }
-        })
-        .collect()
+    let mut position = 0_usize;
+    let mut outcomes = Vec::with_capacity(batch.len());
+    for (notification, live) in batch.iter().zip(live) {
+        if !live {
+            outcomes.push(StoreOutcome::Expired);
+            continue;
+        }
+        let pair = (notification.owner.as_str(), notification.id.as_uuid());
+        outcomes.push(if inserted.rejected.contains(&position) {
+            StoreOutcome::Rejected
+        } else if remaining.remove(&pair) {
+            StoreOutcome::Stored
+        } else {
+            StoreOutcome::Duplicate
+        });
+        position = position.saturating_add(1);
+    }
+    outcomes
 }
 
 /// A row of the list as a stored notification, `None` when a column holds a value that the domain

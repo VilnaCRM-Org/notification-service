@@ -20,6 +20,12 @@ use crate::history::HistoryBackground;
 /// How long the shutdown of a node waits for the streams to end after the hub was closed (FR-27).
 pub const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long the shutdown waits for the history after the streams were drained (FR-27).
+///
+/// What has not ended then is aborted. The history never delays the streams: the hub is closed
+/// before this wait.
+pub const HISTORY_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The name of the tail task in the log and in [`Cause::TaskFailed`].
 const TAIL: &str = "tail";
 
@@ -123,13 +129,17 @@ impl Running {
 
     /// The shutdown up to the HTTP drain: the loop (a round in flight is cut), the hub (every
     /// stream ends after its queued frames and new subscriptions are refused), then the streams,
-    /// for at most [`STREAM_DRAIN_TIMEOUT`].
+    /// for at most [`STREAM_DRAIN_TIMEOUT`], and last the history, for at most
+    /// [`HISTORY_JOIN_TIMEOUT`], after which what still runs is aborted. The history is joined
+    /// after the hub is closed, so that it can never delay the end of the streams.
     pub async fn shutdown(mut self) {
         self.stop.send_replace(true);
         while self.tasks.join_next().await.is_some() {}
-        while self.history.join_next().await.is_some() {}
         self.hub.close();
         drop(tokio::time::timeout(STREAM_DRAIN_TIMEOUT, self.hub.drained()).await);
+        let history = async { while self.history.join_next().await.is_some() {} };
+        drop(tokio::time::timeout(HISTORY_JOIN_TIMEOUT, history).await);
+        self.history.abort_all();
     }
 
     /// The name of the first task that panicked; pends for ever when every task ended without a

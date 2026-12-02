@@ -31,6 +31,7 @@ use crate::history::{HistoryHealth, SourceFactory, StatusMetrics};
 const RETRY: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_secs(60);
 const BATCH: usize = 5;
+const STORE_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// 2026-11-14T12:00:00Z.
 const NOW_SECONDS: u64 = 1_794_657_600;
@@ -73,6 +74,7 @@ fn background(source: SourceFactory, clock: Arc<dyn Clock>) -> (Fixture, History
         StoreSettings {
             max_record_bytes: 4096,
             retention,
+            store_timeout: STORE_TIMEOUT,
         },
     );
     let sweep = SweepExpired::new(
@@ -475,4 +477,63 @@ async fn the_source_is_dropped_inside_the_runtime_when_the_node_stops() {
     stop(&stopper, tasks).await;
 
     assert!(dropped.load(Ordering::Relaxed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_cuts_a_sweep_that_waits_on_the_database_and_both_loops_end_at_once() {
+    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), at_now());
+    fixture.repository.seed(expired(1));
+    fixture.repository.hang("delete_expired");
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    assert_eq!(fixture.repository.calls(), 1, "the statement is in flight");
+    let started = tokio::time::Instant::now();
+
+    stop(&stopper, tasks).await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "no waiting for the statement"
+    );
+    assert_eq!(fixture.repository.row_count(), 1, "nothing was removed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_fails_the_round_and_the_consumer_is_not_running_until_one_succeeds()
+ {
+    let (logs, _guard) = LogRecorder::install();
+    let source = ScriptedEventSource::new();
+    source.push_poll(Ok(vec![paid(1)]));
+    source.push_poll(Ok(vec![paid(1)]));
+    let (fixture, background) = background(scripted(&source), at_now());
+    fixture.repository.hang("store");
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    assert!(
+        fixture.health.status().consumer_running,
+        "running until the store times out"
+    );
+    advance(STORE_TIMEOUT.saturating_sub(Duration::from_millis(1))).await;
+    let before = fixture.health.status().consumer_running;
+    advance(Duration::from_millis(1)).await;
+
+    assert!(
+        before,
+        "the store is still waited for just before its limit"
+    );
+    assert!(!fixture.health.status().consumer_running);
+    assert_eq!(fixture.health.restarts(), 1);
+    assert_eq!(source.commits(), 0, "nothing was committed");
+    assert_eq!(fixture.repository.row_count(), 0);
+    let failed: Vec<_> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.message == "history round failed, retrying")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].field("task"), Some("history-consumer"));
+    stop(&stopper, tasks).await;
 }

@@ -234,3 +234,67 @@ fn the_status_is_the_one_it_was_made_with() {
 
     assert_eq!(StaticHistoryStatus(status).status(), status);
 }
+
+/// Polls `future` once with a waker that does nothing.
+fn polled_once<F: Future>(future: F) -> std::task::Poll<F::Output> {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    future.as_mut().poll(&mut context)
+}
+
+#[test]
+fn a_call_made_to_hang_never_answers_and_is_counted_while_the_others_answer() {
+    let repository = FakeNotificationRepository::new();
+    repository.hang("store");
+    repository.hang("delete_expired");
+
+    let store = polled_once(repository.store(&[notification("u1", 1, NOW)], long_ago()));
+    let sweep = polled_once(repository.delete_expired(long_ago(), 10));
+    let count = block_on(repository.unread_count(&owner("u1")));
+
+    assert!(store.is_pending());
+    assert!(sweep.is_pending());
+    assert_eq!(count.map(UnreadCount::value), Ok(0));
+    assert_eq!(repository.calls(), 3);
+    assert_eq!(repository.row_count(), 0, "a hung store stores nothing");
+}
+
+#[test]
+fn a_call_that_was_not_made_to_hang_answers_even_when_another_one_hangs() {
+    let repository = FakeNotificationRepository::new();
+    repository.hang("delete_expired");
+
+    let store = block_on(repository.store(&[notification("u1", 1, NOW)], long_ago()));
+
+    assert_eq!(store, Ok(vec![StoreOutcome::Stored]));
+}
+
+#[test]
+fn a_store_rejects_the_notifications_of_the_rejected_owner_only() {
+    let repository = FakeNotificationRepository::new();
+    repository.reject_owner(owner("u2"));
+
+    let outcomes = block_on(
+        repository.store(
+            &[
+                notification("u1", 1, NOW),
+                notification("u2", 2, NOW),
+                notification("u2", 3, "2020-01-01T00:00:00Z"),
+            ],
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(1_700_000_000))
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::Stored,
+            StoreOutcome::Rejected,
+            StoreOutcome::Expired
+        ]
+    );
+    assert_eq!(repository.row_count(), 1);
+}

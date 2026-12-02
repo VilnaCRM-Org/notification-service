@@ -33,15 +33,20 @@ pub enum StoreOutcome {
     Duplicate,
     /// The event occurred before the oldest time the store keeps; no row was made.
     Expired,
+    /// The store refused the notification as data (a value it cannot hold); no row was made and
+    /// the rest of the batch was stored.
+    Rejected,
 }
 
 /// The store of notifications.
 #[async_trait]
 pub trait NotificationRepository: Debug + Send + Sync {
-    /// Stores the batch in one transaction and answers one outcome per notification, in the
+    /// Stores the batch in one transaction, or, when the store refuses a row as data, row by row,
+    /// and answers one outcome per notification, in the
     /// order of the batch. A notification whose event occurred before `not_before` is
     /// [`StoreOutcome::Expired`], whatever else is true of it; one whose owner and id are stored, a
-    /// tombstone included, is [`StoreOutcome::Duplicate`]; a pair that occurs twice in the batch is stored once. New
+    /// tombstone included, is [`StoreOutcome::Duplicate`]; a notification whose row the store refuses as
+    /// data is [`StoreOutcome::Rejected`] and never fails the batch; a pair that occurs twice in the batch is stored once. New
     /// rows are numbered in the order of the batch, above every older row.
     ///
     /// # Errors

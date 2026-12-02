@@ -38,10 +38,15 @@ impl ParameterValue {
     /// # Errors
     ///
     /// Returns [`InvalidValue::ParameterText`] for a text of more than
-    /// [`Self::MAX_TEXT_CHARS`] characters.
+    /// [`Self::MAX_TEXT_CHARS`] characters, and [`InvalidValue::ParameterChars`] for a text with a
+    /// control character other than a tab, a line feed or a carriage return (a NUL would make
+    /// PostgreSQL refuse the `jsonb` cast of the whole batch); the length is checked first.
     pub fn text(value: String) -> Result<Self, InvalidValue> {
         if value.chars().count() > Self::MAX_TEXT_CHARS {
             return Err(InvalidValue::ParameterText);
+        }
+        if value.chars().any(is_refused_control) {
+            return Err(InvalidValue::ParameterChars);
         }
         Ok(Self(Scalar::Text(value)))
     }
@@ -165,6 +170,12 @@ impl fmt::Debug for Parameters {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "Parameters({} members)", self.0.len())
     }
+}
+
+/// A control character that a text parameter refuses: every one but tab, line feed and carriage
+/// return, the ordinary whitespace.
+const fn is_refused_control(character: char) -> bool {
+    character.is_control() && !matches!(character, '\t' | '\n' | '\r')
 }
 
 /// `^[a-z][A-Za-z0-9]{0,63}$`.

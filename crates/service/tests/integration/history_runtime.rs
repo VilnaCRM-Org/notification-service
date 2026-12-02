@@ -90,7 +90,17 @@ async fn the_consumer_stores_the_records_once_the_owner_operations_work_and_the_
     let owner = Owner { address };
     let listed = owner.get("/api/notifications?userId=owner-a").await;
     let before = owner.unread().await;
+    let before_b = owner.unread_of("owner-b").await;
     let foreign = owner.send("PUT", &read_path(3)).await;
+    let after_foreign_read = owner.unread_of("owner-b").await;
+    let foreign_delete = owner
+        .send(
+            "DELETE",
+            &format!("/api/notifications/{}?userId=owner-a", envelope_id(3)),
+        )
+        .await;
+    let after_foreign_delete = owner.unread_of("owner-b").await;
+    let listed_b = owner.get("/api/notifications?userId=owner-b").await;
     let unknown = owner.send("PUT", &read_path(99)).await;
     let marked = owner.send("PUT", &read_path(1)).await;
     let after_one = owner.unread().await;
@@ -142,6 +152,28 @@ async fn the_consumer_stores_the_records_once_the_owner_operations_work_and_the_
         foreign.body, unknown.body,
         "no oracle on the owner of an id"
     );
+    assert_eq!(before_b, 1);
+    assert_eq!(
+        after_foreign_read, before_b,
+        "a foreign read does not mark the notification of its owner"
+    );
+    assert_eq!(foreign_delete.status, 404, "{}", foreign_delete.body);
+    assert_eq!(
+        foreign_delete.body, unknown.body,
+        "no oracle on delete either"
+    );
+    assert_eq!(
+        after_foreign_delete, before_b,
+        "a foreign delete leaves the unread count of its owner"
+    );
+    let listed_b: Value = serde_json::from_str(&listed_b.body).unwrap();
+    let ids_b: Vec<&str> = listed_b["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids_b, [envelope_id(3)], "the notification is still listed");
     assert_eq!(marked.status, 204, "{}", marked.body);
     assert_eq!(after_one, 1);
     assert_eq!(deleted.status, 204, "{}", deleted.body);
@@ -205,12 +237,74 @@ impl Owner {
 
     /// The unread count of `owner-a`.
     async fn unread(&self) -> u64 {
+        self.unread_of("owner-a").await
+    }
+
+    /// The unread count of `owner`.
+    async fn unread_of(&self, owner: &str) -> u64 {
         let answer = self
-            .get("/api/notifications/unread-count?userId=owner-a")
+            .get(&format!("/api/notifications/unread-count?userId={owner}"))
             .await;
         assert_eq!(answer.status, 200, "{}", answer.body);
         serde_json::from_str::<Value>(&answer.body).unwrap()["unread"]
             .as_u64()
             .unwrap()
     }
+}
+
+/// An envelope of [`TYPE`] numbered `number` for `owner-a` whose parameter `note` is the text
+/// `a\u0000b`, which PostgreSQL cannot hold in a `jsonb`.
+fn poisoned(number: u64) -> Vec<u8> {
+    let id = envelope_id(number);
+    format!(
+        r#"{{"id":"{id}","type":"{TYPE}","occurredAt":"2026-12-01T10:00:00Z","userId":"owner-a","data":{{"n":{number},"note":"a\u0000b"}}}}"#
+    )
+    .into_bytes()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_poison_record_is_skipped_and_the_consumer_goes_on_with_the_next_batches(pool: PgPool) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let url = database_url(&pool).await;
+    let mut topic = TestTopic::create("history-poison", 1).await;
+    let group = unique_name("history-group");
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let types = format!("{TYPE}:n+note");
+    let server = serve(
+        &scratch,
+        &[
+            ("KAFKA_BOOTSTRAP_SERVERS", bootstrap.as_str()),
+            ("KAFKA_TOPIC", topic.name.as_str()),
+            ("EVENT_TYPES", TYPE),
+            ("KAFKA_RETRY_DELAY", "100ms"),
+            ("DATABASE_URL", url.as_str()),
+            ("HISTORY_EVENT_TYPES", types.as_str()),
+            ("HISTORY_CONSUMER_GROUP", group.as_str()),
+        ],
+    );
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+
+    topic.produce(&[poisoned(1), scoped(2, "owner-a")]).await;
+    wait_for_rows(&pool, "owner-a", 1).await;
+    topic.produce(&[scoped(3, "owner-a")]).await;
+    wait_for_rows(&pool, "owner-a", 2).await;
+    let poison: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE id = $1::uuid")
+        .bind(envelope_id(1))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let status = get(address, "/api/notifications/status").await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(poison, 0, "the poison record is skipped, not stored");
+    let body: Value = serde_json::from_str(&status.body).unwrap();
+    assert_eq!(body["state"], "ready", "{body}");
+    assert_eq!(body["consumerRunning"], true);
+    assert_eq!(body["databaseReachable"], true);
+    assert_eq!(finished.code, Some(0));
+    assert_eq!(finished.stderr, "");
 }

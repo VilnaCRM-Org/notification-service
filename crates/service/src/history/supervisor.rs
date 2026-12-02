@@ -142,10 +142,15 @@ async fn consume(parts: Arc<ConsumerParts>, mut stop: Stop) {
 }
 
 /// The sweep: a sweep, then the wait of the interval (the retry delay after a failed one), until
-/// stopped.
+/// stopped. A stop cuts a sweep at once, also inside a statement: the statement is dropped, and
+/// the database rolls its delete back.
 async fn sweep_loop(sweep: SweepExpired, interval: Duration, restart: Restart, mut stop: Stop) {
+    let mut sweeping = stop.clone();
     loop {
-        let wait = match sweep.run(&mut stop).await {
+        let Some(swept) = until_stopped(&mut stop, sweep.run(&mut sweeping)).await else {
+            return;
+        };
+        let wait = match swept {
             Ok(_removed) => interval,
             Err(_unavailable) => {
                 restart.health.restarted();

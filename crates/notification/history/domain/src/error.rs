@@ -31,6 +31,10 @@ pub enum InvalidValue {
     /// A text parameter has more than 256 characters.
     #[error("A text parameter must contain at most 256 characters.")]
     ParameterText,
+    /// A text parameter holds a control character other than a tab, a line feed or a carriage
+    /// return, a NUL included, which PostgreSQL refuses in a `jsonb` text.
+    #[error("A text parameter must not contain control characters.")]
+    ParameterChars,
     /// A number parameter is not written as a JSON number.
     #[error("A number parameter must be a JSON number.")]
     ParameterNumber,
@@ -56,6 +60,7 @@ impl InvalidValue {
             Self::OccurredAt => "occurredAt",
             Self::ParameterName
             | Self::ParameterText
+            | Self::ParameterChars
             | Self::ParameterNumber
             | Self::ParametersSize => "parameters",
             Self::Cursor => "cursor",
@@ -69,7 +74,9 @@ impl InvalidValue {
         match self {
             Self::OwnerRequired => "required",
             Self::OwnerLength | Self::TypeLength | Self::ParameterText => "length",
-            Self::OwnerPattern | Self::TypePattern | Self::ParameterName => "pattern",
+            Self::OwnerPattern | Self::TypePattern | Self::ParameterName | Self::ParameterChars => {
+                "pattern"
+            }
             Self::NotificationId | Self::OccurredAt | Self::ParameterNumber | Self::Cursor => {
                 "format"
             }

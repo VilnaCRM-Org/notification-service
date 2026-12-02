@@ -1,11 +1,12 @@
 //! Storing the records of a batch as notifications.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use history_domain::{
-    HistoryError, HistoryMetrics, Notification, NotificationRepository, OwnerId, ParameterValue,
-    Parameters, SkipReason, SourceRecord, StoreOutcome,
+    HistoryError, HistoryMetrics, InvalidValue, Notification, NotificationRepository, OwnerId,
+    ParameterValue, Parameters, SkipReason, SourceRecord, StoreOutcome,
 };
 use serde_json::Value;
 use shared_domain::Clock;
@@ -27,6 +28,9 @@ pub struct StoreSettings {
     pub max_record_bytes: usize,
     /// How long a notification is kept; an older event is not stored.
     pub retention: RetentionDays,
+    /// The longest the store step of a batch may take: the acquire timeout plus the statement
+    /// timeout of the database. A store that takes longer fails the batch like an unreachable one.
+    pub store_timeout: Duration,
 }
 
 /// What a batch came to.
@@ -113,7 +117,11 @@ impl StoreNotifications {
 
     /// The store call, which tells the metrics whether the database answered.
     async fn store(&self, batch: &[Notification]) -> Result<Vec<StoreOutcome>, HistoryError> {
-        let result = self.ports.repository.store(batch, self.not_before()).await;
+        let call = self.ports.repository.store(batch, self.not_before());
+        let result = match tokio::time::timeout(self.settings.store_timeout, call).await {
+            Ok(answer) => answer,
+            Err(_elapsed) => Err(HistoryError::Unavailable),
+        };
         self.ports.metrics.database_up(result.is_ok());
         result
     }
@@ -141,6 +149,10 @@ impl StoreNotifications {
                 }
                 StoreOutcome::Expired => {
                     self.ports.metrics.skipped(SkipReason::Expired);
+                    not_new = not_new.saturating_add(1);
+                }
+                StoreOutcome::Rejected => {
+                    self.ports.metrics.skipped(SkipReason::Invalid);
                     not_new = not_new.saturating_add(1);
                 }
             }
@@ -182,27 +194,40 @@ fn notification(envelope: Envelope, parameters: Parameters) -> Notification {
 /// The parameters: of the allow-listed members, those of `data` (a JSON object) whose value is a
 /// text of at most 256 characters, a number or a boolean. Any other member and any other value is
 /// dropped.
+///
+/// # Errors
+///
+/// A text with a control character that PostgreSQL would refuse makes the record invalid, and
+/// parameters over the size limit make it too large.
 fn parameters_of<'a>(
     allowed: impl Iterator<Item = &'a str>,
     data: &Value,
 ) -> Result<Parameters, SkipReason> {
-    let members = allowed
-        .filter_map(|name| {
-            let value = scalar(data.get(name)?)?;
-            Some((name.to_owned(), value))
-        })
-        .collect();
+    let mut members = BTreeMap::new();
+    for name in allowed {
+        let Some(value) = data.get(name) else {
+            continue;
+        };
+        if let Some(parameter) = scalar(value)? {
+            members.insert(name.to_owned(), parameter);
+        }
+    }
     // The names were checked when the types were read, so only the size can be wrong.
     Parameters::new(members).map_err(|_error| SkipReason::TooLarge)
 }
 
-/// A scalar of the data as a parameter value; `None` for anything else.
-fn scalar(value: &Value) -> Option<ParameterValue> {
+/// A scalar of the data as a parameter value; `None` for anything else, a text of more than 256
+/// characters included.
+fn scalar(value: &Value) -> Result<Option<ParameterValue>, SkipReason> {
     match value {
-        Value::String(text) => ParameterValue::text(text.clone()).ok(),
-        Value::Number(number) => ParameterValue::number(number.to_string()).ok(),
-        Value::Bool(flag) => Some(ParameterValue::flag(*flag)),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
+        Value::String(text) => match ParameterValue::text(text.clone()) {
+            Ok(parameter) => Ok(Some(parameter)),
+            Err(InvalidValue::ParameterChars) => Err(SkipReason::Invalid),
+            Err(_too_long) => Ok(None),
+        },
+        Value::Number(number) => Ok(ParameterValue::number(number.to_string()).ok()),
+        Value::Bool(flag) => Ok(Some(ParameterValue::flag(*flag))),
+        Value::Null | Value::Array(_) | Value::Object(_) => Ok(None),
     }
 }
 

@@ -51,6 +51,7 @@ fn an_invalid_value_converts_into_invalid_input_and_stays_its_source() {
 #[case::occurred_at(InvalidValue::OccurredAt, "occurredAt", "format")]
 #[case::parameter_name(InvalidValue::ParameterName, "parameters", "pattern")]
 #[case::parameter_text(InvalidValue::ParameterText, "parameters", "length")]
+#[case::parameter_chars(InvalidValue::ParameterChars, "parameters", "pattern")]
 #[case::parameter_number(InvalidValue::ParameterNumber, "parameters", "format")]
 #[case::parameters_size(InvalidValue::ParametersSize, "parameters", "range")]
 #[case::cursor(InvalidValue::Cursor, "cursor", "format")]

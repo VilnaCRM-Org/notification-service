@@ -50,6 +50,7 @@ fn fixture() -> Fixture {
         StoreSettings {
             max_record_bytes: 4096,
             retention: RetentionDays::new(30).unwrap(),
+            store_timeout: Duration::from_secs(7),
         },
     );
     let source = ScriptedEventSource::new();
@@ -152,4 +153,17 @@ async fn a_failed_commit_is_unavailable_after_the_batch_was_stored() {
     assert_eq!(report, Err(HistoryError::Unavailable));
     assert_eq!(fixture.repository.row_count(), 1);
     assert_eq!(fixture.source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_fails_the_round_and_commits_nothing() {
+    let mut fixture = fixture();
+    fixture.repository.hang("store");
+    fixture.source.push_poll(Ok(vec![paid(1)]));
+
+    let report = fixture.consumer.round().await;
+
+    assert_eq!(report, Err(HistoryError::Unavailable));
+    assert_eq!(fixture.source.commits(), 0);
+    assert_eq!(fixture.repository.row_count(), 0);
 }

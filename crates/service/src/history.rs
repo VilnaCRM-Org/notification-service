@@ -82,6 +82,9 @@ pub struct HistoryAdapters {
     pub metrics: Arc<dyn HistoryMetrics>,
     /// The readiness the status route reports.
     pub health: Arc<HistoryHealth>,
+    /// The longest the store step of a batch may take: the acquire timeout plus the statement
+    /// timeout of the database.
+    pub store_timeout: Duration,
 }
 
 /// What the composition root takes from the history: the state of its routes and its background
@@ -135,6 +138,9 @@ pub fn connect(
         }),
         metrics,
         health,
+        store_timeout: database
+            .acquire_timeout
+            .saturating_add(database.statement_timeout),
     })
 }
 
@@ -217,6 +223,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn C
         StoreSettings {
             max_record_bytes: config.streams.max_data_bytes,
             retention: settings.retention,
+            store_timeout: adapters.store_timeout,
         },
     );
     let sweep = SweepExpired::new(

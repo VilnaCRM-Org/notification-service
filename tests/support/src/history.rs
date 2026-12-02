@@ -58,6 +58,8 @@ struct StoreState {
     fail_after: Option<usize>,
     last_not_before: Option<SystemTime>,
     log: Option<CallLog>,
+    hung: Vec<&'static str>,
+    rejected_owner: Option<OwnerId>,
 }
 
 /// An in-memory [`NotificationRepository`] with the rules of the port: owner scoping, tombstones,
@@ -87,6 +89,18 @@ impl FakeNotificationRepository {
     /// Makes every call fail with `Unavailable` (or stop failing, with `false`).
     pub fn set_unavailable(&self, unavailable: bool) {
         locked(&self.0).fail_after = unavailable.then_some(0);
+    }
+
+    /// Makes `store` or `delete_expired` (named by `call`) wait for ever, once it is called; the
+    /// call is counted. Dropping the future of the call ends the wait.
+    pub fn hang(&self, call: &'static str) {
+        locked(&self.0).hung.push(call);
+    }
+
+    /// Makes `store` answer [`StoreOutcome::Rejected`] for every notification of `owner`, as the
+    /// database does for a row it refuses as data.
+    pub fn reject_owner(&self, owner: OwnerId) {
+        locked(&self.0).rejected_owner = Some(owner);
     }
 
     /// Adds a row without a call, numbered like a stored one.
@@ -136,6 +150,21 @@ impl FakeNotificationRepository {
         locked(&self.0).last_not_before
     }
 
+    /// Waits for ever when `call` was made to hang; counts the call first.
+    async fn wait_if_hung(&self, call: &'static str) {
+        let hung = {
+            let mut state = locked(&self.0);
+            let hung = state.hung.contains(&call);
+            if hung {
+                state.calls = state.calls.saturating_add(1);
+            }
+            hung
+        };
+        if hung {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Counts the call, writes it to the log, and runs `action` on the state, or fails when the
     /// failure point was passed.
     fn with<T>(
@@ -169,6 +198,7 @@ impl NotificationRepository for FakeNotificationRepository {
         batch: &[Notification],
         not_before: SystemTime,
     ) -> Result<Vec<StoreOutcome>, HistoryError> {
+        self.wait_if_hung("store").await;
         self.with("store", |state| {
             state.last_not_before = Some(not_before);
             batch
@@ -253,6 +283,7 @@ impl NotificationRepository for FakeNotificationRepository {
     }
 
     async fn delete_expired(&self, before: SystemTime, limit: u32) -> Result<u64, HistoryError> {
+        self.wait_if_hung("delete_expired").await;
         self.with("delete_expired", |state| {
             let mut budget = limit;
             let mut removed = 0_u64;
@@ -274,6 +305,9 @@ impl StoreState {
     fn store_one(&mut self, notification: &Notification, not_before: SystemTime) -> StoreOutcome {
         if notification.occurred_at.is_before(not_before) {
             return StoreOutcome::Expired;
+        }
+        if self.rejected_owner.as_ref() == Some(&notification.owner) {
+            return StoreOutcome::Rejected;
         }
         let exists = self.rows.iter().any(|row| {
             row.notification.owner == notification.owner && row.notification.id == notification.id

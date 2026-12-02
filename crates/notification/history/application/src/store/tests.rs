@@ -53,6 +53,7 @@ fn fixture_with(types: &str, max_record_bytes: usize) -> Fixture {
         StoreSettings {
             max_record_bytes,
             retention: RetentionDays::new(30).unwrap(),
+            store_timeout: Duration::from_secs(7),
         },
     );
     Fixture {
@@ -457,6 +458,7 @@ async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
         StoreSettings {
             max_record_bytes: MAX_BYTES,
             retention: RetentionDays::new(1).unwrap(),
+            store_timeout: Duration::from_secs(7),
         },
     );
 
@@ -600,5 +602,165 @@ async fn a_batch_mixes_skips_and_new_notifications() {
             .map(|n| n.id.to_string())
             .collect::<Vec<_>>(),
         [id(1), id(4)]
+    );
+}
+
+#[rstest]
+#[case::nul(r#"{"amount":1,"note":"a\u0000b"}"#)]
+#[case::bell(r#"{"note":"\u0007"}"#)]
+#[case::escape(r#"{"note":"\u001b[0m"}"#)]
+#[case::delete(r#"{"note":"\u007f"}"#)]
+#[case::c1_control(r#"{"note":"\u0085"}"#)]
+#[tokio::test]
+async fn a_text_member_with_a_control_character_skips_the_record_as_invalid(#[case] data: &str) {
+    let fixture = fixture();
+    let poison = event(1, "order.paid", "2026-11-14T10:00:00Z", Some("u1"), data);
+
+    let report = handle(&fixture, &[poison, paid(2, "u1")]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 1
+        }
+    );
+    assert_eq!(
+        fixture.metrics.calls(),
+        [
+            HistoryMetricCall::Skipped(SkipReason::Invalid),
+            HistoryMetricCall::DatabaseUp(true),
+            HistoryMetricCall::Stored(1),
+            HistoryMetricCall::UnreadPublished(PublishOutcome::Published),
+        ]
+    );
+    let stored = fixture.repository.notifications();
+    assert_eq!(
+        stored.iter().map(|n| n.id.to_string()).collect::<Vec<_>>(),
+        [id(2)]
+    );
+}
+
+#[tokio::test]
+async fn a_batch_of_poison_records_alone_calls_no_store() {
+    let fixture = fixture();
+    let poison = |number| {
+        event(
+            number,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            r#"{"note":"a\u0000b"}"#,
+        )
+    };
+
+    let report = handle(&fixture, &[poison(1), poison(2)]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 2
+        }
+    );
+    assert_eq!(fixture.repository.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_control_character_in_a_member_that_is_not_allow_listed_is_never_read() {
+    let fixture = fixture();
+    let data = r#"{"amount":1,"password":"a\u0000b"}"#;
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            data,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.stored, 1);
+    assert_eq!(
+        fixture.repository.notifications()[0].parameters.to_json(),
+        r#"{"amount":1}"#
+    );
+}
+
+#[tokio::test]
+async fn tabs_and_line_breaks_in_a_text_member_are_stored() {
+    let fixture = fixture();
+    let data = r#"{"note":"a\tb\nc\rd"}"#;
+
+    let report = handle(
+        &fixture,
+        &[event(
+            1,
+            "order.paid",
+            "2026-11-14T10:00:00Z",
+            Some("u1"),
+            data,
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.stored, 1);
+    assert_eq!(
+        fixture.repository.notifications()[0].parameters.to_json(),
+        r#"{"note":"a\tb\nc\rd"}"#
+    );
+}
+
+#[tokio::test]
+async fn a_row_the_store_rejects_is_skipped_as_invalid_and_its_owner_is_not_told() {
+    let fixture = fixture();
+    fixture
+        .repository
+        .reject_owner(history_domain::OwnerId::new("u2".to_owned()).unwrap());
+
+    let report = handle(&fixture, &[paid(1, "u1"), paid(2, "u2")])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 1
+        }
+    );
+    assert_eq!(
+        fixture.metrics.calls().first(),
+        Some(&HistoryMetricCall::DatabaseUp(true))
+    );
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
+        1
+    );
+    assert_eq!(fixture.publisher.published(), [("u1".to_owned(), 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_fails_the_batch_after_the_store_timeout() {
+    let fixture = fixture();
+    fixture.repository.hang("store");
+    let before = tokio::time::Instant::now();
+
+    let result = fixture.use_case.handle(&[paid(1, "u1")]).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert_eq!(before.elapsed(), Duration::from_secs(7));
+    assert_eq!(fixture.repository.row_count(), 0);
+    assert_eq!(fixture.publisher.published(), []);
+    assert_eq!(
+        fixture.metrics.calls(),
+        [HistoryMetricCall::DatabaseUp(false)]
     );
 }

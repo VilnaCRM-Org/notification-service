@@ -52,6 +52,7 @@ fn history_adapters(
             Arc::new(RecordingHistoryMetrics::new()),
         )),
         health,
+        store_timeout: Duration::from_secs(7),
     }
 }
 
@@ -196,6 +197,7 @@ fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnr
             Arc::new(RecordingHistoryMetrics::new()),
         )),
         health,
+        store_timeout: Duration::from_secs(7),
     });
     (
         router(adapters, &config_with_history()).unwrap(),

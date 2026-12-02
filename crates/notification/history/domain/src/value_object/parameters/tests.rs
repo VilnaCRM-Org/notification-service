@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
-use super::{ParameterKind, ParameterValue, Parameters};
+use super::{ParameterKind, ParameterValue, Parameters, write_json_string};
 use crate::error::InvalidValue;
 
 fn text(value: &str) -> ParameterValue {
@@ -138,15 +138,51 @@ fn the_members_are_written_in_the_order_of_their_names() {
 
 #[test]
 fn a_text_is_escaped_as_json_escapes_it() {
-    let parameters = Parameters::new(members([(
-        "note",
-        text("q\"b\\n\u{8}\u{c}\n\r\t\u{1}\u{1f} \u{7f}\u{e9}\u{1f600}/"),
-    )]))
-    .unwrap();
+    let parameters =
+        Parameters::new(members([("note", text("q\"b\\n\n\r\t \u{e9}\u{1f600}/"))])).unwrap();
 
     assert_eq!(
         parameters.to_json(),
-        "{\"note\":\"q\\\"b\\\\n\\b\\f\\n\\r\\t\\u0001\\u001f \u{7f}\u{e9}\u{1f600}/\"}"
+        "{\"note\":\"q\\\"b\\\\n\\n\\r\\t \u{e9}\u{1f600}/\"}"
+    );
+}
+
+#[test]
+fn the_json_writer_escapes_every_control_character_as_json_does() {
+    let mut out = String::new();
+
+    write_json_string(&mut out, "\u{0}\u{1}\u{8}\u{c}\u{1f}\u{7f}");
+
+    assert_eq!(out, "\"\\u0000\\u0001\\b\\f\\u001f\u{7f}\"");
+}
+
+#[rstest]
+#[case::nul("a\u{0}b")]
+#[case::bell("\u{7}")]
+#[case::escape("\u{1b}[0m")]
+#[case::unit_separator("\u{1f}")]
+#[case::delete("\u{7f}")]
+#[case::c1_control("\u{85}")]
+#[case::lone_nul("\u{0}")]
+fn a_text_with_a_control_character_other_than_whitespace_is_refused(#[case] value: &str) {
+    assert_eq!(
+        ParameterValue::text(value.to_owned()),
+        Err(InvalidValue::ParameterChars)
+    );
+}
+
+#[test]
+fn a_text_keeps_tabs_line_breaks_and_printable_characters() {
+    assert!(ParameterValue::text("a\tb\nc\rd \u{e9}\u{1f600}".to_owned()).is_ok());
+}
+
+#[test]
+fn a_text_that_is_too_long_is_refused_as_too_long_before_its_characters_are_checked() {
+    let value = format!("\u{0}{}", "a".repeat(256));
+
+    assert_eq!(
+        ParameterValue::text(value),
+        Err(InvalidValue::ParameterText)
     );
 }
 

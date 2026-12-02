@@ -126,6 +126,7 @@ fn adapters() -> HistoryAdapters {
             Arc::new(RecordingHistoryMetrics::new()),
         )),
         health,
+        store_timeout: Duration::from_secs(7),
     }
 }
 
