@@ -27,6 +27,12 @@ services:
     depends_on: !override
       database:
         condition: service_healthy
+      valkey-1:
+        condition: service_healthy
+      valkey-2:
+        condition: service_healthy
+      valkey-3:
+        condition: service_healthy
       kafka:
         condition: service_healthy
     environment:
@@ -35,6 +41,8 @@ services:
       # port, and the URLs of .env and .env.test are built from these two values.
       DB_HOST: database
       DB_PORT: '5432'
+      # The Valkey Cluster inside the compose network (the host uses .env, the cluster of docker-compose.valkey-host.yml).
+      VALKEY_URLS: redis://valkey-1:6379,redis://valkey-2:6379,redis://valkey-3:6379
       # The SASL_SSL listener of the TLS test broker on the compose network (the host uses .env).
       KAFKA_TLS_TEST_BOOTSTRAP_SERVERS: kafka-tls:9096
       KAFKA_TLS_TEST_DIR: /app/target/kafka-tls
