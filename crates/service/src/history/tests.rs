@@ -316,3 +316,41 @@ async fn a_database_url_that_cannot_be_parsed_is_a_bootstrap_error() {
         "the database settings of the notification history are invalid"
     );
 }
+
+#[tokio::test]
+async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
+    let args = ServeArgs {
+        kafka: KafkaArgs {
+            bootstrap_servers: Some("localhost:9092".to_owned()),
+            ..KafkaArgs::default()
+        },
+        streams: crate::cli::StreamArgs {
+            max_data_bytes: Some("1024".to_owned()),
+            ..crate::cli::StreamArgs::default()
+        },
+        history: HistoryArgs {
+            types: Some("order.paid".to_owned()),
+            ..HistoryArgs::default()
+        },
+        ..ServeArgs::default()
+    };
+    let config = Config::from_args(args).unwrap();
+    let repository = FakeNotificationRepository::new();
+    let mut adapters = adapters();
+    adapters.repository = Arc::new(repository.clone());
+    let large = SourceRecord {
+        value: Some(
+            format!(
+                r#"{{"id":"00000000-0000-4000-8000-000000000001","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","data":{{"pad":"{}"}}}}"#,
+                "p".repeat(2000)
+            )
+            .into_bytes(),
+        ),
+    };
+
+    let background = wire(Some(adapters), &config, clock()).background.unwrap();
+    let report = background.store.handle(&[large, paid(2)]).await.unwrap();
+
+    assert_eq!((report.stored, report.skipped), (1, 1));
+    assert_eq!(repository.row_count(), 1);
+}
