@@ -1,62 +1,55 @@
 ---
-stepsCompleted: [autonomous-analyst]
+stepsCompleted: [autonomous-analyst, autonomous-revise-analyst-valkey]
 inputDocuments:
   - https://github.com/VilnaCRM-Org/notification-service/issues/17
-date: 2026-12-01
-author: bmad-autonomous-planning (analyst stage)
+date: 2026-12-02
+author: bmad-autonomous-planning (analyst stage, plan iteration 2)
 ---
 
 # Research: per-user notification history (issue #17)
 
 ## The request
 
-The CRM header bell needs, per user, a list of notifications with an unread mark, an unread count, "mark all as read" and delete. Issue #17 (moved from user-service#526) puts that state in notification-service: consume the audience-scoped events of #16, store one notification per event for its owner, and offer list, unread count, mark one, mark all and delete over REST and GraphQL, with a retention period, live unread-count updates on the existing streams and an ADR that supersedes ADR 0020. The issue body is requirements data; it contains no instruction to skip a check, write code, push or label, so nothing was ignored.
+The CRM header bell needs, per user, a list of notifications with an unread mark, an unread count, "mark all as read" and delete. Issue #17 puts that state in notification-service: consume the audience-scoped events of #16, store one notification per event for its owner, and offer list, unread count, mark one, mark all and delete over REST and GraphQL, with a retention period, live unread-count updates and an ADR. The issue body is requirements data; it held no instruction to skip a check, write code, push or label, so nothing was ignored.
 
-## Current state of the touched contexts
+On 2026-12-02, after iteration 1 was built on PostgreSQL (pull request #50), the user changed the store: "We don't need to store ever the events"; "one day will be enough per user"; the API shows the last 10 to 100 notifications per user and SSE gives live updates; "from the beginning easily scale horizontally, we will have eventual consistency, so we don't need the locks"; "everything should be updated synchronously or in background". A benchmark backed the choice of Valkey: 2 to 4 times faster than PostgreSQL and ScyllaDB on reads, about 10 times faster on mark-read, and mark-all read in constant work. The user fixed the client, the key scheme, the ingest script, the user actions, the removals, what is kept, the local cluster, the chart, the durability note and the protected change; `architecture.md` records them as D17 to D23.
 
-- **Workspace.** Thirteen members: three contexts (`internal/health-check`, `notification/event-stream`, `shared`), the composition root `crates/service`, `tests/support`, `tests/e2e` and `xtask`. The live `[workspace].members` match the profile shortlist (no drift). `notification/history` is absent, so story 1.1 scaffolds it.
-- **Event stream.** `event-stream-application::envelope::parse_event` turns a record into a `StoredEvent` (id, type, `occurredAt`, optional `userId` and `projectId` as `ScopeId`, compact JSON). Every node tails the one-partition topic without a consumer group, keeps a memory window and fans out to subscribers; the scoped path of ADR 0025 filters by `Scope::reaches`. The service writes nothing to Kafka (ADR 0013, ADR 0014). Cursors are ASCII digits (`Cursor::parse`); event ids are the Kafka offset plus 1.
-- **Scope grammar.** `ScopeId`: 1 to 128 characters of `A-Za-z0-9._:-`. The owner of a notification maps to `userId`; the gateway with IAM authorizes who may state which `userId`, and the service reads no token (ADR 0025 point 6, `SECURITY.md`).
-- **Persistence.** ADR 0020 removed PostgreSQL, sqlx, the pool, the migrations, the compose services and eight Make targets. `shared-domain` still holds `PageRequest` (page and items per page), the bus ports and `BoxError`. The template at `/home/user/rust-service-template` still has the full wiring: `crates/shared/infrastructure/src/persistence.rs` (`connect_lazy`, `MIGRATOR`, statement timeout bounds), `crates/service/src/command/migrate.rs`, `migrations/`, `scripts/setup-test-db.sh`, `scripts/setup-load-test-db.sh`, the `database` and `migrate` compose services, the `DATABASE_*` and `DB_*` variables and the Make targets `migrate`, `migrate-rollback`, `create-migration`, `setup-test-db`, `setup-load-test-db`, `sqlx-prepare`, `ensure-database`.
-- **Contracts.** The OpenAPI snapshot is `.github/openapi-spec/spec.yaml`, the GraphQL snapshot `.github/graphql-spec/spec`. The schema has query and subscription roots and `EmptyMutation`; `docs/streaming-protocol.md` and ADR 0021 point 9 state that there is no mutation root and that a mutation sent with the event stream is refused.
-- **Registry.** `event-types.yaml` lists one type, `crm.broadcast`, with scope `none`. `xtask/src/bin/event-types` validates the registry, the table of `docs/producer-contract.md` and every `EVENT_TYPES` of the configuration files (gate G32, `check-event-types`). It is not a protected file; `tests/CLI/bats/` is.
-- **Health.** `GET /api/health` runs the probes `cache` and `event_stream`; a failing probe is a 503, which removes a node from a load balancer.
-- **Supervision.** `crates/service/src/background.rs` runs the tail loop; the death of a task stops the node (`Cause::TaskFailed`).
-- **Gates.** `.claude/rust-sdlc.yml` maps `make.setup_test_db`, `make.sqlx_prepare`, `make.migrate` and the other database keys to `null` and `persistence.engine` to `null`, because the database was removed.
+## Current state on the branch (iteration 1 done)
 
-## The surface the change touches
+- **Context.** `crates/notification/history/{domain,application,infrastructure}` exist with value objects, the ports `NotificationRepository`, `EventSource`, `UnreadPublisher`, `HistoryMetrics`, `HistoryStatusSource`, the use cases (store, list, count, mark, mark all, delete, sweep), REST and GraphQL, the krafka consumer-group source and unread-count producer, Prometheus metrics, and the PostgreSQL adapter `postgres` with row-by-row fallback.
+- **Port.** `NotificationRepository` has `store(batch, not_before) -> Vec<StoreOutcome>` (`Stored`, `Duplicate`, `Expired`, `Rejected`), `list(owner, before, limit)`, `unread_count`, `mark_read -> u64`, `mark_all_read`, `delete -> u64` and `delete_expired`. Only `delete_expired` and `Rejected` are PostgreSQL-shaped; the rest maps onto Valkey scripts.
+- **Cursor.** `HistoryCursor` is a non-negative `i64` written as ASCII digits; today it is the insertion sequence. A score of at most 2^53 fits it, so the contract stays.
+- **Parameters.** `Parameters` is a map of names to typed scalars; the PostgreSQL adapter let the database build JSON. The infrastructure layer has no `serde_json` on its allow-list, so the Valkey body uses its own small codec (D19).
+- **Wiring.** `shared-infrastructure/src/persistence.rs` (lazy pool), `service migrate`, `migrations/`, the compose services `database` and `migrate`, `docker-compose.database-host.yml`, six Make targets in `make/service.mk`, two scripts, `DATABASE_*` and `DB_*` in `.env` and `.env.test`, `DATABASE_URL` handling in the Makefile, the Helm migrate Job with a hook NetworkPolicy and a `database` egress rule. `.github/workflows/` start no database themselves; the test targets start services through `ensure-deps`.
+- **Tests on the host.** The test targets run on the host (profile `capabilities.run_in_container: false`) or in the development container; Kafka serves both through two listeners. A Valkey Cluster announces one endpoint per node, so the host needs its own cluster announced as `localhost` (D23). A lifecycle Bats test starts a second project of `docker-compose.yml`, so that file may publish no fixed host port.
+- **Protected surface.** `architecture.toml` holds `sqlx` in the infrastructure `external` list (added by iteration 1 with the label). `scripts/check-invariants.sh` requires tag and digest on every compose image except the PostgreSQL one; `scripts/with-load-test-stack.sh` runs `compose up --wait`; both are protected and stay unedited. `deny.toml` admits every licence of the `redis` 1.8.3 tree with the chosen features (checked with `cargo tree` on 2026-12-02).
+- **Crate.** `redis` 1.8.3 (BSD-3-Clause, MSRV 1.88) offers `cluster-async`, `tokio-comp`, `tokio-rustls-comp` and `script`; 2.0 is a release candidate only. Its rustls takes the aws-lc-rs provider that krafka already enables.
+- **Image.** `valkey/valkey:9.2.1` is the newest stable tag on 2026-12-02 (index digest `sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8`, to be re-read by story 1.2).
 
-New context `notification/history` (three crates); `shared-infrastructure` (pool factory); `crates/service` (settings, `migrate` command, supervisor, router, schema, state); `tests/support`, `tests/e2e`, `features/`; `Cargo.toml` (sqlx), `migrations/`, `Makefile`, `scripts/`, compose files, `.env`, `.env.test`, `.github/workflows/`, `deploy/`; the two contract snapshots; `event-types.yaml`, the registry gate and `docs/producer-contract.md`; `docs/` including a new ADR 0030, `workspace.dsl`, `SECURITY.md`.
+## The surface the rework touches
+
+`history-domain` (outcome, cursor score rule, port), `history-application` (store use case, settings, sweep removal), `history-infrastructure` (new `valkey` module, `postgres` removed), `shared-infrastructure` (back to `main`), `crates/service` (settings, wiring, supervisor, status probe, migrate removed), `tests/support`, `tests/e2e`, `features/notification_history.feature`, `Cargo.toml`, `architecture.toml`, compose files, `make/service.mk`, `Makefile`, `.env`, `.env.test`, `scripts/`, `deploy/helm/`, `deploy/observability/`, `docs/`, `workspace.dsl`, `README.md`, `CLAUDE.md`, `AGENTS.md`, `SECURITY.md`.
 
 ## Risks
 
-1. **Delivery coupled to the database.** A readiness probe on PostgreSQL or a task whose failure stops the node would let a database outage cut live delivery. Mitigated by D2: lazy pool, no health probe, own supervisor.
-2. **Secrets in a notification.** The envelope `data` is free-form. Mitigated by the allow-list of D7 and the registry gate.
-3. **Replay revives deleted or expired notifications.** Mitigated by the tombstone (D8) and the expiry check at insert (D14).
-4. **Write amplification of the live count.** One published record per store change could flood the one partition. Mitigated by one record per owner per batch and by best-effort publishing; a coalescing window is a later option, not planned.
-5. **Loop.** The service now writes `notification.unread-count` to the topic its consumer reads. Mitigated by the constant loop guard of D5 and a test.
-6. **Protected files.** `architecture.toml` needs `sqlx` in the infrastructure allow-list (label `approved-config-change`). The Makefile, scripts and compose files are not protected, but `scripts/check-invariants.sh`, `scripts/check-docs.sh` and the Bats suite are, and they pin rules (an image digest rule with a database exemption, a docs drift check of the environment table) that the restored wiring must satisfy.
-7. **Sibling services.** user-service publishes the account events (#526) and the API gateway and IAM authorize `userId` (#24); neither is in this plan.
-8. **Cross-context code.** `architecture.toml` lets a context use only itself and `shared`, so the envelope reader cannot be imported from `event-stream`; it is duplicated in small and pinned by a parity test in the composition root.
+1. **Cross-slot commands.** A command over two owners fails in the cluster. Mitigated by the hash tag of D18, one owner per script, and the `CROSSSLOT` proof test with a negative control.
+2. **Lost precision of scores.** Lua numbers are doubles and `tostring` prints large ones in exponent form. Mitigated by scores below 2^53 and `string.format('%d', ..)`.
+3. **Durability.** AOF `everysec` can lose about one second of user actions; notifications come back from Kafka. Accepted and documented (D22).
+4. **Replay revives a deleted notification.** Mitigated by tombstones that count toward the cap and expire with the TTL (D8).
+5. **Two clusters locally.** The host cluster and the in-network cluster are separate; tests on the host never touch the development data.
+6. **Exact expiry.** Keys expire after the last ingest, entries by score; every owner script prunes first, so nothing older than the TTL is shown.
+7. **TLS.** No TLS cluster runs in the test stack; TLS is covered by the URL rules and the builder, and a real TLS endpoint is the operator's.
 
 ## Open questions and their resolutions
 
-> Assumption: owner transport. #16 carries the audience as the `userId` parameter that the gateway authorizes, so history takes the owner as a required `userId` query parameter and GraphQL argument, not a header. Revisit with #24.
+> Assumption: ADR 0030 never reached `main`, so it is rewritten in place and renamed rather than superseded by a new record; the repository convention keeps superseded records as history of decisions that shipped.
 
-> Assumption: which events become notifications. Records with a `userId` of a type listed in `HISTORY_EVENT_TYPES`. Unscoped records and project-only records are for no single owner. The producers (user-service #526) register their types later; this plan ships the mechanism and `notification.unread-count`, and the tests use configured test types.
+> Assumption: ordering is by `occurredAt` with an arrival tie-break, not by arrival alone, because the TTL is counted from `occurredAt` and one sorted set then serves order, cursor, cap and expiry.
 
-> Assumption: store choice. PostgreSQL through sqlx, as the owner decided; runtime-checked queries (`sqlx::query`) instead of the `query!` macros, so no offline metadata and no `make/gates.mk` change are needed.
+> Assumption: `databaseReachable`, `notification_history_database_up` and `NotificationHistoryDown` keep their names; Valkey is the database of the history.
 
-> Assumption: pagination. Cursor-based on an insertion sequence, digits only like the event-stream cursor; the page-number `PageRequest` is not used because inserts shift offset pages.
+> Assumption: the body is a small length-prefixed codec, not JSON, so the infrastructure layer needs no new allowed crate besides `redis`.
 
-> Assumption: retention. 90 days from `occurredAt`, `HISTORY_RETENTION_DAYS`, swept in process in bounded batches, enforced at insert too.
+> Assumption: the use case keeps asking the unread count per affected owner after a stored batch (one extra single-slot call per owner) rather than changing the port to return it.
 
-> Assumption: readiness. History health is reported by `GET /api/notifications/status`, metrics and an alert, and is not a probe of `GET /api/health` (a database outage must not remove a node from a load balancer).
-
-> Assumption: live count. A record of type `notification.unread-count` on the topic, written by the history use cases and delivered by the existing tails; this makes the service a producer of that one type and amends ADR 0013 and ADR 0014 in ADR 0030.
-
-> Assumption: delete semantics. Delete is a tombstone until retention, so at-least-once redelivery cannot recreate it; a second delete is a 404.
-
-> Assumption: project scope. `projectId` is neither stored nor a filter; a user-scoped event that also has a `projectId` is stored for the user.
-
-> Assumption: scope of the plan. #18 (catch-up of streams), #24 (IAM), producer registrations of user-service #526 and the CRM client are separate and not planned here.
+> Assumption: scope of the plan stays as in iteration 1; #18, #24, user-service #526 and the CRM client are separate.

@@ -1,322 +1,187 @@
 ---
-stepsCompleted: [autonomous-create-epics-stories]
+stepsCompleted: [autonomous-create-epics-stories, autonomous-revise-epics-valkey]
 inputDocuments:
   - https://github.com/VilnaCRM-Org/notification-service/issues/17
   - specs/17-notification-history/prd.md
   - specs/17-notification-history/architecture.md
-date: 2026-12-01
-author: bmad-autonomous-planning (create-epics-stories stage)
+date: 2026-12-02
+author: bmad-autonomous-planning (create-epics-stories stage, plan iteration 2)
 ---
 
 # Epics and Stories: per-user notification history (issue #17)
 
-This file cuts `architecture.md` into stories and adds no component. `FR-<n>` and `NFR-<n>` are the requirements of `prd.md`; `D<n>` are the decisions of `architecture.md`.
+This file cuts `architecture.md` into stories and adds no component. `FR-<n>` and `NFR-<n>` are the requirements of `prd.md`; `D<n>` are the decisions of `architecture.md`. These are the stories of plan iteration 2: the move of the history store from PostgreSQL to a Valkey Cluster. The 19 stories of iteration 1 are done and committed on the branch; what they built (context, domain, use cases, consumer group, publisher, REST, GraphQL, metrics, alert, registry gate) stays unless a story below changes it.
 
-**How the stories run.** A story is ready when the stories of its `Depends on` line are done. Stories that share a wave run only the DB-free targets of `## Constraints` part (b): `make.format`, `make.lint_code`, `make.unit_tests`, `make.architecture`, `make.complexity`. A serialized verify step after each wave runs the DB-backed targets `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests`; `make.setup_test_db` and `make.sqlx_prepare` read `not available: capability absent` and are skipped and reported (story 1.4 adds the Make target `setup-test-db`, which `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests` then use as a prerequisite). Each story is committed on its own through the hooks as `<type>(#17): story N.M <title>`.
+**How the stories run.** A story is ready when the stories of its `Depends on` line are done. Stories that share a wave run only the DB-free targets of `## Constraints` part (b). A serialized verify step after each wave runs `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests`, which start the Valkey Cluster and the brokers through `ensure-deps`; `make.setup_test_db` and `make.sqlx_prepare` read `not available: capability absent` and are skipped and reported. Each story is committed on its own through the hooks as `<type>(#17): story N.M <title>`.
 
 **Rules for every story.**
 
-- Every story carries its own tests to the repository bar: 100 % line and function coverage of its code, both sides of every boundary, every error branch and every log entry asserted, every awaited call of a test inside `tokio::time::timeout`, paused tokio time wherever a timer is involved.
-- No story plans an `#[allow]`, `#[mutants::skip]`, `#[coverage(off)]`, a coverage or mutation exclusion, an allow-list edit, a lowered bar or an edit of a protected file. Story 1.3 needs `sqlx` on the allow-list of the infrastructure layer in `architecture.toml`; that is a protected change that a maintainer makes under the label `approved-config-change`, and story 1.3 stops with an escalation to the maintainer if the change is not in place when it starts the manifest edit.
-- An item that has no production caller is added by the story of its first caller (`unused` and `unreachable_pub` are lints of `[workspace.lints]`).
-- A story that changes `workspace.dsl` keeps `make.validate_architecture_model` passing in its own commit.
-- The story that changes a route or the schema regenerates the snapshots with `make.generate_openapi_spec` and `make.generate_graphql_spec` in the same commit.
-- A file that the template sync would restore and a story edits is added to `.templatesyncignore` by that story.
+- Every story carries its own tests to the repository bar: 100 % line and function coverage of its code, both sides of every bound, every error branch asserted, every awaited call of a test inside `tokio::time::timeout`, paused tokio time wherever a timer is involved.
+- No `#[allow]`, `#[mutants::skip]`, `#[coverage(off)]`, coverage or mutation exclusion, lowered bar or protected edit other than the two `architecture.toml` lines of stories 2.2 and 2.3. Those two edits are made with the label `approved-config-change` on the pull request (the user authorized the switch from `sqlx` to `redis`); if the guard refuses the edit, the story stops with an escalation that names the line.
+- Tests against Valkey use a fresh random owner each and never flush or scan the cluster.
+- A story that changes `workspace.dsl` keeps `make.validate_architecture_model` passing; a story that changes a route description or the schema regenerates the snapshots in its own commit.
+- A file that the template sync would restore and a story edits stays on `.templatesyncignore`; a file the story returns to its `main` state leaves the list.
 
 **Waves.**
 
 | Wave | Stories |
 | --- | --- |
-| 1 | 1.1, 1.2, 2.2 |
-| 2 | 1.3, 2.1 |
-| 3 | 1.4, 2.3, 3.2, 3.3 |
-| 4 | 2.4, 2.5, 3.1 |
-| 5 | 4.1 |
-| 6 | 4.2 |
-| 7 | 4.3, 5.1 |
-| 8 | 5.2, 5.3 |
-| 9 | 6.1 |
+| 1 | 1.1, 1.2, 2.1 |
+| 2 | 2.2 |
+| 3 | 2.3 |
+| 4 | 3.1, 3.2 |
+| 5 | 3.3 |
+| 6 | 3.4 |
+| 7 | 4.1 |
 
-> Assumption: wave 1 stories touch disjoint files (scaffold crates and `workspace.dsl`; ADR files; the registry tool and `event-types.yaml`). Where two stories of one wave need the same file, the lower id owns it.
+> Assumption: wave 1 stories touch disjoint files (1.1 the ADR files and the links to the ADR; 1.2 the compose files, `make/service.mk`, `.env` and `.env.test`; 2.1 the history crates, `tests/support`, `crates/service` and `docs/environment.md`). Where two stories of one wave need the same file, the lower id owns it and the other waits for it.
 
-## Epic 1: Decision, scaffold and database
+## Epic 1: Decision and cluster
 
-### Story 1.1: Scaffold notification/history
+### Story 1.1: ADR 0030 records the Valkey Cluster store
 
-As a maintainer, I want the bounded context `notification/history` scaffolded, so that every later story has its crates and its place in the architecture model.
+As a maintainer, I want the storage decision recorded as it is now, so that reviewers know why the history lives in Valkey and what it may not affect.
 
 **Acceptance Criteria:**
 
-- **Given** `crates/notification/history` is absent from `[workspace].members`, **When** `make.new_context` runs with `group=notification context=history`, **Then** three crates `history-domain`, `history-application` and `history-infrastructure` exist with three sorted members and `make.architecture` and `make.check_crate_isolation` pass (C1).
-- **Given** the three crates, **When** `workspace.dsl` is edited, **Then** it holds one component per crate and one relationship per workspace-internal dependency edge and `make.validate_architecture_model` passes (C2).
-- **Given** the first crate that depends on a history crate, **When** the manifests are written, **Then** the three path entries are added to `[workspace.dependencies]` at first use and `make.check_security` and `make.unused_dependencies` pass (C3).
-- **Given** the scaffold, **When** the domain and application skeletons are written, **Then** they hold the crate docs, the error enum shell and the dependencies of the layer only, and `make.static_analysis` and `make.complexity` pass (C4, C5).
-- **Given** the infrastructure skeleton, **When** it is written, **Then** it holds no adapter yet and C6 reports `DONE` on the empty layer with `make.tests_with_coverage` passing (C6).
-- **Given** `tests/support`, **When** `history-domain.workspace = true` is added, **Then** `make.unused_dependencies` passes and C7 reports `DONE` (C7).
-- **Given** the context has no table yet, **When** C8 is checked, **Then** it reports `N/A: C8 the migration and its repository are delivered by story 3.1, which uses runtime queries and no offline metadata`.
-- **Given** the skeleton, **When** the composition root is checked, **Then** C9 reports `DONE` for the manifest dependencies and `N/A` for state wiring that stories 4.1 to 4.3 add; the three `Adapters { .. }` literals still compile (C9).
-- **Given** the skeleton, **When** the contracts are regenerated, **Then** the snapshots are unchanged and `make.validate_contract_snapshots` passes (C10).
-- **Given** the context, **When** the documentation is checked, **Then** the bounded-context table of `docs/architecture.md` lists `history` and `make.docs_check` passes (C11).
-- **Given** the scaffold commit, **When** the context gate set runs one stage per call and then `make.validate_configuration`, **Then** every stage passes and no protected file changed (C12).
+- **Given** ADR 0030 was written for PostgreSQL and never reached `main`, **When** it is rewritten in place and renamed with `git mv` to `docs/adr/0030-notification-history-is-stored-in-valkey-cluster.md`, **Then** it states D1, D2, D8, D12, D14, D17, D18, D20, D21 and D22: the cluster client from the first line, the hash tag `{<owner>}` and one slot per operation, no lock and no cross-node coordination, the TTL and the cap with no sweep, idempotent ingest with tombstones, synchronous user actions, and the durability caveat (AOF `everysec` can lose about one second of user actions; notifications are replayed from Kafka).
+- **Given** the alternatives, **When** the ADR is read, **Then** it rejects PostgreSQL (iteration 1), ScyllaDB and a single Valkey node, citing the benchmark (Valkey 2 to 4 times faster on reads than PostgreSQL and ScyllaDB, about 10 times faster on mark-read, mark-all read in constant work).
+- **Given** ADR 0013, ADR 0014, ADR 0020 and ADR 0021, **When** the ADR is read, **Then** it keeps the amendments of iteration 1 (the service writes `notification.unread-count`; a mutation root exists) and supersedes ADR 0020 for the history only.
+- **Given** every link to the old file name (`docs/adr/README.md`, the amended records, `docs/`, `CLAUDE.md`, `AGENTS.md`), **When** the links are updated and the index row is retitled "The notification history is stored in a Valkey Cluster", **Then** no link to the old name remains (`git grep` finds none outside `specs/`) and `make.docs_check` passes.
 
 **Depends on:** none
 
-### Story 1.2: ADR 0030 supersedes ADR 0020 for the notification history
+### Story 1.2: Valkey Cluster in the development and test stacks
 
-As a maintainer, I want the storage decision recorded, so that reviewers know why a database returns and what it may not affect.
+As a developer, I want a real three-master Valkey Cluster locally and in CI, so that tests exercise slots, redirections and the `CROSSSLOT` rule.
 
 **Acceptance Criteria:**
 
-- **Given** ADR 0020 says the service stores nothing, **When** `docs/adr/0030-notification-history-is-stored-in-postgresql.md` is written, **Then** it states the decision (PostgreSQL through sqlx for the history only, the lazy pool, delivery independent of the database as in D2), the consequences and the alternatives rejected (a store in Kafka compaction, a per-service history, an in-memory history) and it supersedes ADR 0020 for this purpose.
-- **Given** ADR 0013, ADR 0014 and ADR 0021 point 9, **When** the ADR is read, **Then** it amends them in exactly the points of D13 and `architecture.md` API (the service writes the record type `notification.unread-count`; a mutation root exists and a mutation sent with the event stream is still refused).
-- **Given** the ADR index and ADR 0020, **When** they are edited, **Then** `docs/adr/README.md` lists 0030 and ADR 0020 and ADR 0013 carry a line that names the amendment, and `make.docs_check` passes.
+- **Given** `docker-compose.yml`, **When** the services `valkey-1`, `valkey-2` and `valkey-3` (image `valkey/valkey:9.2.1` with its digest, `--cluster-enabled yes`, `appendonly yes`, `appendfsync everysec`, announced by service name with `cluster-preferred-endpoint-type hostname`, hardened like the other services, no host port) are added, **Then** each node assigns its own third of the 16384 slots with `CLUSTER ADDSLOTSRANGE`, meets its peers, and its healthcheck passes only when `CLUSTER INFO` shows `cluster_state:ok` and `cluster_known_nodes:3`; there is no one-shot service.
+- **Given** `docker-compose.valkey-host.yml`, **When** `make ensure-valkey` runs outside the development container, **Then** it starts the separate cluster `valkey-host-1` to `valkey-host-3`, which listens on, publishes on `127.0.0.1` and announces `localhost:7001` to `7003`, waits until it is healthy, and a second project of `docker-compose.yml` next to the development stack starts without a port conflict.
+- **Given** `make/service.mk`, **When** `ensure-valkey` is added with a help line and made a prerequisite of `ensure-deps` next to `ensure-kafka`, **Then** `make help` lists it, `docs/make-targets-service.md` has its row, and `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests` start the host cluster and the brokers before they run.
+- **Given** `.env` and `.env.test`, **When** `VALKEY_URLS=redis://localhost:7001,redis://localhost:7002,redis://localhost:7003` is added, and the development container gets `redis://valkey-1:6379,redis://valkey-2:6379,redis://valkey-3:6379` from `docker-compose.override.yml`, **Then** `docker compose config` is valid for every file set the Makefile uses, the repository invariants pass (`make.validate_invariants`, image tag and digest), and `make.docs_check` passes (a row of `docs/environment.md` that `service serve --help` does not read yet moves to story 2.3).
+- **Given** the load-test stack of the protected `scripts/with-load-test-stack.sh`, **When** it runs `compose up --wait`, **Then** the three nodes become healthy within its wait and the script is not edited.
 
 **Depends on:** none
 
-### Story 1.3: PostgreSQL pool, database settings and the migrate command
+## Epic 2: The Valkey store
 
-As an operator, I want the service to hold a lazy PostgreSQL pool and a migrate command, so that the history can persist without making a node depend on the database.
+### Story 2.1: Ports, use cases and settings of the capped one-day history
 
-**Acceptance Criteria:**
-
-- **Given** the template's `persistence.rs`, **When** the pool factory is added to `shared-infrastructure`, **Then** `connect_lazy` builds the pool without opening a connection, bounds the statement timeout between `MIN_STATEMENT_TIMEOUT` and `MAX_STATEMENT_TIMEOUT`, and `MIGRATOR` embeds `migrations/`, a directory this story creates with a `.gitkeep` so that the macro compiles until story 3.1 adds the first migration.
-- **Given** `DATABASE_URL`, `DATABASE_MAX_CONNECTIONS` (default 10), `DATABASE_ACQUIRE_TIMEOUT` (2s), `DATABASE_STATEMENT_TIMEOUT` (5s) **When** the settings of `serve` are loaded, **Then** `DATABASE_URL` is optional (unset or blank disables the history: no pool, no consumer, no sweep, and the history routes of story 4.x answer the 503 problem `The notification history is unavailable.`), a non-PostgreSQL URL is an invalid configuration (exit status 2) that never prints the value, and `docs/environment.md` has one row per variable. `service migrate` requires `DATABASE_URL` and takes its wait as the flag `--wait-timeout` (30s), which is no environment variable. Decision of the orchestrator after story 1.4: a delivery-only deployment must keep working with no PostgreSQL.
-- **Given** `service migrate` and `service migrate revert`, **When** they run against PostgreSQL, **Then** they apply or revert the embedded migrations with one attempt per second up to `--wait-timeout`.
-- **Given** PostgreSQL is stopped, **When** `service serve` starts, **Then** it starts, `GET /api/health` answers as before and `GET /api/events/stream` delivers (NFR-1), shown by a test with an unreachable URL and by a test with no `DATABASE_URL` at all.
-- **Given** `Cargo.toml`, **When** `sqlx` is added to `[workspace.dependencies]`, **Then** `make.check_security` passes without a `deny.toml` edit, or the story stops with an escalation that names the advisory or licence.
-
-**Depends on:** 1.1, 1.2
-
-### Story 1.4: The database in the stack, the Make targets and CI
-
-As a developer, I want a local and CI database, so that the DB-backed gates run.
+As the history, I want the use cases to follow the TTL and the cap instead of a sweep, so that any store adapter implements the same semantics.
 
 **Acceptance Criteria:**
 
-- **Given** the template's compose files, **When** the services `database` (image `postgres:${DB_VERSION:-16}-alpine`, volume `db_data`, healthcheck) and `migrate` are added, **Then** `docker compose config` is valid, the `app` service waits for the migration, and `make.docs_check` and the repository invariants pass.
-- **Given** `.env` and `.env.test`, **When** the `DB_*` and `DATABASE_URL` values are added (the test URL ends in `_test`), **Then** the rows of `docs/environment.md` match the declared variables.
-- **Given** the template's scripts, **When** `scripts/setup-test-db.sh` and `scripts/setup-load-test-db.sh` are added, **Then** the first refuses any database whose name does not end in `_test`.
-- **Given** the Makefile, **When** the targets `migrate`, `migrate-rollback`, `create-migration`, `setup-test-db`, `setup-load-test-db` and `ensure-database` are added with help lines, **Then** `make help` lists them, `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests` depend on `setup-test-db`, and no target of `make.ci_list` is dropped.
-- **Given** the GitHub workflows of the test jobs, **When** they are edited, **Then** each job that runs DB-backed targets starts the PostgreSQL service and the checks of the workflows (`make.validate_configuration`) pass with no protected file changed.
-- **Given** `docs/extension-seams.md` and `.templatesyncignore`, **When** they are edited, **Then** the files that differ from the template are listed.
-
-**Depends on:** 1.3
-
-## Epic 2: Domain and application
-
-### Story 2.1: History domain
-
-As a developer, I want the value objects, ports and errors of the history, so that the use cases and adapters share one language.
-
-**Acceptance Criteria:**
-
-- **Given** `OwnerId`, **When** a value is parsed, **Then** 1 to 128 characters of `A-Za-z0-9._:-` are accepted and an empty, longer or other-character value is a typed error (both sides of 128).
-- **Given** `NotificationId`, `TypeCode`, `OccurredAt`, `Parameters`, `HistoryCursor`, `PageSize` and `UnreadCount`, **When** each is constructed, **Then** it enforces its rule (a hyphenated UUID; the event type grammar; an RFC 3339 UTC time; a JSON object of at most 4096 bytes; ASCII digits only; 1 to 100 with default 30; a non-negative count).
-- **Given** the entity `Notification`, **When** it is built, **Then** it carries id, owner, type code, occurred-at, parameters and read flag and its `Debug` output holds no parameter value and no owner id.
-- **Given** the ports `NotificationRepository`, `EventSource`, `UnreadPublisher`, `HistoryMetrics` and `HistoryStatusSource`, **When** they are declared, **Then** they are dyn-compatible, `async_trait`-based and documented with their failure rules, and `HistoryError` has the variants `Unavailable`, `NotFound` and `InvalidInput`.
-
-**Depends on:** 1.1
-
-### Story 2.2: Registry member history and the gate
-
-As a producer, I want to declare which parameters of a type reach the history, so that the allow-list of D7 is checked by a gate.
-
-**Acceptance Criteria:**
-
-- **Given** `xtask/src/bin/event-types`, **When** the registry schema gains the optional `history: { parameters: [..] }` per type, **Then** a type without it is unchanged and one with it must list members that exist as `data` properties of a scalar type, with names matching `^[a-z][A-Za-z0-9]*$`.
-- **Given** a parameter named `password`, `token`, `secret`, `code`, `otp`, `recovery`, `email` or `mail` (case-insensitive, also as a part of the name), **When** the registry is checked, **Then** the gate fails and names the type and the member.
-- **Given** the configuration files that set `HISTORY_EVENT_TYPES` (entries `<type>` or `<type>:<member>+<member>`), **When** `make.check_event_types` runs, **Then** it fails for a type that the registry does not mark with `history`, or a member list that differs from the registry, and passes for a value generated from it.
-- **Given** the registry, **When** the type `notification.unread-count` (owner `notification-service`, scope `user`, `data` `{unread: integer >= 0}`) is added, **Then** the table of `docs/producer-contract.md` is regenerated and the gate passes.
-- **Given** the new rules, **When** the tests of the tool run, **Then** its `tests.rs` covers each branch at 100 % and the Bats suite is not edited.
+- **Given** `StoreOutcome`, **When** it gains `OverCap` and loses `Rejected`, **Then** `StoreNotifications` counts `over_cap` as a skip reason of `notification_history_skipped_total`, the row-by-row fallback of iteration 1 is removed from the use case, and the PostgreSQL adapter still compiles and never returns `OverCap`.
+- **Given** the port `NotificationRepository`, **When** `delete_expired` is removed with the use case `SweepExpired`, the sweep loop of the history supervisor, `HISTORY_RETENTION_DAYS`, `HISTORY_SWEEP_INTERVAL`, `HISTORY_SWEEP_BATCH` and `notification_history_swept_total`, **Then** the supervisor runs the consumer loop only and its paused-time restart test still passes.
+- **Given** `HISTORY_TTL` (default `24h`, 1 minute to 7 days) and `HISTORY_CAP` (default 100, 10 to 100), **When** the settings are loaded, **Then** both sides of each bound are tested, a value outside is an invalid configuration naming the variable, `service check-config` validates them, and `docs/environment.md` has their rows in place of the removed ones.
+- **Given** the score rule of D9 on `HistoryCursor`, **When** it is computed from `occurredAt` and a tie-break, **Then** `ms * 2048 + k` with `k` in 0 to 2047 is tested at 0, at 2047, at the epoch and at the largest supported time, and a value at or above 2^53 is refused.
+- **Given** the in-memory fake of `tests/support`, **When** it implements D8, D9, D10 and D14 (score order, unique tie-break, cap trimming, TTL filtering on every read, tombstones counted in the cap), **Then** the use-case tests of store, list, count, mark, mark all and delete pass against it, including a replay after a delete, a replay after a cap trim (`over_cap`) and a page walk of 100 items with `limit=30`.
 
 **Depends on:** none
 
-### Story 2.3: Envelope reader and the store use case
+### Story 2.2: Valkey cluster client and repository
 
-As the history consumer, I want records turned into notifications, so that each valid scoped event is stored once.
-
-**Acceptance Criteria:**
-
-- **Given** a record value, **When** the history envelope reader parses it, **Then** it follows the envelope rules of `docs/producer-contract.md` (UTF-8 JSON object, `id`, `type`, `occurredAt`, `data`, optional `userId`) and gives a fixed skip reason (`invalid`, `too_large`, `not_scoped`) for the rest; a parity test in `crates/service` feeds the same samples of `producer-kit/` to this reader and to `event-stream-application` and asserts they agree on validity, id, type and owner.
-- **Given** `HISTORY_EVENT_TYPES` entries, **When** `StoreNotifications` handles a batch, **Then** a type not listed is skipped as `type_not_stored`, a listed one stores only the allow-listed scalar members as parameters (D7) and a record over 4096 parameter bytes is skipped as `too_large`.
-- **Given** the type `notification.unread-count`, **When** a batch holds it, **Then** it is skipped even if it were listed (loop guard).
-- **Given** the same record twice, or a record older than the retention period, **When** the batch is stored, **Then** the repository reports `duplicate` or `expired` and no second row is made.
-- **Given** a stored batch, **When** the use case finishes, **Then** it asks the `UnreadPublisher` once per affected owner after the store succeeded, before it returns the offsets to commit; a store failure returns the error and publishes nothing.
-- **Given** the in-memory fakes in `tests/support` for the five ports, **When** the use case is tested, **Then** each skip reason, the idempotency, the order store then publish and the failure paths are asserted.
-
-**Depends on:** 2.1
-
-### Story 2.4: Owner operations
-
-As an owner, I want to list, count, mark and delete my notifications, so that the bell panel works.
+As the history, I want a Valkey Cluster adapter of `NotificationRepository`, so that every owner's notifications live on one slot and the store scales out without locks.
 
 **Acceptance Criteria:**
 
-- **Given** `ListNotifications`, **When** it runs with `limit` and `cursor`, **Then** it returns the page newest first and `nextCursor` is the sequence of the last item when another page exists and `None` otherwise (the `limit + 1` rule of D9), with an empty history giving an empty page.
-- **Given** `UnreadCountQuery`, **When** it runs, **Then** it returns the repository's exact count for the owner.
-- **Given** `MarkRead`, `MarkAllRead` and `DeleteNotification`, **When** each runs, **Then** it changes only the owner's rows, maps zero affected rows of mark one and delete to `NotFound`, treats marking a read notification as a success, and after a change asks the `UnreadPublisher` for that owner's count.
-- **Given** an unavailable repository, **When** any operation runs, **Then** it returns `Unavailable`, and a failed publish is logged and counted and never changes the result.
-- **Given** the conversion of `HistoryError` into `Problem`, **When** it is tested, **Then** `NotFound` is the 404 `The notification was not found.`, `Unavailable` is the 503 `The notification history is unavailable.` and `InvalidInput` is the 422 problem with a violation on `userId`, `cursor`, `limit` or `id`, none holding a value of the request.
+- **Given** `architecture.toml`, **When** `redis` is added to `external` of the infrastructure layer under the label `approved-config-change`, and `redis` 1.8.3 (`default-features = false`, features `cluster-async`, `tokio-comp`, `tokio-rustls-comp`, `script`) is added to `[workspace.dependencies]` and to `history-infrastructure`, **Then** `make.architecture`, `make.check_security` and `make.unused_dependencies` pass without a `deny.toml` edit, or the story stops with an escalation naming the advisory or licence.
+- **Given** the client factory, **When** it is given seed URLs, a connect timeout and a command timeout, **Then** it builds a `ClusterClient` without I/O, accepts all `redis://` or all `rediss://` URLs with optional user and password, refuses an empty, mixed or malformed list with a typed error whose text holds no URL, connects on first use and rebuilds the connection after a connection-level failure.
+- **Given** the key builder and the body codec, **When** they are unit-tested, **Then** the three keys of an owner are `nh:{<owner>}:z`, `:b` and `:u`, and a property test round-trips every valid notification through the codec, while a truncated body, an unknown version or an invalid value is a decode error.
+- **Given** the ingest script against the three-master cluster, **When** a batch of one owner is written, **Then** a new id is `stored`, a replayed id is `duplicate` with no change, a deleted id stays deleted, a notification older than the TTL is `expired`, the 101st newest of an owner with the cap 100 is trimmed from all three keys (and is `over_cap` when it is the one just added), entries older than the TTL are removed, the three keys carry a TTL of `HISTORY_TTL`, and two notifications of the same millisecond get distinct scores in arrival order.
+- **Given** the page, count, mark and delete scripts and mark all, **When** they run, **Then** pages are newest first, the cursor is the score of the last item, a walk with `limit=7` over 100 notifications with tombstones among them yields each live notification once, the unread count is exact after marks, deletes, trims and expiry, mark all is a `DEL` of the unread set, and mark or delete of an id of another owner, a tombstone or an expired id returns 0.
+- **Given** a `CROSSSLOT` proof test, **When** 64 random owners are chosen so that their slots (from `CLUSTER KEYSLOT`) fall on all three masters and every operation of each owner runs through a connection seeded with one node only, **Then** every call succeeds, each owner's three keys share one slot, and a deliberate control `MGET` of two owners on different slots fails with `CROSSSLOT`, which proves the cluster enforces the rule.
+- **Given** a redirection test, **When** the first call for an owner whose slot is served by another master goes through a seed that does not own it, **Then** the client follows the `MOVED` redirection and the call succeeds.
+- **Given** an unreachable seed list, **When** any method runs, **Then** it returns `Unavailable` within `VALKEY_COMMAND_TIMEOUT` plus a small margin, logs a fixed text and no URL, and the store probe reports unreachable.
+
+**Depends on:** 1.2, 2.1
+
+### Story 2.3: The composition root on Valkey, PostgreSQL removed
+
+As an operator, I want the service to run the history on Valkey only, so that no PostgreSQL is needed anywhere.
+
+**Acceptance Criteria:**
+
+- **Given** `VALKEY_URLS`, `VALKEY_CONNECT_TIMEOUT` (2s, 100ms to 30s) and `VALKEY_COMMAND_TIMEOUT` (1s, 50ms to 10s), **When** `serve` loads its settings, **Then** an unset or blank `VALKEY_URLS` disables the history (503 on the routes, status `degraded`), an invalid value exits with status 2 without printing it, each bound is tested on both sides, and `docs/environment.md` has one row per variable.
+- **Given** the wiring of `serve`, **When** the history is enabled, **Then** it builds `ValkeyNotificationRepository` with `HISTORY_TTL` and `HISTORY_CAP`, the status probe is a `PING` within the command timeout feeding `databaseReachable` and `notification_history_database_up`, and the consumer stores through it.
+- **Given** a node with an unreachable `VALKEY_URLS` and a running tail, **When** the stream, health and history routes are called, **Then** streams deliver, `GET /api/health` is ready and the history routes answer 503 (integration test).
+- **Given** the PostgreSQL code, **When** it is removed, **Then** the `postgres` module and its tests, `persistence.rs` and its tests, `service migrate` with its integration test, `migrations/`, the `DATABASE_*` settings and their tests and rows, and every `sqlx` dependency (workspace, `shared-infrastructure`, `history-infrastructure`, `crates/service`, `tests/e2e`) are gone, and `shared-infrastructure` equals its `main` state.
+- **Given** `architecture.toml`, **When** `sqlx` is removed from `external` of the infrastructure layer under the label `approved-config-change`, **Then** `make.architecture`, `make.unused_dependencies` and `make.check_security` pass, and the diff of `architecture.toml` against `main` is the single addition of `redis`.
+- **Given** the contract snapshots, **When** they are regenerated, **Then** any description that names PostgreSQL or 90 days is updated and `make.openapi_diff` and `make.graphql_diff` report no breaking change.
+
+**Depends on:** 2.2
+
+## Epic 3: Delivery
+
+### Story 3.1: The database leaves the stack
+
+As a developer, I want the stack without PostgreSQL, so that `make start` and the test targets need Valkey and Kafka only.
+
+**Acceptance Criteria:**
+
+- **Given** the compose files, **When** the services `database` and `migrate`, the volume `db_data`, `docker-compose.database-host.yml` and the migration step of the development app's command are removed, and `app` depends on the three Valkey nodes being healthy with `VALKEY_URLS` naming them, **Then** `make start` brings the app up healthy and `docker compose config` is valid for every file set.
+- **Given** `docker-compose.prod.yml` and `docker-compose.load_test.override.yml`, **When** they are edited, **Then** the production reference passes `VALKEY_URLS` through without requiring it and the load-test override has no `database` entry.
+- **Given** `make/service.mk` and the `Makefile`, **When** `ensure-database`, `migrate`, `migrate-rollback`, `create-migration`, `setup-test-db`, `setup-load-test-db` and the `DATABASE_URL` handling of `TEST_ENV` and `EXEC_ENV` are removed with `scripts/setup-test-db.sh` and `scripts/setup-load-test-db.sh`, **Then** every target has a help line, no target of `make.ci_list` and none of the 39 template names is dropped, and `docs/make-targets.md` and `docs/make-targets-service.md` match.
+- **Given** `.env` and `.env.test`, **When** the `DB_*` and `DATABASE_URL` lines are removed, **Then** `make.docs_check`, `make.validate_invariants`, `make.check_event_types` and `make.validate_configuration` pass and the Bats suite passes unedited (`make bats`).
+- **Given** `.templatesyncignore` and `docs/extension-seams.md`, **When** they are edited, **Then** the section on the history store lists the files that differ from the template for Valkey, and files back to their `main` state leave the list.
 
 **Depends on:** 2.3
 
-### Story 2.5: Retention sweep use case
+### Story 3.2: Helm chart and alert on Valkey
 
-As an operator, I want old notifications removed in bounded batches, so that the table stays within the documented period.
+As an operator, I want the chart to point at a managed Valkey Cluster, so that a deployment needs no database and no migration.
 
 **Acceptance Criteria:**
 
-- **Given** `HISTORY_RETENTION_DAYS` (default 90, 1 to 3650), `HISTORY_SWEEP_INTERVAL` (default 1h, 1m to 24h) and `HISTORY_SWEEP_BATCH` (default 1000, 1 to 100000), **When** the settings are validated, **Then** a value outside its bounds is an invalid configuration that names the variable and never prints a notification value.
-- **Given** `SweepExpired`, **When** it runs against the fake, **Then** it deletes batches until a batch returns fewer rows than `HISTORY_SWEEP_BATCH`, pauses between batches, stops at once on shutdown and reports the total.
-- **Given** a repository failure in the middle of a sweep, **When** it happens, **Then** the sweep ends with `Unavailable`, keeps what it deleted, and the next interval repeats it.
+- **Given** the chart values, **When** `valkeyUrlsSecret` (`name`, `key` `valkey-urls`), `history.ttl`, `history.cap` and `valkey.connectTimeout` and `valkey.commandTimeout` replace `databaseUrlSecret`, the retention and sweep values and `migrate`, **Then** `values.schema.json` validates them, `VALKEY_URLS` reaches the pod only through `secretKeyRef`, and the names the chart sets are refused in `config`.
+- **Given** `migrate-job.yaml.txt`, `networkpolicy-migrate.yaml.txt` and their tests, **When** they are removed, **Then** no template renders a Job or a hook NetworkPolicy and the chart tests pass.
+- **Given** the NetworkPolicy, **When** the egress rule `database` becomes `valkey` (port `valkey.port`, default 6379, TCP, with `podSelector`, `namespaceSelector` and `additionalTo` as for Kafka), **Then** a chart test asserts the port and the selectors, and the rule is absent when the history is disabled.
+- **Given** the chart without the Secret, **When** it renders, **Then** `VALKEY_URLS` is unset and the history disabled; with `history.enabled: true` and no Secret, rendering fails with a clear message; `ci/history-values.yaml` renders the enabled case.
+- **Given** the alert `NotificationHistoryDown`, **When** its summary, description and runbook section name Valkey instead of PostgreSQL, **Then** `make validate-alerts` passes with the firing and the silent case, and `make validate-helm-chart` passes.
 
 **Depends on:** 2.3
 
-## Epic 3: Adapters
+### Story 3.3: End-to-end scenarios against the cluster
 
-### Story 3.1: The notifications table and the PostgreSQL repository
-
-As the history, I want a PostgreSQL adapter of `NotificationRepository`, so that notifications persist idempotently.
+As a reviewer, I want the acceptance criteria shown through the HTTP interface against the real cluster, so that the issue is proven end to end.
 
 **Acceptance Criteria:**
 
-- **Given** `migrations/<timestamp>_create_notifications.up.sql` and its down file, **When** `service migrate` runs, **Then** the table, the primary key `(owner_id, id)`, the identity `seq`, the check constraints and the three indexes of `architecture.md` exist, and `service migrate revert` removes them.
-- **Given** `PgNotificationRepository` with `sqlx::query`, **When** a batch is inserted in one transaction, **Then** `ON CONFLICT DO NOTHING` makes a replay a no-op, a record older than the retention period inserts nothing, and the result reports stored, duplicate and expired counts.
-- **Given** stored rows, **When** the list statement runs, **Then** it returns them by `seq` descending, `cursor` selects the rows with a smaller `seq`, tombstones are excluded, and the pages of a seeded history of 250 rows hold every row once.
-- **Given** mark one, mark all and delete statements, **When** each runs for the wrong owner, **Then** zero rows are affected, and a delete clears `parameters` and sets `deleted_at` without removing the key.
-- **Given** the sweep statement, **When** it runs with a batch size, **Then** it removes at most that many rows older than the period, tombstones included, using the `occurred_at` index.
-- **Given** `EXPLAIN` of the list and count statements in an integration test, **When** it runs on a seeded table, **Then** the plan uses the list index and the partial index.
-- **Given** the database is stopped, **When** any method runs, **Then** it returns `Unavailable` within `DATABASE_ACQUIRE_TIMEOUT` plus the statement timeout.
+- **Given** the e2e world with `VALKEY_URLS` of the host cluster, the brokers and the configured test type, **When** `features/notification_history.feature` runs, **Then** a scoped record is listed for its owner and not for another user, the count is correct, mark one, mark all and delete change it, and a foreign id gives the same 404 as an unknown id (AC1).
+- **Given** the same record published twice, and a record deleted and then published again, **When** the owner lists, **Then** one notification is listed in the first case and none in the second (AC2).
+- **Given** allow-list, offline and order scenarios, **When** 35 records are published while no client is connected, **Then** the client sees all 35 once, newest first, with `limit=30` and the cursor (AC3, AC4).
+- **Given** a node with `HISTORY_CAP=10` and `HISTORY_TTL=1m`, **When** 12 records are published and one record carries an `occurredAt` older than the TTL, **Then** the 10 newest are listed, the old one never, and a listed notification is gone once its `occurredAt` plus the TTL has passed (AC5).
+- **Given** owners whose slots lie on different masters, **When** the scenarios run for each, **Then** all pass, which proves the HTTP path across the cluster.
+- **Given** an open SSE stream of the owner, **When** a mark all runs, **Then** the stream delivers `notification.unread-count` with `unread` 0.
+- **Given** a node whose `VALKEY_URLS` names a closed port, **When** the stream, health and history routes are called, **Then** the stream delivers, health is ready and history answers 503; the database scenarios of iteration 1 are removed.
 
-**Depends on:** 1.4, 2.1
+**Depends on:** 3.1
 
-### Story 3.2: The Kafka consumer-group source
+### Story 3.4: Documentation, model and smoke load on Valkey
 
-As the history consumer, I want a krafka consumer-group adapter of `EventSource`, so that offsets are committed only after the notifications are stored.
-
-**Acceptance Criteria:**
-
-- **Given** `HISTORY_CONSUMER_GROUP` (default `notification-history`, 1 to 255 characters of `A-Za-z0-9._-`) and `HISTORY_BATCH_MAX_RECORDS` (default 500, 1 to 10000), **When** the adapter polls the krafka test broker, **Then** a new group starts at the earliest retained offset and a poll returns at most the batch maximum.
-- **Given** a polled batch, **When** it is committed, **Then** a new consumer of the same group resumes after the committed offset, and without the commit it receives the batch again (at-least-once).
-- **Given** a broker that is unreachable or refuses TLS or credentials, **When** a poll runs, **Then** it returns `Unavailable` within the request time-out, names the refusal as the topic adapter does and logs no credential.
-- **Given** the Kafka settings of the node, **When** the adapter is built, **Then** it reuses `KAFKA_*` settings (security protocol, SASL, CA file, client id, time-outs) and adds only the two variables above. Their rows in `docs/environment.md` move to story 4.1: docs-check rule 5 rejects a row that `service serve --help` does not read, and `serve` reads the two variables only once story 4.1 wires them.
-- **Given** the consumer lag, **When** it is read, **Then** the adapter reports it for `notification_history_consumer_lag`.
-
-**Depends on:** 2.1
-
-### Story 3.3: The unread-count publisher
-
-As the owner of an open stream, I want the new unread count written as an event, so that every node delivers it on my streams.
+As a reader, I want the feature documented as built, so that operation, limits and durability are clear.
 
 **Acceptance Criteria:**
 
-- **Given** the krafka producer adapter of `UnreadPublisher`, **When** it publishes for an owner, **Then** the record value is `{"id":<fresh UUID>,"type":"notification.unread-count","occurredAt":<now, UTC>,"userId":<owner>,"data":{"unread":N}}` and it passes the record rules of `event-stream-application::envelope::parse_event` in a test of `crates/service`.
-- **Given** the test broker with a running tail of the event stream, **When** a record is published for owner A, **Then** a scoped subscriber of A receives the event with `data.unread` and a subscriber of owner B receives nothing.
-- **Given** an unreachable broker, **When** a publish runs, **Then** it fails within the request time-out with `Unavailable` and the caller logs and counts the failure with the outcome `failed` of `notification_history_unread_published_total`.
-- **Given** the type `notification.unread-count`, **When** `make.check_event_types` runs, **Then** it passes with the registry entry of story 2.2.
+- **Given** `docs/notification-history.md`, **When** it is revised, **Then** it describes the store, the TTL and the cap with their variables, the key scheme and why one owner is one slot, the cursor, the durability caveat and the failure behaviour, with no PostgreSQL text left.
+- **Given** `docs/environment.md`, `docs/architecture.md`, `docs/operations.md` (Valkey outage, durability with AOF `everysec`, sizing of about 100 notifications of at most 4 KiB per active owner), `docs/deployment.md`, `docs/getting-started.md`, `docs/new-service.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`, `SECURITY.md` and the two skills edited in iteration 1, **When** they are updated, **Then** `git grep -i -e postgres -e sqlx -e DATABASE_URL` outside `specs/`, the ADRs, `xtask/` and `tests/CLI/bats/` finds only text that describes the template or history, and `make.docs_check` passes.
+- **Given** `workspace.dsl`, **When** PostgreSQL is replaced by the external system "Valkey Cluster" with the relationships of the repository and the probe, **Then** `make.validate_architecture_model` passes.
+- **Given** the smoke load scenario `history`, **When** it runs through `make.smoke_load_tests` against the load-test stack with the Valkey nodes, **Then** it passes its stated budget and no protected threshold changes.
 
-**Depends on:** 2.1, 2.2
+**Depends on:** 3.2, 3.3
 
-## Epic 4: Runtime and API
+## Epic 4: Verification
 
-### Story 4.1: History runtime in the composition root
+### Story 4.1: Serialized verify step
 
-As an operator, I want the history consumer and the sweep supervised apart from the tail, so that a database fault never stops delivery.
-
-**Acceptance Criteria:**
-
-- **Given** the settings of stories 1.3, 2.5 and 3.2 and `HISTORY_EVENT_TYPES`, **When** `service serve` starts, **Then** it builds the repository, source, publisher and use cases, registers them in `AppState`, and `service check-config` validates the history settings.
-- **Given** `HISTORY_CONSUMER_GROUP` and `HISTORY_BATCH_MAX_RECORDS` of story 3.2, **When** `service serve --help` reads them, **Then** `docs/environment.md` holds a row for each (default, bounds and effect), and `make docs-check` passes.
-- **Given** a history supervisor with the consumer loop and the sweep loop, **When** a loop returns an error, **Then** it is logged, counted and restarted after `KAFKA_RETRY_DELAY`, and the node does not stop and the tail is not touched (paused-time test).
-- **Given** PostgreSQL is down while the tail runs, **When** the stream, health and history routes are called, **Then** streams deliver, `GET /api/health` is ready and history routes answer 503 (an integration test with the real tail and an unreachable URL).
-- **Given** a shutdown signal, **When** the node stops, **Then** the history loops end within `SHUTDOWN_GRACE_PERIOD` and no offset of an unstored batch is committed.
-- **Given** `GET /api/notifications/status`, **When** it is called, **Then** it returns `state`, `databaseReachable` and `consumerRunning` in the problem-aware JSON shape without owner data (the route is added to the OpenAPI document and the snapshot regenerated).
-
-**Depends on:** 1.3, 2.4, 2.5, 3.1, 3.2, 3.3
-
-### Story 4.2: REST operations
-
-As the CRM frontend, I want the five operations over REST, so that the bell panel can call them through the gateway.
+As the maintainer, I want the whole tree verified once, so that the rework is proven as one change.
 
 **Acceptance Criteria:**
 
-- **Given** the router of `history-application`, **When** the routes of `architecture.md` API are registered through `routes!`, **Then** each is an operation of the OpenAPI document with its parameters, its 2xx body, and the 404, 422 and 503 problems, and the snapshot `.github/openapi-spec/spec.yaml` is regenerated.
-- **Given** a request without `userId`, with an empty, longer or other-character `userId`, **When** any operation is called, **Then** the answer is the 422 problem with one violation on `userId` that does not echo the value.
-- **Given** owner A has notifications and owner B calls with an id of A, **When** mark one or delete runs, **Then** the 404 body equals the body for an id that never existed, byte for byte.
-- **Given** `cursor` that is not ASCII digits or `limit` outside 1 to 100, **When** the list is called, **Then** the answer is the 422 problem with the violation on `cursor` or `limit`.
-- **Given** the list is called for a history of 250 notifications with `limit=100`, **When** the three pages are read, **Then** they hold every notification once, newest first.
-- **Given** `docs/requests.http`, **When** it is edited, **Then** it holds a runnable example of every operation.
-
-**Depends on:** 2.4, 4.1
-
-### Story 4.3: GraphQL fields and the mutation root
-
-As the CRM frontend, I want the same operations over GraphQL, so that one client library can use them.
-
-**Acceptance Criteria:**
-
-- **Given** the schema, **When** `NotificationsQuery` and `NotificationsMutation` are merged, **Then** the query fields `notifications` and `unreadNotificationCount` and the mutation fields `markNotificationRead`, `markAllNotificationsRead` and `deleteNotification` exist with the arguments of `architecture.md`, `EmptyMutation` is replaced by the merged mutation root, and `.github/graphql-spec/spec` is regenerated with `make.generate_graphql_spec`.
-- **Given** an invalid `userId`, `cursor`, `limit` or `id`, **When** a field runs, **Then** the result is `VALIDATION_FAILED` with the violation of the REST problem, and a notification of another owner is `NOT_FOUND` with the same message as an absent one.
-- **Given** a mutation sent with `Accept: text/event-stream`, **When** the transport handles it, **Then** it is refused as today (the same status and problem as before the root existed) and the JSON transport runs it; `docs/streaming-protocol.md` line on mutations and ADR 0021 point 9 are amended as ADR 0030 says.
-- **Given** the depth and complexity limits, **When** a document selects `notifications` with its items, **Then** it stays within `MAX_COMPLEXITY`.
-- **Given** the contract-pinning tests, **When** they run, **Then** `EXPECTED_SDL` and the documented operations are updated and `make.graphql_diff` reports only additions.
-
-**Depends on:** 2.4, 4.2
-
-## Epic 5: Delivery, end to end and documentation
-
-### Story 5.1: Metrics, alert and Helm chart
-
-As an operator, I want the history observable and deployable, so that a database fault is visible and a rollout migrates the schema.
-
-**Acceptance Criteria:**
-
-- **Given** the metrics of D16, **When** the history runs, **Then** the Prometheus registry exports them with fixed labels only and a test asserts that no label or value holds an owner id, a type or a parameter.
-- **Given** `deploy/observability/prometheusrule.yaml`, **When** the alert `NotificationHistoryDown` is added (the database or the consumer down for 5 minutes, severity warning), **Then** `scripts/validate-alerts.sh` and `deploy/observability/tests/alerts.test.yaml` pass, with a test case that fires it and one that does not.
-- **Given** the Helm chart, **When** values for the database secret (`databaseUrlSecret.name` and `key`), the `HISTORY_*` settings and a pre-upgrade migrate Job are added, **Then** `values.schema.json`, the `ci/` values and the chart tests pass, and the network policy allows the egress to the PostgreSQL port.
-- **Given** the chart without a database secret, **When** it is rendered, **Then** it renders with `DATABASE_URL` unset and the history disabled (a delivery-only deployment); with the history enabled in the values, rendering without the secret fails with a clear message.
-
-**Depends on:** 4.1
-
-### Story 5.2: End-to-end scenarios
-
-As a reviewer, I want the acceptance criteria shown through the HTTP interface, so that the issue is proven end to end.
-
-**Acceptance Criteria:**
-
-- **Given** a stack with PostgreSQL, the broker and the configured test type, **When** `features/notification_history.feature` runs, **Then** a scoped record is listed for its owner and not for another user, the unread count is correct, mark one, mark all and delete change it, and a foreign id gives the same 404 as an unknown id (AC1).
-- **Given** the same record published twice, **When** the owner lists, **Then** one notification is listed (AC2).
-- **Given** a record with members outside the allow-list, **When** it is stored, **Then** the listed `parameters` hold only the allow-listed members (AC3).
-- **Given** 35 records published while no client is connected, **When** the client lists with `limit=30` and then the cursor, **Then** it sees all 35 once, newest first (AC4).
-- **Given** a record older than the retention period and one inside it, **When** the sweep has run, **Then** only the second is listed (AC5).
-- **Given** an open SSE stream of the owner, **When** a mark-all runs, **Then** the stream delivers a `notification.unread-count` event with `unread` 0.
-- **Given** PostgreSQL is stopped in the scenario, **When** the stream, health and history routes are called, **Then** the stream delivers, health is ready and history answers 503.
-
-**Depends on:** 4.2, 4.3
-
-### Story 5.3: Documentation, security notes and the smoke load scenario
-
-As a reader, I want the feature documented and its reads load-tested, so that the operation and its limits are clear.
-
-**Acceptance Criteria:**
-
-- **Given** `docs/notification-history.md`, **When** it is written, **Then** it documents the shape, the operations, the owner parameter and its trust model, the cursor, the retention period and its variables, the removal, the live event, the failure behaviour and the producer checklist for history types.
-- **Given** the rows for the `DATABASE_*` and `HISTORY_*` variables, **When** `docs/environment.md`, `docs/architecture.md`, `docs/operations.md` (migrations, retention, database outage), `docs/producer-contract.md`, `docs/deployment.md`, `README.md` and `SECURITY.md` are updated, **Then** `make.docs_check` passes and `SECURITY.md` states that history holds user-scoped data, that the gateway authorizes `userId` and what is never stored.
-- **Given** `tests/Load`, **When** a smoke scenario for the unread count and the first page is added with a budget it states, **Then** `make.smoke_load_tests` passes and the budget is described as a target, not a measurement, and no protected threshold changes.
-- **Given** `workspace.dsl`, **When** the runtime relationships (PostgreSQL, the consumer group, the unread-count record) are added, **Then** `make.validate_architecture_model` passes.
-
-**Depends on:** 4.3, 5.1
-
-## Epic 6: Verification
-
-### Story 6.1: Serialized verify step
-
-As the maintainer, I want the whole tree verified once, so that the feature is proven as one change.
-
-**Acceptance Criteria:**
-
-- **Given** every other story is done, **When** the DB-backed targets run one at a time (`make.integration_tests`, `make.tests_with_coverage`, `make.e2e_tests`), **Then** each passes with 100 % line and function coverage and the skipped keys `make.setup_test_db` and `make.sqlx_prepare` are reported as not available.
+- **Given** every other story is done, **When** the DB-backed targets run one at a time (`make.integration_tests`, `make.tests_with_coverage`, `make.e2e_tests`) with the Valkey clusters and the brokers, **Then** each passes with 100 % line and function coverage, and `make.setup_test_db` and `make.sqlx_prepare` are reported as not available.
 - **Given** the whole-tree gates, **When** `make.ci_static_analysis`, `make.ci_contracts`, `make.ci_mutation` and `make.validate_configuration` run, **Then** all pass, `make.mutation_tests_diff` names no surviving mutant and the contract diffs report no breaking change.
-- **Given** the protected list, **When** the closing check runs, **Then** the only protected change is the `sqlx` entry of `architecture.toml` made by the maintainer, and a fault found here is fixed by a `fix(#17)` commit in the owning story's files.
+- **Given** the protected list, **When** the closing check runs against `main`, **Then** the only protected change is the `redis` entry of `architecture.toml` under the label `approved-config-change`, `deny.toml` and `tests/CLI/bats/` are unchanged, and a fault found here is fixed by a `fix(#17)` commit in the owning story's files.
 
-**Depends on:** 5.2, 5.3
+**Depends on:** 3.4

@@ -1,23 +1,26 @@
 ---
-stepsCompleted: [autonomous-create-architecture]
+stepsCompleted: [autonomous-create-architecture, autonomous-revise-architecture-valkey]
 inputDocuments:
   - https://github.com/VilnaCRM-Org/notification-service/issues/17
   - specs/17-notification-history/research.md
   - specs/17-notification-history/product-brief.md
   - specs/17-notification-history/prd.md
-date: 2026-12-01
-author: bmad-autonomous-planning (create-architecture stage)
+date: 2026-12-02
+author: bmad-autonomous-planning (create-architecture stage, plan iteration 2)
 ---
 
 # Architecture: per-user notification history (issue #17)
 
-This file places every new component and fixes every limit. `prd.md` holds the requirements (`FR-<n>`, `NFR-<n>`), `epics.md` cuts this file into stories. A decision taken while planning is a line `> Assumption:`.
+This file places every component and fixes every limit. `prd.md` holds the requirements (`FR-<n>`, `NFR-<n>`), `epics.md` cuts this file into stories. A decision taken while planning is a line `> Assumption:`.
+
+Plan iteration 2 (2026-12-02) replaces the PostgreSQL store of iteration 1 with a Valkey Cluster. The history context, the use cases, the REST and GraphQL contract, the consumer group, the unread-count publisher, the metrics and the alert built from iteration 1 stay. The epics of this iteration are the rework only.
 
 ## Tech Stack
 
-- Rust toolchain 1.99.1 (channel of `rust-toolchain.toml`), edition 2024.
+- Rust toolchain of `rust-toolchain.toml` (1.100.1), edition 2024.
 - Crates of `[workspace.dependencies]` that the change uses: axum, async-graphql, async-trait, serde, serde_json, thiserror, tokio, tracing, utoipa, utoipa-axum, uuid, validator, krafka, clap, futures-util.
-- Crate that the change adds to `[workspace.dependencies]`: sqlx 0.9.0 with `default-features = false` and the features `runtime-tokio`, `tls-rustls-aws-lc-rs`, `postgres`, `macros`, `migrate`, `uuid` (the feature set of the template at `/home/user/rust-service-template`).
+- Crate that the change adds to `[workspace.dependencies]`: redis 1.8.3 with `default-features = false` and the features `cluster-async`, `tokio-comp`, `tokio-rustls-comp` and `script`.
+- Crate that the change removes from `[workspace.dependencies]`: sqlx.
 
 ## Constraints
 
@@ -25,92 +28,92 @@ This file places every new component and fixes every limit. `prd.md` holds the r
 
 (b) Story dispatch: a story whose `Depends on:` stories are done is independent.
 When the rust-backend-sdlc:rust-implementer agent is available, independent stories may run as parallel subagents under the DB rule; otherwise implement stories sequentially under the same DB rule.
-DB rule: parallel agents run only the DB-free targets `make.format` (make format), `make.lint_code` (make lint-code), `make.unit_tests` (make unit-tests), `make.architecture` (make architecture) and `make.complexity` (make complexity); one serialized verify step at a time runs the DB-backed targets `make.setup_test_db` (not available: capability absent), `make.integration_tests` (make integration-tests), `make.tests_with_coverage` (make tests-with-coverage), `make.e2e_tests` (make e2e-tests) and `make.sqlx_prepare` (not available: capability absent). A target that reads not available is skipped and reported.
+DB rule: parallel agents run only the DB-free targets `make.format` (make format), `make.lint_code` (make lint-code), `make.unit_tests` (make unit-tests), `make.architecture` (make architecture) and `make.complexity` (make complexity); one serialized verify step at a time runs the DB-backed targets `make.setup_test_db` (not available: capability absent), `make.integration_tests` (make integration-tests), `make.tests_with_coverage` (make tests-with-coverage), `make.e2e_tests` (make e2e-tests) and `make.sqlx_prepare` (not available: capability absent). A target that reads not available is skipped and reported. Here "DB-backed" means the targets that start the Valkey Cluster and the Kafka brokers.
 
-- Story 1.4 adds the Make targets `setup-test-db`, `migrate`, `migrate-rollback`, `create-migration` and `ensure-database`; the profile keys stay null until `/rs-sdlc-setup --refresh` runs on `main` after the merge.
-- Queries use `sqlx::query` and `query_as` with bound parameters, never the `query!` macros: no `.sqlx` metadata and no change to `make/gates.mk`.
-- Never edit a file of `protected-config.toml` (the one needed change, `sqlx` in `architecture.toml`, is listed in `run-summary.md` for a maintainer) and never `.claude/rust-sdlc.yml`.
-- Context `notification/history` depends on itself and `shared` only; it never imports `event-stream-*`; the envelope reader is its own.
+- Every Valkey key of an owner is `nh:{<owner>}:<suffix>`; every multi-key command and every Lua script names the keys of one owner only, declared in `KEYS`. No `KEYS`, `SCAN`, `FLUSHALL`, `FLUSHDB` or cross-owner command in code or tests; tests use a fresh random owner each.
+- Scores leave a Lua script only through `string.format('%d', ..)`, never `tostring`.
+- Always the cluster client (`redis::cluster_async`), also in tests; no single-node client.
+- `architecture.toml` changes only in the `external` list of the infrastructure layer: story 2.2 adds `redis`, story 2.3 removes `sqlx`. Both edits carry the label `approved-config-change` (the user authorized the switch). No other protected file changes; never edit `tests/CLI/bats/` or `.claude/rust-sdlc.yml`.
+- Context `notification/history` depends on itself and `shared` only.
 - No `#[allow]`, `#[mutants::skip]`, `#[coverage(off)]` or lowered bar; fix the code.
-- Contract snapshots are regenerated in the story that changes a route or the schema, never edited by hand.
-- A notification stores a type code and allow-listed parameters only; never log, label or return a parameter value or an owner id.
+- Contract snapshots are regenerated by the story that changes them, never edited by hand; the REST and GraphQL contract stays as built.
+- A notification stores a type code and allow-listed parameters only; never log, label or return a parameter value, an owner id, a key or a Valkey URL.
 
 ## Decisions
 
-> Assumption: the numbers below are the decisions of the plan. D1 to D4 are the owner's decisions of 2026-12-01 given with the task (store, context, consumer, retention); the others are taken here.
+> Assumption: D1 to D16 below are the decisions of iteration 2. D17 to D23 are the user's decisions of 2026-12-02 for the store and supersede the PostgreSQL decisions of iteration 1 (old D1, D2, D8, D9, D10, D14 and the table). The others carry over unchanged in substance.
 
-**D1. Store.** PostgreSQL through sqlx, wired as in the template: the pool factory `connect_lazy` in `shared-infrastructure` (`persistence.rs`), `MIGRATOR` from `migrations/` at the workspace root, `service migrate [revert]`, the compose services `database` and `migrate`, and the Make targets of story 1.4. ADR 0030 supersedes ADR 0020 for this purpose only: the delivery path of the service still stores nothing and still reads Kafka without a group.
+**D1. Store.** A Valkey Cluster through the `redis` crate (D17 to D23). ADR 0030 records it; ADR 0030 never reached `main`, so story 1.1 rewrites it in place as `docs/adr/0030-notification-history-is-stored-in-valkey-cluster.md` instead of adding a record that supersedes it. ADR 0020 stays in force for the delivery path.
 
-**D2. Delivery never depends on the database.** `DATABASE_URL` is optional for `serve`: unset or blank disables the history (no pool, no consumer, no sweep), so a delivery-only deployment runs with no PostgreSQL at all; the history routes (story 4.x) are mounted and answer the 503 problem `The notification history is unavailable.`, and `GET /api/notifications/status` reports `state` `degraded` with `databaseReachable` false and `consumerRunning` false. `service migrate` requires `DATABASE_URL`. (Change after story 1.4, decision of the orchestrator.) The pool is lazy, so a node starts and serves streams while PostgreSQL is down. A history operation that cannot reach the database answers the 503 problem `The notification history is unavailable.`; the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`; `GET /api/health` is unchanged and has no history probe, so a database outage never removes a node from a load balancer. The readiness of history is reported by `GET /api/notifications/status`, the metrics and one alert. The history tasks run in their own supervisor, and the death of one of them is logged and restarted, never a `TaskFailed` stop of the node.
+**D2. Delivery never depends on the store.** `VALKEY_URLS` is optional for `serve`: unset or blank disables the history (no client, no consumer); the history routes stay mounted and answer the 503 problem `The notification history is unavailable.`, and `GET /api/notifications/status` reports `state` `degraded` with `databaseReachable` false and `consumerRunning` false. The client connects on first use, so a node starts and serves streams while Valkey is down. An operation that cannot reach Valkey within `VALKEY_COMMAND_TIMEOUT` answers the 503 problem; the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`; `GET /api/health` has no history probe. The history tasks run in their own supervisor, and the death of one is logged and restarted, never a stop of the node.
 
-**D3. Context.** `crates/notification/history/{domain,application,infrastructure}`, packages `history-domain`, `history-application`, `history-infrastructure`, created by `make new-context group=notification context=history` (story 1.1). `architecture.toml` `[contexts]` stays: the context depends on itself and `shared`.
+**D3. Context.** `crates/notification/history/{domain,application,infrastructure}` (built in iteration 1). The Valkey adapter lives in `history-infrastructure` (module `valkey`); `shared-infrastructure` loses the PostgreSQL pool and goes back to its `main` state.
 
-**D4. Owner.** The owner of a notification is the `userId` member of the envelope (ADR 0025 grammar: 1 to 128 characters of `A-Za-z0-9._:-`). Every REST operation and GraphQL field takes the required `userId` parameter with the same grammar, and the API gateway with IAM authorizes it, exactly as for subscriptions in ADR 0025 (the service reads no token). > Assumption: the gateway-forwarded principal reaches the service as this `userId` parameter, because #16 defines no header; issue #24 (IAM) may move it into a header later without changing the stored data.
+**D4. Owner.** The `userId` member of the envelope (ADR 0025 grammar: 1 to 128 characters of `A-Za-z0-9._:-`); every operation takes the required `userId` parameter, authorized by the API gateway. The grammar holds no `{` or `}`, so the owner is always the whole hash tag of its keys. > Assumption: the gateway-forwarded principal reaches the service as this parameter; issue #24 may move it into a header.
 
-**D5. What is stored.** A record becomes a notification when it is a valid envelope, carries a `userId`, and its `type` is listed in `HISTORY_EVENT_TYPES`. Unscoped records and records with only a `projectId` are for no single owner and are not stored. `projectId` is not stored. The type `notification.unread-count` is never stored (loop guard, a constant of the use case).
+**D5. What is stored.** A valid envelope with a `userId` whose `type` is listed in `HISTORY_EVENT_TYPES`; `notification.unread-count` never (loop guard). `projectId` is not stored.
 
-**D6. Notification shape.** `id` (the envelope id, a UUID), `type` (the stable type code: the envelope `type`), `occurredAt`, `read` (boolean), `parameters` (a JSON object). The service renders no sentence; the CRM localizes `type` plus `parameters` into `uk` and `en`.
+**D6. Notification shape.** `id`, `type`, `occurredAt`, `read`, `parameters` (unchanged contract). `occurredAt` is kept with millisecond precision. > Assumption: millisecond precision is enough for a bell list; the producer contract sends second or millisecond times.
 
-**D7. No secret reaches the table.** `HISTORY_EVENT_TYPES` entries are `<type>` or `<type>:<member>+<member>`; only the listed members of `data`, at the top level, whose value is a string of at most 256 characters, a number or a boolean, are copied into `parameters`; everything else of `data` is dropped. The registry (`event-types.yaml`, story 2.2) records the same list under `history.parameters`, and the gate G32 checks the configured value against it and refuses a member named like a credential or an address (`password`, `token`, `secret`, `code`, `otp`, `recovery`, `email`, `mail`). A record whose parameters exceed `HISTORY_MAX_PARAMETERS_BYTES` (4096) is skipped and counted. A copied string with a control character other than tab, line feed and carriage return (a NUL makes PostgreSQL refuse the `jsonb` cast of the whole batch) skips the record as `invalid`. A row that PostgreSQL still refuses as data (SQLSTATE class 22 or 23) is stored on its own after the batch failed, skipped and counted as `invalid`, and the batch commits; only an availability error leaves the batch uncommitted.
+**D7. Allow-listed parameters.** Unchanged: `HISTORY_EVENT_TYPES` entries `<type>` or `<type>:<member>+<member>`, scalar members only, at most 256 characters per string, 4096 bytes per notification, gate G32 against the registry. The row-by-row PostgreSQL retry and the store outcome `Rejected` go: Valkey refuses no value.
 
-**D8. Idempotency.** `PRIMARY KEY (owner_id, id)` and `INSERT .. ON CONFLICT DO NOTHING`. A delete is a tombstone (`deleted_at` set, `parameters` cleared) kept until retention, so a replayed event does not bring a deleted notification back.
+**D8. Idempotency and tombstones.** `ZADD NX` semantics: an id already in the owner's sorted set is a `duplicate` and changes nothing. A delete keeps the id in the sorted set, replaces its body by the empty-string tombstone and removes it from the unread set, so a replay stays deleted. Tombstones count toward the cap and expire with the TTL; a replay of an id whose tombstone was trimmed by the cap ranks below the newest cap entries and is trimmed at once (`over_cap`), and a replay older than the TTL is `expired`, so no replay revives a deleted notification.
 
-**D9. Order and pagination.** Newest first by the insertion sequence `seq BIGINT GENERATED ALWAYS AS IDENTITY`. `cursor` is the `seq` of the last item of the previous page, written as ASCII digits (the grammar of `Cursor::parse` of the event stream); `limit` is 1 to 100, default 30 (the bounds of the shared `PageRequest`). A page holds `items` and `nextCursor` (`null` on the last page). A page reads `limit + 1` rows to know whether another page exists. Offset pages are rejected: an insert between two requests would shift them.
+**D9. Order and pagination.** Newest first by score. The score is `occurredAt` in Unix milliseconds times 2048 plus a tie-break `k` (0 to 2047): the ingest script starts at `k = 0` and raises `k` while the score is taken, so scores are unique per owner and notifications of the same millisecond keep their arrival order. Scores stay below 2^53 until the year 2109 and are exact in a double. `HistoryCursor` is the score of the last item, ASCII digits, as today; the next page is `ZREVRANGEBYSCORE (cursor -inf`, tombstones skipped, `limit + 1` live items read to know whether another page exists. `limit` 1 to 100, default 30. The API contract is unchanged.
 
-**D10. Unread count.** `COUNT(*) WHERE owner_id = $1 AND read_at IS NULL AND deleted_at IS NULL`, served by the partial index `(owner_id) WHERE read_at IS NULL AND deleted_at IS NULL`. The count is exact.
+**D10. Unread count.** `SCARD` of the unread set after the expired entries of the owner are pruned in the same script. Exact.
 
-**D11. Owner scoping without an oracle.** Mark one and delete are one statement with `WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL`; zero rows is the same 404 problem (`The notification was not found.`) for an id that does not exist, belongs to another owner or is deleted. Marking a read notification read again is a success (204).
+**D11. Owner scoping without an oracle.** Mark one and delete are one script on the owner's keys; an id that does not exist, belongs to another owner, is a tombstone or has expired gives the same 404 problem. Marking a read notification read again is a 204.
 
-**D12. Consumer.** A krafka consumer group `HISTORY_CONSUMER_GROUP` (default `notification-history`) reads `KAFKA_TOPIC`, starts at the earliest retained offset, and takes at most `HISTORY_BATCH_MAX_RECORDS` (500) records per round. A round stores the batch in one transaction, commits the offsets after the commit of the transaction, then publishes the unread counts. A crash between the two repeats the batch, which the unique key absorbs (at-least-once, ADR 0017). One partition means one active member; the other nodes stand by.
+**D12. Consumer.** The consumer group `HISTORY_CONSUMER_GROUP` (default `notification-history`) takes at most `HISTORY_BATCH_MAX_RECORDS` (500) records per round, groups the stored notifications by owner, runs one ingest script per owner (at most 64 owners in flight), and commits the offsets only after every script of the batch is acknowledged; then it publishes the unread counts. Any failed script fails the round: nothing is committed and the whole batch is retried, which D8 makes idempotent (at-least-once, ADR 0017).
 
-**D13. Live unread count.** After a change of the store (a stored batch, mark one, mark all, delete) the use case publishes one record per affected owner to `KAFKA_TOPIC`: type `notification.unread-count`, `userId` set, `data` `{"unread": N}`, a fresh UUID, `occurredAt` now. Every node's existing tail delivers it to the owner's SSE, WebSocket and GraphQL streams by the scoped path of ADR 0025, with no new transport. The publish is best effort: a failure is logged and counted and never fails the operation; the next change publishes the current count. A batch publishes once per owner. ADR 0030 amends ADR 0013 and ADR 0014: the service writes to the topic, only this record type, and still reads every record directly.
+**D13. Live unread count.** Unchanged: one `notification.unread-count` record per affected owner after a stored batch, a mark, a mark-all or a delete; best effort.
 
-**D14. Retention.** `HISTORY_RETENTION_DAYS` (default 90, 1 to 3650). A record whose `occurredAt` is older than the period is skipped at insert (`WHERE` clause of the insert), so a replay never revives an expired notification. A sweep every `HISTORY_SWEEP_INTERVAL` (default 1 hour) deletes at most `HISTORY_SWEEP_BATCH` (default 1000) rows older than the period per statement and repeats until a statement deletes fewer, with a pause between statements; tombstones go with them. The index `(occurred_at)` serves it. Every node runs the sweep, and the batches are idempotent.
+**D14. Retention.** No sweep. `HISTORY_TTL` (default `24h`, 1 minute to 7 days) and `HISTORY_CAP` (default 100, 10 to 100). The ingest script skips a notification older than the TTL (`expired`), trims each owner to the cap (lowest scores first, removing the ids from the hash and the unread set) and removes the entries whose `occurredAt` is older than the TTL; every owner script removes expired entries before it reads, so a notification is never shown after `occurredAt` plus the TTL. Ingest sets `EXPIRE` of the three keys to the TTL. `HISTORY_RETENTION_DAYS`, `HISTORY_SWEEP_INTERVAL`, `HISTORY_SWEEP_BATCH`, the use case `SweepExpired` and the port method `delete_expired` are removed.
 
-**D15. Retention and the offline client.** A client that was offline lists everything from the retention window, newest first, so it sees each missed notification of a stored type once. This is the list operation of the issue, not the stream catch-up of #18.
+**D15. The offline client.** Lists the at most `HISTORY_CAP` newest notifications of the last TTL period, newest first, each once.
 
-**D16. Metrics.** `notification_history_stored_total`, `notification_history_skipped_total{reason}` (fixed reasons: `not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`), `notification_history_swept_total`, `notification_history_unread_published_total{outcome}`, `notification_history_database_up` (gauge), `notification_history_consumer_lag`. No label holds an owner id, a type or a parameter. One alert: the database or the consumer has been down for 5 minutes, severity warning, not paging for delivery.
+**D16. Metrics.** Kept: `notification_history_stored_total`, `notification_history_skipped_total{reason}` with the reasons `not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate` and the new `over_cap`, `notification_history_unread_published_total{outcome}`, `notification_history_database_up` (now: Valkey answered the last probe), `notification_history_consumer_lag`. Removed: `notification_history_swept_total`. The alert `NotificationHistoryDown` keeps its name; its text names Valkey. > Assumption: the metric, the status member `databaseReachable` and the alert keep their names, because Valkey is the database of the history and a rename would change the contract and the dashboards for no gain.
+
+**D17. Client.** `redis::cluster::ClusterClient` with `cluster_async::ClusterConnection` on tokio, always, also locally and in tests. `VALKEY_URLS` is a comma-separated list of seed URLs, all `redis://` or all `rediss://` (TLS through rustls with the platform roots), user and password in the URL; a mixed or malformed list is an invalid configuration (exit status 2) that never prints the value. `VALKEY_CONNECT_TIMEOUT` (default 2s, 100ms to 30s) and `VALKEY_COMMAND_TIMEOUT` (default 1s, 50ms to 10s) bound every call; each adapter call runs inside one `tokio::time::timeout` of the command timeout, redirections included. One connection is created on first use and rebuilt after a connection-level failure.
+
+**D18. Keys.** For owner `o`: `nh:{o}:z` (sorted set, member the notification id, score of D9), `nh:{o}:b` (hash, id to body), `nh:{o}:u` (set of unread ids). All three hash to the slot of `o`.
+
+**D19. Body codec.** A versioned, length-prefixed text record: version `1`, `occurredAt` milliseconds, the type code, then each parameter as name, kind (`s`, `n`, `b`) and value with byte lengths. It is decoded only through the domain constructors; a body that does not decode is left out of the page and counted as `invalid`, never a 500. The empty string is the tombstone. No `serde_json` in the infrastructure layer.
+
+**D20. Scripts.** Loaded with `redis::Script` (EVALSHA, EVAL on `NOSCRIPT`). `ingest` (KEYS z, b, u; ARGV now, TTL, cap, then id, base score, body per notification; returns one outcome per notification: stored, duplicate, expired, over_cap); `page` (prune, then the live items below the cursor with bodies and read flags, one round trip); `count` (prune, `SCARD`); `mark` and `delete` (prune, then 1 or 0). `now` comes from the caller's clock as an argument, so tests control it.
+
+**D21. User actions.** Mark one, mark all and delete are synchronous Valkey writes on the request path. Mark all is `DEL` of the unread set. The unread-count publish stays.
+
+**D22. Durability.** The managed Valkey Cluster runs AOF with `appendfsync everysec`: a crash can lose about one second of user actions (a mark or a delete comes back). Notifications themselves are replayed from Kafka by the consumer group, so none is lost while the topic retains it. Documented in ADR 0030 and `docs/operations.md`.
+
+**D23. Local, test and deployed topology.** Development and tests run a real cluster of three masters, `valkey/valkey:9.2.1` pinned with its digest (tag and digest, rule (b) of `scripts/check-invariants.sh`). Each node bootstraps itself (`--cluster-enabled yes`, `CLUSTER ADDSLOTSRANGE` of its third, `CLUSTER MEET` of its peers by resolved address) and is healthy when `cluster_state:ok` with three masters, so there is no one-shot service and `compose up --wait` of the protected load-test script works unchanged. `docker-compose.yml` holds `valkey-1` to `valkey-3`, announced by service name (`cluster-preferred-endpoint-type hostname`) for the app, the dev container and the load-test stack, with no host port. `docker-compose.valkey-host.yml` holds a separate cluster `valkey-host-1` to `valkey-host-3` that listens on, publishes and announces `localhost:7001` to `7003` for the tests on the host, started by `make ensure-valkey` (a prerequisite of `ensure-deps`) unless the shell is the development container. The Helm chart deploys no Valkey: it takes the seed URLs from a Secret and allows egress to the Valkey port.
 
 ## Component Placement
 
 | Component | Place |
 | --- | --- |
-| `Notification`, `NotificationId`, `OwnerId`, `TypeCode`, `Parameters`, `OccurredAt`, `HistoryCursor`, `PageSize`, `UnreadCount`, `HistoryError` | `notification/history` domain |
-| Ports `NotificationRepository`, `EventSource`, `UnreadPublisher`, `HistoryMetrics`, `HistoryStatusSource` | `notification/history` domain |
-| Envelope reader, `StoreNotifications`, `ListNotifications`, `UnreadCountQuery`, `MarkRead`, `MarkAllRead`, `DeleteNotification`, `SweepExpired`, `HistoryError` to `Problem` | `notification/history` application |
-| REST handlers, DTOs, router, GraphQL `NotificationsQuery` and `NotificationsMutation` | `notification/history` application (`http`, `graphql`) |
-| `PgNotificationRepository`, migration `notifications`, krafka `GroupSource`, krafka `UnreadProducer`, Prometheus metrics | `notification/history` infrastructure |
-| Pool factory `connect_lazy`, `MIGRATOR` | `shared` infrastructure (`persistence.rs`) |
-| `DATABASE_*` and `HISTORY_*` settings, `migrate` command, history supervisor, `AppState` field, merged GraphQL `Mutation` root, OpenAPI router | `crates/service` |
-| In-memory fakes of the ports | `tests/support` |
-
-Table `notifications`: `seq BIGINT IDENTITY`, `owner_id TEXT`, `id UUID`, `type TEXT`, `occurred_at TIMESTAMPTZ`, `parameters JSONB`, `read_at TIMESTAMPTZ NULL`, `deleted_at TIMESTAMPTZ NULL`, `PRIMARY KEY (owner_id, id)`, `UNIQUE (seq)`, checks on the lengths, the indexes of D10 and D14 and `(owner_id, seq DESC)` for the list.
+| Value objects, `Notification`, ports, `HistoryError`, `StoreOutcome` (gains `OverCap`, loses `Rejected`), the score rule of D9 on `HistoryCursor` | `notification/history` domain |
+| Envelope reader, `StoreNotifications`, `ListNotifications`, `UnreadCountQuery`, `MarkRead`, `MarkAllRead`, `DeleteNotification`, settings `HISTORY_TTL` and `HISTORY_CAP`, REST and GraphQL | `notification/history` application |
+| `valkey` module: client factory, key builder, body codec, the five Lua scripts, `ValkeyNotificationRepository`, store probe; krafka `GroupSource` and `UnreadProducer`; metrics | `notification/history` infrastructure |
+| `VALKEY_*` and `HISTORY_*` settings, the history supervisor (consumer loop only), `AppState`, status probe | `crates/service` |
+| In-memory fake of the repository with the semantics of D8, D9, D10 and D14 | `tests/support` |
+| Removed: `postgres` module, `persistence.rs`, `service migrate`, `migrations/`, `scripts/setup-test-db.sh`, `scripts/setup-load-test-db.sh`, `docker-compose.database-host.yml`, the `database` and `migrate` services, the database Make targets, the Helm migrate Job and its hook NetworkPolicy, `DATABASE_*` and `DB_*` | — |
 
 ## API
 
-REST, all under `/api`, all with the required `userId` query parameter (422 `/problems/validation-failed`, one violation on `userId`, code `required`, `length` or `pattern`):
-
-- `GET /api/notifications?cursor=&limit=` returns `{"items":[{"id","type","occurredAt","read","parameters"}],"nextCursor"}`.
-- `GET /api/notifications/unread-count` returns `{"unread": N}`.
-- `PUT /api/notifications/{id}/read` returns 204; 404 per D11; 422 for an id that is not a hyphenated UUID.
-- `POST /api/notifications/mark-all-read` returns 204.
-- `DELETE /api/notifications/{id}` returns 204; 404 per D11.
-- `GET /api/notifications/status` returns `{"state","databaseReachable","consumerRunning"}` and takes no `userId`.
-
-GraphQL: query fields `notifications(userId, cursor, limit): NotificationPage!` and `unreadNotificationCount(userId): Int!`; mutation fields `markNotificationRead(userId, id): Boolean!`, `markAllNotificationsRead(userId): Boolean!` and `deleteNotification(userId, id): Boolean!`, with the same problems as `VALIDATION_FAILED` and `NOT_FOUND` errors. The mutation root is new (ADR 0021 point 9 and `docs/streaming-protocol.md` say there is none); a mutation sent with the event stream is refused as it is today, and ADR 0030 amends the text. Only additions to both contracts: no breaking-change label.
+Unchanged from iteration 1: `GET /api/notifications?userId=&cursor=&limit=`, `GET /api/notifications/unread-count`, `PUT /api/notifications/{id}/read`, `POST /api/notifications/mark-all-read`, `DELETE /api/notifications/{id}`, `GET /api/notifications/status`; GraphQL `notifications`, `unreadNotificationCount`, `markNotificationRead`, `markAllNotificationsRead`, `deleteNotification`. The snapshots change only in descriptions that name PostgreSQL or the 90-day retention, if any; `make.openapi_diff` and `make.graphql_diff` report no breaking change.
 
 ## Test Strategy
 
-- Domain: unit and property tests of every value object and rule (grammar, bounds, cursor digits).
-- Application: use cases against the in-memory fakes of `tests/support` (store, idempotency, skip reasons, parameter allow-list, every owner operation, publish once per owner, retention batches); handlers through the router with `tower::oneshot`; GraphQL through the schema.
-- Infrastructure: integration tests against PostgreSQL (statements, indexes, ordering, tombstone, sweep) and against the krafka test broker (group commit, redelivery, producer record).
-- Composition root: supervisor tests under paused tokio time (restart after failure, database down while the tail runs), contract-pinning tests of the OpenAPI and GraphQL snapshots.
-- End to end (`features/notification_history.feature`): publish a scoped record, list, count, read, read all, delete, foreign id 404, replay, retention, unread-count event on the owner's stream.
+- Domain and application: unit tests of the score rule (bounds, tie-break, 2^53 limit), the outcome `OverCap`, the settings bounds of `HISTORY_TTL`, `HISTORY_CAP` and `VALKEY_*`, and the use cases against the fake, which implements the cap, the TTL, the tombstone and the score order.
+- Infrastructure, against the three-master cluster: every script and repository method; the codec round trip; idempotent replay; tombstone replay; cap and TTL trimming; page order and cursor over many pages; the CROSSSLOT proof (owners spread over all three masters, every operation of each succeeds through one seed, a deliberate two-owner `MGET` fails with `CROSSSLOT` so the check is real); a redirection proof (a seed that does not own the slot); Valkey unreachable gives `Unavailable` within the command timeout.
+- Composition root: settings, the supervisor without the sweep, a node with an unreachable `VALKEY_URLS` that still delivers streams.
+- End to end (`features/notification_history.feature`) against the host cluster: every scenario of iteration 1 except the database ones, plus cap, TTL and Valkey unreachable.
 - 100 % line and function coverage and zero surviving mutants hold for every story.
 
 ## Protected and approval-gated changes
 
-- `architecture.toml`: add `sqlx` to `external` of the `infrastructure` layer (label `approved-config-change`, a maintainer). Nothing else in the file changes.
-- `deny.toml`: expected unchanged (the template's file, which admits the same sqlx tree, differs from this one only by the `humantime` advisory entry); a finding of `make check-security` after story 1.3 escalates instead of being edited.
-- `.claude/rust-sdlc.yml`: not edited; refreshed by `/rs-sdlc-setup --refresh` after the merge.
-- No other protected file changes. `tests/CLI/bats/` is not touched.
+- `architecture.toml`: `external` of the infrastructure layer gains `redis` (story 2.2) and loses `sqlx` (story 2.3); against `main` the net change is the addition of `redis`. Label `approved-config-change`; the user authorized the switch.
+- `deny.toml`: expected unchanged. Every licence of the `redis` tree (BSD-3-Clause, MIT, Apache-2.0, ISC, Unicode-3.0, Zlib and `OR` choices among them) is on the allow list, `openssl` and `native-tls` stay out (rustls only); an advisory found by `make.check_security` escalates instead of being edited.
+- Not touched: `tests/CLI/bats/`, `scripts/check-invariants.sh`, `scripts/with-load-test-stack.sh`, `make/gates.mk`, `.claude/settings.json`, `.claude/rust-sdlc.yml`.
