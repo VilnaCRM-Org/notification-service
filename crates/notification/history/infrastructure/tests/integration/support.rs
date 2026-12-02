@@ -334,3 +334,69 @@ pub(crate) fn numbered(prefix: &str, count: usize) -> Vec<String> {
         .map(|index| format!("{prefix}-{index}"))
         .collect()
 }
+
+// ---- Valkey ------------------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use history_infrastructure::{ValkeyLink, ValkeyNotificationRepository};
+use test_support::clock::SettableClock;
+
+/// The seeds of the test cluster: `VALKEY_URLS`, as the development stack describes them.
+pub(crate) fn valkey_urls() -> Vec<String> {
+    variable("VALKEY_URLS")
+        .split(',')
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The time of the clock of the Valkey tests: 2026-12-01T12:00:00Z.
+pub(crate) fn valkey_now() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH
+        .checked_add(Duration::from_hours(498_924))
+        .unwrap()
+}
+
+/// The oldest event a store keeps at [`valkey_now`] with a day to live.
+pub(crate) fn valkey_floor() -> std::time::SystemTime {
+    valkey_now().checked_sub(Duration::from_hours(24)).unwrap()
+}
+
+/// [`valkey_now`] and `hours` later.
+pub(crate) fn valkey_later(hours: u64) -> std::time::SystemTime {
+    valkey_now()
+        .checked_add(Duration::from_hours(hours))
+        .unwrap()
+}
+
+/// A name that no other test and no earlier run of the suite uses: the tests never flush the cluster,
+/// they only use fresh owners.
+pub(crate) fn fresh(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let salt = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed));
+    format!("{prefix}-{salt:016x}")
+}
+
+/// A store over the cluster, seeded by `urls`, with the clock at [`valkey_now`] and the policy
+/// `ttl` and `cap`.
+pub(crate) fn valkey_repository(
+    urls: &[String],
+    ttl: Duration,
+    cap: u32,
+) -> (
+    ValkeyNotificationRepository,
+    RecordingHistoryMetrics,
+    SettableClock,
+) {
+    let link = ValkeyLink::new(urls, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    let metrics = RecordingHistoryMetrics::new();
+    let clock = SettableClock::at(valkey_now());
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        ttl,
+        cap,
+        Arc::new(clock.clone()),
+        Arc::new(metrics.clone()),
+    );
+    (repository, metrics, clock)
+}

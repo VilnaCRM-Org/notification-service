@@ -1,0 +1,172 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use history_domain::{
+    HistoryError, Notification, NotificationId, NotificationRepository as _, OccurredAt, OwnerId,
+    Parameters, StoreOutcome, TypeCode,
+};
+use test_support::clock::SettableClock;
+use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
+use uuid::Uuid;
+
+use super::{ValkeyNotificationRepository, millis};
+use crate::valkey::link::ValkeyLink;
+
+const LIMIT: Duration = Duration::from_millis(300);
+
+fn notification(owner: &str, id: u128, at: &str) -> Notification {
+    Notification {
+        id: NotificationId::new(Uuid::from_u128(id)),
+        owner: OwnerId::new(owner.to_owned()).unwrap(),
+        type_code: TypeCode::new("order.paid".to_owned()).unwrap(),
+        occurred_at: OccurredAt::parse(at.to_owned()).unwrap(),
+        parameters: Parameters::new(BTreeMap::new()).unwrap(),
+        read: false,
+    }
+}
+
+fn unreachable_repository() -> (ValkeyNotificationRepository, RecordingHistoryMetrics) {
+    let link = ValkeyLink::new(&["redis://127.0.0.1:1".to_owned()], LIMIT, LIMIT).unwrap();
+    let metrics = RecordingHistoryMetrics::new();
+    let clock = Arc::new(SettableClock::at(
+        UNIX_EPOCH.checked_add(Duration::from_hours(1000)).unwrap(),
+    ));
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        Duration::from_hours(24),
+        100,
+        clock,
+        Arc::new(metrics.clone()),
+    );
+    (repository, metrics)
+}
+
+#[test]
+fn a_time_before_the_epoch_is_millisecond_zero() {
+    let before = UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
+
+    assert_eq!(millis(before), 0);
+    assert_eq!(millis(UNIX_EPOCH + Duration::from_millis(1500)), 1500);
+}
+
+#[test]
+fn the_batch_is_grouped_by_owner_in_order_of_first_appearance() {
+    let batch = [
+        notification("b", 1, "2026-11-14T12:00:00Z"),
+        notification("a", 2, "2026-11-14T12:00:00Z"),
+        notification("b", 3, "2026-11-14T12:00:01Z"),
+    ];
+    let mut outcomes = BTreeMap::new();
+
+    let groups = ValkeyNotificationRepository::groups(&batch, UNIX_EPOCH, &mut outcomes);
+
+    let shape: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            (
+                group.owner.as_str(),
+                group.places.clone(),
+                group.items.len(),
+            )
+        })
+        .collect();
+    assert_eq!(shape, [("b", vec![0, 2], 2), ("a", vec![1], 1)]);
+    assert_eq!(outcomes.len(), 0);
+}
+
+#[test]
+fn an_old_event_and_an_unscorable_event_are_expired_and_in_no_group() {
+    let batch = [
+        notification("a", 1, "2026-11-01T00:00:00Z"),
+        notification("a", 2, "2026-11-14T12:00:00Z"),
+        notification("a", 3, "2110-01-01T00:00:00Z"),
+    ];
+    let not_before = OccurredAt::parse("2026-11-02T00:00:00Z".to_owned())
+        .unwrap()
+        .instant();
+    let mut outcomes = BTreeMap::new();
+
+    let groups = ValkeyNotificationRepository::groups(&batch, not_before, &mut outcomes);
+
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].places, [1]);
+    assert_eq!(
+        outcomes,
+        BTreeMap::from([(0, StoreOutcome::Expired), (2, StoreOutcome::Expired)])
+    );
+}
+
+#[test]
+fn the_score_base_of_an_item_is_the_millisecond_times_2048() {
+    let batch = [notification("a", 1, "2026-12-01T10:00:00Z")];
+    let mut outcomes = BTreeMap::new();
+
+    let groups = ValkeyNotificationRepository::groups(&batch, UNIX_EPOCH, &mut outcomes);
+
+    assert_eq!(groups[0].items[0].base_score, 3_678_452_121_600_000);
+    assert_eq!(
+        groups[0].items[0].id,
+        "00000000-0000-0000-0000-000000000001"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_cluster_makes_every_call_unavailable_and_the_gauge_down() {
+    let (repository, metrics) = unreachable_repository();
+    let owner = OwnerId::new("a".to_owned()).unwrap();
+    let id = NotificationId::new(Uuid::from_u128(1));
+    let batch = [notification("a", 1, "2026-12-01T10:00:00Z")];
+
+    assert_eq!(
+        repository.store(&batch, SystemTime::UNIX_EPOCH).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.list(&owner, None, 10).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.unread_count(&owner).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.mark_read(&owner, id).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.mark_all_read(&owner).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.delete(&owner, id).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(repository.probe().await, Err(HistoryError::Unavailable));
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 7);
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(true)), 0);
+}
+
+#[tokio::test]
+async fn a_batch_that_has_nothing_to_store_needs_no_cluster() {
+    let (repository, metrics) = unreachable_repository();
+    let batch = [notification("a", 1, "2026-11-01T00:00:00Z")];
+    let not_before = OccurredAt::parse("2026-11-02T00:00:00Z".to_owned())
+        .unwrap()
+        .instant();
+
+    let outcomes = repository.store(&batch, not_before).await.unwrap();
+
+    assert_eq!(outcomes, [StoreOutcome::Expired]);
+    assert_eq!(metrics.calls().len(), 0);
+}
+
+#[test]
+fn the_debug_text_shows_nothing_of_the_link() {
+    let (repository, _metrics) = unreachable_repository();
+
+    assert_eq!(
+        format!("{repository:?}"),
+        "ValkeyNotificationRepository { .. }"
+    );
+}

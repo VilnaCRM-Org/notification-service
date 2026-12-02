@@ -1,0 +1,659 @@
+//! The Valkey store against the three-master cluster of the test stack (`VALKEY_URLS`). Every test
+//! uses owners of its own and never flushes or scans the cluster, so the tests run in parallel and
+//! leave nothing that another test reads.
+
+use std::time::Duration;
+
+use history_domain::{
+    HistoryCursor, HistoryError, NotificationRepository as _, ParameterKind, StoreOutcome,
+    UnreadCount,
+};
+use redis::cluster::ClusterClient;
+use redis::{AsyncCommands as _, Value};
+use test_support::history::HistoryMetricCall;
+
+use crate::support::{
+    TEST_LIMIT, fresh, id, notification, owner, valkey_floor, valkey_later, valkey_repository,
+    valkey_urls,
+};
+
+const DAY: Duration = Duration::from_hours(24);
+const NOON: &str = "2026-12-01T12:00:00Z";
+
+async fn bounded<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(TEST_LIMIT, future)
+        .await
+        .expect("the call must end on its own")
+}
+
+/// A second of the day of the clock, written as an RFC 3339 time.
+fn at(seconds: u32) -> String {
+    format!(
+        "2026-12-01T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+async fn raw() -> redis::cluster_async::ClusterConnection {
+    ClusterClient::new(valkey_urls())
+        .unwrap()
+        .get_async_connection()
+        .await
+        .unwrap()
+}
+
+fn ids(page: &[history_domain::StoredNotification]) -> Vec<u128> {
+    page.iter()
+        .map(|stored| stored.notification.id.as_uuid().as_u128())
+        .collect()
+}
+
+// ---- the port ---------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_stored_notification_is_listed_counted_marked_and_deleted() {
+    let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("flow");
+    let owner = owner(&user);
+
+    let outcomes = bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor())).await;
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+    let unread = bounded(store.unread_count(&owner)).await.unwrap();
+
+    assert_eq!(outcomes.unwrap(), [StoreOutcome::Stored]);
+    assert_eq!(ids(&page), [1]);
+    let expected = notification(&user, 1, NOON);
+    let stored = &page[0].notification;
+    assert_eq!(stored.id, expected.id);
+    assert_eq!(stored.owner, expected.owner);
+    assert_eq!(stored.type_code, expected.type_code);
+    assert_eq!(
+        stored.occurred_at.unix_millis(),
+        expected.occurred_at.unix_millis()
+    );
+    assert_eq!(stored.parameters, expected.parameters);
+    assert_eq!(unread, UnreadCount::new(1));
+    assert_eq!(bounded(store.mark_read(&owner, id(1))).await, Ok(1));
+    assert_eq!(bounded(store.mark_read(&owner, id(1))).await, Ok(1));
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await,
+        Ok(UnreadCount::ZERO)
+    );
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+    assert!(page[0].notification.read);
+    assert_eq!(bounded(store.delete(&owner, id(1))).await, Ok(1));
+    assert_eq!(bounded(store.delete(&owner, id(1))).await, Ok(0));
+    assert_eq!(bounded(store.mark_read(&owner, id(1))).await, Ok(0));
+    assert_eq!(
+        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        0
+    );
+    assert!(metrics.count(HistoryMetricCall::DatabaseUp(true)) >= 10);
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 0);
+}
+
+#[tokio::test]
+async fn the_parameters_of_a_notification_read_back() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("params");
+
+    bounded(store.store(&[notification(&user, 5, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    let parameters = &page[0].notification.parameters;
+    let (name, value) = parameters.members().next().unwrap();
+    assert_eq!(
+        (name, value.kind()),
+        ("orderNumber", ParameterKind::Number("5"))
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_notification_is_a_duplicate_even_after_a_delete() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("replay");
+    let owner = owner(&user);
+    let batch = [notification(&user, 1, NOON)];
+    let floor = valkey_floor();
+
+    bounded(store.store(&batch, floor)).await.unwrap();
+    let again = bounded(store.store(&batch, floor)).await.unwrap();
+    bounded(store.delete(&owner, id(1))).await.unwrap();
+    let after_delete = bounded(store.store(&batch, floor)).await.unwrap();
+
+    assert_eq!(again, [StoreOutcome::Duplicate]);
+    assert_eq!(after_delete, [StoreOutcome::Duplicate]);
+    assert_eq!(
+        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_pair_twice_in_a_batch_is_stored_once_and_other_owners_do_not_collide() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let (first, second) = (fresh("pair-a"), fresh("pair-b"));
+    let batch = [
+        notification(&first, 1, NOON),
+        notification(&second, 1, NOON),
+        notification(&first, 1, NOON),
+    ];
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::Stored,
+            StoreOutcome::Stored,
+            StoreOutcome::Duplicate
+        ]
+    );
+    assert_eq!(
+        bounded(store.list(&owner(&first), None, 10))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        bounded(store.list(&owner(&second), None, 10))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_owner_never_reads_or_changes_another_owners_notifications() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let (mine, other) = (fresh("mine"), fresh("other"));
+    bounded(store.store(&[notification(&mine, 1, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        bounded(store.list(&owner(&other), None, 10))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(bounded(store.mark_read(&owner(&other), id(1))).await, Ok(0));
+    assert_eq!(bounded(store.delete(&owner(&other), id(1))).await, Ok(0));
+    assert_eq!(
+        bounded(store.unread_count(&owner(&mine))).await,
+        Ok(UnreadCount::new(1))
+    );
+}
+
+#[tokio::test]
+async fn mark_all_read_clears_the_unread_count_and_keeps_the_notifications() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("markall");
+    let batch: Vec<_> = (1..=3)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap())))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    bounded(store.mark_all_read(&owner(&user))).await.unwrap();
+
+    assert_eq!(
+        bounded(store.unread_count(&owner(&user))).await,
+        Ok(UnreadCount::ZERO)
+    );
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    assert_eq!(page.len(), 3);
+    assert!(page.iter().all(|stored| stored.notification.read));
+}
+
+#[tokio::test]
+async fn a_notification_stored_read_is_not_counted() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("readfirst");
+    let mut read = notification(&user, 1, NOON);
+    read.read = true;
+
+    bounded(store.store(&[read], valkey_floor())).await.unwrap();
+
+    assert_eq!(
+        bounded(store.unread_count(&owner(&user))).await,
+        Ok(UnreadCount::ZERO)
+    );
+}
+
+// ---- ordering and paging ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_list_is_newest_first_by_the_time_of_the_event_and_arrival_order_breaks_ties() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("order");
+    let batch = [
+        notification(&user, 1, "2026-12-01T10:00:00Z"),
+        notification(&user, 2, "2026-12-01T11:00:00Z"),
+        notification(&user, 3, "2026-12-01T11:00:00Z"),
+        notification(&user, 4, "2026-12-01T09:00:00Z"),
+    ];
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    assert_eq!(ids(&page), [3, 2, 1, 4]);
+}
+
+#[tokio::test]
+async fn the_score_is_the_millisecond_times_2048_plus_the_tie_break() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("score");
+    let batch = [notification(&user, 1, NOON), notification(&user, 2, NOON)];
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    let base = 1_796_126_400_000_i64.saturating_mul(2048);
+    assert_eq!(page[0].cursor.value(), base.saturating_add(1));
+    assert_eq!(page[1].cursor.value(), base);
+}
+
+#[tokio::test]
+async fn a_walk_by_cursor_visits_every_notification_once() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("walk");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=25)
+        .map(|n| notification(&user, n, &at(30_000 + u32::try_from(n).unwrap())))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let mut seen = Vec::new();
+    let mut before: Option<HistoryCursor> = None;
+    loop {
+        let page = bounded(store.list(&owner, before, 10)).await.unwrap();
+        if page.is_empty() {
+            break;
+        }
+        seen.extend(ids(&page));
+        before = page.last().map(|stored| stored.cursor);
+    }
+
+    assert_eq!(seen, (1..=25).rev().collect::<Vec<u128>>());
+}
+
+#[tokio::test]
+async fn deleted_notifications_are_skipped_without_shortening_a_page() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("gaps");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=6)
+        .map(|n| notification(&user, n, &at(30_000 + u32::try_from(n).unwrap())))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    for gone in [6, 5, 4] {
+        bounded(store.delete(&owner, id(gone))).await.unwrap();
+    }
+
+    let page = bounded(store.list(&owner, None, 2)).await.unwrap();
+
+    assert_eq!(ids(&page), [3, 2]);
+}
+
+// ---- retention --------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_owner_keeps_the_newest_cap_and_an_older_arrival_is_over_the_cap() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("cap");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=12)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let older = bounded(store.store(&[notification(&user, 99, &at(100))], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| *outcome == StoreOutcome::Stored)
+    );
+    assert_eq!(older, [StoreOutcome::OverCap]);
+    assert_eq!(ids(&page), (3..=12).rev().collect::<Vec<u128>>());
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await,
+        Ok(UnreadCount::new(10))
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_notification_that_was_trimmed_stays_over_the_cap() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("retrim");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=11)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let again = bounded(store.store(&batch[..1], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+
+    assert_eq!(again, [StoreOutcome::OverCap]);
+    assert_eq!(ids(&page), (2..=11).rev().collect::<Vec<u128>>());
+}
+
+#[tokio::test]
+async fn a_tombstone_counts_toward_the_cap() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("tomb");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=10)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    bounded(store.delete(&owner, id(10))).await.unwrap();
+
+    let outcomes = bounded(store.store(&[notification(&user, 11, &at(41_000))], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+
+    assert_eq!(outcomes, [StoreOutcome::Stored]);
+    assert_eq!(ids(&page), [11, 9, 8, 7, 6, 5, 4, 3, 2]);
+}
+
+#[tokio::test]
+async fn nothing_older_than_the_time_to_live_is_read_or_counted() {
+    let (store, _metrics, clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("ttl");
+    let owner = owner(&user);
+    let batch = [
+        notification(&user, 1, "2026-12-01T01:00:00Z"),
+        notification(&user, 2, "2026-12-01T11:00:00Z"),
+    ];
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    clock.set(valkey_later(14));
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+
+    assert_eq!(ids(&page), [2]);
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await,
+        Ok(UnreadCount::new(1))
+    );
+    clock.set(valkey_later(36));
+    assert_eq!(
+        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        0
+    );
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await,
+        Ok(UnreadCount::ZERO)
+    );
+}
+
+#[tokio::test]
+async fn an_event_before_the_floor_is_expired_and_makes_no_key() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("expired");
+
+    let outcomes = bounded(store.store(
+        &[notification(&user, 1, "2026-11-01T00:00:00Z")],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(outcomes, [StoreOutcome::Expired]);
+    let mut connection = raw().await;
+    let exists: i64 = connection.exists(format!("nh:{{{user}}}:z")).await.unwrap();
+    assert_eq!(exists, 0);
+}
+
+#[tokio::test]
+async fn every_key_of_an_owner_expires_with_the_time_to_live() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("pexpire");
+    bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+
+    let mut connection = raw().await;
+    for suffix in ["z", "b", "u"] {
+        let ttl: i64 = connection
+            .pttl(format!("nh:{{{user}}}:{suffix}"))
+            .await
+            .unwrap();
+        assert!(ttl > 0 && ttl <= 86_400_000, "{suffix}: {ttl}");
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_does_not_read_back_is_left_out_and_counted() {
+    let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("garbage");
+    bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+    let mut connection = raw().await;
+    let rank = 1_796_126_400_000_i64
+        .saturating_mul(2048)
+        .saturating_add(500);
+    let _: () = connection
+        .zadd(
+            format!("nh:{{{user}}}:z"),
+            "00000000-0000-0000-0000-0000000000ff",
+            rank,
+        )
+        .await
+        .unwrap();
+    let _: () = connection
+        .hset(
+            format!("nh:{{{user}}}:b"),
+            "00000000-0000-0000-0000-0000000000ff",
+            "garbage",
+        )
+        .await
+        .unwrap();
+
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(
+        metrics.count(HistoryMetricCall::Skipped(
+            history_domain::SkipReason::Invalid
+        )),
+        1
+    );
+}
+
+// ---- the cluster ------------------------------------------------------------------------------
+
+/// The slot ranges of the three masters of the test cluster.
+const RANGES: [(u16, u16); 3] = [(0, 5460), (5461, 10922), (10923, 16383)];
+
+async fn slot_of(connection: &mut redis::cluster_async::ClusterConnection, key: &str) -> u16 {
+    redis::cmd("CLUSTER")
+        .arg("KEYSLOT")
+        .arg(key)
+        .query_async::<u16>(connection)
+        .await
+        .unwrap()
+}
+
+/// Owners that together have a slot in each of the three ranges, `per_range` of each.
+async fn owners_across_the_cluster(per_range: usize) -> Vec<String> {
+    let mut connection = raw().await;
+    let mut found: [Vec<String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let prefix = fresh("slot");
+    for n in 0..10_000 {
+        let name = format!("{prefix}-{n}");
+        let slot = slot_of(&mut connection, &format!("nh:{{{name}}}:z")).await;
+        let range = RANGES
+            .iter()
+            .position(|(low, high)| (*low..=*high).contains(&slot))
+            .unwrap();
+        if found[range].len() < per_range {
+            found[range].push(name);
+        }
+        if found.iter().all(|owners| owners.len() == per_range) {
+            break;
+        }
+    }
+    assert!(found.iter().all(|owners| owners.len() == per_range));
+    found.concat()
+}
+
+#[tokio::test]
+async fn the_three_keys_of_an_owner_share_one_slot() {
+    let mut connection = raw().await;
+    for user in owners_across_the_cluster(4).await {
+        let slots = [
+            slot_of(&mut connection, &format!("nh:{{{user}}}:z")).await,
+            slot_of(&mut connection, &format!("nh:{{{user}}}:b")).await,
+            slot_of(&mut connection, &format!("nh:{{{user}}}:u")).await,
+        ];
+        assert_eq!(slots[0], slots[1]);
+        assert_eq!(slots[1], slots[2]);
+    }
+}
+
+#[tokio::test]
+async fn a_command_over_the_keys_of_two_slots_fails_with_crossslot() {
+    let owners = owners_across_the_cluster(1).await;
+    let mut connection = raw().await;
+    let key = |user: &str| format!("nh:{{{user}}}:u");
+
+    let failure = redis::cmd("SUNION")
+        .arg(key(&owners[0]))
+        .arg(key(&owners[1]))
+        .query_async::<Value>(&mut connection)
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code(), Some("CROSSSLOT"));
+}
+
+#[tokio::test]
+async fn every_operation_runs_on_every_node_without_a_crossslot_error() {
+    let seeds = valkey_urls();
+    for seed in &seeds {
+        let owners = owners_across_the_cluster(8).await;
+        let (store, metrics, _clock) = valkey_repository(std::slice::from_ref(seed), DAY, 100);
+        for user in &owners {
+            let owner = owner(user);
+            let batch = [notification(user, 1, NOON), notification(user, 2, NOON)];
+            let stored = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+            let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+            let unread = bounded(store.unread_count(&owner)).await.unwrap();
+            let marked = bounded(store.mark_read(&owner, id(1))).await.unwrap();
+            let removed = bounded(store.delete(&owner, id(2))).await.unwrap();
+            bounded(store.mark_all_read(&owner)).await.unwrap();
+
+            assert_eq!(stored.len(), 2);
+            assert!(ids(&page).len() <= 2);
+            assert!(unread.value() <= 2);
+            assert_eq!((marked, removed), (1, 1));
+        }
+        assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 0);
+    }
+}
+
+/// The answer of a node to one inline command over a plain socket.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test speaks RESP to one node to see its redirection"
+)]
+fn ask(port: u16, command: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(format!("{command}\r\n").as_bytes())
+        .unwrap();
+    let mut buffer = [0_u8; 256];
+    let read = stream.read(&mut buffer).unwrap();
+    String::from_utf8_lossy(&buffer[..read]).into_owned()
+}
+
+#[tokio::test]
+async fn a_node_that_does_not_own_the_slot_answers_moved_and_the_client_follows_it() {
+    let owners = owners_across_the_cluster(1).await;
+    let user = owners[2].clone();
+    let key = format!("nh:{{{user}}}:z");
+    let first_node_answer = ask(7001, &format!("ZCARD {key}"));
+    let (store, metrics, _clock) =
+        valkey_repository(&["redis://localhost:7001".to_owned()], DAY, 100);
+
+    let outcomes = bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    assert!(
+        first_node_answer.starts_with("-MOVED "),
+        "{first_node_answer}"
+    );
+    assert_eq!(outcomes, [StoreOutcome::Stored]);
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 0);
+}
+
+#[tokio::test]
+async fn concurrent_stores_of_one_owner_keep_the_cap_and_lose_nothing() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let store = std::sync::Arc::new(store);
+    let user = fresh("race");
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 1..=32_u32 {
+        let (store, user) = (std::sync::Arc::clone(&store), user.clone());
+        tasks.spawn(async move {
+            let item = notification(&user, u128::from(n), &at(40_000 + n));
+            store.store(&[item], valkey_floor()).await
+        });
+    }
+    while let Some(done) = bounded(tasks.join_next()).await {
+        assert_eq!(done.unwrap().unwrap(), [StoreOutcome::Stored]);
+    }
+
+    let page = bounded(store.list(&owner(&user), None, 100)).await.unwrap();
+
+    assert_eq!(page.len(), 32);
+    assert_eq!(
+        bounded(store.unread_count(&owner(&user))).await,
+        Ok(UnreadCount::new(32))
+    );
+}
+
+// ---- failure ----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_unreachable_cluster_is_unavailable_within_the_limit() {
+    let urls = ["redis://127.0.0.1:1".to_owned()];
+    let (store, metrics, _clock) = valkey_repository(&urls, DAY, 100);
+    let user = owner(&fresh("dead"));
+
+    let outcome = bounded(store.list(&user, None, 10)).await;
+
+    assert_eq!(outcome, Err(HistoryError::Unavailable));
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 1);
+}
+
+#[tokio::test]
+async fn the_probe_of_a_working_cluster_succeeds_and_sets_the_gauge_up() {
+    let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+
+    assert_eq!(bounded(store.probe()).await, Ok(()));
+    assert_eq!(metrics.calls(), [HistoryMetricCall::DatabaseUp(true)]);
+}

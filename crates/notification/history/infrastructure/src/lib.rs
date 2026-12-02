@@ -12,7 +12,9 @@
 pub mod kafka;
 pub mod metrics;
 pub mod postgres;
+pub mod valkey;
 
 pub use kafka::{GroupSource, UnreadProducer};
 pub use metrics::PrometheusHistoryMetrics;
 pub use postgres::PgNotificationRepository;
+pub use valkey::{LinkError, ValkeyLink, ValkeyNotificationRepository};

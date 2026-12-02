@@ -12,6 +12,7 @@ repository.workspace = true
 async-trait.workspace = true
 history-domain.workspace = true
 krafka.workspace = true
+redis.workspace = true
 shared-domain.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true

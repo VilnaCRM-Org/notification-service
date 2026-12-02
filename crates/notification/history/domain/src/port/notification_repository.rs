@@ -56,8 +56,9 @@ pub trait NotificationRepository: Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`HistoryError::Unavailable`] when the store cannot be reached; nothing of the
-    /// batch is stored then.
+    /// Returns [`HistoryError::Unavailable`] when the store cannot be reached. The notifications
+    /// of one owner are stored together or not at all; those of another owner of the batch may be
+    /// stored already, and a replay of the batch is safe because a stored pair is a duplicate.
     async fn store(
         &self,
         batch: &[Notification],

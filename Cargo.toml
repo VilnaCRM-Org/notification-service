@@ -69,6 +69,13 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.0", default-features = false, features = ["trace"] }
 # Raises the soft limit of open files of `serve` to the hard limit without unsafe code.
 rlimit = "0.12.0"
+# The Valkey Cluster client of the notification history (ADR 0030): rustls only, no native-tls or openssl.
+redis = { version = "1.8.3", default-features = false, features = [
+    "cluster-async",
+    "tokio-comp",
+    "tokio-rustls-comp",
+    "script",
+] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 socket2 = { version = "0.6.5", features = ["all"] }
