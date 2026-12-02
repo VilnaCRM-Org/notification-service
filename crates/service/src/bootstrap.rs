@@ -317,6 +317,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         source: Arc::new(MetricsSource::new(
             MetricsPorts {
                 registry,
+                history: history.exposition,
                 status: Arc::clone(&stream.state.status),
                 tail: stream.tail_state.clone(),
                 clock: Arc::clone(&adapters.clock),

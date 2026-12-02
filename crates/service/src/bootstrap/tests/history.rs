@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use history_domain::{HistoryError, SourceRecord};
+use history_infrastructure::PrometheusHistoryMetrics;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
     ScriptedEventSource,
@@ -23,7 +24,7 @@ fn paid(number: u32) -> SourceRecord {
 }
 
 /// The configuration of the tests with the history storing `order.paid`.
-fn config_with_history() -> Config {
+pub(super) fn config_with_history() -> Config {
     let mut args = ServeArgs {
         app_env: Some("test".to_owned()),
         kafka: crate::cli::KafkaArgs {
@@ -51,6 +52,7 @@ fn history_adapters(
             Arc::clone(&health),
             Arc::new(RecordingHistoryMetrics::new()),
         )),
+        registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
     }
@@ -196,6 +198,7 @@ fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnr
             Arc::clone(&health),
             Arc::new(RecordingHistoryMetrics::new()),
         )),
+        registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
     });
@@ -335,4 +338,89 @@ async fn a_query_that_asks_for_an_event_stream_runs_and_a_disabled_history_is_un
     let error = &refused_mutation.json()["errors"][0];
     assert_eq!(error["extensions"]["code"], "SERVICE_UNAVAILABLE");
     assert_eq!(error["message"], "The notification history is unavailable.");
+}
+
+/// The sample of `series` in an exposition, as written after the series name.
+fn scraped(body: &str, series: &str) -> Option<String> {
+    body.lines().find_map(|line| {
+        line.strip_prefix(series)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .map(str::to_owned)
+    })
+}
+
+/// History adapters whose metrics are the Prometheus registry that the scrape renders.
+pub(super) fn exporting_adapters(source: &ScriptedEventSource) -> HistoryAdapters {
+    let health = Arc::new(HistoryHealth::enabled());
+    let registry = Arc::new(PrometheusHistoryMetrics::new());
+    let source = source.clone();
+    HistoryAdapters {
+        repository: Arc::new(FakeNotificationRepository::new()),
+        publisher: Arc::new(RecordingUnreadPublisher::new()),
+        source: SourceFactory::new(move || Box::new(source.clone())),
+        metrics: Arc::new(StatusMetrics::new(
+            Arc::clone(&health),
+            Arc::<PrometheusHistoryMetrics>::clone(&registry),
+        )),
+        registry,
+        health,
+        store_timeout: Duration::from_secs(7),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_scrape_of_a_node_with_a_history_exports_its_series_and_no_owner_or_type() {
+    let source = ScriptedEventSource::new();
+    source.push_poll(Ok(vec![paid(1), paid(1)]));
+    let mut adapters = paced();
+    adapters.history = Some(exporting_adapters(&source));
+
+    let (app, running) = ready_with(adapters, &config_with_history()).await;
+    wait_for_state(&app, "ready").await;
+    let body = send(&app, get("/metrics")).await.body;
+    shut_down(running).await;
+
+    assert_eq!(
+        scraped(&body, "notification_history_stored_total").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        scraped(
+            &body,
+            "notification_history_skipped_total{reason=\"duplicate\"}"
+        )
+        .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        scraped(&body, "notification_history_database_up").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        scraped(&body, "notification_history_consumer_running").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        scraped(&body, "notification_history_restarts_total").as_deref(),
+        Some("0")
+    );
+    let history: Vec<_> = body
+        .lines()
+        .filter(|line| line.contains("notification_history_"))
+        .collect();
+    assert!(
+        history
+            .iter()
+            .all(|line| !line.contains("u1") && !line.contains("order.paid"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_scrape_of_a_node_without_a_database_exports_no_history_series() {
+    let (app, running) = ready(paced()).await;
+
+    let body = send(&app, get("/metrics")).await.body;
+    shut_down(running).await;
+
+    assert!(!body.contains("notification_history_"), "{body}");
 }

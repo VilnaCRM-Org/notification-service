@@ -1,0 +1,62 @@
+{{- if and .Values.history.enabled .Values.migrate.enabled }}
+{{- include "notification-service.historyChecks" . -}}
+{{- $m := .Values.migrate -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "notification-service.fullname" . }}-migrate
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    # The schema is migrated before the pods of the release start, on install and on upgrade. The Job is replaced
+    # at the next run and removed when it succeeds; a failed one stays for `kubectl logs`.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: '-5'
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $m.backoffLimit }}
+  activeDeadlineSeconds: {{ $m.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "notification-service.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      # A hook runs before the release objects exist, so the ServiceAccount of the release is not there yet.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "notification-service.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - migrate
+            - --wait-timeout
+            - {{ $m.waitTimeout | quote }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            {{- include "notification-service.databaseUrlEnv" . | nindent 12 }}
+            {{- range $name, $value := .Values.config }}
+            {{- if hasPrefix "DATABASE_" $name }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

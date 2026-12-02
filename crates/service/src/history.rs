@@ -22,10 +22,12 @@ use history_application::{
     SweepSettings, UnreadNotifier,
 };
 use history_domain::{
-    EventSource, HistoryMetrics, NoMetrics, NotificationRepository, UnreadPublisher,
+    EventSource, HistoryMetrics, HistoryStatusSource as _, NotificationRepository, UnreadPublisher,
 };
 use history_infrastructure::kafka::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
-use history_infrastructure::{GroupSource, PgNotificationRepository, UnreadProducer};
+use history_infrastructure::{
+    GroupSource, PgNotificationRepository, PrometheusHistoryMetrics, UnreadProducer,
+};
 use shared_domain::Clock;
 use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
@@ -80,6 +82,8 @@ pub struct HistoryAdapters {
     /// The metrics of the history; the adapters report to them, and [`StatusMetrics`] keeps
     /// `health` up to date from them.
     pub metrics: Arc<dyn HistoryMetrics>,
+    /// The registry behind `metrics`, rendered by the metrics route.
+    pub registry: Arc<PrometheusHistoryMetrics>,
     /// The readiness the status route reports.
     pub health: Arc<HistoryHealth>,
     /// The longest the store step of a batch may take: the acquire timeout plus the statement
@@ -95,6 +99,42 @@ pub struct History {
     pub api: HistoryApi,
     /// The consumer and the sweep; `None` while the history is disabled.
     pub background: Option<HistoryBackground>,
+    /// What the metrics route renders for the history; `None` while it is disabled, so a
+    /// delivery-only node exports no history series and no alert can fire for it.
+    pub exposition: Option<Arc<HistoryExposition>>,
+}
+
+/// The history series of the metrics route: the registry of the metrics port and the two gauges
+/// that only the health knows, whether the consumer runs and how often a loop was restarted.
+#[derive(Debug)]
+pub struct HistoryExposition {
+    registry: Arc<PrometheusHistoryMetrics>,
+    health: Arc<HistoryHealth>,
+}
+
+impl HistoryExposition {
+    /// The exposition of `registry` and `health`.
+    #[must_use]
+    pub const fn new(registry: Arc<PrometheusHistoryMetrics>, health: Arc<HistoryHealth>) -> Self {
+        Self { registry, health }
+    }
+
+    /// The text exposition of the history now.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let status = self.health.status();
+        let own = format!(
+            "# HELP notification_history_consumer_running 1 while the history consumer runs.\n\
+             # TYPE notification_history_consumer_running gauge\n\
+             notification_history_consumer_running {}\n\
+             # HELP notification_history_restarts_total Restarts of the history consumer or sweep after a failure.\n\
+             # TYPE notification_history_restarts_total counter\n\
+             notification_history_restarts_total {}\n",
+            u8::from(status.consumer_running),
+            self.health.restarts(),
+        );
+        [self.registry.render(), own].concat()
+    }
 }
 
 /// The production adapters of the history, on the `KAFKA_*` settings of the node.
@@ -112,8 +152,11 @@ pub fn connect(
 ) -> Result<HistoryAdapters, BootstrapError> {
     let pool = connect_lazy(database)?;
     let health = Arc::new(HistoryHealth::enabled());
-    let metrics: Arc<dyn HistoryMetrics> =
-        Arc::new(StatusMetrics::new(Arc::clone(&health), Arc::new(NoMetrics)));
+    let registry = Arc::new(PrometheusHistoryMetrics::new());
+    let metrics: Arc<dyn HistoryMetrics> = Arc::new(StatusMetrics::new(
+        Arc::clone(&health),
+        Arc::<PrometheusHistoryMetrics>::clone(&registry),
+    ));
     let kafka = kafka_settings(&config.kafka);
     let publisher = UnreadProducer::new(
         kafka.clone(),
@@ -137,6 +180,7 @@ pub fn connect(
             ))
         }),
         metrics,
+        registry,
         health,
         store_timeout: database
             .acquire_timeout
@@ -194,8 +238,33 @@ impl History {
                 status: Arc::new(HistoryHealth::disabled()),
             },
             background: None,
+            exposition: None,
         }
     }
+}
+
+/// The store use case over the repository, metrics and notifier of `adapters`.
+fn store_use_case(
+    adapters: &HistoryAdapters,
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    notifier: UnreadNotifier,
+) -> StoreNotifications {
+    let settings = &config.history;
+    StoreNotifications::new(
+        StorePorts {
+            repository: Arc::clone(&adapters.repository),
+            notifier,
+            metrics: Arc::clone(&adapters.metrics),
+            clock: Arc::clone(clock),
+        },
+        settings.types.clone(),
+        StoreSettings {
+            max_record_bytes: config.streams.max_data_bytes,
+            retention: settings.retention,
+            store_timeout: adapters.store_timeout,
+        },
+    )
 }
 
 /// Wires the use cases over `adapters`, or the disabled history without them. `clock` dates the
@@ -208,24 +277,11 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn C
     let settings = &config.history;
     let notifier = UnreadNotifier::new(
         Arc::clone(&adapters.repository),
-        adapters.publisher,
+        Arc::clone(&adapters.publisher),
         Arc::clone(&adapters.metrics),
     );
     let operations = HistoryOperations::new(&adapters.repository, &notifier);
-    let store = StoreNotifications::new(
-        StorePorts {
-            repository: Arc::clone(&adapters.repository),
-            notifier,
-            metrics: Arc::clone(&adapters.metrics),
-            clock: Arc::clone(&clock),
-        },
-        settings.types.clone(),
-        StoreSettings {
-            max_record_bytes: config.streams.max_data_bytes,
-            retention: settings.retention,
-            store_timeout: adapters.store_timeout,
-        },
-    );
+    let store = store_use_case(&adapters, config, &clock, notifier);
     let sweep = SweepExpired::new(
         adapters.repository,
         adapters.metrics,
@@ -237,6 +293,10 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn C
         },
     );
     History {
+        exposition: Some(Arc::new(HistoryExposition::new(
+            adapters.registry,
+            Arc::clone(&adapters.health),
+        ))),
         api: HistoryApi {
             operations: Some(operations),
             status: Arc::<HistoryHealth>::clone(&adapters.health),

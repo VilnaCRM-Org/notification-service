@@ -122,5 +122,29 @@ The Kafka settings are checked together: a protocol with SASL needs the credenti
 Variables that the chart sets itself: a config entry of the same name would be a second, conflicting source.
 */}}
 {{- define "notification-service.reservedEnv" -}}
-APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE
+APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE DATABASE_URL HISTORY_CONSUMER_GROUP HISTORY_BATCH_MAX_RECORDS HISTORY_EVENT_TYPES HISTORY_RETENTION_DAYS HISTORY_SWEEP_INTERVAL HISTORY_SWEEP_BATCH
+{{- end -}}
+
+{{/*
+The history needs its database: enabled without the Secret that holds DATABASE_URL is refused. Without history.enabled the
+chart renders a delivery-only deployment: DATABASE_URL is unset, there is no migrate Job and no database egress.
+*/}}
+{{- define "notification-service.historyChecks" -}}
+{{- if and .Values.history.enabled (not .Values.databaseUrlSecret.name) -}}
+{{- fail "history.enabled needs databaseUrlSecret.name (and key): the Secret that holds DATABASE_URL; leave history.enabled false for a delivery-only deployment with no database" -}}
+{{- end -}}
+{{- if and .Values.history.enabled .Values.databaseUrlSecret.name (not .Values.databaseUrlSecret.key) -}}
+{{- fail "databaseUrlSecret.key is required with databaseUrlSecret.name: the key of the Secret that holds DATABASE_URL" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+DATABASE_URL from the Secret, as one env entry.
+*/}}
+{{- define "notification-service.databaseUrlEnv" -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.databaseUrlSecret.name }}
+      key: {{ .Values.databaseUrlSecret.key }}
 {{- end -}}

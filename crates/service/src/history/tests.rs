@@ -10,6 +10,7 @@ use history_domain::{
     HistoryError, HistoryState, HistoryStatusSource as _, Notification, NotificationId, OccurredAt,
     OwnerId, Parameters, SourceRecord, TypeCode,
 };
+use history_infrastructure::PrometheusHistoryMetrics;
 use history_infrastructure::kafka::{KafkaSecurity, SaslMechanism};
 use rstest::rstest;
 use shared_infrastructure::persistence::PostgresSettings;
@@ -125,6 +126,7 @@ fn adapters() -> HistoryAdapters {
             Arc::clone(&health),
             Arc::new(RecordingHistoryMetrics::new()),
         )),
+        registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
     }

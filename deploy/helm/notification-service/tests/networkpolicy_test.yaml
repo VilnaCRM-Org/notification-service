@@ -162,3 +162,55 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: opens no database egress for a delivery-only deployment
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: postgresql
+            ports:
+              - protocol: TCP
+                port: 5432
+
+  - it: allows the egress to the PostgreSQL port when the history is on
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: postgresql
+            ports:
+              - protocol: TCP
+                port: 5432
+
+  - it: names the namespace of the database next to its pod selector
+    values:
+      - ../ci/history-values.yaml
+    set:
+      networkPolicy.egress.database.namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: databases
+      networkPolicy.egress.database.ports:
+        - 6432
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: databases
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: postgresql
+            ports:
+              - protocol: TCP
+                port: 6432

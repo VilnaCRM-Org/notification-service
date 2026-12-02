@@ -173,3 +173,62 @@ tests:
                 notification-0 holds 80.1% of MAX_SUBSCRIBERS connections; at the limit it refuses new
                 subscribers with 503.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationsubscribersnearlimit
+
+  - name: history down fires when the database or the consumer is down for 5 minutes and not before
+    interval: 1m
+    input_series:
+      - series: notification_history_database_up{namespace="notifications",pod="notification-0"}
+        values: '1 1 0+0x30'
+      - series: notification_history_consumer_running{namespace="notifications",pod="notification-0"}
+        values: '1+0x32'
+      - series: notification_history_database_up{namespace="notifications",pod="notification-1"}
+        values: '1+0x32'
+      - series: notification_history_consumer_running{namespace="notifications",pod="notification-1"}
+        values: '1 1 1 1 1 1 0+0x30'
+      - series: notification_history_database_up{namespace="notifications",pod="notification-2"}
+        values: '1 1 0 0 0 1+0x30'
+      - series: notification_history_consumer_running{namespace="notifications",pod="notification-2"}
+        values: '1+0x32'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotificationHistoryDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NotificationHistoryDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The notification history cannot reach its database or is not consuming.
+              description: >-
+                notification-0 has had the history database unreachable or its history consumer
+                stopped for 5 minutes: new notifications are not stored and the history routes answer
+                503. Event delivery is not affected.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
+      - eval_time: 20m
+        alertname: NotificationHistoryDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The notification history cannot reach its database or is not consuming.
+              description: >-
+                notification-0 has had the history database unreachable or its history consumer
+                stopped for 5 minutes: new notifications are not stored and the history routes answer
+                503. Event delivery is not affected.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-1
+            exp_annotations:
+              summary: The notification history cannot reach its database or is not consuming.
+              description: >-
+                notification-1 has had the history database unreachable or its history consumer
+                stopped for 5 minutes: new notifications are not stored and the history routes answer
+                503. Event delivery is not affected.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown

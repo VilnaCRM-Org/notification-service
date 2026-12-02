@@ -24,6 +24,11 @@
 {{- $kafka := dict -}}
 {{- with $np.egress.kafka.namespaceSelector }}{{ $_ := set $kafka "namespaceSelector" . }}{{ end -}}
 {{- with $np.egress.kafka.podSelector }}{{ $_ := set $kafka "podSelector" . }}{{ end -}}
+{{- $database := dict -}}
+{{- if .Values.history.enabled -}}
+{{- with $np.egress.database.namespaceSelector }}{{ $_ := set $database "namespaceSelector" . }}{{ end -}}
+{{- with $np.egress.database.podSelector }}{{ $_ := set $database "podSelector" . }}{{ end -}}
+{{- end -}}
 {{- $dns := dict -}}
 {{- with $np.egress.dns.namespaceSelector }}{{ $_ := set $dns "namespaceSelector" . }}{{ end -}}
 {{- with $np.egress.dns.podSelector }}{{ $_ := set $dns "podSelector" . }}{{ end -}}
@@ -52,6 +57,15 @@ spec:
         {{- toYaml (list $kafka) | nindent 8 }}
       ports:
         {{- range $np.egress.kafka.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- if $database }}
+    - to:
+        {{- toYaml (list $database) | nindent 8 }}
+      ports:
+        {{- range $np.egress.database.ports }}
         - protocol: TCP
           port: {{ . }}
         {{- end }}

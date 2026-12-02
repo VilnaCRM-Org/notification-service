@@ -1582,6 +1582,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
                     &[],
                     &[],
                 )),
+                history: None,
                 status: Arc::clone(&status),
                 tail: tail_state.clone(),
                 clock: Arc::clone(&clock),

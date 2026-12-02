@@ -1,7 +1,16 @@
 //! `GET /metrics` of a node wired by the composition root: the series each component records and
 //! the gauges read at scrape time.
 
+use super::history::{config_with_history, exporting_adapters};
 use super::*;
+use test_support::history::ScriptedEventSource;
+
+/// A node with the history enabled, over the fakes, with the Prometheus registry of the history.
+async fn history_node() -> (Router, Running) {
+    let mut adapters = paced();
+    adapters.history = Some(exporting_adapters(&ScriptedEventSource::new()));
+    ready_with(adapters, &config_with_history()).await
+}
 
 /// The sample of `series` in an exposition, as written after the series name.
 fn sample(body: &str, series: &str) -> Option<String> {
@@ -326,7 +335,7 @@ fn referenced(text: &str) -> Vec<String> {
 
 #[tokio::test(start_paused = true)]
 async fn the_alerts_and_the_dashboard_name_only_series_the_route_serves() {
-    let (app, running) = ready(paced()).await;
+    let (app, running) = history_node().await;
     let body = send(&app, get("/metrics")).await.body;
     shut_down(running).await;
     let (_families, series) = exposed(&body);
@@ -345,11 +354,12 @@ async fn the_alerts_and_the_dashboard_name_only_series_the_route_serves() {
 
 #[tokio::test(start_paused = true)]
 async fn every_family_the_route_serves_is_in_the_table_of_the_runbook() {
-    let app = app(adapters());
+    let (app, running) = history_node().await;
     let body = send(&app, get("/metrics")).await.body;
+    shut_down(running).await;
     let (families, _series) = exposed(&body);
 
-    assert!(families.len() >= 15, "{families:?}");
+    assert!(families.len() >= 23, "{families:?}");
     for family in families {
         assert!(
             RUNBOOK.contains(&format!("| `{family}` |")),
@@ -402,7 +412,7 @@ fn the_example_scrape_reads_the_metrics_route_often_enough_for_the_alerts() {
 fn every_alert_has_a_severity_and_the_three_annotations() {
     let alerts = RULES.matches("- alert: ").count();
 
-    assert_eq!(alerts, 6);
+    assert_eq!(alerts, 7);
     assert_eq!(RULES.matches("severity: ").count(), alerts);
     assert_eq!(RULES.matches("summary: ").count(), alerts);
     assert_eq!(RULES.matches("description: ").count(), alerts);

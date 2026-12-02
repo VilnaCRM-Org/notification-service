@@ -11,6 +11,7 @@ use event_stream_domain::{
     Batch, Cursor, EventType, Scope, TopicError, TopicProbe, TopicTail, Watermarks,
 };
 use history_domain::NoMetrics;
+use history_infrastructure::PrometheusHistoryMetrics;
 use test_support::clock::FixedClock;
 use test_support::history::{FakeNotificationRepository, RecordingUnreadPublisher};
 use test_support::log::{LogLine, LogRecorder};
@@ -504,6 +505,7 @@ fn dying_history() -> HistoryBackground {
         publisher: Arc::new(RecordingUnreadPublisher::new()),
         source: SourceFactory::new(|| panic!("the consumer dies")),
         metrics: Arc::new(NoMetrics),
+        registry: Arc::new(PrometheusHistoryMetrics::new()),
         health: Arc::new(HistoryHealth::enabled()),
         store_timeout: Duration::from_secs(7),
     };

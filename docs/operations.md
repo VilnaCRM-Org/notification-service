@@ -372,6 +372,14 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
 | `notification_broker_reachable` | gauge | none | 1 while the last watermark read succeeded |
 | `notification_build_info` | gauge | `version` | always 1 |
+| `notification_history_stored_total` | counter | none | notifications the history consumer stored (only while `DATABASE_URL` is set; the history series are absent while the history is disabled) |
+| `notification_history_skipped_total` | counter | `reason` (`not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`) | records the history consumer did not store |
+| `notification_history_swept_total` | counter | none | expired notifications the retention sweep removed |
+| `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
+| `notification_history_database_up` | gauge | none | 1 while the last use of the history database succeeded; 0 until the first success |
+| `notification_history_consumer_running` | gauge | none | 1 while the history consumer runs |
+| `notification_history_consumer_lag` | gauge | none | records the history consumer is behind the end of the topic |
+| `notification_history_restarts_total` | counter | none | restarts of the history consumer or sweep after a failure |
 
 Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
 
@@ -387,6 +395,7 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationKafkaReadErrors` | warning | reads of the topic fail, for 5 minutes | [below](#notificationkafkareaderrors) |
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
+| `NotificationHistoryDown` | warning | the history database is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
 
 The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
 
@@ -445,6 +454,17 @@ A node holds more than 80% of `MAX_SUBSCRIBERS` connections; at the limit it ans
 1. The dashboard shows the split by `transport`. A sudden rise is a client that reconnects in a loop or a fleet restart; look at the gateway's logs for the source.
 2. Add replicas: the gateway spreads new connections over the nodes. Every node reads the whole partition, so the replicas cost memory and CPU, not Kafka reads of a different part.
 3. Raise `MAX_SUBSCRIBERS` only with the memory rule of [Sizing a node](#sizing-a-node) and the open-file limit of [Open files, sockets, allocator and build](#open-files-sockets-allocator-and-build) in mind, and change the limit in the rule if it is not a ratio.
+
+#### NotificationHistoryDown
+
+The notification history of a node cannot reach PostgreSQL, or its consumer has stopped, for 5 minutes. New notifications are not stored (the consumer pauses without committing its offsets and retries after `KAFKA_RETRY_DELAY`, so nothing is lost while Kafka retains the records), and the history routes answer the 503 problem `The notification history is unavailable.`. Event delivery and `GET /api/health` are not affected: the alert is a warning and does not page for delivery. A node whose `DATABASE_URL` is unset exports no history series, so it never fires this alert.
+
+1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is the database, `consumerRunning` false with a reachable database is the consumer.
+2. Database: check the PostgreSQL pods or service, the Secret behind `DATABASE_URL`, the `NetworkPolicy` towards the database port and `DATABASE_ACQUIRE_TIMEOUT`; the log lines of the history carry the error class and never a connection string.
+3. Consumer: `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running.
+4. When the database returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
+
+The alert clears when both the database and the consumer have been up for one evaluation.
 
 ### Tracing
 

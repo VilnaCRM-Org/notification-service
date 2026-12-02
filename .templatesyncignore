@@ -41,6 +41,9 @@ crates/service/src/bootstrap.rs
 crates/service/src/bootstrap/
 crates/service/src/cli.rs
 crates/service/src/cli/
+crates/service/src/history.rs
+crates/service/src/history/
+crates/service/src/background/
 crates/service/src/config.rs
 crates/service/src/config/
 crates/service/src/http.rs

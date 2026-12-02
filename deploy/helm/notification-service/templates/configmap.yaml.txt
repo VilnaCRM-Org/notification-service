@@ -1,4 +1,5 @@
 {{- include "notification-service.kafkaChecks" . -}}
+{{- include "notification-service.historyChecks" . -}}
 {{- $k := .Values.kafka -}}
 {{- $reserved := splitList " " (include "notification-service.reservedEnv" .) -}}
 {{- range $name, $value := .Values.config -}}
@@ -22,6 +23,15 @@
 {{- end -}}
 {{- $_ := set $env "SHUTDOWN_GRACE_PERIOD" (printf "%ds" (int .Values.lifecycle.shutdownGracePeriodSeconds)) -}}
 {{- $_ := set $env "STREAM_KEEP_ALIVE" (printf "%ds" (int .Values.lifecycle.streamKeepAliveSeconds)) -}}
+{{- if .Values.history.enabled -}}
+{{- $h := .Values.history -}}
+{{- with $h.consumerGroup }}{{ $_ := set $env "HISTORY_CONSUMER_GROUP" (toString .) }}{{ end -}}
+{{- with $h.batchMaxRecords }}{{ $_ := set $env "HISTORY_BATCH_MAX_RECORDS" (toString .) }}{{ end -}}
+{{- with $h.eventTypes }}{{ $_ := set $env "HISTORY_EVENT_TYPES" (toString .) }}{{ end -}}
+{{- with $h.retentionDays }}{{ $_ := set $env "HISTORY_RETENTION_DAYS" (toString .) }}{{ end -}}
+{{- with $h.sweepInterval }}{{ $_ := set $env "HISTORY_SWEEP_INTERVAL" (toString .) }}{{ end -}}
+{{- with $h.sweepBatch }}{{ $_ := set $env "HISTORY_SWEEP_BATCH" (toString .) }}{{ end -}}
+{{- end -}}
 {{- range $name, $value := .Values.config -}}
 {{- $_ := set $env $name (toString $value) -}}
 {{- end -}}

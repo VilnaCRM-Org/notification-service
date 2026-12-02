@@ -129,3 +129,73 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: replicas
+
+  - it: leaves every history and database setting out of a delivery-only deployment
+    asserts:
+      - notExists:
+          path: data.DATABASE_URL
+      - notExists:
+          path: data.HISTORY_EVENT_TYPES
+      - notExists:
+          path: data.HISTORY_RETENTION_DAYS
+
+  - it: carries the history settings that are set and never the database URL
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - equal:
+          path: data.HISTORY_CONSUMER_GROUP
+          value: notification-history
+      - equal:
+          path: data.HISTORY_BATCH_MAX_RECORDS
+          value: '200'
+      - equal:
+          path: data.HISTORY_EVENT_TYPES
+          value: user.registered,order.paid:orderId+amount
+      - equal:
+          path: data.HISTORY_RETENTION_DAYS
+          value: '30'
+      - equal:
+          path: data.HISTORY_SWEEP_INTERVAL
+          value: 30m
+      - equal:
+          path: data.HISTORY_SWEEP_BATCH
+          value: '500'
+      - equal:
+          path: data.DATABASE_MAX_CONNECTIONS
+          value: '5'
+      - notExists:
+          path: data.DATABASE_URL
+
+  - it: leaves a history setting unset when its value is empty, so that the default of the service applies
+    values:
+      - ../ci/history-values.yaml
+    set:
+      history.consumerGroup: ''
+      history.retentionDays: ''
+    asserts:
+      - notExists:
+          path: data.HISTORY_CONSUMER_GROUP
+      - notExists:
+          path: data.HISTORY_RETENTION_DAYS
+
+  - it: refuses the history without the Secret of DATABASE_URL, with a message that names the value
+    set:
+      history.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: history.enabled needs databaseUrlSecret.name
+
+  - it: refuses a config entry that the chart sets for the history
+    set:
+      config.HISTORY_RETENTION_DAYS: '10'
+    asserts:
+      - failedTemplate:
+          errorPattern: config.HISTORY_RETENTION_DAYS is set by the chart
+
+  - it: refuses DATABASE_URL in config, because the URL carries a password
+    set:
+      config.DATABASE_URL: postgres://u:p@h/d
+    asserts:
+      - failedTemplate:
+          errorPattern: config.DATABASE_URL is set by the chart
