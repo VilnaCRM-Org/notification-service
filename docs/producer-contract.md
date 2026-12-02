@@ -72,6 +72,7 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 | Type | Owner | Scope | Meaning |
 | --- | --- | --- | --- |
 | `crm.broadcast` | `core-service` | none | A short message for every subscriber of the type, such as an announcement or a maintenance notice |
+| `load.test` | `notification-service` | user | A synthetic event that only the isolated load-test stack publishes, so that the history scenario has notifications to read; no production producer writes it |
 | `notification.unread-count` | `notification-service` | user | The number of unread notifications of a user, written by the notification service itself after a change of the history |
 <!-- event-types:end -->
 
