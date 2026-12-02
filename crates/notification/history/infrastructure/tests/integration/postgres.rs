@@ -1017,6 +1017,43 @@ async fn a_nul_character_in_a_text_is_the_data_error_22p05_that_the_store_falls_
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_availability_error_during_the_row_by_row_fallback_fails_the_batch(pool: PgPool) {
+    let (store, metrics) = repository(pool.clone()).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN \
+         IF NEW.owner_id = 'owner-data' THEN RAISE EXCEPTION 'data' USING ERRCODE = '22023'; END IF; \
+         IF NEW.owner_id = 'owner-bad' THEN RAISE EXCEPTION 'refused'; END IF; \
+         RETURN NEW; END $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER refuse BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION refuse();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let result = bounded(store.store(
+        &[
+            notification("owner-a", 1, NOON),
+            notification("owner-data", 2, NOON),
+            notification("owner-bad", 3, NOON),
+        ],
+        cutoff(),
+    ))
+    .await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    let stored = texts(&pool, "SELECT owner_id FROM notifications ORDER BY seq").await;
+    assert_eq!(
+        stored,
+        ["owner-a"],
+        "the rows before the failure stay, and a replay skips them"
+    );
+    assert_eq!(
+        metrics.calls().last(),
+        Some(&HistoryMetricCall::DatabaseUp(false))
+    );
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_batch_that_fails_midway_stores_nothing_of_it(pool: PgPool) {
     let (store, _) = repository(pool.clone()).await;
     sqlx::raw_sql(
