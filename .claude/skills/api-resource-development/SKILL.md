@@ -18,7 +18,7 @@ description: Use when adding or changing a REST or GraphQL operation, a command,
 
 ## Rules
 
-- The delivery path has no database ([ADR 0020](../../../docs/adr/0020-postgresql-is-removed.md)); only the notification history stores data, in PostgreSQL ([ADR 0030](../../../docs/adr/0030-notification-history-is-stored-in-postgresql.md)). Any other context keeps its state in memory or in an external system behind a port of its Domain crate. A migration is a file pair of `migrations/` that `make create-migration` writes, and a query uses `sqlx::query` with bound parameters, never the `query!` macros: the service has no offline query metadata.
+- The delivery path has no database ([ADR 0020](../../../docs/adr/0020-postgresql-is-removed.md)); only the notification history stores data, in PostgreSQL ([ADR 0030](../../../docs/adr/0030-notification-history-is-stored-in-valkey-cluster.md)). Any other context keeps its state in memory or in an external system behind a port of its Domain crate. A migration is a file pair of `migrations/` that `make create-migration` writes, and a query uses `sqlx::query` with bound parameters, never the `query!` macros: the service has no offline query metadata.
 - Copy the shape of the slice under `crates/notification/event-stream/`:
   - domain, in `domain/src/`: `event.rs`, `error.rs`, `port.rs` (the ports that an adapter implements), `value_object/`;
   - application, in `application/src/`: `query/`, `http/dto.rs`, `http/handler.rs`, `graphql.rs`, `error.rs`;

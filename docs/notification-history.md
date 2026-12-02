@@ -1,6 +1,6 @@
 # Notification history
 
-The service keeps a per-user history of notifications, so that a client that was away still sees what it missed. A notification is made from an event that other services write to the Kafka topic: the service reads the topic in a consumer group, stores the events of the configured types that are scoped to one user, and serves them back over REST and GraphQL, newest first, with an exact unread count. After every change it writes the new unread count to the topic as an event, so that the open streams of the owner update without polling. The decisions are in [ADR 0030](adr/0030-notification-history-is-stored-in-postgresql.md); the delivery path of events does not depend on any of this.
+The service keeps a per-user history of notifications, so that a client that was away still sees what it missed. A notification is made from an event that other services write to the Kafka topic: the service reads the topic in a consumer group, stores the events of the configured types that are scoped to one user, and serves them back over REST and GraphQL, newest first, with an exact unread count. After every change it writes the new unread count to the topic as an event, so that the open streams of the owner update without polling. The decisions are in [ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md); the delivery path of events does not depend on any of this.
 
 ## Contents
 
