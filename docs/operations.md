@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Logs and request ids](#logs-and-request-ids)
 - [Shutdown sequence](#shutdown-sequence)
 - [Event stream](#event-stream)
+- [Notification history](#notification-history)
 - [Observability](#observability)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
@@ -342,6 +343,36 @@ A client that resumes with a cursor receives the events above it from the node's
 Events below that floor are not delivered and the client is not told; a replay that was raised by the second limit is counted in `replayCapped` and logged as `replay capped`. Offsets are not events: transaction markers, aborted records, invalid records and events of other types take offsets too. For a topic that receives 100 records per second, the default reaches back about 2.8 hours (1 000 000 / 100 seconds); this is arithmetic, not a measurement. To reach further, raise the topic's retention and `EVENT_REPLAY_MAX_EVENTS` (at most 100 000 000) together; each replay then reads more pages from Kafka, still under the `EVENT_REPLAY_PERMITS` permits of its node.
 
 A resume within the memory window reads nothing from Kafka. The window starts at `EVENT_WINDOW_START_EVENTS` offsets below the end of the topic when the node starts and keeps the newest `EVENT_WINDOW_MAX_EVENTS` events within `EVENT_WINDOW_MAX_BYTES`; `windowFirst` of the status route shows where it starts.
+
+## Notification history
+
+The history ([`notification-history.md`](notification-history.md)) is the one part of the service with a database. Everything here concerns a deployment that sets `DATABASE_URL`; a delivery-only deployment needs none of it.
+
+### Migrations
+
+The table `notifications` and its indexes come from the files of `migrations/`, embedded in the binary. Every migration is a pair, `<timestamp>_<name>.up.sql` and `.down.sql`, and a change of the schema only adds: the old binary runs against the migrated schema, so a rolling update has no window in which a node meets a schema it does not know.
+
+| Where | How |
+| --- | --- |
+| Development | `make migrate` applies the pending migrations to the development database, `make migrate-rollback` reverts the latest one, `make create-migration name=<description>` creates a pair |
+| Tests | `make setup-test-db` drops, creates and migrates the test database; the targets that need it call it |
+| Compose | the service `migrate` runs `service migrate` and the `app` service starts after it completes |
+| Kubernetes | with `history.enabled` and `migrate.enabled`, the Job `<release>-migrate` runs `service migrate --wait-timeout <waitTimeout>` as a `pre-install,pre-upgrade` hook, so the schema is current before the pods of the new release start ([deployment.md](deployment.md#values)) |
+
+`service migrate` waits for the database, one attempt a second, up to `--wait-timeout` (default 30 seconds), and exits non-zero when the wait ends or a migration fails. A failed hook Job stays in the cluster (`kubectl logs job/<release>-migrate`) and stops the upgrade before any pod is replaced. To go back, deploy the previous chart version: its binary runs against the newer schema. To remove the schema as well, run `service migrate revert` once for each migration to revert, from a pod or a one-off Job with the same `DATABASE_URL`; this deletes every stored notification.
+
+### Retention
+
+`HISTORY_RETENTION_DAYS` (default 90) decides how long a notification is kept, and the sweep removes the older ones: once at start-up and then every `HISTORY_SWEEP_INTERVAL`, at most `HISTORY_SWEEP_BATCH` rows a statement. `notification_history_swept_total` counts the removed rows and `reason="expired"` of `notification_history_skipped_total` counts the records that were too old to store.
+
+- **Shorten the period.** The next sweep of every node deletes what is now older than the period; a large backlog goes in batches of `HISTORY_SWEEP_BATCH` with a pause of 100 ms, so it does not block the database. The rows are gone for good.
+- **Lengthen the period.** Only notifications that are still stored are kept longer; those the sweep removed do not come back. A consumer group that is new (a changed `HISTORY_CONSUMER_GROUP`) starts at the earliest offset the topic still retains and stores what is within the new period.
+- **The topic bounds a rebuild.** The history can be rebuilt from the topic only as far back as the topic retains records ([How far back a replay reaches](#how-far-back-a-replay-reaches)).
+- **Size.** One row is the owner id, the type code and at most 4096 bytes of parameters. Plan the volume as the stored events a day times the period; the indexes add about the same again.
+
+### Database outage
+
+While PostgreSQL is unreachable the node keeps delivering events and answering `GET /api/health`. The history routes answer 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0 and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the database returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0, so no notification is lost unless the outage lasted longer than the retention of the topic. Plan a database failover or restore with that bound in mind: the offsets are committed to Kafka, not to the database, so a database restored from a backup misses the notifications stored since the backup, and the consumer does not read them again; reset the offsets of `HISTORY_CONSUMER_GROUP` to the time of the backup if they must be rebuilt, which the unique key makes safe.
 
 ## Observability
 

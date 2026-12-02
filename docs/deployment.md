@@ -85,7 +85,11 @@ To check what the chart would create, `helm template` with the same values print
 | `kafka.securityProtocol` | `sasl_ssl` | `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` |
 | `kafka.sasl.*` | SCRAM-SHA-512, password key `password` | the username (or `usernameKey`) and the secret of the `KafkaUser`; the password is a `secretKeyRef`, never a value |
 | `kafka.tls.caSecret` | empty | the secret with the cluster CA; empty trusts the public roots only |
-| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself are refused here |
+| `databaseUrlSecret.name`, `.key` | empty, `database-url` | the Secret that holds `DATABASE_URL` of the [notification history](notification-history.md); injected with `secretKeyRef`, never a value of the chart |
+| `history.enabled` | `false` | turns the history on; without it the chart renders a delivery-only deployment (no `DATABASE_URL`, no migrate Job, no database egress). With it, rendering fails when `databaseUrlSecret.name` is empty |
+| `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `retentionDays`, `sweepInterval`, `sweepBatch` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
+| `migrate.*` | enabled, wait 30 s, 2 retries, 300 s | the `pre-install,pre-upgrade` Job that runs `service migrate`; it renders only with `history.enabled` |
+| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`DATABASE_URL` and `HISTORY_*` included) are refused here; the other `DATABASE_*` settings go here |
 | `lifecycle.*` | 10 s preStop, 30 s grace, 15 s keep-alive, 5 s margin | the shutdown budget, see below |
 | `networkPolicy.*` | enabled | gateway ingress, Kafka and DNS egress |
 | `podDisruptionBudget`, `topologySpread`, `autoscaling` | on, on, off | availability and placement |
@@ -93,6 +97,27 @@ To check what the chart would create, `helm template` with the same values print
 | `service.ipFamilyPolicy`, `service.ipFamilies` | unset | left to the cluster; no default is IPv6 only |
 
 The container binds `0.0.0.0` (the image default). On an IPv6-only or dual-stack cluster that must reach the pod over IPv6, set `config.APP_HOST` to `::`; the kubelet probes the pod IP.
+
+## The notification history
+
+The history needs PostgreSQL 16 or later and is off by default. Nothing about it is required: a chart without these values renders a delivery-only deployment that runs without any database.
+
+```yaml
+databaseUrlSecret:
+  name: notification-history-database # holds postgres://user:password@host:5432/name under the key below
+  key: url
+history:
+  enabled: true
+  eventTypes: order.paid:orderId+amount,user.created
+config:
+  EVENT_TYPES: order.paid,user.created,notification.unread-count
+```
+
+- **The Secret.** `DATABASE_URL` carries the password, so it comes from `databaseUrlSecret` with `secretKeyRef` into the pods and the Job, and never lands in the ConfigMap. `history.enabled` without the Secret fails at `helm template` with a message that names the value.
+- **The migration.** The Job `<release>-migrate` runs `service migrate` as a `pre-install,pre-upgrade` hook with the same image, the Secret and the `DATABASE_*` entries of `config`, before the pods of the new release start. It has a deadline of `migrate.activeDeadlineSeconds`, no service account token and the container security context of the pods. A Job that succeeds is removed; one that fails stays for `kubectl logs` and stops the upgrade. Set `migrate.enabled: false` when the schema is migrated by another process. The migrations only add, so the old pods run against the migrated schema ([operations.md](operations.md#migrations)).
+- **The settings.** `history.eventTypes` should list the same types as the registry ([producer contract](producer-contract.md#the-registry)), with `notification.unread-count` in `config.EVENT_TYPES` so that the live count reaches the streams.
+- **The network.** With the history on, the NetworkPolicy also allows egress to the database on `networkPolicy.egress.database.ports` (5432), to the pods that match its `podSelector` (default `app.kubernetes.io/name: postgresql`) in the namespace of the release or in the one its `namespaceSelector` names. For a database outside the cluster, clear both selectors and add the address with `networkPolicy.egress.additionalTo`.
+- **The alert.** `NotificationHistoryDown` is defined in `deploy/observability/prometheusrule.yaml` with the other alerts of the service, not in the `PrometheusRule` of the chart, which holds the alerts on the Deployment ([runbook](operations.md#notificationhistorydown)). A node with the history off exports no history series, so the alert never fires for it.
 
 ## Probes and shutdown
 
@@ -120,7 +145,7 @@ The service trusts the scope that the API gateway authorised, so only the gatewa
 
 - admits TCP to the service port from the peer in `networkPolicy.ingress.gateway`, a `podSelector`, a `namespaceSelector` or both (a pod must then match both). A gateway without any selector is an error: the chart never renders a policy that admits every pod;
 - admits Prometheus too when `networkPolicy.ingress.prometheus.enabled` is set, and further peers through `additionalFrom`;
-- allows egress to the Strimzi broker pods on ports 9092 and 9093 (`networkPolicy.egress.kafka`, with a `namespaceSelector` when the cluster is in another namespace) and to the cluster DNS on port 53, and to nothing else; `additionalTo` adds rules, for example for a broker outside the cluster or for a node-local DNS cache at its link-local address.
+- allows egress to the Strimzi broker pods on ports 9092 and 9093 (`networkPolicy.egress.kafka`, with a `namespaceSelector` when the cluster is in another namespace), with `history.enabled` to PostgreSQL on port 5432 (`networkPolicy.egress.database`), and to the cluster DNS on port 53, and to nothing else; `additionalTo` adds rules, for example for a broker outside the cluster or for a node-local DNS cache at its link-local address.
 
 The kubelet probes the pod from its node, which NetworkPolicy implementations admit. The kind smoke test checks that a pod with the label of the gateway reaches the service and that a pod without it does not.
 

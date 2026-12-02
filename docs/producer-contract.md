@@ -97,6 +97,18 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 - **Scoped data only in scoped events.** Data for one user or project goes only in an event whose type has the matching scope and carries `userId` or `projectId`. Even then, never an e-mail address, a phone number or a token; send identifiers and let the client fetch details.
 - **Minimal data.** Include only what a client needs to react to the event. The gateway scopes who may subscribe; it cannot hide a member of an event the subscriber may receive.
 
+## Events that become notifications
+
+The notification history ([`notification-history.md`](notification-history.md)) stores an event for its user when the event has a `userId` and its type is in `HISTORY_EVENT_TYPES`. A producer that wants an event in the history of a user follows the checklist below, on top of every rule of this page.
+
+1. **Scope the event to one user.** Write `userId`. An event without a scope, or with a `projectId` only, is not stored.
+2. **Reuse the `id` on a retry.** The envelope `id` is the id of the notification, and a repeated `id` of the same user stores nothing twice. Write `occurredAt` as the time of the fact: a record older than `HISTORY_RETENTION_DAYS` is not stored.
+3. **Keep `data` small and plain.** The history copies only the members that the registry lists under `history.parameters`, and only a string of at most 256 characters, a number or a boolean at the top level. Carry identifiers and let the CRM fetch details. Never put an e-mail address, a phone number, a token or any secret in `data`.
+4. **List the members in the registry.** Add `history: { parameters: [..] }` to the entry of the type in `event-types.yaml`. `make check-event-types` refuses a member that is not a scalar property of `data`, a member listed twice and a member named like a credential or an address (`password`, `token`, `secret`, `code`, `otp`, `recovery`, `email`, `mail`).
+5. **A change of a parameter is additive.** Add a member and list it; never rename or retype one. A breaking change is a new type name.
+
+The service writes one type itself: `notification.unread-count`, scoped to the user, with `data` `{"unread": N}`, after every change of the history. It is owned by `notification-service`, so no other producer writes it, and it is never stored in the history.
+
 ## Kafka settings producers must use
 
 | Setting | Value | Why |

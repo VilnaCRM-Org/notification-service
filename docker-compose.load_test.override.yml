@@ -3,6 +3,9 @@ services:
   app:
     environment:
       APP_ENV: test
+      # The notification history keeps the events of the publisher below, with their `owner` member, so that the
+      # scenario `history` has notifications to count and to list.
+      HISTORY_EVENT_TYPES: load.test:owner
     ports: !override
       - '127.0.0.1:${LOAD_TEST_APP_PORT:-18081}:8081'
     restart: 'no'

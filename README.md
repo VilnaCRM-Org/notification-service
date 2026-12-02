@@ -83,6 +83,7 @@ The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and
 - [`docs/getting-started.md`](docs/getting-started.md) — prerequisites and first request
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, request flow and error model
 - [`docs/adr/README.md`](docs/adr/README.md) — decision records
+- [`docs/notification-history.md`](docs/notification-history.md) — the per-user notification history
 - [`docs/deployment.md`](docs/deployment.md) — the Helm chart and the Strimzi objects for Kubernetes
 - [`docs/new-service.md`](docs/new-service.md) — creating a service from the template
 - [`docs/environment.md`](docs/environment.md) — environment variables
