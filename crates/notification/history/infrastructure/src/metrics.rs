@@ -15,7 +15,6 @@ use history_domain::{HistoryMetrics, PublishOutcome, SkipReason};
 pub struct PrometheusHistoryMetrics {
     stored: AtomicU64,
     skipped: BTreeMap<SkipReason, AtomicU64>,
-    swept: AtomicU64,
     unread_published: BTreeMap<PublishOutcome, AtomicU64>,
     database_up: AtomicBool,
     consumer_lag: AtomicU64,
@@ -37,7 +36,6 @@ impl PrometheusHistoryMetrics {
                 .into_iter()
                 .map(|reason| (reason, AtomicU64::new(0)))
                 .collect(),
-            swept: AtomicU64::new(0),
             unread_published: PublishOutcome::ALL
                 .into_iter()
                 .map(|outcome| (outcome, AtomicU64::new(0)))
@@ -81,12 +79,6 @@ impl PrometheusHistoryMetrics {
                 "Records the history consumer did not store, by reason.",
                 "counter",
                 skipped,
-            ),
-            family(
-                "notification_history_swept_total",
-                "Expired notifications removed by the retention sweep.",
-                "counter",
-                &[(String::new(), load(&self.swept))],
             ),
             family(
                 "notification_history_unread_published_total",
@@ -145,10 +137,6 @@ impl HistoryMetrics for PrometheusHistoryMetrics {
         self.skipped.get(&reason).into_iter().for_each(|counter| {
             counter.fetch_add(1, Ordering::Relaxed);
         });
-    }
-
-    fn swept(&self, count: u64) {
-        self.swept.fetch_add(count, Ordering::Relaxed);
     }
 
     fn unread_published(&self, outcome: PublishOutcome) {

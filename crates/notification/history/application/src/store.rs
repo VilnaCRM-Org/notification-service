@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use history_domain::{
-    HistoryError, HistoryMetrics, InvalidValue, Notification, NotificationRepository, OwnerId,
-    ParameterValue, Parameters, SkipReason, SourceRecord, StoreOutcome,
+    HistoryCursor, HistoryError, HistoryMetrics, InvalidValue, Notification,
+    NotificationRepository, OwnerId, ParameterValue, Parameters, SkipReason, SourceRecord,
+    StoreOutcome,
 };
 use serde_json::Value;
 use shared_domain::Clock;
 
 use crate::envelope::{Envelope, read_envelope};
-use crate::settings::RetentionDays;
+use crate::settings::HistoryTtl;
 use crate::types::HistoryTypes;
 use crate::unread::UnreadNotifier;
 
@@ -26,10 +27,10 @@ const UNREAD_COUNT_TYPE: &str = "notification.unread-count";
 pub struct StoreSettings {
     /// The largest record value, in bytes (`EVENT_MAX_DATA_BYTES`).
     pub max_record_bytes: usize,
-    /// How long a notification is kept; an older event is not stored.
-    pub retention: RetentionDays,
-    /// The longest the store step of a batch may take: the acquire timeout plus the statement
-    /// timeout of the database. A store that takes longer fails the batch like an unreachable one.
+    /// How long a notification lives; an older event is not stored.
+    pub ttl: HistoryTtl,
+    /// The longest the store step of a batch may take: the command timeout of Valkey. A store that
+    /// takes longer fails the batch like an unreachable one.
     pub store_timeout: Duration,
 }
 
@@ -56,7 +57,7 @@ pub struct StorePorts {
 }
 
 /// The use case of the consumer: turns the records of a batch into notifications, stores them in
-/// one transaction and tells every affected owner the new unread count.
+/// one batch and tells every affected owner the new unread count.
 #[derive(Debug, Clone)]
 pub struct StoreNotifications {
     ports: StorePorts,
@@ -77,7 +78,7 @@ impl StoreNotifications {
 
     /// Stores the batch. A record that is not a valid scoped envelope of a stored type, or whose
     /// parameters are too large, is skipped and counted with its reason; the rest is stored in one
-    /// transaction, and a duplicate or expired one is skipped and counted. After the store has
+    /// batch, and a duplicate, expired or over-cap one is skipped and counted. After the store has
     /// succeeded, each owner of a new notification gets one unread-count publication, in the order
     /// of the first new notification; the caller commits the offsets after this returns.
     ///
@@ -126,9 +127,9 @@ impl StoreNotifications {
         result
     }
 
-    /// The oldest time that is stored: now minus the retention period.
+    /// The oldest time that is stored: now minus the time to live.
     fn not_before(&self) -> SystemTime {
-        self.settings.retention.cutoff(self.ports.clock.now())
+        self.settings.ttl.cutoff(self.ports.clock.now())
     }
 
     /// Counts the outcomes that are no new notification and lists, once each and in order, the
@@ -151,8 +152,8 @@ impl StoreNotifications {
                     self.ports.metrics.skipped(SkipReason::Expired);
                     not_new = not_new.saturating_add(1);
                 }
-                StoreOutcome::Rejected => {
-                    self.ports.metrics.skipped(SkipReason::Invalid);
+                StoreOutcome::OverCap => {
+                    self.ports.metrics.skipped(SkipReason::OverCap);
                     not_new = not_new.saturating_add(1);
                 }
             }
@@ -169,6 +170,9 @@ impl StoreNotifications {
             .filter(|_members| envelope.type_code.as_str() != UNREAD_COUNT_TYPE)
             .ok_or(SkipReason::TypeNotStored)?;
         let parameters = parameters_of(members.iter().map(String::as_str), &envelope.data)?;
+        // An event from 2109 on has no score (decision D9), so it is no valid record.
+        HistoryCursor::from_score(envelope.occurred_at.unix_millis(), 0)
+            .map_err(|_unscorable| SkipReason::Invalid)?;
         Ok(notification(envelope, parameters))
     }
 }
@@ -197,7 +201,7 @@ fn notification(envelope: Envelope, parameters: Parameters) -> Notification {
 ///
 /// # Errors
 ///
-/// A text with a control character that PostgreSQL would refuse makes the record invalid, and
+/// A text with a control character makes the record invalid, and
 /// parameters over the size limit make it too large.
 fn parameters_of<'a>(
     allowed: impl Iterator<Item = &'a str>,

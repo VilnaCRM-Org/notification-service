@@ -6,24 +6,21 @@ use event_stream_infrastructure::{
     KafkaSecurity as StreamSecurity, KafkaSettings as StreamSettings,
     SaslCredentials as StreamSasl, SaslMechanism as StreamMechanism,
 };
-use history_domain::{
-    HistoryError, HistoryState, HistoryStatusSource as _, Notification, NotificationId, OccurredAt,
-    OwnerId, Parameters, SourceRecord, TypeCode,
-};
+use history_domain::{HistoryError, HistoryState, HistoryStatusSource as _, OwnerId, SourceRecord};
 use history_infrastructure::PrometheusHistoryMetrics;
 use history_infrastructure::kafka::{KafkaSecurity, SaslMechanism};
 use rstest::rstest;
+use shared_domain::Clock;
 use shared_infrastructure::persistence::PostgresSettings;
 use test_support::clock::FixedClock;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
     ScriptedEventSource,
 };
-use tokio::sync::watch;
 
 use super::{
-    History, HistoryAdapters, HistoryHealth, SWEEP_PAUSE, SourceFactory, StatusMetrics, connect,
-    kafka_settings, wire,
+    History, HistoryAdapters, HistoryHealth, SourceFactory, StatusMetrics, connect, kafka_settings,
+    wire,
 };
 use crate::cli::{HistoryArgs, KafkaArgs, ServeArgs};
 use crate::config::Config;
@@ -132,13 +129,13 @@ fn adapters() -> HistoryAdapters {
     }
 }
 
-fn clock() -> Arc<FixedClock> {
+fn clock() -> Arc<dyn Clock> {
     Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))
 }
 
 #[test]
 fn a_disabled_history_has_no_operations_no_background_and_a_degraded_status() {
-    let history = wire(None, &config(HistoryArgs::default()), clock());
+    let history = wire(None, &config(HistoryArgs::default()), &clock());
 
     assert!(history.api.operations.is_none());
     assert!(history.background.is_none());
@@ -160,16 +157,14 @@ fn the_disabled_history_is_the_one_wire_builds_without_adapters() {
 fn an_enabled_history_has_operations_and_a_background_that_carry_the_settings() {
     let config = config(HistoryArgs {
         batch_max_records: Some("12".to_owned()),
-        sweep_interval: Some("7m".to_owned()),
         ..HistoryArgs::default()
     });
 
-    let history = wire(Some(adapters()), &config, clock());
+    let history = wire(Some(adapters()), &config, &clock());
 
     assert!(history.api.operations.is_some());
     let background = history.background.unwrap();
     assert_eq!(background.batch_max, 12);
-    assert_eq!(background.sweep_interval, Duration::from_mins(7));
     assert_eq!(background.retry_delay, Duration::from_secs(3));
     assert_eq!(history.api.status.status().state, HistoryState::Starting);
 }
@@ -194,14 +189,13 @@ async fn the_use_cases_share_the_store_the_settings_and_the_clock_of_the_configu
     let repository = FakeNotificationRepository::new();
     let config = config(HistoryArgs {
         types: Some("order.paid:amount".to_owned()),
-        retention_days: Some("30".to_owned()),
-        sweep_batch: Some("7".to_owned()),
+        ttl: Some("48h".to_owned()),
         ..HistoryArgs::default()
     });
     let mut adapters = adapters();
     adapters.repository = Arc::new(repository.clone());
 
-    let history = wire(Some(adapters), &config, clock());
+    let history = wire(Some(adapters), &config, &clock());
     let background = history.background.unwrap();
     let report = background.store.handle(&[paid(1)]).await.unwrap();
 
@@ -217,49 +211,9 @@ async fn the_use_cases_share_the_store_the_settings_and_the_clock_of_the_configu
     assert_eq!(operations.unread.run(&owner()).await.unwrap().value(), 1);
     assert_eq!(
         repository.last_not_before(),
-        SystemTime::UNIX_EPOCH.checked_sub(Duration::from_hours(24 * 30)),
-        "the retention of the configuration is 30 days, not the default 90"
+        SystemTime::UNIX_EPOCH.checked_sub(Duration::from_hours(48)),
+        "the ttl of the configuration is 48 hours, not the default 24"
     );
-}
-
-#[tokio::test]
-async fn the_sweep_uses_the_retention_and_the_batch_of_the_configuration() {
-    let repository = FakeNotificationRepository::new();
-    for number in 0..3_u8 {
-        repository.seed(Notification {
-            id: NotificationId::parse(&format!("00000000-0000-0000-0000-{number:012}")).unwrap(),
-            owner: owner(),
-            type_code: TypeCode::new("order.paid".to_owned()).unwrap(),
-            occurred_at: OccurredAt::parse("1970-01-02T00:00:00Z".to_owned()).unwrap(),
-            parameters: Parameters::default(),
-            read: false,
-        });
-    }
-    let config = config(HistoryArgs {
-        retention_days: Some("1".to_owned()),
-        sweep_batch: Some("2".to_owned()),
-        ..HistoryArgs::default()
-    });
-    let mut adapters = adapters();
-    adapters.repository = Arc::new(repository.clone());
-    let late = FixedClock::at(
-        SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_hours(24 * 10))
-            .unwrap(),
-    );
-
-    let history = wire(Some(adapters), &config, Arc::new(late));
-    let (_keep, mut stopping) = watch::channel(false);
-    let removed = history
-        .background
-        .unwrap()
-        .sweep
-        .run(&mut stopping)
-        .await
-        .unwrap();
-
-    assert_eq!(removed, 3, "two rows, a pause, then the last one");
-    assert_eq!(SWEEP_PAUSE, Duration::from_millis(100));
 }
 
 #[tokio::test]
@@ -351,7 +305,7 @@ async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
         ),
     };
 
-    let background = wire(Some(adapters), &config, clock()).background.unwrap();
+    let background = wire(Some(adapters), &config, &clock()).background.unwrap();
     let report = background.store.handle(&[large, paid(2)]).await.unwrap();
 
     assert_eq!((report.stored, report.skipped), (1, 1));

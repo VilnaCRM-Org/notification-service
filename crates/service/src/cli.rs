@@ -403,27 +403,12 @@ pub struct HistoryArgs {
         hide_env_values = true
     )]
     pub types: Option<String>,
-    /// Days a notification is kept, 1 to 3650 (default 90).
-    #[arg(
-        long = "history-retention-days",
-        env = "HISTORY_RETENTION_DAYS",
-        hide_env_values = true
-    )]
-    pub retention_days: Option<String>,
-    /// Time between two retention sweeps, `1m` to `24h` (default 1h).
-    #[arg(
-        long = "history-sweep-interval",
-        env = "HISTORY_SWEEP_INTERVAL",
-        hide_env_values = true
-    )]
-    pub sweep_interval: Option<String>,
-    /// Most rows one delete statement of the sweep removes, 1 to 100000 (default 1000).
-    #[arg(
-        long = "history-sweep-batch",
-        env = "HISTORY_SWEEP_BATCH",
-        hide_env_values = true
-    )]
-    pub sweep_batch: Option<String>,
+    /// How long a notification lives, `1m` to `168h` (default 24h).
+    #[arg(long = "history-ttl", env = "HISTORY_TTL", hide_env_values = true)]
+    pub ttl: Option<String>,
+    /// Most notifications an owner keeps, 10 to 100 (default 100).
+    #[arg(long = "history-cap", env = "HISTORY_CAP", hide_env_values = true)]
+    pub cap: Option<String>,
 }
 
 /// Settings of `migrate` and `migrate revert`.

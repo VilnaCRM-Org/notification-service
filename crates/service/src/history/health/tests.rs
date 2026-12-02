@@ -118,7 +118,6 @@ fn the_metrics_decorator_forwards_every_metric_and_feeds_the_health_from_the_dat
 
     metrics.stored(3);
     metrics.skipped(SkipReason::Expired);
-    metrics.swept(5);
     metrics.unread_published(PublishOutcome::Failed);
     metrics.consumer_lag(9);
     let before = health.status();
@@ -132,7 +131,6 @@ fn the_metrics_decorator_forwards_every_metric_and_feeds_the_health_from_the_dat
         vec![
             HistoryMetricCall::Stored(3),
             HistoryMetricCall::Skipped(SkipReason::Expired),
-            HistoryMetricCall::Swept(5),
             HistoryMetricCall::UnreadPublished(PublishOutcome::Failed),
             HistoryMetricCall::ConsumerLag(9),
             HistoryMetricCall::DatabaseUp(true),

@@ -102,12 +102,10 @@ fn serve_takes_every_setting_as_a_flag() {
         "50",
         "--history-event-types",
         "order.paid:amount",
-        "--history-retention-days",
-        "30",
-        "--history-sweep-interval",
+        "--history-ttl",
         "10m",
-        "--history-sweep-batch",
-        "200",
+        "--history-cap",
+        "20",
         "--cors-allowed-origins",
         "*",
     ])
@@ -156,9 +154,8 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(history.consumer_group.as_deref(), Some("history-b"));
     assert_eq!(history.batch_max_records.as_deref(), Some("50"));
     assert_eq!(history.types.as_deref(), Some("order.paid:amount"));
-    assert_eq!(history.retention_days.as_deref(), Some("30"));
-    assert_eq!(history.sweep_interval.as_deref(), Some("10m"));
-    assert_eq!(history.sweep_batch.as_deref(), Some("200"));
+    assert_eq!(history.ttl.as_deref(), Some("10m"));
+    assert_eq!(history.cap.as_deref(), Some("20"));
     assert_eq!(args.cors_allowed_origins.as_deref(), Some("*"));
 }
 
@@ -469,11 +466,10 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "EVENT_WINDOW_START_EVENTS",
         "HEALTH_PROBE_TIMEOUT",
         "HISTORY_BATCH_MAX_RECORDS",
+        "HISTORY_CAP",
         "HISTORY_CONSUMER_GROUP",
         "HISTORY_EVENT_TYPES",
-        "HISTORY_RETENTION_DAYS",
-        "HISTORY_SWEEP_BATCH",
-        "HISTORY_SWEEP_INTERVAL",
+        "HISTORY_TTL",
         "HTTP_MAX_BODY_BYTES",
         "HTTP_REQUEST_TIMEOUT",
         "KAFKA_BOOTSTRAP_SERVERS",

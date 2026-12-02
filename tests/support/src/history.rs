@@ -1,5 +1,5 @@
 //! Doubles of the ports of the notification history: an in-memory store with the rules of the
-//! PostgreSQL one, a scripted event source, a recording publisher, recording metrics and a fixed
+//! Valkey one, a scripted event source, a recording publisher, recording metrics and a fixed
 //! status.
 //!
 //! Each double is a shared handle: a clone sees the same state, so a test keeps a clone after it
@@ -7,14 +7,16 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
 use history_domain::{
     EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryStatus, HistoryStatusSource,
     Notification, NotificationId, NotificationRepository, OwnerId, Parameters, PublishOutcome,
     SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount, UnreadPublisher,
 };
+use shared_domain::Clock;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -45,33 +47,63 @@ impl CallLog {
 
 #[derive(Debug)]
 struct Row {
-    sequence: i64,
+    score: i64,
     notification: Notification,
     deleted: bool,
+}
+
+/// The time to live, the cap and the clock of the store: the rules that make a store forget.
+#[derive(Debug, Clone)]
+struct Policy {
+    cap: usize,
+    ttl: Option<Duration>,
+    clock: Option<Arc<dyn Clock>>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            cap: 100,
+            ttl: None,
+            clock: None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct StoreState {
     rows: Vec<Row>,
-    next_sequence: i64,
     calls: usize,
     fail_after: Option<usize>,
     last_not_before: Option<SystemTime>,
     log: Option<CallLog>,
     hung: Vec<&'static str>,
-    rejected_owner: Option<OwnerId>,
+    policy: Policy,
 }
 
-/// An in-memory [`NotificationRepository`] with the rules of the port: owner scoping, tombstones,
-/// idempotent stores, expiry and newest-first pages.
+/// An in-memory [`NotificationRepository`] with the rules of the port.
+///
+/// Owner scoping, tombstones, idempotent stores, newest-first pages by score, the cap of each owner
+/// and, once a clock is given, the time to live on every call.
 #[derive(Debug, Clone, Default)]
 pub struct FakeNotificationRepository(Arc<Mutex<StoreState>>);
 
 impl FakeNotificationRepository {
-    /// An empty store.
+    /// An empty store with the cap 100 and no time to live.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the cap of each owner, and the time to live read against `clock` on every call.
+    #[must_use]
+    pub fn with_policy(self, cap: usize, ttl: Duration, clock: Arc<dyn Clock>) -> Self {
+        locked(&self.0).policy = Policy {
+            cap,
+            ttl: Some(ttl),
+            clock: Some(clock),
+        };
+        self
     }
 
     /// Writes `store`, `unread_count`, ... to `log` at every call.
@@ -91,34 +123,27 @@ impl FakeNotificationRepository {
         locked(&self.0).fail_after = unavailable.then_some(0);
     }
 
-    /// Makes `store` or `delete_expired` (named by `call`) wait for ever, once it is called; the
-    /// call is counted. Dropping the future of the call ends the wait.
+    /// Makes `store` (named by `call`) wait for ever, once it is called; the call is counted.
+    /// Dropping the future of the call ends the wait.
     pub fn hang(&self, call: &'static str) {
         locked(&self.0).hung.push(call);
     }
 
-    /// Makes `store` answer [`StoreOutcome::Rejected`] for every notification of `owner`, as the
-    /// database does for a row it refuses as data.
-    pub fn reject_owner(&self, owner: OwnerId) {
-        locked(&self.0).rejected_owner = Some(owner);
-    }
-
-    /// Adds a row without a call, numbered like a stored one.
+    /// Adds a row without a call, scored like a stored one and never trimmed.
     pub fn seed(&self, notification: Notification) {
         let mut state = locked(&self.0);
-        state.next_sequence = state.next_sequence.saturating_add(1);
-        let sequence = state.next_sequence;
-        state.rows.push(Row {
-            sequence,
-            notification,
-            deleted: false,
-        });
+        state.insert(notification);
     }
 
-    /// The sequence of the newest row, 0 for an empty store.
+    /// The score of the newest row of the store, 0 for an empty store.
     #[must_use]
-    pub fn last_sequence(&self) -> i64 {
-        locked(&self.0).next_sequence
+    pub fn last_score(&self) -> i64 {
+        locked(&self.0)
+            .rows
+            .iter()
+            .map(|row| row.score)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The notifications that are not deleted, in insertion order.
@@ -165,8 +190,8 @@ impl FakeNotificationRepository {
         }
     }
 
-    /// Counts the call, writes it to the log, and runs `action` on the state, or fails when the
-    /// failure point was passed.
+    /// Counts the call, writes it to the log, removes the rows older than the time to live and runs
+    /// `action` on the state, or fails when the failure point was passed.
     fn with<T>(
         &self,
         name: &str,
@@ -180,6 +205,7 @@ impl FakeNotificationRepository {
         if state.fail_after.is_some_and(|limit| state.calls > limit) {
             return Err(HistoryError::Unavailable);
         }
+        state.expire();
         let result = action(&mut state);
         drop(state);
         Ok(result)
@@ -219,14 +245,14 @@ impl NotificationRepository for FakeNotificationRepository {
                 .rows
                 .iter()
                 .filter(|row| !row.deleted && row.notification.owner == *owner)
-                .filter(|row| before.is_none_or(|cursor| row.sequence < cursor.value()))
+                .filter(|row| before.is_none_or(|cursor| row.score < cursor.value()))
                 .collect();
-            rows.sort_by_key(|row| std::cmp::Reverse(row.sequence));
+            rows.sort_by_key(|row| std::cmp::Reverse(row.score));
             rows.into_iter()
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .filter_map(|row| {
                     Some(StoredNotification {
-                        cursor: HistoryCursor::new(row.sequence).ok()?,
+                        cursor: HistoryCursor::new(row.score).ok()?,
                         notification: row.notification.clone(),
                     })
                 })
@@ -281,33 +307,62 @@ impl NotificationRepository for FakeNotificationRepository {
             }
         })
     }
-
-    async fn delete_expired(&self, before: SystemTime, limit: u32) -> Result<u64, HistoryError> {
-        self.wait_if_hung("delete_expired").await;
-        self.with("delete_expired", |state| {
-            let mut budget = limit;
-            let mut removed = 0_u64;
-            state.rows.retain(|row| {
-                let expired = budget > 0 && row.notification.occurred_at.is_before(before);
-                if expired {
-                    budget = budget.saturating_sub(1);
-                    removed = removed.saturating_add(1);
-                }
-                !expired
-            });
-            removed
-        })
-    }
 }
 
 impl StoreState {
+    /// Removes the rows whose event is older than the time to live, when there is one.
+    fn expire(&mut self) {
+        let Some((ttl, clock)) = self.policy.ttl.zip(self.policy.clock.as_ref()) else {
+            return;
+        };
+        let cutoff = clock.now().checked_sub(ttl).unwrap_or(UNIX_EPOCH);
+        self.rows
+            .retain(|row| !row.notification.occurred_at.is_before(cutoff));
+    }
+
+    /// Adds a row with the first free score of its millisecond for its owner and answers the score.
+    fn insert(&mut self, notification: Notification) -> i64 {
+        let millis = notification.occurred_at.unix_millis();
+        let taken: Vec<i64> = self
+            .rows
+            .iter()
+            .filter(|row| row.notification.owner == notification.owner)
+            .map(|row| row.score)
+            .collect();
+        let score = (0..=MAX_TIE_BREAK)
+            .filter_map(|tie_break| HistoryCursor::from_score(millis, tie_break).ok())
+            .map(HistoryCursor::value)
+            .find(|score| !taken.contains(score))
+            .unwrap_or_default();
+        self.rows.push(Row {
+            score,
+            notification,
+            deleted: false,
+        });
+        score
+    }
+
+    /// Keeps the newest `cap` rows of the owner; answers whether the row with `score` was trimmed.
+    fn trim(&mut self, owner: &OwnerId, score: i64) -> bool {
+        let mut scores: Vec<i64> = self
+            .rows
+            .iter()
+            .filter(|row| row.notification.owner == *owner)
+            .map(|row| row.score)
+            .collect();
+        scores.sort_unstable_by_key(|kept| std::cmp::Reverse(*kept));
+        let Some(lowest_kept) = scores.get(self.policy.cap.saturating_sub(1)).copied() else {
+            return false;
+        };
+        self.rows
+            .retain(|row| row.notification.owner != *owner || row.score >= lowest_kept);
+        score < lowest_kept
+    }
+
     /// Stores one notification of a batch, or tells why it is not stored.
     fn store_one(&mut self, notification: &Notification, not_before: SystemTime) -> StoreOutcome {
         if notification.occurred_at.is_before(not_before) {
             return StoreOutcome::Expired;
-        }
-        if self.rejected_owner.as_ref() == Some(&notification.owner) {
-            return StoreOutcome::Rejected;
         }
         let exists = self.rows.iter().any(|row| {
             row.notification.owner == notification.owner && row.notification.id == notification.id
@@ -315,13 +370,12 @@ impl StoreState {
         if exists {
             return StoreOutcome::Duplicate;
         }
-        self.next_sequence = self.next_sequence.saturating_add(1);
-        self.rows.push(Row {
-            sequence: self.next_sequence,
-            notification: notification.clone(),
-            deleted: false,
-        });
-        StoreOutcome::Stored
+        let score = self.insert(notification.clone());
+        if self.trim(&notification.owner, score) {
+            StoreOutcome::OverCap
+        } else {
+            StoreOutcome::Stored
+        }
     }
 }
 
@@ -453,8 +507,6 @@ pub enum HistoryMetricCall {
     Stored(usize),
     /// `skipped`.
     Skipped(SkipReason),
-    /// `swept`.
-    Swept(u64),
     /// `unread_published`.
     UnreadPublished(PublishOutcome),
     /// `database_up`.
@@ -498,10 +550,6 @@ impl HistoryMetrics for RecordingHistoryMetrics {
 
     fn skipped(&self, reason: SkipReason) {
         self.push(HistoryMetricCall::Skipped(reason));
-    }
-
-    fn swept(&self, count: u64) {
-        self.push(HistoryMetricCall::Swept(count));
     }
 
     fn unread_published(&self, outcome: PublishOutcome) {

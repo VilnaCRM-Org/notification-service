@@ -319,3 +319,13 @@ proptest::proptest! {
         proptest::prop_assert_eq!(time, parse(&text).unwrap());
     }
 }
+
+#[rstest]
+#[case::the_epoch("1970-01-01T00:00:00Z", 0)]
+#[case::whole_seconds("1970-01-01T00:00:01Z", 1000)]
+#[case::three_digits("1970-01-01T00:00:00.123Z", 123)]
+#[case::more_digits_are_dropped("1970-01-01T00:00:00.123999999Z", 123)]
+#[case::a_short_fraction("1970-01-01T00:00:02.5Z", 2500)]
+fn the_milliseconds_are_whole_and_drop_the_rest(#[case] text: &str, #[case] millis: u64) {
+    assert_eq!(parse(text).unwrap().unix_millis(), millis);
+}

@@ -212,8 +212,8 @@ async fn three_pages_of_100_hold_the_250_notifications_of_the_owner_once_newest_
     assert_eq!(item_numbers(&first).len(), 100);
     assert_eq!(item_numbers(&second).len(), 100);
     assert_eq!(item_numbers(&third).len(), 50);
-    assert_eq!(cursor_1, "151");
-    assert_eq!(cursor_2, "51");
+    assert_eq!(cursor_1, "3678452121600150");
+    assert_eq!(cursor_2, "3678452121600050");
     assert_eq!(third.json()["nextCursor"], Value::Null);
 }
 
@@ -228,7 +228,7 @@ async fn the_page_has_30_notifications_without_a_limit() {
     let reply = get(&app, "/notifications?userId=owner-a").await;
 
     assert_eq!(item_numbers(&reply).len(), 30);
-    assert_eq!(reply.json()["nextCursor"], "2");
+    assert_eq!(reply.json()["nextCursor"], "3678452121600001");
 }
 
 #[rstest]

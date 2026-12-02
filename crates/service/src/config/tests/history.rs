@@ -13,9 +13,8 @@ type Field = fn(&mut HistoryArgs, &str);
 const GROUP: Field = |a, v| a.consumer_group = some(v);
 const BATCH: Field = |a, v| a.batch_max_records = some(v);
 const TYPES: Field = |a, v| a.types = some(v);
-const RETENTION: Field = |a, v| a.retention_days = some(v);
-const INTERVAL: Field = |a, v| a.sweep_interval = some(v);
-const SWEEP_BATCH: Field = |a, v| a.sweep_batch = some(v);
+const TTL: Field = |a, v| a.ttl = some(v);
+const CAP: Field = |a, v| a.cap = some(v);
 
 fn with_history(field: Field, raw: &str) -> ServeArgs {
     let mut args = valid();
@@ -30,17 +29,16 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(history.consumer_group.as_str(), "notification-history");
     assert_eq!(history.batch_max.get(), 500);
     assert!(history.types.is_empty());
-    assert_eq!(history.retention.days(), 90);
-    assert_eq!(history.sweep_interval.get(), Duration::from_hours(1));
-    assert_eq!(history.sweep_batch.get(), 1000);
+    assert_eq!(history.ttl.get(), Duration::from_hours(24));
+    assert_eq!(history.cap.get(), 100);
 }
 
 #[test]
 fn the_history_is_validated_while_it_is_disabled() {
-    let mut args = with_history(RETENTION, "0");
+    let mut args = with_history(TTL, "0");
     args.database.url = None;
 
-    assert_eq!(variables(args), ["HISTORY_RETENTION_DAYS"]);
+    assert_eq!(variables(args), ["HISTORY_TTL"]);
 }
 
 #[rstest]
@@ -53,30 +51,22 @@ fn the_batch_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
 }
 
 #[rstest]
-#[case::low("1", 1)]
-#[case::high("3650", 3650)]
-fn the_retention_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
-    let config = Config::from_args(with_history(RETENTION, raw)).unwrap();
-
-    assert_eq!(config.history.retention.days(), expected);
-}
-
-#[rstest]
 #[case::low("1m", Duration::from_mins(1))]
-#[case::high("24h", Duration::from_hours(24))]
-fn the_sweep_interval_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
-    let config = Config::from_args(with_history(INTERVAL, raw)).unwrap();
+#[case::default("24h", Duration::from_hours(24))]
+#[case::high("168h", Duration::from_hours(168))]
+fn the_ttl_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
+    let config = Config::from_args(with_history(TTL, raw)).unwrap();
 
-    assert_eq!(config.history.sweep_interval.get(), expected);
+    assert_eq!(config.history.ttl.get(), expected);
 }
 
 #[rstest]
-#[case::low("1", 1)]
-#[case::high("100000", 100_000)]
-fn the_sweep_batch_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
-    let config = Config::from_args(with_history(SWEEP_BATCH, raw)).unwrap();
+#[case::low("10", 10)]
+#[case::high("100", 100)]
+fn the_cap_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
+    let config = Config::from_args(with_history(CAP, raw)).unwrap();
 
-    assert_eq!(config.history.sweep_batch.get(), expected);
+    assert_eq!(config.history.cap.get(), expected);
 }
 
 #[rstest]
@@ -98,60 +88,12 @@ fn the_sweep_batch_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) 
     "HISTORY_BATCH_MAX_RECORDS",
     "must be an integer from 1 to 10000"
 )]
-#[case::retention_zero(
-    RETENTION,
-    "0",
-    "HISTORY_RETENTION_DAYS",
-    "must be an integer from 1 to 3650"
-)]
-#[case::retention_above(
-    RETENTION,
-    "3651",
-    "HISTORY_RETENTION_DAYS",
-    "must be an integer from 1 to 3650"
-)]
-#[case::retention_text(
-    RETENTION,
-    "-1",
-    "HISTORY_RETENTION_DAYS",
-    "must be an integer from 1 to 3650"
-)]
-#[case::interval_below(
-    INTERVAL,
-    "59s",
-    "HISTORY_SWEEP_INTERVAL",
-    "must be a duration from 1m to 24h"
-)]
-#[case::interval_above(
-    INTERVAL,
-    "24h1s",
-    "HISTORY_SWEEP_INTERVAL",
-    "must be a duration from 1m to 24h"
-)]
-#[case::interval_text(
-    INTERVAL,
-    "soon",
-    "HISTORY_SWEEP_INTERVAL",
-    "must be a duration from 1m to 24h"
-)]
-#[case::sweep_zero(
-    SWEEP_BATCH,
-    "0",
-    "HISTORY_SWEEP_BATCH",
-    "must be an integer from 1 to 100000"
-)]
-#[case::sweep_above(
-    SWEEP_BATCH,
-    "100001",
-    "HISTORY_SWEEP_BATCH",
-    "must be an integer from 1 to 100000"
-)]
-#[case::sweep_text(
-    SWEEP_BATCH,
-    "all",
-    "HISTORY_SWEEP_BATCH",
-    "must be an integer from 1 to 100000"
-)]
+#[case::ttl_below(TTL, "59s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
+#[case::ttl_above(TTL, "168h1s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
+#[case::ttl_text(TTL, "soon", "HISTORY_TTL", "must be a duration from 1m to 168h")]
+#[case::cap_below(CAP, "9", "HISTORY_CAP", "must be an integer from 10 to 100")]
+#[case::cap_above(CAP, "101", "HISTORY_CAP", "must be an integer from 10 to 100")]
+#[case::cap_text(CAP, "all", "HISTORY_CAP", "must be an integer from 10 to 100")]
 #[case::group_empty(
     GROUP,
     "",
@@ -237,9 +179,8 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
         consumer_group: some(""),
         batch_max_records: some("0"),
         types: some("Bad"),
-        retention_days: some("0"),
-        sweep_interval: some("0"),
-        sweep_batch: some("0"),
+        ttl: some("0"),
+        cap: some("0"),
     };
 
     assert_eq!(
@@ -248,9 +189,8 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
             "HISTORY_CONSUMER_GROUP",
             "HISTORY_BATCH_MAX_RECORDS",
             "HISTORY_EVENT_TYPES",
-            "HISTORY_RETENTION_DAYS",
-            "HISTORY_SWEEP_INTERVAL",
-            "HISTORY_SWEEP_BATCH",
+            "HISTORY_TTL",
+            "HISTORY_CAP",
         ]
     );
 }

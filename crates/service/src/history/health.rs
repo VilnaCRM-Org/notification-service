@@ -121,10 +121,6 @@ impl HistoryMetrics for StatusMetrics {
         self.inner.skipped(reason);
     }
 
-    fn swept(&self, count: u64) {
-        self.inner.swept(count);
-    }
-
     fn unread_published(&self, outcome: PublishOutcome) {
         self.inner.unread_published(outcome);
     }

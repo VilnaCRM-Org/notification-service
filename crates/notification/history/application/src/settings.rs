@@ -10,140 +10,92 @@ pub struct InvalidSetting {
     pub variable: &'static str,
 }
 
-/// `HISTORY_RETENTION_DAYS`: how long a notification is kept, 1 to 3650 days, 90 by default.
+/// `HISTORY_TTL`: how long a notification lives, 1 minute to 7 days, 24 hours by default. The
+/// store never shows a notification whose event is older, and an event that is older is not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetentionDays(u32);
+pub struct HistoryTtl(Duration);
 
-const SECONDS_PER_DAY: u64 = 86_400;
-
-impl RetentionDays {
+impl HistoryTtl {
     /// The name of the environment variable.
-    pub const VARIABLE: &'static str = "HISTORY_RETENTION_DAYS";
+    pub const VARIABLE: &'static str = "HISTORY_TTL";
     /// The shortest period.
-    pub const MIN: u32 = 1;
-    /// The longest period.
-    pub const MAX: u32 = 3650;
-    /// The default period.
-    pub const DEFAULT: Self = Self(90);
-
-    /// Validates the number of days.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidSetting`] outside 1 to 3650.
-    pub fn new(days: u32) -> Result<Self, InvalidSetting> {
-        if !(Self::MIN..=Self::MAX).contains(&days) {
-            return Err(InvalidSetting {
-                variable: Self::VARIABLE,
-            });
-        }
-        Ok(Self(days))
-    }
-
-    /// The number of days.
-    #[must_use]
-    pub const fn days(self) -> u32 {
-        self.0
-    }
-
-    /// The period as a duration.
-    #[must_use]
-    pub fn period(self) -> Duration {
-        Duration::from_secs(u64::from(self.0).saturating_mul(SECONDS_PER_DAY))
-    }
-
-    /// The oldest time that is kept at `now`: an event that occurred before it is expired. A `now`
-    /// so early that the period reaches back beyond what a time can say gives the epoch.
-    #[must_use]
-    pub fn cutoff(self, now: SystemTime) -> SystemTime {
-        now.checked_sub(self.period()).unwrap_or(UNIX_EPOCH)
-    }
-}
-
-impl Default for RetentionDays {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// `HISTORY_SWEEP_INTERVAL`: the time between two sweeps, 1 minute to 24 hours, 1 hour by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SweepInterval(Duration);
-
-impl SweepInterval {
-    /// The name of the environment variable.
-    pub const VARIABLE: &'static str = "HISTORY_SWEEP_INTERVAL";
-    /// The shortest interval.
     pub const MIN: Duration = Duration::from_mins(1);
-    /// The longest interval.
-    pub const MAX: Duration = Duration::from_hours(24);
-    /// The default interval.
-    pub const DEFAULT: Self = Self(Duration::from_hours(1));
+    /// The longest period.
+    pub const MAX: Duration = Duration::from_hours(168);
+    /// The default period.
+    pub const DEFAULT: Self = Self(Duration::from_hours(24));
 
-    /// Validates the interval.
+    /// Validates the period.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidSetting`] outside 1 minute to 24 hours.
-    pub fn new(interval: Duration) -> Result<Self, InvalidSetting> {
-        if !(Self::MIN..=Self::MAX).contains(&interval) {
+    /// Returns [`InvalidSetting`] outside 1 minute to 7 days.
+    pub fn new(period: Duration) -> Result<Self, InvalidSetting> {
+        if !(Self::MIN..=Self::MAX).contains(&period) {
             return Err(InvalidSetting {
                 variable: Self::VARIABLE,
             });
         }
-        Ok(Self(interval))
+        Ok(Self(period))
     }
 
-    /// The interval.
+    /// The period.
     #[must_use]
     pub const fn get(self) -> Duration {
         self.0
     }
+
+    /// The oldest time that lives at `now`: an event that occurred before it is expired. A `now`
+    /// so early that the period reaches back beyond what a time can say gives the epoch.
+    #[must_use]
+    pub fn cutoff(self, now: SystemTime) -> SystemTime {
+        now.checked_sub(self.0).unwrap_or(UNIX_EPOCH)
+    }
 }
 
-impl Default for SweepInterval {
+impl Default for HistoryTtl {
     fn default() -> Self {
         Self::DEFAULT
     }
 }
 
-/// `HISTORY_SWEEP_BATCH`: the most rows one delete statement of the sweep removes, 1 to 100000,
-/// 1000 by default.
+/// `HISTORY_CAP`: the most notifications an owner keeps, tombstones included, 10 to 100, 100 by
+/// default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SweepBatch(u32);
+pub struct HistoryCap(u32);
 
-impl SweepBatch {
+impl HistoryCap {
     /// The name of the environment variable.
-    pub const VARIABLE: &'static str = "HISTORY_SWEEP_BATCH";
-    /// The smallest batch.
-    pub const MIN: u32 = 1;
-    /// The largest batch.
-    pub const MAX: u32 = 100_000;
-    /// The default batch.
-    pub const DEFAULT: Self = Self(1000);
+    pub const VARIABLE: &'static str = "HISTORY_CAP";
+    /// The smallest cap.
+    pub const MIN: u32 = 10;
+    /// The largest cap.
+    pub const MAX: u32 = 100;
+    /// The default cap.
+    pub const DEFAULT: Self = Self(100);
 
-    /// Validates the batch size.
+    /// Validates the cap.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidSetting`] outside 1 to 100000.
-    pub fn new(rows: u32) -> Result<Self, InvalidSetting> {
-        if !(Self::MIN..=Self::MAX).contains(&rows) {
+    /// Returns [`InvalidSetting`] outside 10 to 100.
+    pub fn new(notifications: u32) -> Result<Self, InvalidSetting> {
+        if !(Self::MIN..=Self::MAX).contains(&notifications) {
             return Err(InvalidSetting {
                 variable: Self::VARIABLE,
             });
         }
-        Ok(Self(rows))
+        Ok(Self(notifications))
     }
 
-    /// The number of rows.
+    /// The number of notifications.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
 }
 
-impl Default for SweepBatch {
+impl Default for HistoryCap {
     fn default() -> Self {
         Self::DEFAULT
     }

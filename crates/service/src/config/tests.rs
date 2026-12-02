@@ -175,9 +175,8 @@ fn every_variable_accepts_a_valid_value() {
             consumer_group: some("history-b"),
             batch_max_records: some("50"),
             types: some("order.paid:amount+orderNumber,user.registered"),
-            retention_days: some("30"),
-            sweep_interval: some("10m"),
-            sweep_batch: some("200"),
+            ttl: some("10m"),
+            cap: some("20"),
         },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
@@ -214,9 +213,8 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.history.consumer_group.as_str(), "history-b");
     assert_eq!(config.history.batch_max.get(), 50);
     assert_eq!(config.history.types.len(), 2);
-    assert_eq!(config.history.retention.days(), 30);
-    assert_eq!(config.history.sweep_interval.get(), Duration::from_mins(10));
-    assert_eq!(config.history.sweep_batch.get(), 200);
+    assert_eq!(config.history.ttl.get(), Duration::from_mins(10));
+    assert_eq!(config.history.cap.get(), 20);
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -809,7 +807,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 44] = [
+const FIELDS: [(&str, Mutator, &str); 43] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -976,21 +974,8 @@ const FIELDS: [(&str, Mutator, &str); 44] = [
         |a| a.history.types = some("X"),
         "HISTORY_EVENT_TYPES",
     ),
-    (
-        "HISTORY_RETENTION_DAYS",
-        |a| a.history.retention_days = some("x"),
-        "HISTORY_RETENTION_DAYS",
-    ),
-    (
-        "HISTORY_SWEEP_INTERVAL",
-        |a| a.history.sweep_interval = some("x"),
-        "HISTORY_SWEEP_INTERVAL",
-    ),
-    (
-        "HISTORY_SWEEP_BATCH",
-        |a| a.history.sweep_batch = some("x"),
-        "HISTORY_SWEEP_BATCH",
-    ),
+    ("HISTORY_TTL", |a| a.history.ttl = some("x"), "HISTORY_TTL"),
+    ("HISTORY_CAP", |a| a.history.cap = some("x"), "HISTORY_CAP"),
     (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),

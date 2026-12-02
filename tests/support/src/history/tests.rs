@@ -67,10 +67,10 @@ fn a_store_numbers_new_rows_and_tells_duplicates_and_expired_apart() {
 fn a_page_is_newest_first_owner_scoped_and_ends_below_the_cursor() {
     let repository = FakeNotificationRepository::new();
     repository.seed(notification("u1", 1, NOW));
-    let a = repository.last_sequence();
+    let a = repository.last_score();
     repository.seed(notification("u2", 2, NOW));
     repository.seed(notification("u1", 3, NOW));
-    let c = repository.last_sequence();
+    let c = repository.last_score();
 
     let page = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
     let cursors: Vec<i64> = page.iter().map(|item| item.cursor.value()).collect();
@@ -78,6 +78,7 @@ fn a_page_is_newest_first_owner_scoped_and_ends_below_the_cursor() {
     let limited = block_on(repository.list(&owner("u1"), None, 1)).unwrap();
 
     assert_eq!(cursors, [c, a]);
+    assert_eq!(c, a + 1, "the same millisecond keeps the arrival order");
     assert_eq!(older.len(), 1);
     assert_eq!(limited.len(), 1);
 }
@@ -126,20 +127,100 @@ fn a_deleted_notification_stays_a_tombstone_so_a_replay_is_a_duplicate() {
 }
 
 #[test]
-fn the_sweep_removes_expired_rows_in_batches() {
+fn a_store_numbers_scores_by_millisecond_then_arrival() {
     let repository = FakeNotificationRepository::new();
-    for id in 1..=3 {
-        repository.seed(notification("u1", id, "2020-01-01T00:00:00Z"));
-    }
-    repository.seed(notification("u1", 9, NOW));
-    let cutoff = UNIX_EPOCH
-        .checked_add(Duration::from_secs(1_700_000_000))
-        .unwrap();
+    let at = "2026-11-14T10:00:00.007Z";
+    let millis = OccurredAt::parse(at.to_owned()).unwrap().unix_millis();
+    let base = i64::try_from(millis * 2048).unwrap();
 
-    assert_eq!(block_on(repository.delete_expired(cutoff, 2)), Ok(2));
-    assert_eq!(block_on(repository.delete_expired(cutoff, 2)), Ok(1));
-    assert_eq!(block_on(repository.delete_expired(cutoff, 2)), Ok(0));
-    assert_eq!(repository.row_count(), 1);
+    block_on(repository.store(
+        &[
+            notification("u1", 1, at),
+            notification("u1", 2, at),
+            notification("u2", 3, at),
+        ],
+        long_ago(),
+    ))
+    .unwrap();
+    let u1 = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
+    let u2 = block_on(repository.list(&owner("u2"), None, 10)).unwrap();
+
+    let scores: Vec<i64> = u1.iter().map(|item| item.cursor.value()).collect();
+    assert_eq!(scores, [base + 1, base]);
+    assert_eq!(u2[0].cursor.value(), base, "a tie-break is per owner");
+}
+
+#[test]
+fn the_cap_keeps_the_newest_and_trims_a_new_one_that_ranks_below_them() {
+    let clock = std::sync::Arc::new(crate::clock::FixedClock::at(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516))
+            .unwrap(),
+    ));
+    let repository =
+        FakeNotificationRepository::new().with_policy(2, Duration::from_hours(24), clock);
+    let times = ["10:00:01", "10:00:03", "10:00:02", "10:00:00"];
+    let batch: Vec<Notification> = times
+        .iter()
+        .zip(1..)
+        .map(|(time, id)| notification("u1", id, &format!("2026-11-14T{time}Z")))
+        .collect();
+
+    let outcomes = block_on(repository.store(&batch, long_ago())).unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::Stored,
+            StoreOutcome::Stored,
+            StoreOutcome::Stored,
+            StoreOutcome::OverCap
+        ]
+    );
+    let kept: Vec<_> = block_on(repository.list(&owner("u1"), None, 10))
+        .unwrap()
+        .into_iter()
+        .map(|item| item.notification.id)
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            NotificationId::new(uuid::Uuid::from_u128(2)),
+            NotificationId::new(uuid::Uuid::from_u128(3))
+        ]
+    );
+    assert_eq!(repository.row_count(), 2);
+}
+
+#[test]
+fn the_ttl_hides_a_row_on_every_call_once_its_event_is_older() {
+    let clock = crate::clock::SettableClock::at(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516))
+            .unwrap(),
+    );
+    let repository = FakeNotificationRepository::new().with_policy(
+        10,
+        Duration::from_hours(1),
+        std::sync::Arc::new(clock.clone()),
+    );
+    repository.seed(notification("u1", 1, "2026-11-14T11:30:00Z"));
+    assert_eq!(
+        block_on(repository.unread_count(&owner("u1"))),
+        Ok(UnreadCount::new(1))
+    );
+
+    clock.set(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516) + Duration::from_secs(1801))
+            .unwrap(),
+    );
+
+    assert_eq!(
+        block_on(repository.unread_count(&owner("u1"))),
+        Ok(UnreadCount::ZERO)
+    );
+    assert_eq!(repository.row_count(), 0);
 }
 
 #[test]
@@ -209,18 +290,16 @@ fn the_metrics_record_every_call_in_order() {
     metrics.stored(2);
     metrics.skipped(SkipReason::Invalid);
     metrics.skipped(SkipReason::Invalid);
-    metrics.swept(5);
     metrics.unread_published(PublishOutcome::Failed);
     metrics.database_up(false);
     metrics.consumer_lag(9);
 
-    assert_eq!(metrics.calls().len(), 7);
+    assert_eq!(metrics.calls().len(), 6);
     assert_eq!(metrics.calls().first(), Some(&HistoryMetricCall::Stored(2)));
     assert_eq!(
         metrics.count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
         2
     );
-    assert_eq!(metrics.count(HistoryMetricCall::Swept(5)), 1);
     assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(true)), 0);
 }
 
@@ -246,55 +325,22 @@ fn polled_once<F: Future>(future: F) -> std::task::Poll<F::Output> {
 fn a_call_made_to_hang_never_answers_and_is_counted_while_the_others_answer() {
     let repository = FakeNotificationRepository::new();
     repository.hang("store");
-    repository.hang("delete_expired");
 
     let store = polled_once(repository.store(&[notification("u1", 1, NOW)], long_ago()));
-    let sweep = polled_once(repository.delete_expired(long_ago(), 10));
     let count = block_on(repository.unread_count(&owner("u1")));
 
     assert!(store.is_pending());
-    assert!(sweep.is_pending());
     assert_eq!(count.map(UnreadCount::value), Ok(0));
-    assert_eq!(repository.calls(), 3);
+    assert_eq!(repository.calls(), 2);
     assert_eq!(repository.row_count(), 0, "a hung store stores nothing");
 }
 
 #[test]
 fn a_call_that_was_not_made_to_hang_answers_even_when_another_one_hangs() {
     let repository = FakeNotificationRepository::new();
-    repository.hang("delete_expired");
+    repository.hang("list");
 
     let store = block_on(repository.store(&[notification("u1", 1, NOW)], long_ago()));
 
     assert_eq!(store, Ok(vec![StoreOutcome::Stored]));
-}
-
-#[test]
-fn a_store_rejects_the_notifications_of_the_rejected_owner_only() {
-    let repository = FakeNotificationRepository::new();
-    repository.reject_owner(owner("u2"));
-
-    let outcomes = block_on(
-        repository.store(
-            &[
-                notification("u1", 1, NOW),
-                notification("u2", 2, NOW),
-                notification("u2", 3, "2020-01-01T00:00:00Z"),
-            ],
-            UNIX_EPOCH
-                .checked_add(Duration::from_secs(1_700_000_000))
-                .unwrap(),
-        ),
-    )
-    .unwrap();
-
-    assert_eq!(
-        outcomes,
-        [
-            StoreOutcome::Stored,
-            StoreOutcome::Rejected,
-            StoreOutcome::Expired
-        ]
-    );
-    assert_eq!(repository.row_count(), 1);
 }

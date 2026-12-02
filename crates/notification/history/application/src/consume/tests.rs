@@ -9,7 +9,7 @@ use test_support::history::{
 };
 
 use super::ConsumeHistory;
-use crate::settings::RetentionDays;
+use crate::settings::HistoryTtl;
 use crate::store::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
 use crate::types::HistoryTypes;
 use crate::unread::UnreadNotifier;
@@ -49,7 +49,7 @@ fn fixture() -> Fixture {
         HistoryTypes::parse("order.paid").unwrap(),
         StoreSettings {
             max_record_bytes: 4096,
-            retention: RetentionDays::new(30).unwrap(),
+            ttl: HistoryTtl::new(Duration::from_hours(48)).unwrap(),
             store_timeout: Duration::from_secs(7),
         },
     );

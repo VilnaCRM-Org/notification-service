@@ -16,7 +16,6 @@ fn a_new_registry_exports_every_series_at_zero_with_the_database_down() {
     let text = PrometheusHistoryMetrics::default().render();
 
     assert_eq!(sample(&text, "notification_history_stored_total"), "0");
-    assert_eq!(sample(&text, "notification_history_swept_total"), "0");
     assert_eq!(sample(&text, "notification_history_database_up"), "0");
     assert_eq!(sample(&text, "notification_history_consumer_lag"), "0");
     for reason in SkipReason::ALL {
@@ -44,7 +43,6 @@ fn every_call_of_the_port_moves_its_own_series() {
     metrics.skipped(SkipReason::Invalid);
     metrics.skipped(SkipReason::Invalid);
     metrics.skipped(SkipReason::Expired);
-    metrics.swept(7);
     metrics.unread_published(PublishOutcome::Published);
     metrics.unread_published(PublishOutcome::Failed);
     metrics.unread_published(PublishOutcome::Failed);
@@ -74,7 +72,6 @@ fn every_call_of_the_port_moves_its_own_series() {
         ),
         "0"
     );
-    assert_eq!(sample(&text, "notification_history_swept_total"), "7");
     assert_eq!(
         sample(
             &text,
@@ -113,7 +110,7 @@ fn the_exposition_declares_each_family_once_and_labels_only_by_fixed_values() {
         .lines()
         .filter(|line| line.starts_with("# HELP "))
         .count();
-    assert_eq!((types, helps), (6, 6));
+    assert_eq!((types, helps), (5, 5));
 
     let labelled: Vec<_> = text
         .lines()

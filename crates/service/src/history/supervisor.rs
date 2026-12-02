@@ -1,6 +1,6 @@
-//! The supervised loops of the history: the consumer and the sweep.
+//! The supervised loop of the history: the consumer.
 //!
-//! Each loop runs in a task of its own, under a supervisor that restarts it, so that a failure of
+//! The loop runs in a task of its own, under a supervisor that restarts it, so that a failure of
 //! the history never reaches the tail or stops the node. A loop that fails a round (the database or
 //! the broker is down) is logged, counted and retried after `KAFKA_RETRY_DELAY`; a loop that
 //! panics is logged, counted and started again after the same pause. Every wait and every round
@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use history_application::{ConsumeHistory, StoreNotifications, SweepExpired};
+use history_application::{ConsumeHistory, StoreNotifications};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::{HistoryHealth, SourceFactory};
@@ -18,10 +18,7 @@ use crate::background::{Stop, until_stopped};
 /// The name of the consumer task in the log.
 const CONSUMER: &str = "history-consumer";
 
-/// The name of the sweep task in the log.
-const SWEEP: &str = "history-sweep";
-
-/// What the history runs besides the owner operations: the consumer and the sweep.
+/// What the history runs besides the owner operations: the consumer.
 #[derive(Debug)]
 pub struct HistoryBackground {
     /// Starts the readers of the consumer group.
@@ -30,10 +27,6 @@ pub struct HistoryBackground {
     pub store: StoreNotifications,
     /// The most records one round reads (`HISTORY_BATCH_MAX_RECORDS`).
     pub batch_max: usize,
-    /// Removes the expired notifications.
-    pub sweep: SweepExpired,
-    /// The time between two sweeps (`HISTORY_SWEEP_INTERVAL`).
-    pub sweep_interval: Duration,
     /// The pause after a failed round or a dead loop (`KAFKA_RETRY_DELAY`).
     pub retry_delay: Duration,
     /// The readiness the status route reports.
@@ -48,7 +41,7 @@ struct Restart {
 }
 
 impl HistoryBackground {
-    /// Spawns the supervisors of the consumer and the sweep; both end when `stop` is set.
+    /// Spawns the supervisor of the consumer; it ends when `stop` is set.
     #[must_use]
     pub fn spawn(self, stop: &Stop) -> JoinSet<()> {
         let restart = Restart {
@@ -62,20 +55,9 @@ impl HistoryBackground {
             batch_max: self.batch_max,
             restart: restart.clone(),
         });
-        tasks.spawn(supervise(CONSUMER, restart.clone(), stop.clone(), {
+        tasks.spawn(supervise(CONSUMER, restart, stop.clone(), {
             let stop = stop.clone();
             move || tokio::spawn(consume(Arc::clone(&consumer), stop.clone()))
-        }));
-        tasks.spawn(supervise(SWEEP, restart.clone(), stop.clone(), {
-            let (sweep, interval, stop) = (self.sweep, self.sweep_interval, stop.clone());
-            move || {
-                tokio::spawn(sweep_loop(
-                    sweep.clone(),
-                    interval,
-                    restart.clone(),
-                    stop.clone(),
-                ))
-            }
         }));
         tasks
     }
@@ -140,32 +122,6 @@ async fn consume(parts: Arc<ConsumerParts>, mut stop: Stop) {
     }
     health.consumer_running(false);
     drop(consumer);
-}
-
-/// The sweep: a sweep, then the wait of the interval (the retry delay after a failed one), until
-/// stopped. A stop cuts a sweep at once, also inside a statement: the statement is dropped, and
-/// the database rolls its delete back.
-async fn sweep_loop(sweep: SweepExpired, interval: Duration, restart: Restart, mut stop: Stop) {
-    let mut sweeping = stop.clone();
-    loop {
-        let Some(swept) = until_stopped(&mut stop, sweep.run(&mut sweeping)).await else {
-            return;
-        };
-        let wait = match swept {
-            Ok(_removed) => interval,
-            Err(_unavailable) => {
-                restart.health.restarted();
-                log_round_failed(SWEEP);
-                restart.retry_delay
-            }
-        };
-        if until_stopped(&mut stop, tokio::time::sleep(wait))
-            .await
-            .is_none()
-        {
-            return;
-        }
-    }
 }
 
 fn log_died(task: &str) {

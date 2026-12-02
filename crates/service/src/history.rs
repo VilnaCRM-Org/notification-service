@@ -1,5 +1,5 @@
 //! The notification history of a node: its adapters, its readiness and the supervised background
-//! work of its consumer and its sweep (ADR 0030).
+//! work of its consumer (ADR 0030).
 //!
 //! The history never reaches delivery. With `DATABASE_URL` unset there are no adapters, no
 //! background work and the owner operations answer the 503 problem; with it set, the pool is lazy,
@@ -18,8 +18,7 @@ use event_stream_infrastructure::{
     SaslCredentials as StreamSasl, SaslMechanism as StreamMechanism,
 };
 use history_application::{
-    HistoryApi, HistoryOperations, StoreNotifications, StorePorts, StoreSettings, SweepExpired,
-    SweepSettings, UnreadNotifier,
+    HistoryApi, HistoryOperations, StoreNotifications, StorePorts, StoreSettings, UnreadNotifier,
 };
 use history_domain::{
     EventSource, HistoryMetrics, HistoryStatusSource as _, NotificationRepository, UnreadPublisher,
@@ -37,9 +36,6 @@ use crate::bootstrap::BootstrapError;
 use crate::config::Config;
 pub use health::{HistoryHealth, StatusMetrics};
 pub use supervisor::HistoryBackground;
-
-/// The wait between two statements of a sweep, so that a long sweep leaves the database room.
-pub const SWEEP_PAUSE: Duration = Duration::from_millis(100);
 
 /// Makes a source of the consumer group each time the consumer starts, so that a consumer that
 /// died is replaced by a fresh one.
@@ -97,7 +93,7 @@ pub struct HistoryAdapters {
 pub struct History {
     /// The state of the history routes.
     pub api: HistoryApi,
-    /// The consumer and the sweep; `None` while the history is disabled.
+    /// The consumer; `None` while the history is disabled.
     pub background: Option<HistoryBackground>,
     /// What the metrics route renders for the history; `None` while it is disabled, so a
     /// delivery-only node exports no history series and no alert can fire for it.
@@ -127,7 +123,7 @@ impl HistoryExposition {
             "# HELP notification_history_consumer_running 1 while the history consumer runs.\n\
              # TYPE notification_history_consumer_running gauge\n\
              notification_history_consumer_running {}\n\
-             # HELP notification_history_restarts_total Restarts of the history consumer or sweep after a failure.\n\
+             # HELP notification_history_restarts_total Restarts of the history consumer after a failure.\n\
              # TYPE notification_history_restarts_total counter\n\
              notification_history_restarts_total {}\n",
             u8::from(status.consumer_running),
@@ -261,16 +257,16 @@ fn store_use_case(
         settings.types.clone(),
         StoreSettings {
             max_record_bytes: config.streams.max_data_bytes,
-            retention: settings.retention,
+            ttl: settings.ttl,
             store_timeout: adapters.store_timeout,
         },
     )
 }
 
 /// Wires the use cases over `adapters`, or the disabled history without them. `clock` dates the
-/// retention; the settings come from `config`.
+/// time to live; the settings come from `config`.
 #[must_use]
-pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn Clock>) -> History {
+pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn Clock>) -> History {
     let Some(adapters) = adapters else {
         return History::disabled();
     };
@@ -281,17 +277,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn C
         Arc::clone(&adapters.metrics),
     );
     let operations = HistoryOperations::new(&adapters.repository, &notifier);
-    let store = store_use_case(&adapters, config, &clock, notifier);
-    let sweep = SweepExpired::new(
-        adapters.repository,
-        adapters.metrics,
-        clock,
-        SweepSettings {
-            retention: settings.retention,
-            batch: settings.sweep_batch,
-            pause: SWEEP_PAUSE,
-        },
-    );
+    let store = store_use_case(&adapters, config, clock, notifier);
     History {
         exposition: Some(Arc::new(HistoryExposition::new(
             adapters.registry,
@@ -305,8 +291,6 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: Arc<dyn C
             source: adapters.source,
             store,
             batch_max: usize::try_from(settings.batch_max.get()).unwrap_or(usize::MAX),
-            sweep,
-            sweep_interval: settings.sweep_interval.get(),
             retry_delay: config.streams.retry_delay,
             health: adapters.health,
         }),

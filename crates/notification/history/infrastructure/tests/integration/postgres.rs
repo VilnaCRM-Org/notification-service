@@ -699,62 +699,6 @@ async fn delete_clears_the_parameters_sets_the_tombstone_and_keeps_the_key(pool:
     assert_eq!(untouched, [r#"{"orderNumber": 4}"#]);
 }
 
-// ---- the sweep --------------------------------------------------------------------------------
-
-#[sqlx::test(migrations = false)]
-async fn the_sweep_removes_at_most_the_batch_of_old_rows_oldest_first_tombstones_included(
-    pool: PgPool,
-) {
-    let (store, _) = repository(pool.clone()).await;
-    let batch = [
-        notification("owner-a", 1, "2026-09-01T00:00:00Z"),
-        notification("owner-a", 2, "2026-09-02T00:00:00Z"),
-        notification("owner-b", 3, "2026-09-03T00:00:00Z"),
-        notification("owner-a", 4, "2026-11-01T00:00:00Z"),
-        notification("owner-a", 5, NOON),
-    ];
-    bounded(store.store(&batch, UNIX_EPOCH)).await.unwrap();
-    bounded(store.delete(&owner("owner-a"), id(2)))
-        .await
-        .unwrap();
-
-    let first = bounded(store.delete_expired(cutoff(), 2)).await.unwrap();
-    let remaining_after_first = texts(
-        &pool,
-        "SELECT right(id::text, 1) FROM notifications ORDER BY seq",
-    )
-    .await;
-    let second = bounded(store.delete_expired(cutoff(), 2)).await.unwrap();
-    let third = bounded(store.delete_expired(cutoff(), 2)).await.unwrap();
-    let remaining = texts(
-        &pool,
-        "SELECT right(id::text, 1) FROM notifications ORDER BY seq",
-    )
-    .await;
-
-    assert_eq!((first, second, third), (2, 1, 0));
-    assert_eq!(remaining_after_first, ["3", "4", "5"]);
-    assert_eq!(remaining, ["4", "5"], "the row at the cutoff is kept");
-}
-
-#[sqlx::test(migrations = false)]
-async fn the_sweep_with_a_cutoff_before_the_epoch_removes_nothing(pool: PgPool) {
-    let (store, _) = repository(pool).await;
-    bounded(store.store(
-        &[notification("owner-a", 1, "1970-01-01T00:00:00Z")],
-        UNIX_EPOCH,
-    ))
-    .await
-    .unwrap();
-
-    let removed =
-        bounded(store.delete_expired(UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap(), 10))
-            .await
-            .unwrap();
-
-    assert_eq!(removed, 0);
-}
-
 // ---- the plans --------------------------------------------------------------------------------
 
 async fn plan(
@@ -773,7 +717,7 @@ async fn plan(
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_list_the_count_and_the_sweep_use_their_indexes_on_a_seeded_table(pool: PgPool) {
+async fn the_list_and_the_count_use_their_indexes_on_a_seeded_table(pool: PgPool) {
     MIGRATOR.run(&pool).await.unwrap();
     sqlx::query(
         "INSERT INTO notifications (owner_id, id, type, occurred_at, parameters) \
@@ -797,10 +741,6 @@ async fn the_list_the_count_and_the_sweep_use_their_indexes_on_a_seeded_table(po
         query.bind("owner-7")
     })
     .await;
-    let sweep = plan(&pool, statement::SWEEP, |query| {
-        query.bind(1_767_225_600_000_000_i64).bind(1000_i64)
-    })
-    .await;
 
     assert!(list.contains("notifications_owner_seq_idx"), "{list}");
     assert!(
@@ -811,7 +751,6 @@ async fn the_list_the_count_and_the_sweep_use_their_indexes_on_a_seeded_table(po
         unread.contains("notifications_owner_unread_idx"),
         "{unread}"
     );
-    assert!(sweep.contains("notifications_occurred_at_idx"), "{sweep}");
 }
 
 // ---- failures ---------------------------------------------------------------------------------
@@ -831,18 +770,17 @@ async fn every_method_fails_unavailable_within_the_acquire_timeout_when_the_data
             store.mark_read(&a, id(1)).await.map(drop),
             store.mark_all_read(&a).await,
             store.delete(&a, id(1)).await.map(drop),
-            store.delete_expired(cutoff(), 10).await.map(drop),
         ]
     })
     .await;
 
-    assert_eq!(results, [Err(HistoryError::Unavailable); 7]);
+    assert_eq!(results, [Err(HistoryError::Unavailable); 6]);
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 7);
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 6);
     assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(true)), 0);
 }
 
@@ -902,118 +840,6 @@ async fn a_commit_the_database_refuses_stores_nothing_of_the_batch(pool: PgPool)
     assert_eq!(result, Err(HistoryError::Unavailable));
     assert_eq!(count(&pool, "SELECT count(*) FROM notifications").await, 0);
     assert_eq!(metrics.calls(), [HistoryMetricCall::DatabaseUp(false)]);
-}
-
-/// Makes the table refuse every row of `owner-bad` with the SQLSTATE `code`.
-async fn refuse_owner_bad_with(pool: &PgPool, code: &'static str) {
-    // `code` is one of the two literals of the callers, so the statement holds no foreign text.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN \
-         IF NEW.owner_id = 'owner-bad' THEN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END IF; \
-         RETURN NEW; END $$ LANGUAGE plpgsql; \
-         CREATE TRIGGER refuse BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION refuse();"
-    )))
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-/// A batch with a row that the table refuses as data commits without it, and the next batch goes on.
-async fn a_refused_row_is_rejected_and_the_rest_is_committed(pool: PgPool, code: &'static str) {
-    let (recorder, _guard) = LogRecorder::install();
-    let (store, metrics) = repository(pool.clone()).await;
-    refuse_owner_bad_with(&pool, code).await;
-
-    let first = bounded(store.store(
-        &[
-            notification("owner-a", 1, NOON),
-            notification("owner-bad", 2, NOON),
-            notification("owner-c", 3, NOON),
-        ],
-        cutoff(),
-    ))
-    .await;
-    let next = bounded(store.store(&[notification("owner-a", 4, NOON)], cutoff())).await;
-    let replay = bounded(store.store(
-        &[
-            notification("owner-a", 1, NOON),
-            notification("owner-bad", 2, NOON),
-        ],
-        cutoff(),
-    ))
-    .await;
-
-    assert_eq!(
-        first,
-        Ok(vec![
-            StoreOutcome::Stored,
-            StoreOutcome::Rejected,
-            StoreOutcome::Stored
-        ])
-    );
-    assert_eq!(next, Ok(vec![StoreOutcome::Stored]));
-    assert_eq!(
-        replay,
-        Ok(vec![StoreOutcome::Duplicate, StoreOutcome::Rejected])
-    );
-    let order = texts(&pool, "SELECT owner_id FROM notifications ORDER BY seq").await;
-    assert_eq!(order, ["owner-a", "owner-c", "owner-a"]);
-    assert!(
-        metrics
-            .calls()
-            .iter()
-            .all(|call| *call == HistoryMetricCall::DatabaseUp(true)),
-        "the database answered every statement"
-    );
-    let refused: Vec<_> = failures(&recorder)
-        .into_iter()
-        .filter(|line| line.message == "history database refused a row as data")
-        .collect();
-    assert_eq!(refused.len(), 4, "the batch, then its row, twice");
-    assert!(
-        refused
-            .iter()
-            .all(|line| line.field("sqlstate") == Some(code))
-    );
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_row_the_database_refuses_as_a_data_exception_is_rejected_and_the_batch_commits(
-    pool: PgPool,
-) {
-    a_refused_row_is_rejected_and_the_rest_is_committed(pool, "22023").await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_row_the_database_refuses_as_an_integrity_violation_is_rejected_and_the_batch_commits(
-    pool: PgPool,
-) {
-    a_refused_row_is_rejected_and_the_rest_is_committed(pool, "23514").await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_nul_character_in_a_text_is_the_data_error_22p05_that_the_store_falls_back_on(
-    pool: PgPool,
-) {
-    let (_store, _metrics) = repository(pool.clone()).await;
-
-    let error = sqlx::query(statement::STORE)
-        .bind(vec!["owner-a".to_owned()])
-        .bind(vec![uuid::Uuid::from_u128(1)])
-        .bind(vec!["order.paid".to_owned()])
-        .bind(vec![0_i64])
-        .bind(vec![r#"{"note":"a\u0000b"}"#.to_owned()])
-        .bind(vec![false])
-        .fetch_all(&pool)
-        .await
-        .unwrap_err();
-
-    let code = error
-        .as_database_error()
-        .and_then(DatabaseError::code)
-        .map(std::borrow::Cow::into_owned);
-    assert_eq!(code.as_deref(), Some("22P05"));
-    assert_eq!(count(&pool, "SELECT count(*) FROM notifications").await, 0);
 }
 
 #[sqlx::test(migrations = false)]

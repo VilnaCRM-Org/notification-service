@@ -11,6 +11,7 @@ use super::{HistoryMetrics, NoMetrics, PublishOutcome, SkipReason};
 #[case::too_large(SkipReason::TooLarge, "too_large")]
 #[case::expired(SkipReason::Expired, "expired")]
 #[case::duplicate(SkipReason::Duplicate, "duplicate")]
+#[case::over_cap(SkipReason::OverCap, "over_cap")]
 fn a_skip_reason_has_its_label(#[case] reason: SkipReason, #[case] label: &str) {
     assert_eq!(reason.label(), label);
 }
@@ -26,7 +27,7 @@ fn every_skip_reason_is_listed_once_in_label_order() {
     sorted.dedup();
 
     assert_eq!(labels, sorted);
-    assert_eq!(labels.len(), 6);
+    assert_eq!(labels.len(), 7);
 }
 
 #[rstest]
@@ -52,7 +53,6 @@ fn the_metrics_that_record_nothing_accept_every_call() {
 
     metrics.stored(3);
     metrics.skipped(SkipReason::Invalid);
-    metrics.swept(9);
     metrics.unread_published(PublishOutcome::Published);
     metrics.database_up(true);
     metrics.consumer_lag(4);

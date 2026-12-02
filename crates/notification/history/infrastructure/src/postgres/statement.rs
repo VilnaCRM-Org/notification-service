@@ -44,9 +44,3 @@ pub const MARK_ALL_READ: &str = "UPDATE notifications SET read_at = now() \
 /// Turns one notification (`$1` owner, `$2` id) into a tombstone.
 pub const DELETE: &str = "UPDATE notifications SET deleted_at = now(), parameters = '{}'::jsonb \
     WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL";
-
-/// Removes at most `$2` rows, tombstones included, that occurred before `$1` microseconds since
-/// the epoch, oldest first, through the index of `occurred_at`.
-pub const SWEEP: &str = "DELETE FROM notifications WHERE seq IN (SELECT seq FROM notifications \
-    WHERE occurred_at < TIMESTAMPTZ 'epoch' + $1::bigint * INTERVAL '1 microsecond' \
-    ORDER BY occurred_at LIMIT $2)";

@@ -134,7 +134,6 @@ fn outcomes_tell_expired_stored_and_duplicate_in_the_order_of_the_batch() {
             ("owner-b".to_owned(), Uuid::from_u128(1)),
             ("owner-a".to_owned(), Uuid::from_u128(1)),
         ],
-        rejected: Vec::new(),
     };
 
     assert_eq!(
@@ -153,7 +152,6 @@ fn an_expired_notification_is_expired_even_when_its_pair_was_inserted() {
     let batch = [notification("owner-a", 1)];
     let inserted = Inserted {
         pairs: vec![("owner-a".to_owned(), Uuid::from_u128(1))],
-        rejected: Vec::new(),
     };
 
     assert_eq!(
@@ -167,100 +165,12 @@ fn a_pair_is_matched_by_owner_and_by_id() {
     let batch = [notification("owner-a", 1), notification("owner-b", 2)];
     let inserted = Inserted {
         pairs: vec![("owner-a".to_owned(), Uuid::from_u128(2))],
-        rejected: Vec::new(),
     };
 
     assert_eq!(
         outcomes(&batch, &[true, true], &inserted),
         [StoreOutcome::Duplicate, StoreOutcome::Duplicate]
     );
-}
-
-#[test]
-fn a_row_the_database_refused_is_rejected_by_its_position_among_the_live_rows() {
-    let batch = [
-        notification("owner-a", 1),
-        notification("owner-a", 2),
-        notification("owner-a", 3),
-        notification("owner-a", 4),
-    ];
-    let inserted = Inserted {
-        pairs: vec![
-            ("owner-a".to_owned(), Uuid::from_u128(1)),
-            ("owner-a".to_owned(), Uuid::from_u128(4)),
-        ],
-        rejected: vec![1],
-    };
-
-    assert_eq!(
-        outcomes(&batch, &[true, false, true, true], &inserted),
-        [
-            StoreOutcome::Stored,
-            StoreOutcome::Expired,
-            StoreOutcome::Rejected,
-            StoreOutcome::Stored,
-        ]
-    );
-}
-
-#[test]
-fn a_single_row_of_the_columns_holds_that_row_only() {
-    let mut columns = Columns::default();
-    columns.push(&notification("owner-a", 1));
-    columns.push(&notification("owner-b", 2));
-    columns.push(&notification("owner-c", 3));
-
-    let row = columns.row(1);
-
-    assert_eq!(row.owners, ["owner-b"]);
-    assert_eq!(row.ids, [Uuid::from_u128(2)]);
-    assert_eq!(row.types, ["order.paid"]);
-    assert_eq!(row.micros, [1_794_650_400_250_000]);
-    assert_eq!(row.parameters, [r#"{"orderNumber":42}"#]);
-    assert_eq!(row.read, [true]);
-}
-
-#[rstest]
-#[case::invalid_text_representation("22P05", true)]
-#[case::data_exception("22001", true)]
-#[case::first_of_class_22("22000", true)]
-#[case::check_violation("23514", true)]
-#[case::unique_violation("23505", true)]
-#[case::before_class_22("21000", false)]
-#[case::after_class_23("24000", false)]
-#[case::raise_exception("P0001", false)]
-#[case::serialization_failure("40001", false)]
-#[case::connection_exception("08006", false)]
-#[case::undefined_table("42P01", false)]
-fn only_the_sqlstate_classes_22_and_23_are_data_errors(
-    #[case] code: &'static str,
-    #[case] expected: bool,
-) {
-    let error = Error::Database(Box::new(Refused(code)));
-
-    assert_eq!(is_data_error(&error), expected);
-}
-
-#[test]
-fn an_error_that_is_not_the_databases_is_no_data_error() {
-    assert!(!is_data_error(&Error::PoolTimedOut));
-    assert!(!is_data_error(&Error::Io(std::io::Error::other("lost"))));
-}
-
-#[tokio::test]
-async fn a_row_refused_as_data_keeps_the_gauge_up_and_logs_the_sqlstate_only() {
-    let (recorder, _guard) = LogRecorder::install();
-    let metrics = RecordingHistoryMetrics::new();
-
-    repository(&metrics).refused(&Error::Database(Box::new(Refused("22P05"))));
-
-    assert_eq!(metrics.calls(), [HistoryMetricCall::DatabaseUp(true)]);
-    let lines = recorder.lines();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].level, tracing::Level::WARN);
-    assert_eq!(lines[0].message, "history database refused a row as data");
-    assert_eq!(lines[0].field("sqlstate"), Some("22P05"));
-    assert!(!format!("{lines:?}").contains("secret-owner-id"));
 }
 
 #[rstest]

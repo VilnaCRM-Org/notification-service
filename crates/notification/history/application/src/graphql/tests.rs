@@ -132,7 +132,7 @@ async fn a_page_holds_the_notifications_newest_first_with_every_field_and_the_cu
                     "parameters": {"note": "hello", "orderNumber": 1043, "paid": true}
                 }
             ],
-            "nextCursor": "2"
+            "nextCursor": "3678452121600001"
         }}})
     );
 }
@@ -164,7 +164,7 @@ async fn the_next_page_follows_the_cursor_and_the_last_page_has_none() {
             .len(),
         3
     );
-    assert_eq!(cursor, "3");
+    assert_eq!(cursor, "3678452121600002");
     assert_eq!(
         second["data"]["notifications"]["items"]
             .as_array()

@@ -294,7 +294,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         tail: adapters.topic_tail,
         clock: Arc::clone(&adapters.clock),
     };
-    let history = history::wire(adapters.history, config, Arc::clone(&adapters.clock));
+    let history = history::wire(adapters.history, config, &adapters.clock);
     let registry = metrics_registry(&config.streams.catalog);
     let stream = event_stream(
         queries,

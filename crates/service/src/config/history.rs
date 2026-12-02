@@ -1,10 +1,10 @@
 //! The settings of the notification history: the consumer group, the stored types and the
-//! retention. They are validated whether or not `DATABASE_URL` enables the history, so that
+//! time to live and the cap. They are validated whether or not `DATABASE_URL` enables the history, so that
 //! `check-config` finds a fault before a database is added.
 
 use std::time::Duration;
 
-use history_application::{HistoryTypes, RetentionDays, SweepBatch, SweepInterval};
+use history_application::{HistoryCap, HistoryTtl, HistoryTypes};
 use history_infrastructure::kafka::{BatchMax, ConsumerGroup};
 
 use super::{Collector, Parsed, parse_duration, parsed};
@@ -19,12 +19,10 @@ pub struct HistoryConfig {
     pub batch_max: BatchMax,
     /// The stored types and their parameters (`HISTORY_EVENT_TYPES`).
     pub types: HistoryTypes,
-    /// How long a notification is kept (`HISTORY_RETENTION_DAYS`).
-    pub retention: RetentionDays,
-    /// The time between two sweeps (`HISTORY_SWEEP_INTERVAL`).
-    pub sweep_interval: SweepInterval,
-    /// The most rows one statement of the sweep removes (`HISTORY_SWEEP_BATCH`).
-    pub sweep_batch: SweepBatch,
+    /// How long a notification lives (`HISTORY_TTL`).
+    pub ttl: HistoryTtl,
+    /// The most notifications an owner keeps (`HISTORY_CAP`).
+    pub cap: HistoryCap,
 }
 
 /// Parses each variable of `args` and records its problem.
@@ -41,25 +39,14 @@ pub(super) fn history_settings(
         batch_max(args.batch_max_records.as_deref()),
     );
     let types = collector.collect("HISTORY_EVENT_TYPES", types(args.types.as_deref()));
-    let retention = collector.collect(
-        RetentionDays::VARIABLE,
-        retention(args.retention_days.as_deref()),
-    );
-    let sweep_interval = collector.collect(
-        SweepInterval::VARIABLE,
-        sweep_interval(args.sweep_interval.as_deref()),
-    );
-    let sweep_batch = collector.collect(
-        SweepBatch::VARIABLE,
-        sweep_batch(args.sweep_batch.as_deref()),
-    );
+    let ttl = collector.collect(HistoryTtl::VARIABLE, ttl(args.ttl.as_deref()));
+    let cap = collector.collect(HistoryCap::VARIABLE, cap(args.cap.as_deref()));
     Some(HistoryConfig {
         consumer_group: consumer_group?,
         batch_max: batch_max?,
         types: types?,
-        retention: retention?,
-        sweep_interval: sweep_interval?,
-        sweep_batch: sweep_batch?,
+        ttl: ttl?,
+        cap: cap?,
     })
 }
 
@@ -85,23 +72,16 @@ fn types(raw: Option<&str>) -> Parsed<HistoryTypes> {
     })
 }
 
-/// `HISTORY_RETENTION_DAYS`: an integer from 1 to 3650.
-fn retention(raw: Option<&str>) -> Parsed<RetentionDays> {
-    let reason = "must be an integer from 1 to 3650";
-    let days = parsed(raw, RetentionDays::DEFAULT.days(), reason)?;
-    RetentionDays::new(days).map_err(|_invalid| reason.to_owned())
+/// `HISTORY_TTL`: a duration from 1 minute to 7 days.
+fn ttl(raw: Option<&str>) -> Parsed<HistoryTtl> {
+    let reason = || "must be a duration from 1m to 168h".to_owned();
+    let period: Option<Duration> = raw.map_or(Some(HistoryTtl::DEFAULT.get()), parse_duration);
+    HistoryTtl::new(period.ok_or_else(reason)?).map_err(|_invalid| reason())
 }
 
-/// `HISTORY_SWEEP_INTERVAL`: a duration from 1 minute to 24 hours.
-fn sweep_interval(raw: Option<&str>) -> Parsed<SweepInterval> {
-    let reason = || "must be a duration from 1m to 24h".to_owned();
-    let interval: Option<Duration> = raw.map_or(Some(SweepInterval::DEFAULT.get()), parse_duration);
-    SweepInterval::new(interval.ok_or_else(reason)?).map_err(|_invalid| reason())
-}
-
-/// `HISTORY_SWEEP_BATCH`: an integer from 1 to 100000.
-fn sweep_batch(raw: Option<&str>) -> Parsed<SweepBatch> {
-    let reason = "must be an integer from 1 to 100000";
-    let rows = parsed(raw, SweepBatch::DEFAULT.get(), reason)?;
-    SweepBatch::new(rows).map_err(|_invalid| reason.to_owned())
+/// `HISTORY_CAP`: an integer from 10 to 100.
+fn cap(raw: Option<&str>) -> Parsed<HistoryCap> {
+    let reason = "must be an integer from 10 to 100";
+    let notifications = parsed(raw, HistoryCap::DEFAULT.get(), reason)?;
+    HistoryCap::new(notifications).map_err(|_invalid| reason.to_owned())
 }

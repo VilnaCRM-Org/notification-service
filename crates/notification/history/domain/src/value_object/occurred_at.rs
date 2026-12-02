@@ -100,6 +100,15 @@ impl OccurredAt {
         self.seconds
     }
 
+    /// Whole milliseconds since 1970-01-01T00:00:00Z; the digits after the third fraction digit are
+    /// dropped.
+    #[must_use]
+    pub fn unix_millis(&self) -> u64 {
+        self.seconds
+            .saturating_mul(1000)
+            .saturating_add(u64::from(self.nanos / 1_000_000))
+    }
+
     /// The nanoseconds after the whole second; digits after the ninth are dropped.
     #[must_use]
     pub const fn nanos(&self) -> u32 {

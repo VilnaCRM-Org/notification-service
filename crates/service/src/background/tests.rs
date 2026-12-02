@@ -509,13 +509,8 @@ fn dying_history() -> HistoryBackground {
         health: Arc::new(HistoryHealth::enabled()),
         store_timeout: Duration::from_secs(7),
     };
-    wire(
-        Some(adapters),
-        &config,
-        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
-    )
-    .background
-    .unwrap()
+    let clock: Arc<dyn shared_domain::Clock> = Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH));
+    wire(Some(adapters), &config, &clock).background.unwrap()
 }
 
 #[tokio::test(start_paused = true)]

@@ -21,15 +21,18 @@ pub enum SkipReason {
     Expired,
     /// The owner has a notification with this id.
     Duplicate,
+    /// The owner keeps the cap of newer notifications, so this one was trimmed at once.
+    OverCap,
 }
 
 impl SkipReason {
     /// Every reason, in label order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Duplicate,
         Self::Expired,
         Self::Invalid,
         Self::NotScoped,
+        Self::OverCap,
         Self::TooLarge,
         Self::TypeNotStored,
     ];
@@ -44,6 +47,7 @@ impl SkipReason {
             Self::TooLarge => "too_large",
             Self::Expired => "expired",
             Self::Duplicate => "duplicate",
+            Self::OverCap => "over_cap",
         }
     }
 }
@@ -80,13 +84,10 @@ pub trait HistoryMetrics: Debug + Send + Sync {
     /// A record was skipped for this reason.
     fn skipped(&self, reason: SkipReason);
 
-    /// The sweep removed `count` rows.
-    fn swept(&self, count: u64);
-
     /// The publication of an unread count ended with this outcome.
     fn unread_published(&self, outcome: PublishOutcome);
 
-    /// The last use of the database succeeded (`true`) or failed (`false`).
+    /// The last use of the store (Valkey) succeeded (`true`) or failed (`false`).
     fn database_up(&self, up: bool);
 
     /// The consumer is `records` records behind the end of the topic.
@@ -101,8 +102,6 @@ impl HistoryMetrics for NoMetrics {
     fn stored(&self, _count: usize) {}
 
     fn skipped(&self, _reason: SkipReason) {}
-
-    fn swept(&self, _count: u64) {}
 
     fn unread_published(&self, _outcome: PublishOutcome) {}
 

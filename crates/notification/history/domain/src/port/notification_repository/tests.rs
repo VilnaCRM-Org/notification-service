@@ -61,10 +61,6 @@ impl NotificationRepository for Fixed {
     async fn delete(&self, _owner: &OwnerId, _id: NotificationId) -> Result<u64, HistoryError> {
         Err(HistoryError::Unavailable)
     }
-
-    async fn delete_expired(&self, _before: SystemTime, limit: u32) -> Result<u64, HistoryError> {
-        Ok(u64::from(limit))
-    }
 }
 
 #[test]
@@ -85,12 +81,19 @@ fn the_repository_is_used_as_a_shared_trait_object() {
         block_on(repository.delete(&owner, id)),
         Err(HistoryError::Unavailable)
     );
-    assert_eq!(block_on(repository.delete_expired(UNIX_EPOCH, 9)), Ok(9));
 }
 
 #[test]
-fn the_three_outcomes_differ() {
-    assert_ne!(StoreOutcome::Stored, StoreOutcome::Duplicate);
-    assert_ne!(StoreOutcome::Duplicate, StoreOutcome::Expired);
-    assert_ne!(StoreOutcome::Stored, StoreOutcome::Expired);
+fn the_four_outcomes_differ() {
+    let outcomes = [
+        StoreOutcome::Stored,
+        StoreOutcome::Duplicate,
+        StoreOutcome::Expired,
+        StoreOutcome::OverCap,
+    ];
+    for (index, outcome) in outcomes.iter().enumerate() {
+        for other in &outcomes[index + 1..] {
+            assert_ne!(outcome, other);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use history_domain::NotificationRepository as _;
 use history_domain::{HistoryError, PublishOutcome, SkipReason, SourceRecord};
 use rstest::rstest;
 use test_support::clock::FixedClock;
@@ -10,7 +11,7 @@ use test_support::history::{
 };
 
 use super::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
-use crate::settings::RetentionDays;
+use crate::settings::HistoryTtl;
 use crate::types::HistoryTypes;
 use crate::unread::UnreadNotifier;
 
@@ -33,8 +34,16 @@ struct Fixture {
 }
 
 fn fixture_with(types: &str, max_record_bytes: usize) -> Fixture {
+    fixture_on(FakeNotificationRepository::new(), types, max_record_bytes)
+}
+
+fn fixture_on(
+    repository: FakeNotificationRepository,
+    types: &str,
+    max_record_bytes: usize,
+) -> Fixture {
     let log = CallLog::new();
-    let repository = FakeNotificationRepository::new().with_log(log.clone());
+    let repository = repository.with_log(log.clone());
     let publisher = RecordingUnreadPublisher::new().with_log(log.clone());
     let metrics = RecordingHistoryMetrics::new();
     let notifier = UnreadNotifier::new(
@@ -52,7 +61,7 @@ fn fixture_with(types: &str, max_record_bytes: usize) -> Fixture {
         HistoryTypes::parse(types).unwrap(),
         StoreSettings {
             max_record_bytes,
-            retention: RetentionDays::new(30).unwrap(),
+            ttl: HistoryTtl::new(Duration::from_hours(48)).unwrap(),
             store_timeout: Duration::from_secs(7),
         },
     );
@@ -408,11 +417,11 @@ async fn the_same_id_for_two_owners_is_two_notifications() {
 }
 
 #[tokio::test]
-async fn a_record_older_than_the_retention_period_is_skipped_as_expired() {
+async fn a_record_older_than_the_ttl_is_skipped_as_expired() {
     let fixture = fixture();
-    // The period is 30 days before 2026-11-14T12:00:00Z: 2026-10-15T12:00:00Z.
-    let old = event(1, "order.paid", "2026-10-15T11:59:59Z", Some("u1"), "{}");
-    let edge = event(2, "order.paid", "2026-10-15T12:00:00Z", Some("u1"), "{}");
+    // The period is 2 days before 2026-11-14T12:00:00Z: 2026-11-12T12:00:00Z.
+    let old = event(1, "order.paid", "2026-11-12T11:59:59Z", Some("u1"), "{}");
+    let edge = event(2, "order.paid", "2026-11-12T12:00:00Z", Some("u1"), "{}");
 
     let report = handle(&fixture, &[old, edge]).await.unwrap();
 
@@ -425,7 +434,7 @@ async fn a_record_older_than_the_retention_period_is_skipped_as_expired() {
     );
     assert_eq!(
         fixture.repository.last_not_before(),
-        Some(at(NOW_SECONDS - 30 * 86_400))
+        Some(at(NOW_SECONDS - 2 * 86_400))
     );
     assert_eq!(
         fixture
@@ -457,7 +466,7 @@ async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
         HistoryTypes::parse("order.paid").unwrap(),
         StoreSettings {
             max_record_bytes: MAX_BYTES,
-            retention: RetentionDays::new(1).unwrap(),
+            ttl: HistoryTtl::new(Duration::from_hours(24)).unwrap(),
             store_timeout: Duration::from_secs(7),
         },
     );
@@ -717,15 +726,17 @@ async fn tabs_and_line_breaks_in_a_text_member_are_stored() {
 }
 
 #[tokio::test]
-async fn a_row_the_store_rejects_is_skipped_as_invalid_and_its_owner_is_not_told() {
-    let fixture = fixture();
-    fixture
-        .repository
-        .reject_owner(history_domain::OwnerId::new("u2".to_owned()).unwrap());
+async fn a_notification_over_the_cap_is_skipped_as_over_cap_and_its_owner_is_not_told() {
+    let clock = Arc::new(FixedClock::at(at(NOW_SECONDS)));
+    let repository =
+        FakeNotificationRepository::new().with_policy(1, Duration::from_hours(48), clock);
+    let fixture = fixture_on(repository, "order.paid", MAX_BYTES);
+    let newer = event(1, "order.paid", "2026-11-14T10:00:05Z", Some("u1"), "{}");
+    let older = event(2, "order.paid", "2026-11-14T10:00:00Z", Some("u2"), "{}");
+    let oldest = event(3, "order.paid", "2026-11-14T09:00:00Z", Some("u2"), "{}");
+    handle(&fixture, &[newer]).await.unwrap();
 
-    let report = handle(&fixture, &[paid(1, "u1"), paid(2, "u2")])
-        .await
-        .unwrap();
+    let report = handle(&fixture, &[older, oldest]).await.unwrap();
 
     assert_eq!(
         report,
@@ -735,16 +746,42 @@ async fn a_row_the_store_rejects_is_skipped_as_invalid_and_its_owner_is_not_told
         }
     );
     assert_eq!(
-        fixture.metrics.calls().first(),
-        Some(&HistoryMetricCall::DatabaseUp(true))
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::OverCap)),
+        1
+    );
+    assert_eq!(fixture.repository.row_count(), 2);
+    assert_eq!(
+        fixture.publisher.published(),
+        [("u1".to_owned(), 1), ("u2".to_owned(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn an_event_without_a_score_from_2109_on_is_skipped_as_invalid() {
+    let fixture = fixture();
+    let last_good = event(1, "order.paid", "2109-01-01T00:00:00Z", Some("u1"), "{}");
+    let too_late = event(2, "order.paid", "2109-12-31T00:00:00Z", Some("u1"), "{}");
+    let far_future = event(3, "order.paid", "9999-12-31T23:59:59Z", Some("u1"), "{}");
+
+    let report = handle(&fixture, &[last_good, too_late, far_future])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 1,
+            skipped: 2
+        }
     );
     assert_eq!(
         fixture
             .metrics
             .count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
-        1
+        2
     );
-    assert_eq!(fixture.publisher.published(), [("u1".to_owned(), 1)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -762,5 +799,77 @@ async fn a_store_that_never_answers_fails_the_batch_after_the_store_timeout() {
     assert_eq!(
         fixture.metrics.calls(),
         [HistoryMetricCall::DatabaseUp(false)]
+    );
+}
+
+#[tokio::test]
+async fn a_replay_after_a_delete_stays_deleted() {
+    let fixture = fixture();
+    let record = paid(1, "u1");
+    handle(&fixture, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let owner = history_domain::OwnerId::new("u1".to_owned()).unwrap();
+    let deleted = fixture.repository.delete(
+        &owner,
+        history_domain::NotificationId::parse(&id(1)).unwrap(),
+    );
+    assert_eq!(deleted.await, Ok(1));
+
+    let report = handle(&fixture, &[record]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 1
+        }
+    );
+    assert_eq!(fixture.repository.notifications(), []);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Duplicate)),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_replay_after_a_cap_trim_ranks_below_the_newest_and_is_trimmed_at_once() {
+    let clock = Arc::new(FixedClock::at(at(NOW_SECONDS)));
+    let repository =
+        FakeNotificationRepository::new().with_policy(2, Duration::from_hours(48), clock);
+    let fixture = fixture_on(repository, "order.paid", MAX_BYTES);
+    let times = ["10:00:01", "10:00:02", "10:00:03"];
+    let records: Vec<SourceRecord> = times
+        .iter()
+        .zip(1..)
+        .map(|(time, number)| {
+            event(
+                number,
+                "order.paid",
+                &format!("2026-11-14T{time}Z"),
+                Some("u1"),
+                "{}",
+            )
+        })
+        .collect();
+    handle(&fixture, &records).await.unwrap();
+
+    let report = handle(&fixture, &records[..1]).await.unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 1
+        }
+    );
+    assert_eq!(fixture.repository.row_count(), 2);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::OverCap)),
+        1
     );
 }

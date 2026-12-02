@@ -102,7 +102,7 @@ async fn an_empty_history_is_an_empty_page_without_a_next_cursor() {
 }
 
 #[tokio::test]
-async fn a_page_is_newest_first_and_the_next_cursor_is_the_sequence_of_its_last_item() {
+async fn a_page_is_newest_first_and_the_next_cursor_is_the_score_of_its_last_item() {
     let fixture = fixture();
     seed(&fixture, "u1", 1..=5);
     seed(&fixture, "u2", 6..=7);
@@ -111,7 +111,11 @@ async fn a_page_is_newest_first_and_the_next_cursor_is_the_sequence_of_its_last_
     let page = within(list.run(&owner("u1"), None, size(2))).await.unwrap();
 
     assert_eq!(ids(&page), [id(5), id(4)]);
-    assert_eq!(page.next_cursor, HistoryCursor::new(4).ok());
+    // 2026-11-14T10:00:00Z in milliseconds times 2048, plus the tie-break of the fourth seed.
+    assert_eq!(
+        page.next_cursor,
+        HistoryCursor::new(3_675_444_019_200_003).ok()
+    );
 }
 
 #[tokio::test]
@@ -172,7 +176,10 @@ async fn a_page_asks_the_store_for_one_more_than_the_limit() {
         .unwrap();
 
     assert_eq!(page.items.len(), 100);
-    assert_eq!(page.next_cursor, HistoryCursor::new(2).ok());
+    assert_eq!(
+        page.next_cursor,
+        HistoryCursor::new(3_675_444_019_200_001).ok()
+    );
 }
 
 #[tokio::test]
@@ -392,4 +399,29 @@ async fn a_failed_publication_is_logged_counted_and_never_changes_the_result() {
             .all(|line| line.message == "unread count not published")
     );
     assert!(!format!("{lines:?}").contains("u1"));
+}
+
+#[tokio::test]
+async fn a_walk_of_100_notifications_with_a_limit_of_30_lists_each_once_newest_first() {
+    let fixture = fixture();
+    seed(&fixture, "u1", 1..=100);
+    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let mut seen = Vec::new();
+    let mut sizes = Vec::new();
+    let mut cursor = None;
+
+    loop {
+        let page = within(list.run(&owner("u1"), cursor, size(30)))
+            .await
+            .unwrap();
+        sizes.push(page.items.len());
+        seen.extend(ids(&page));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    assert_eq!(sizes, [30, 30, 30, 10]);
+    assert_eq!(seen, (1..=100).rev().map(id).collect::<Vec<_>>());
 }

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use history_domain::{HistoryError, SourceRecord};
+use history_domain::SourceRecord;
 use history_infrastructure::PrometheusHistoryMetrics;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
@@ -119,7 +119,7 @@ async fn the_status_of_a_node_with_a_history_turns_ready_once_it_stored_a_batch(
 #[tokio::test(start_paused = true)]
 async fn a_history_whose_consumer_fails_never_fails_the_health_or_stops_the_node() {
     let source = ScriptedEventSource::new();
-    source.push_poll(Err(HistoryError::Unavailable));
+    source.push_poll(Ok(vec![paid(1)]));
     let repository = FakeNotificationRepository::new();
     repository.set_unavailable(true);
     let mut adapters = paced();

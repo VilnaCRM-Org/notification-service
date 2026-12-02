@@ -5,12 +5,17 @@
 //! 1. Every operation of an owner reads and changes the rows of that owner only; a notification of
 //!    another owner is as absent as one that does not exist.
 //! 2. A deleted notification is a tombstone: it stays in the store, with no parameters, until it
-//!    expires, so that a replayed event does not bring it back. It is absent for every read and
+//!    expires or the cap trims it, so that a replayed event does not bring it back. It is absent for every read and
 //!    for [`mark_read`](NotificationRepository::mark_read) and
 //!    [`delete`](NotificationRepository::delete).
 //! 3. A call never waits without bound: it returns or fails with
 //!    [`HistoryError::Unavailable`] within the time limit of the adapter. Nothing else fails.
 //! 4. The trait is dyn-compatible and used as `Arc<dyn NotificationRepository>`.
+//! 5. A notification lives for the time to live of the adapter, and an owner keeps at most the cap
+//!    of the adapter, tombstones included: the newest by score. No read shows a notification whose
+//!    event is older than the time to live. There is no sweep.
+//! 6. Newest first means by score (decision D9): the time of the event in milliseconds times 2048
+//!    plus a tie-break that keeps the arrival order within one millisecond.
 
 use std::fmt::Debug;
 use std::time::SystemTime;
@@ -33,21 +38,21 @@ pub enum StoreOutcome {
     Duplicate,
     /// The event occurred before the oldest time the store keeps; no row was made.
     Expired,
-    /// The store refused the notification as data (a value it cannot hold); no row was made and
-    /// the rest of the batch was stored.
-    Rejected,
+    /// The owner already keeps the cap of newer notifications, so the new one ranks below them
+    /// and was trimmed at once.
+    OverCap,
 }
 
 /// The store of notifications.
 #[async_trait]
 pub trait NotificationRepository: Debug + Send + Sync {
-    /// Stores the batch in one transaction, or, when the store refuses a row as data, row by row,
-    /// and answers one outcome per notification, in the
-    /// order of the batch. A notification whose event occurred before `not_before` is
-    /// [`StoreOutcome::Expired`], whatever else is true of it; one whose owner and id are stored, a
-    /// tombstone included, is [`StoreOutcome::Duplicate`]; a notification whose row the store refuses as
-    /// data is [`StoreOutcome::Rejected`] and never fails the batch; a pair that occurs twice in the batch is stored once. New
-    /// rows are numbered in the order of the batch, above every older row.
+    /// Stores the batch and answers one outcome per notification, in the order of the batch. A
+    /// notification whose event occurred before `not_before` is [`StoreOutcome::Expired`], whatever
+    /// else is true of it; one whose owner and id are stored, a tombstone included, is
+    /// [`StoreOutcome::Duplicate`]; a pair that occurs twice in the batch is stored once. After
+    /// the batch an owner keeps at most the cap of the newest notifications; a new one that ranks
+    /// below them is [`StoreOutcome::OverCap`]. Notifications of the same millisecond rank in the
+    /// order of the batch.
     ///
     /// # Errors
     ///
@@ -102,14 +107,6 @@ pub trait NotificationRepository: Debug + Send + Sync {
     ///
     /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError>;
-
-    /// Removes at most `limit` rows, tombstones included, whose event occurred before `before`,
-    /// and answers how many it removed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
-    async fn delete_expired(&self, before: SystemTime, limit: u32) -> Result<u64, HistoryError>;
 }
 
 #[cfg(test)]

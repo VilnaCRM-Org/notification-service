@@ -1,5 +1,4 @@
-//! The supervised loops under paused time: the consumer and the sweep, their pauses, their
-//! restarts and their stop.
+//! The supervised consumer under paused time: its pauses, its restarts and its stop.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -7,14 +6,11 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use history_application::{
-    RetentionDays, StoreNotifications, StorePorts, StoreSettings, SweepBatch, SweepExpired,
-    SweepSettings, UnreadNotifier,
+    HistoryTtl, StoreNotifications, StorePorts, StoreSettings, UnreadNotifier,
 };
 use history_domain::{
-    EventSource, HistoryError, HistoryMetrics, HistoryState, HistoryStatusSource as _,
-    Notification, NotificationId, OccurredAt, OwnerId, Parameters, SourceRecord, TypeCode,
+    EventSource, HistoryError, HistoryMetrics, HistoryState, HistoryStatusSource as _, SourceRecord,
 };
-use shared_domain::Clock;
 use test_support::clock::FixedClock;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
@@ -29,7 +25,6 @@ use super::HistoryBackground;
 use crate::history::{HistoryHealth, SourceFactory, StatusMetrics};
 
 const RETRY: Duration = Duration::from_secs(1);
-const INTERVAL: Duration = Duration::from_secs(60);
 const BATCH: usize = 5;
 const STORE_TIMEOUT: Duration = Duration::from_secs(7);
 
@@ -48,8 +43,8 @@ struct Fixture {
     health: Arc<HistoryHealth>,
 }
 
-/// The background over the fakes, with `source` for the consumer and `clock` for the sweep.
-fn background(source: SourceFactory, clock: Arc<dyn Clock>) -> (Fixture, HistoryBackground) {
+/// The background over the fakes, with `source` for the consumer.
+fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
     let repository = FakeNotificationRepository::new();
     let publisher = RecordingUnreadPublisher::new();
     let health = Arc::new(HistoryHealth::enabled());
@@ -62,7 +57,6 @@ fn background(source: SourceFactory, clock: Arc<dyn Clock>) -> (Fixture, History
         Arc::new(publisher.clone()),
         Arc::clone(&metrics),
     );
-    let retention = RetentionDays::new(30).unwrap();
     let store = StoreNotifications::new(
         StorePorts {
             repository: Arc::new(repository.clone()),
@@ -73,26 +67,14 @@ fn background(source: SourceFactory, clock: Arc<dyn Clock>) -> (Fixture, History
         history_application::HistoryTypes::parse("order.paid").unwrap(),
         StoreSettings {
             max_record_bytes: 4096,
-            retention,
+            ttl: HistoryTtl::new(Duration::from_hours(48)).unwrap(),
             store_timeout: STORE_TIMEOUT,
-        },
-    );
-    let sweep = SweepExpired::new(
-        Arc::new(repository.clone()),
-        metrics,
-        clock,
-        SweepSettings {
-            retention,
-            batch: SweepBatch::new(2).unwrap(),
-            pause: Duration::from_millis(10),
         },
     );
     let background = HistoryBackground {
         source,
         store,
         batch_max: BATCH,
-        sweep,
-        sweep_interval: INTERVAL,
         retry_delay: RETRY,
         health: Arc::clone(&health),
     };
@@ -106,27 +88,12 @@ fn background(source: SourceFactory, clock: Arc<dyn Clock>) -> (Fixture, History
     )
 }
 
-fn at_now() -> Arc<dyn Clock> {
-    Arc::new(FixedClock::at(now()))
-}
-
 fn paid(number: u32) -> SourceRecord {
     let text = format!(
         r#"{{"id":"00000000-0000-4000-8000-{number:012}","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","data":{{}}}}"#
     );
     SourceRecord {
         value: Some(text.into_bytes()),
-    }
-}
-
-fn expired(number: u8) -> Notification {
-    Notification {
-        id: NotificationId::parse(&format!("00000000-0000-0000-0000-{number:012}")).unwrap(),
-        owner: OwnerId::new("u1".to_owned()).unwrap(),
-        type_code: TypeCode::new("order.paid".to_owned()).unwrap(),
-        occurred_at: OccurredAt::parse("2026-01-01T00:00:00Z".to_owned()).unwrap(),
-        parameters: Parameters::default(),
-        read: false,
     }
 }
 
@@ -170,7 +137,7 @@ async fn stop(stop: &watch::Sender<bool>, mut tasks: JoinSet<()>) {
 async fn a_polled_batch_is_stored_committed_and_announced_and_the_history_becomes_ready() {
     let source = ScriptedEventSource::new();
     source.push_poll(Ok(vec![paid(1), paid(2)]));
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -192,7 +159,7 @@ async fn a_failed_round_is_logged_counted_and_retried_after_the_retry_delay() {
     let source = ScriptedEventSource::new();
     source.push_poll(Err(HistoryError::Unavailable));
     source.push_poll(Ok(vec![paid(1)]));
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -227,7 +194,7 @@ async fn a_consumer_that_fails_every_round_never_reports_running() {
     for _ in 0..4 {
         source.push_poll(Err(HistoryError::Unavailable));
     }
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -260,7 +227,7 @@ async fn a_dead_consumer_is_logged_counted_and_started_again_after_the_retry_del
         );
         Box::new(inner.clone())
     });
-    let (fixture, background) = background(factory, at_now());
+    let (fixture, background) = background(factory);
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -288,114 +255,10 @@ async fn a_dead_consumer_is_logged_counted_and_started_again_after_the_retry_del
     stop(&stopper, tasks).await;
 }
 
-/// A clock that panics on its first reading and then tells a fixed time: the first sweep dies.
-#[derive(Debug)]
-struct PanicsOnce {
-    read: AtomicBool,
-}
-
-impl Clock for PanicsOnce {
-    fn now(&self) -> SystemTime {
-        assert!(
-            self.read.swap(true, Ordering::Relaxed),
-            "the first sweep panics"
-        );
-        now()
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_dead_sweep_is_logged_counted_and_started_again_after_the_retry_delay() {
-    let (logs, _guard) = LogRecorder::install();
-    let clock = Arc::new(PanicsOnce {
-        read: AtomicBool::new(false),
-    });
-    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), clock);
-    fixture.repository.seed(expired(1));
-
-    let (stopper, tasks) = start(background);
-    settle().await;
-
-    assert_eq!(fixture.health.restarts(), 1);
-    assert_eq!(fixture.repository.row_count(), 1);
-    advance(RETRY).await;
-    assert_eq!(
-        fixture.repository.row_count(),
-        0,
-        "the second sweep removes it"
-    );
-    let died: Vec<_> = logs
-        .lines()
-        .into_iter()
-        .filter(|line| line.message == "history task died, restarting")
-        .collect();
-    assert_eq!(died.len(), 1);
-    assert_eq!(died[0].field("task"), Some("history-sweep"));
-    stop(&stopper, tasks).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_sweep_runs_at_the_start_and_then_every_interval() {
-    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), at_now());
-    fixture.repository.seed(expired(1));
-    fixture.repository.seed(expired(2));
-    fixture.repository.seed(expired(3));
-
-    let (stopper, tasks) = start(background);
-    settle().await;
-    let at_start = fixture.repository.calls();
-    advance(Duration::from_millis(10)).await;
-    let after_pauses = fixture.repository.row_count();
-    advance(INTERVAL.saturating_sub(Duration::from_millis(1))).await;
-    let before_interval = fixture.repository.calls();
-    advance(Duration::from_millis(1)).await;
-    let after_interval = fixture.repository.calls();
-
-    assert_eq!(at_start, 1, "the first statement of the first sweep");
-    assert_eq!(after_pauses, 0, "the sweep goes on until a short batch");
-    assert_eq!(before_interval, 2, "two statements: 2 rows, then 1 row");
-    assert_eq!(
-        after_interval, 3,
-        "the next sweep starts after the interval"
-    );
-    stop(&stopper, tasks).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_sweep_is_logged_counted_and_retried_after_the_retry_delay_not_the_interval() {
-    let (logs, _guard) = LogRecorder::install();
-    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), at_now());
-    fixture.repository.set_unavailable(true);
-
-    let (stopper, tasks) = start(background);
-    settle().await;
-    let first = fixture.repository.calls();
-    advance(RETRY.saturating_sub(Duration::from_millis(1))).await;
-    let before = fixture.repository.calls();
-    advance(Duration::from_millis(1)).await;
-    let after = fixture.repository.calls();
-
-    assert_eq!((first, before, after), (1, 1, 2));
-    assert_eq!(fixture.health.restarts(), 2);
-    assert!(!fixture.health.status().database_reachable);
-    let failed: Vec<_> = logs
-        .lines()
-        .into_iter()
-        .filter(|line| line.field("task") == Some("history-sweep"))
-        .collect();
-    assert!(
-        failed
-            .iter()
-            .all(|line| line.message == "history round failed, retrying")
-    );
-    assert_eq!(failed.len(), 2);
-    stop(&stopper, tasks).await;
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_round_in_flight_and_both_loops_at_once() {
     let source = ScriptedEventSource::new();
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -415,7 +278,7 @@ async fn a_stop_ends_a_round_in_flight_and_both_loops_at_once() {
 async fn a_stop_during_the_retry_pause_of_the_consumer_ends_it() {
     let source = ScriptedEventSource::new();
     source.push_poll(Err(HistoryError::Unavailable));
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -429,7 +292,7 @@ async fn a_stop_during_the_retry_pause_of_the_consumer_ends_it() {
 #[tokio::test(start_paused = true)]
 async fn a_stop_during_the_pause_after_a_dead_consumer_ends_the_supervisor() {
     let factory = SourceFactory::new(|| panic!("every start panics"));
-    let (fixture, background) = background(factory, at_now());
+    let (fixture, background) = background(factory);
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -438,19 +301,6 @@ async fn a_stop_during_the_pause_after_a_dead_consumer_ends_the_supervisor() {
     stop(&stopper, tasks).await;
 
     assert_eq!(fixture.health.restarts(), 1, "no start after the stop");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_stop_during_the_wait_for_the_next_sweep_ends_the_sweep() {
-    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), at_now());
-
-    let (stopper, tasks) = start(background);
-    settle().await;
-    let calls = fixture.repository.calls();
-    stop(&stopper, tasks).await;
-    advance(INTERVAL).await;
-
-    assert_eq!(fixture.repository.calls(), calls);
 }
 
 /// A source that tells whether it was dropped inside a runtime.
@@ -492,7 +342,7 @@ async fn the_source_is_dropped_inside_the_runtime_when_the_node_stops() {
             dropped_in_runtime: Arc::clone(&seen),
         })
     });
-    let (fixture, background) = background(factory, at_now());
+    let (fixture, background) = background(factory);
 
     let (stopper, tasks) = start(background);
     settle().await;
@@ -507,34 +357,13 @@ async fn the_source_is_dropped_inside_the_runtime_when_the_node_stops() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stop_cuts_a_sweep_that_waits_on_the_database_and_both_loops_end_at_once() {
-    let (fixture, background) = background(scripted(&ScriptedEventSource::new()), at_now());
-    fixture.repository.seed(expired(1));
-    fixture.repository.hang("delete_expired");
-
-    let (stopper, tasks) = start(background);
-    settle().await;
-    assert_eq!(fixture.repository.calls(), 1, "the statement is in flight");
-    let started = tokio::time::Instant::now();
-
-    stop(&stopper, tasks).await;
-
-    assert_eq!(
-        started.elapsed(),
-        Duration::ZERO,
-        "no waiting for the statement"
-    );
-    assert_eq!(fixture.repository.row_count(), 1, "nothing was removed");
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_store_that_never_answers_fails_the_round_and_the_consumer_is_not_running_until_one_succeeds()
  {
     let (logs, _guard) = LogRecorder::install();
     let source = ScriptedEventSource::new();
     source.push_poll(Ok(vec![paid(1)]));
     source.push_poll(Ok(vec![paid(1)]));
-    let (fixture, background) = background(scripted(&source), at_now());
+    let (fixture, background) = background(scripted(&source));
     fixture.repository.hang("store");
 
     let (stopper, tasks) = start(background);
