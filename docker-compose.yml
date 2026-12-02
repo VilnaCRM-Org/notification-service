@@ -65,8 +65,8 @@ services:
       # mount at /var/lib/postgresql/data. Naming the old path keeps the data in db_data for every DB_VERSION.
       # A change of the major version still needs a fresh volume or pg_upgrade.
       PGDATA: /var/lib/postgresql/data
-    ports:
-      - '127.0.0.1:${DB_PORT:-5432}:5432'
+    # No host port here: docker-compose.database-host.yml publishes it for the tests on the host (make
+    # ensure-database), so that two projects of this file can run side by side.
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:

@@ -29,8 +29,8 @@ ensure-deps: ensure-kafka
 # ---------------------------------------------------------------------------------------------------------------
 # Database of the notification history (ADR 0030)
 # ---------------------------------------------------------------------------------------------------------------
-ensure-database: ## Start PostgreSQL unless this shell is the development container
-	@[ "$(IN_DEV_CONTAINER)" = 1 ] || $(MAKE) --no-print-directory start-deps DEPS=database
+ensure-database: ## Start PostgreSQL with its host port unless this shell is the development container
+	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.database-host.yml up --detach --wait database
 
 migrate: ensure-database ## Apply all pending migrations to the development database
 	$(EXEC) cargo run --locked --quiet -p service -- migrate

@@ -1,0 +1,5 @@
+# The host port of PostgreSQL, for the tests that run on the host (make ensure-database). The development stack
+# (make start) does not read this file: the app reaches the database at database:5432 inside the compose network.
+services:
+  database:
+    ports: ['127.0.0.1:${DB_PORT:-5432}:5432']

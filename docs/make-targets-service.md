@@ -8,7 +8,7 @@ The targets that this service adds in `make/service.mk`, in the format of the ta
 | `ensure-kafka` | HOST | Docker | no | Start the Kafka brokers (plain and TLS) with their host listeners unless this shell is the development container |
 | `start` | HOST | Docker | no | Build missing or stale images, start the development environment and wait until it is healthy; this file adds `kafka-tls-dir` as its prerequisite, so that the development environment also starts the TLS test broker |
 | `kafka-tls-dir` | HOST | none | no | Create target/kafka-tls, where the TLS test broker writes its certificates and the tests read them |
-| `ensure-database` | HOST | Docker | no | Start PostgreSQL unless this shell is the development container |
+| `ensure-database` | HOST | Docker | no | Start PostgreSQL with its host port unless this shell is the development container |
 | `migrate` | CLASS TOOL | Docker | no | Apply all pending migrations to the development database |
 | `migrate-rollback` | CLASS TOOL | Docker | no | Revert the most recently applied migration |
 | `create-migration` | HOST | none | no | Create a reversible migration pair: name=<snake_case_description> |

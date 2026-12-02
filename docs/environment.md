@@ -67,7 +67,7 @@ Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIME
 | --- | --- | --- | --- | --- | --- |
 | `DB_VERSION` | string | `16` | no | compose (the tag of the `postgres` image of the `database` service) | none |
 | `DB_HOST` | host name | `localhost` | no | `.env` interpolation of `DATABASE_URL`; compose sets `database` inside containers | none |
-| `DB_PORT` | integer | `5432` | no | compose (the host port of `database`); `.env` interpolation of `DATABASE_URL`; compose sets `5432`, the port inside the compose network, in the `app` and `migrate` containers | none |
+| `DB_PORT` | integer | `5432` | no | compose (the host port of `database`, published by `docker-compose.database-host.yml`, which `make ensure-database` reads and `make start` does not); `.env` interpolation of `DATABASE_URL`; compose sets `5432`, the port inside the compose network, in the `app` and `migrate` containers | none |
 | `DB_NAME` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` (the test URL appends `_test`) | none |
 | `DB_USER` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
 | `DB_PASSWORD` | string | `local-dev-only` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
