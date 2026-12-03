@@ -632,6 +632,44 @@ async fn a_body_that_does_not_read_back_is_left_out_and_counted() {
     );
 }
 
+/// Puts a body that does not read back at the rank of the second of the day `seconds`, plus 500.
+async fn plant_garbage(user: &str, seconds: i64, id: &str) {
+    let midnight_ms = 1_796_126_400_000_i64 - 43_200_000;
+    let millis = midnight_ms.saturating_add(seconds.saturating_mul(1000));
+    let rank = millis.saturating_mul(2048).saturating_add(500);
+    let mut connection = raw().await;
+    let _: () = connection
+        .zadd(format!("nh:{{{user}}}:z"), id, rank)
+        .await
+        .unwrap();
+    let _: () = connection
+        .hset(format!("nh:{{{user}}}:b"), id, "garbage")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_body_that_does_not_read_back_never_hides_an_older_notification_from_a_page() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("holes");
+    let owner = owner(&user);
+    let batch: Vec<_> = (1..=5)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    plant_garbage(&user, 40_040, "00000000-0000-0000-0000-0000000000f1").await;
+    plant_garbage(&user, 40_030, "00000000-0000-0000-0000-0000000000f2").await;
+
+    let middle = bounded(store.list(&owner, None, 3)).await.unwrap();
+    let after = bounded(store.list(&owner, middle.last().map(|stored| stored.cursor), 3))
+        .await
+        .unwrap();
+
+    assert_eq!(ids(&middle), [5, 4, 3]);
+    assert_eq!(ids(&after), [2, 1]);
+    assert_eq!(walk(&store, &owner, 2).await, [5, 4, 3, 2, 1]);
+}
+
 // ---- the cluster ------------------------------------------------------------------------------
 
 /// The slot ranges of the three masters of the test cluster.

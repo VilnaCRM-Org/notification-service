@@ -175,19 +175,22 @@ impl ValkeyNotificationRepository {
         Ok(())
     }
 
-    /// The notifications of a page and the count of the bodies that were left out.
-    fn read_page(
+    /// One page as the script answers it; the bodies that were left out are counted.
+    async fn fetch_page(
         &self,
         owner: &OwnerId,
-        value: &Value,
-    ) -> Result<Vec<StoredNotification>, HistoryError> {
-        let Some(page) = reply::page(owner, value) else {
+        after: Option<i64>,
+        wanted: u32,
+    ) -> Result<reply::Page, HistoryError> {
+        let request = script::page(&OwnerKeys::of(owner), self.window(), after, wanted);
+        let value = self.run("list", &request).await?;
+        let Some(page) = reply::page(owner, &value) else {
             return Err(self.malformed("list"));
         };
         for _ in 0..page.invalid {
             self.metrics.skipped(SkipReason::Invalid);
         }
-        Ok(page.items)
+        Ok(page)
     }
 }
 
@@ -219,15 +222,24 @@ impl NotificationRepository for ValkeyNotificationRepository {
         before: Option<HistoryCursor>,
         limit: u32,
     ) -> Result<Vec<StoredNotification>, HistoryError> {
-        let keys = OwnerKeys::of(owner);
-        let request = script::page(
-            &keys,
-            self.window(),
-            before.map(HistoryCursor::value),
-            limit,
-        );
-        let value = self.run("list", &request).await?;
-        self.read_page(owner, &value)
+        let mut items: Vec<StoredNotification> = Vec::new();
+        let mut after = before.map(HistoryCursor::value);
+        loop {
+            let wanted = limit.saturating_sub(u32::try_from(items.len()).unwrap_or(u32::MAX));
+            let page = self.fetch_page(owner, after, wanted).await?;
+            let (raw, last_score) = (page.raw, page.last_score);
+            items.extend(page.items);
+            // A body that was left out must not hide an older notification: the walk goes on behind
+            // the last entry that the script answered until the page is full or the history ends.
+            let ended = raw < usize::try_from(wanted).unwrap_or(usize::MAX);
+            if ended || items.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+                return Ok(items);
+            }
+            let Some(last) = last_score else {
+                return Err(self.malformed("list"));
+            };
+            after = Some(last);
+        }
     }
 
     async fn unread_count(&self, owner: &OwnerId) -> Result<UnreadCount, HistoryError> {

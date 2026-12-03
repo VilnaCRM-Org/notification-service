@@ -108,6 +108,36 @@ fn an_empty_page_is_a_page() {
     let page = page(&owner(), &Value::Array(Vec::new())).unwrap();
 
     assert_eq!(page.items.len(), 0);
+    assert_eq!(page.raw, 0);
+    assert_eq!(page.last_score, None);
+}
+
+#[test]
+fn a_page_counts_every_entry_and_names_the_score_of_the_last_one_whatever_its_body() {
+    let value = Value::Array(
+        [
+            quad("3678452121600001", ID, body("2026-12-01T10:00:00Z"), "1"),
+            quad("3678452121600000", ID, b"garbage".to_vec(), "1"),
+        ]
+        .concat(),
+    );
+
+    let page = page(&owner(), &value).unwrap();
+
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.invalid, 1);
+    assert_eq!(page.raw, 2);
+    assert_eq!(page.last_score, Some(3_678_452_121_600_000));
+}
+
+#[test]
+fn a_last_score_that_is_no_integer_is_none_and_the_page_still_reads() {
+    let value = Value::Array(quad("x", ID, body("2026-12-01T10:00:00Z"), "1"));
+
+    let page = page(&owner(), &value).unwrap();
+
+    assert_eq!(page.raw, 1);
+    assert_eq!(page.last_score, None);
 }
 
 #[test]

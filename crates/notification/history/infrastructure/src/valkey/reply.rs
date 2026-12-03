@@ -15,6 +15,11 @@ pub struct Page {
     pub items: Vec<StoredNotification>,
     /// The number of bodies that the codec or the domain refused; they are left out.
     pub invalid: usize,
+    /// The number of entries that the script answered, the refused bodies included.
+    pub raw: usize,
+    /// The score of the last entry that the script answered, the refused bodies included: the
+    /// cursor from which the walk goes on. `None` for no entry or a score that is no integer.
+    pub last_score: Option<i64>,
 }
 
 /// An integer answer.
@@ -103,6 +108,11 @@ fn stored(
     })
 }
 
+/// The score of one quadruple of a page, as an integer.
+fn raw_score(quad: &[Value; 4]) -> Option<i64> {
+    std::str::from_utf8(bytes(&quad[0])?).ok()?.parse().ok()
+}
+
 /// The page of `owner` in `value`.
 #[must_use]
 pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
@@ -113,7 +123,11 @@ pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
     if !rest.is_empty() {
         return None;
     }
-    let mut page = Page::default();
+    let mut page = Page {
+        raw: quads.len(),
+        last_score: quads.last().and_then(raw_score),
+        ..Page::default()
+    };
     for quad in quads {
         match entry(owner, quad)? {
             Entry::Valid(item) => page.items.push(*item),

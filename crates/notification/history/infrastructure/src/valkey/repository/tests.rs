@@ -300,6 +300,67 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
     );
 }
 
+fn entry_of(score: &str, id: u128, body: &[u8]) -> Vec<redis::Value> {
+    let bulk = |bytes: &[u8]| redis::Value::BulkString(bytes.to_vec());
+    vec![
+        bulk(score.as_bytes()),
+        bulk(Uuid::from_u128(id).to_string().as_bytes()),
+        bulk(body),
+        bulk(b"1"),
+    ]
+}
+
+#[tokio::test]
+async fn a_page_that_lost_a_body_goes_on_behind_the_last_entry_until_it_is_full() {
+    let good = |n: u128| codec::encode(&notification("o", n, "2026-12-01T12:00:00Z"));
+    let first = [
+        entry_of("30", 1, &good(1)),
+        entry_of("20", 2, b"garbage"),
+        entry_of("10", 3, b"garbage"),
+    ]
+    .concat();
+    let second = [entry_of("9", 4, &good(4)), entry_of("8", 5, &good(5))].concat();
+    let (repository, metrics) = answering([
+        Ok(redis::Value::Array(first)),
+        Ok(redis::Value::Array(second)),
+    ]);
+
+    let listed = repository.list(&owner("o"), None, 3).await.unwrap();
+
+    let ids: Vec<u128> = listed
+        .iter()
+        .map(|stored| stored.notification.id.as_uuid().as_u128())
+        .collect();
+    assert_eq!(ids, [1, 4, 5]);
+    let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
+    let counted = metrics.calls().iter().filter(|c| **c == skipped).count();
+    assert_eq!(counted, 2);
+}
+
+#[tokio::test]
+async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
+    let first = [entry_of("30", 1, b"garbage"), entry_of("20", 2, b"garbage")].concat();
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Array(first)),
+        Ok(redis::Value::Array(Vec::new())),
+    ]);
+
+    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+
+    assert_eq!(listed.len(), 0);
+}
+
+#[tokio::test]
+async fn a_full_page_of_lost_bodies_with_no_readable_last_score_fails_the_list() {
+    let first = [entry_of("30", 1, b"garbage"), entry_of("x", 2, b"garbage")].concat();
+    let (repository, metrics) = answering([Ok(redis::Value::Array(first))]);
+
+    let outcome = repository.list(&owner("o"), None, 2).await;
+
+    assert_eq!(outcome, Err(HistoryError::Unavailable));
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 1);
+}
+
 #[tokio::test]
 async fn an_integer_is_the_count_the_mark_and_the_delete() {
     let (repository, _metrics) = answering([
