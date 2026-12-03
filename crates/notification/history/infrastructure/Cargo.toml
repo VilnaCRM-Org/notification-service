@@ -15,7 +15,7 @@ krafka.workspace = true
 redis.workspace = true
 shared-domain.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 

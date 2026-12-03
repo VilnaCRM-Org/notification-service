@@ -1,6 +1,7 @@
 //! The Valkey Cluster adapter of the store of notifications (ADR 0030).
 //!
 //! - [`codec`]: the body of a notification.
+//! - [`fanout`]: the bounded fan-out of the ingests of a batch.
 //! - [`key`]: the four keys of an owner, hash-tagged to one slot.
 //! - [`link`]: the cluster client, its connection and the time limits.
 //! - [`script`]: the Lua scripts and the requests that run them.
@@ -8,6 +9,7 @@
 //! - [`repository`]: [`ValkeyNotificationRepository`], the port.
 
 pub mod codec;
+pub mod fanout;
 pub mod key;
 pub mod link;
 pub mod reply;

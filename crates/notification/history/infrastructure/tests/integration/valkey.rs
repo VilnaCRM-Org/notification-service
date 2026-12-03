@@ -805,6 +805,41 @@ async fn a_node_that_does_not_own_the_slot_answers_moved_and_the_client_follows_
 }
 
 #[tokio::test]
+async fn a_batch_of_more_owners_than_the_limit_answers_in_the_order_of_the_batch() {
+    let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let users: Vec<String> = (0..150).map(|n| fresh(&format!("fan{n}"))).collect();
+    let batch: Vec<_> = users
+        .iter()
+        .flat_map(|user| {
+            [
+                notification(user, 1, NOON),
+                notification(user, 2, NOON),
+                notification(user, 1, NOON),
+            ]
+        })
+        .collect();
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let expected: Vec<_> = users
+        .iter()
+        .flat_map(|_| {
+            [
+                StoreOutcome::Stored,
+                StoreOutcome::Stored,
+                StoreOutcome::Duplicate,
+            ]
+        })
+        .collect();
+    assert_eq!(outcomes, expected);
+    for user in [&users[0], &users[75], &users[149]] {
+        let page = bounded(store.list(&owner(user), None, 10)).await.unwrap();
+        assert_eq!(ids(&page), [2, 1]);
+    }
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 0);
+}
+
+#[tokio::test]
 async fn concurrent_stores_of_one_owner_keep_the_cap_and_lose_nothing() {
     let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
     let store = std::sync::Arc::new(store);
