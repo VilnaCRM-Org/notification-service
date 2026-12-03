@@ -1,6 +1,7 @@
 //! The consumer group against the client's in-memory broker, with paused time.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use history_domain::{HistoryError, SourceRecord};
@@ -289,6 +290,35 @@ async fn a_rejoin_that_still_holds_the_old_assignment_with_stale_ends_reports_th
         1,
         "the old assignment is cached"
     );
+    assert_eq!(lags(&metrics).last(), Some(&3), "{:?}", lags(&metrics));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_fails_while_the_brokers_answer_offset_requests_still_reports_the_group_lag() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    bounded_test(source.commit()).await.unwrap();
+    assert_eq!(lags(&metrics).last(), Some(&0));
+    broker.produce(&["r3", "r4", "r5"]).await;
+    broker.fake.on(ApiKey::Fetch, |_| Control::Silence);
+    // The first request for the end offsets is the proof of silence and is not answered; the next
+    // ones, for the lag, are.
+    let asked = Arc::new(AtomicUsize::new(0));
+    broker.fake.on(ApiKey::ListOffsets, move |_| {
+        if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            Control::Silence
+        } else {
+            Control::Pass
+        }
+    });
+    tokio::time::advance(REQUEST_TIMEOUT + FETCH_WAIT + Duration::from_secs(1)).await;
+
+    let (result, _) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    tokio::time::sleep(REQUEST_TIMEOUT).await;
     assert_eq!(lags(&metrics).last(), Some(&3), "{:?}", lags(&metrics));
 }
 

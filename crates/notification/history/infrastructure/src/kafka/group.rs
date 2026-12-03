@@ -246,8 +246,15 @@ impl GroupSource {
         let limit = settings.request_timeout.saturating_add(settings.fetch_wait);
         let outcome = tokio::time::timeout(limit, self.fetched(&settings, max_records)).await;
         let (records, lag) = match outcome {
-            Ok(fetched) => fetched?,
-            Err(elapsed) => return Err(timed_out(elapsed)),
+            Ok(Ok(fetched)) => fetched,
+            Ok(Err(failure)) => {
+                self.report_failed_round(&settings);
+                return Err(failure);
+            }
+            Err(elapsed) => {
+                self.report_failed_round(&settings);
+                return Err(timed_out(elapsed));
+            }
         };
         report(self.metrics.as_ref(), lag);
         Ok(records
@@ -256,6 +263,36 @@ impl GroupSource {
                 value: record.value.map(Vec::from),
             })
             .collect())
+    }
+
+    /// Reports the lag after a poll that failed, as far as the brokers answer within one request
+    /// time-out: while the group rejoins after a broker restart every poll fails, and the gauge would
+    /// stay on its last value, which is 0 when the group was caught up before. The ask runs on its own
+    /// task and with a consumer that never joins the group, so that it neither delays the next round
+    /// nor holds up the rebalance. When nothing answers the gauge keeps its last value.
+    fn report_failed_round(&self, settings: &Arc<KafkaSettings>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut seen = self
+            .session
+            .as_ref()
+            .map_or_else(Vec::new, |session| session.progress.known());
+        seen.extend_from_slice(&self.known);
+        seen.sort_unstable();
+        seen.dedup();
+        let (connector, group) = (self.connector.clone(), self.group.clone());
+        let (settings, metrics) = (Arc::clone(settings), Arc::clone(&self.metrics));
+        runtime.spawn(async move {
+            let ask = async {
+                let kafka = connector.connect().await.ok()?;
+                let probe = kafka.consumer(group.as_str()).metrics_push(false).build();
+                let probe = bounded(settings.request_timeout, probe).await.ok()?;
+                rejoining_lag(&probe, &settings, &seen).await
+            };
+            let lag = tokio::time::timeout(settings.request_timeout, ask).await;
+            report(metrics.as_ref(), lag.unwrap_or(None));
+        });
     }
 
     /// Joins when there is no session, then rewinds, polls and answers the records and the lag.
