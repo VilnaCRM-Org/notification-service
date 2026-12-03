@@ -607,5 +607,7 @@ fn the_hash_and_the_body_calls_name_the_same_keys_and_arguments() {
     };
     assert!(tail(&by_hash).is_some_and(|rest| rest.starts_with("$8\r\nnh:{o}:z\r\n")));
     assert_eq!(tail(&by_hash), tail(&by_body));
-    assert!(!format!("{eval:?}").contains("nh:{o}"));
+    let text = format!("{eval:?}");
+    assert!(text.starts_with("Eval { script: \""), "{text}");
+    assert!(!text.contains("nh:{o}"));
 }
