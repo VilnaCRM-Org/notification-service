@@ -53,9 +53,9 @@ impl Answer {
 fn config(app_env: &str) -> Config {
     let args = ServeArgs {
         app_env: Some(app_env.to_owned()),
-        database: crate::cli::DatabaseArgs {
-            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
-            ..crate::cli::DatabaseArgs::default()
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
         },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
@@ -308,9 +308,9 @@ async fn the_probe_of_the_event_stream_follows_the_probes_of_the_adapters() {
 #[tokio::test]
 async fn the_configured_retry_delay_reaches_the_background() {
     let args = ServeArgs {
-        database: crate::cli::DatabaseArgs {
-            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
-            ..crate::cli::DatabaseArgs::default()
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
         },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
@@ -654,9 +654,9 @@ fn a_second_event_type_handler_is_a_duplicate_that_names_the_message() {
 #[tokio::test]
 async fn the_event_catalog_of_the_configuration_is_served() {
     let args = ServeArgs {
-        database: crate::cli::DatabaseArgs {
-            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
-            ..crate::cli::DatabaseArgs::default()
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
         },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
@@ -713,9 +713,9 @@ async fn the_status_of_a_node_without_a_tail_is_starting_and_catching_up() {
 #[tokio::test]
 async fn the_graphql_schema_carries_the_event_stream_state() {
     let args = ServeArgs {
-        database: crate::cli::DatabaseArgs {
-            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
-            ..crate::cli::DatabaseArgs::default()
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
         },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),

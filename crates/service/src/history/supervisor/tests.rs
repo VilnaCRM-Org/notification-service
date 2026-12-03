@@ -11,17 +11,18 @@ use history_application::{
 use history_domain::{
     EventSource, HistoryError, HistoryMetrics, HistoryState, HistoryStatusSource as _, SourceRecord,
 };
+use history_infrastructure::{ValkeyLink, ValkeyNotificationRepository};
 use test_support::clock::FixedClock;
 use test_support::history::{
-    FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
-    ScriptedEventSource,
+    FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
+    RecordingUnreadPublisher, ScriptedEventSource,
 };
 use test_support::log::LogRecorder;
 use tokio::sync::watch;
 use tokio::task::{JoinSet, yield_now};
 use tracing::Level;
 
-use super::HistoryBackground;
+use super::{HistoryBackground, PROBE_INTERVAL};
 use crate::history::{HistoryHealth, SourceFactory, StatusMetrics};
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -77,6 +78,7 @@ fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
         batch_max: BATCH,
         retry_delay: RETRY,
         health: Arc::clone(&health),
+        probe: None,
     };
     (
         Fixture {
@@ -389,4 +391,64 @@ async fn a_store_that_never_answers_fails_the_round_and_the_consumer_is_not_runn
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].field("task"), Some("history-consumer"));
     stop(&stopper, tasks).await;
+}
+
+/// A store over a cluster that nothing listens on, whose gauge feeds `health` and `recorder`.
+fn dead_store(
+    health: &Arc<HistoryHealth>,
+    recorder: &RecordingHistoryMetrics,
+) -> Arc<ValkeyNotificationRepository> {
+    let seeds = ["redis://127.0.0.1:1".to_owned()];
+    let link = ValkeyLink::new(
+        &seeds,
+        Duration::from_millis(200),
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let metrics: Arc<dyn HistoryMetrics> = Arc::new(StatusMetrics::new(
+        Arc::clone(health),
+        Arc::new(recorder.clone()),
+    ));
+    Arc::new(ValkeyNotificationRepository::new(
+        link,
+        Duration::from_hours(24),
+        100,
+        Arc::new(FixedClock::at(now())),
+        metrics,
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_probe_pings_at_once_and_every_interval_and_feeds_the_readiness() {
+    let source = ScriptedEventSource::new();
+    let (fixture, mut background) = background(scripted(&source));
+    let recorder = RecordingHistoryMetrics::new();
+    background.probe = Some(dead_store(&background.health, &recorder));
+    assert_eq!(fixture.health.status().state, HistoryState::Starting);
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+
+    let first = recorder.count(HistoryMetricCall::DatabaseUp(false));
+    assert_eq!(first, 1, "one ping at the start");
+    assert_eq!(fixture.health.status().state, HistoryState::Degraded);
+    assert!(!fixture.health.status().database_reachable);
+    advance(PROBE_INTERVAL).await;
+    assert_eq!(recorder.count(HistoryMetricCall::DatabaseUp(false)), 2);
+    stop(&stopper, tasks).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_pause_of_the_probe_ends_it() {
+    let source = ScriptedEventSource::new();
+    let (_fixture, mut background) = background(scripted(&source));
+    let recorder = RecordingHistoryMetrics::new();
+    background.probe = Some(dead_store(&background.health, &recorder));
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    stop(&stopper, tasks).await;
+
+    advance(PROBE_INTERVAL).await;
+    assert_eq!(recorder.count(HistoryMetricCall::DatabaseUp(false)), 1);
 }

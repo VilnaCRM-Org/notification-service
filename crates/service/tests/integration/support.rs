@@ -12,17 +12,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// Every variable of a valid configuration that has no default: the Kafka brokers and the database.
-pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 2] = [
-    ("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-    (
-        "DATABASE_URL",
-        "postgres://app:local-dev-only@127.0.0.1:5432/app",
-    ),
-];
+/// Every variable of a valid configuration that has no default: the Kafka brokers.
+pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 1] =
+    [("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")];
 
-/// URL that nothing listens on: the "unreachable database" case. No container is stopped.
-pub(crate) const DEAD_DATABASE_URL: &str = "postgres://app:unused@127.0.0.1:1/app";
+/// URL that nothing listens on: the "unreachable Valkey" case. No container is stopped.
+pub(crate) const DEAD_VALKEY_URL: &str = "redis://127.0.0.1:1";
 
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
@@ -120,19 +115,12 @@ pub(crate) fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// The URL of the database a `#[sqlx::test]` gave the test: its name from the server, the rest
-/// from `DATABASE_URL`.
-pub(crate) async fn database_url(pool: &sqlx::PgPool) -> String {
-    let name: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let base = from_environment("DATABASE_URL")
-        .expect("DATABASE_URL is not set; run the tests through `make`")
+/// The seed URLs of the Valkey Cluster of the test stack: `VALKEY_URLS`.
+pub(crate) fn valkey_urls() -> String {
+    from_environment("VALKEY_URLS")
+        .expect("VALKEY_URLS is not set; run the tests through `make`")
         .into_string()
-        .unwrap();
-    let (server, _database) = base.rsplit_once('/').unwrap();
-    format!("{server}/{name}")
+        .unwrap()
 }
 
 /// A listener on a free loopback port that accepts connections (the kernel does) and never
@@ -288,9 +276,9 @@ pub(crate) fn serve_with_soft_file_limit(
     started(scratch.service_with_soft_file_limit(soft, &["serve"], &all))
 }
 
-/// `variables` after the loopback host and the ephemeral port. There is no `DATABASE_URL` unless
+/// `variables` after the loopback host and the ephemeral port. There is no `VALKEY_URLS` unless
 /// a test names one: the notification history is disabled then, so the log of the node holds only
-/// what the tail and the server write. A test of the history names a database itself.
+/// what the tail and the server write. A test of the history names the cluster itself.
 fn serve_variables<'a>(variables: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
     all.extend_from_slice(variables);

@@ -55,6 +55,7 @@ fn history_adapters(
         registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
+        probe: None,
     }
 }
 
@@ -140,10 +141,10 @@ async fn a_history_whose_consumer_fails_never_fails_the_health_or_stops_the_node
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_production_wiring_has_history_adapters_exactly_when_a_database_is_configured() {
+async fn the_production_wiring_has_history_adapters_exactly_when_valkey_urls_are_configured() {
     let with = config("test");
     let mut without = config("test");
-    without.database = None;
+    without.valkey = None;
 
     let enabled = Adapters::connect(&with).await.unwrap();
     let disabled = Adapters::connect(&without).await.unwrap();
@@ -153,13 +154,13 @@ async fn the_production_wiring_has_history_adapters_exactly_when_a_database_is_c
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_database_url_that_cannot_be_parsed_stops_the_wiring_with_a_bootstrap_error() {
+async fn valkey_seeds_that_cannot_be_used_stop_the_wiring_with_a_bootstrap_error() {
     let mut broken = config("test");
-    broken.database.as_mut().unwrap().url = "not a url".to_owned();
+    broken.valkey.as_mut().unwrap().urls = vec!["not a url".to_owned()];
 
     let error = Adapters::connect(&broken).await.unwrap_err();
 
-    assert!(matches!(error, BootstrapError::Database(_)));
+    assert!(matches!(error, BootstrapError::Valkey(_)));
 }
 
 /// The unread count of owner `u1` as the router's GraphQL answers it.
@@ -201,6 +202,7 @@ fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnr
         registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
+        probe: None,
     });
     (
         router(adapters, &config_with_history()).unwrap(),
@@ -365,6 +367,7 @@ pub(super) fn exporting_adapters(source: &ScriptedEventSource) -> HistoryAdapter
         registry,
         health,
         store_timeout: Duration::from_secs(7),
+        probe: None,
     }
 }
 

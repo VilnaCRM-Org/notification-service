@@ -11,7 +11,6 @@ use history_infrastructure::PrometheusHistoryMetrics;
 use history_infrastructure::kafka::{KafkaSecurity, SaslMechanism};
 use rstest::rstest;
 use shared_domain::Clock;
-use shared_infrastructure::persistence::PostgresSettings;
 use test_support::clock::FixedClock;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
@@ -23,7 +22,7 @@ use super::{
     wire,
 };
 use crate::cli::{HistoryArgs, KafkaArgs, ServeArgs};
-use crate::config::Config;
+use crate::config::{Config, ValkeySettings};
 
 fn config(history: HistoryArgs) -> Config {
     Config::from_args(ServeArgs {
@@ -126,6 +125,7 @@ fn adapters() -> HistoryAdapters {
         registry: Arc::new(PrometheusHistoryMetrics::new()),
         health,
         store_timeout: Duration::from_secs(7),
+        probe: None,
     }
 }
 
@@ -233,44 +233,53 @@ async fn the_source_factory_makes_a_new_source_each_time() {
     drop((first, second));
 }
 
-fn database(url: &str) -> PostgresSettings {
-    PostgresSettings {
-        url: url.to_owned(),
-        max_connections: 2,
-        acquire_timeout: Duration::from_millis(200),
-        statement_timeout: Duration::from_secs(1),
+fn valkey(urls: &[&str]) -> ValkeySettings {
+    ValkeySettings {
+        urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+        connect_timeout: Duration::from_millis(200),
+        command_timeout: Duration::from_millis(300),
     }
 }
 
 #[tokio::test]
 async fn the_production_adapters_are_built_without_touching_the_network() {
     let config = config(HistoryArgs::default());
-    let database = database("postgres://app:unused@127.0.0.1:1/app");
+    let valkey = valkey(&["redis://127.0.0.1:1"]);
 
-    let adapters = connect(&config, &database).unwrap();
+    let adapters = connect(&config, &valkey).unwrap();
 
     assert_eq!(adapters.health.status().state, HistoryState::Starting);
+    assert!(adapters.probe.is_some());
     let source = adapters.source.make();
     drop(source);
-    // The pool is lazy: the first use is what finds the database unreachable.
+    // The client connects on first use: the first call is what finds the cluster unreachable.
     let failure = adapters.repository.unread_count(&owner()).await;
     assert_eq!(failure, Err(HistoryError::Unavailable));
     assert!(!adapters.health.status().database_reachable);
 }
 
 #[tokio::test]
-async fn a_database_url_that_cannot_be_parsed_is_a_bootstrap_error() {
+async fn the_store_timeout_allows_one_command_timeout_for_each_record_of_a_batch() {
     let config = config(HistoryArgs::default());
 
-    let error = connect(&config, &database("not a url")).unwrap_err();
+    let adapters = connect(&config, &valkey(&["redis://127.0.0.1:1"])).unwrap();
 
-    assert!(matches!(
-        error,
-        crate::bootstrap::BootstrapError::Database(_)
-    ));
+    assert_eq!(
+        adapters.store_timeout,
+        Duration::from_millis(300) * config.history.batch_max.get()
+    );
+}
+
+#[tokio::test]
+async fn seeds_that_cannot_be_used_are_a_bootstrap_error() {
+    let config = config(HistoryArgs::default());
+
+    let error = connect(&config, &valkey(&["not a url"])).unwrap_err();
+
+    assert!(matches!(error, crate::bootstrap::BootstrapError::Valkey(_)));
     assert_eq!(
         error.to_string(),
-        "the database settings of the notification history are invalid"
+        "the Valkey settings of the notification history are invalid"
     );
 }
 

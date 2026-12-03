@@ -273,12 +273,12 @@ async fn a_ready_binary_keeps_its_streams_through_a_broker_outage_and_continues_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_delivers_its_events() {
-    let mut topic = TestTopic::create("serve-no-database", 1).await;
+async fn a_binary_with_an_unreachable_valkey_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-valkey", 1).await;
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
     let mut all = variables(&bootstrap, &topic.name);
-    all.push(("DATABASE_URL", crate::support::DEAD_DATABASE_URL));
+    all.push(("VALKEY_URLS", crate::support::DEAD_VALKEY_URL));
     let server = serve(&scratch, &all);
     let address = local(server.port);
     wait_for(address, "state", &json!("ready")).await;
@@ -299,15 +299,15 @@ async fn a_binary_with_an_unreachable_database_starts_serves_its_health_and_deli
     assert_eq!(history["state"], "degraded");
     assert_eq!(
         history["databaseReachable"], false,
-        "the sweep found the database down"
+        "the probe found Valkey down"
     );
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.stderr, "");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_binary_without_a_database_url_starts_serves_its_health_and_delivers_its_events() {
-    let mut topic = TestTopic::create("serve-no-database-url", 1).await;
+async fn a_binary_without_valkey_urls_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-valkey-urls", 1).await;
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
     let server = serve(&scratch, &variables(&bootstrap, &topic.name));

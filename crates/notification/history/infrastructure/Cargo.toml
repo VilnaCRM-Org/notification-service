@@ -14,7 +14,6 @@ history-domain.workspace = true
 krafka.workspace = true
 redis.workspace = true
 shared-domain.workspace = true
-sqlx.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
@@ -23,7 +22,6 @@ uuid.workspace = true
 [dev-dependencies]
 krafka = { workspace = true, features = ["test-broker"] }
 rstest.workspace = true
-shared-infrastructure.workspace = true
 test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

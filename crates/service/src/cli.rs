@@ -3,7 +3,7 @@
 //! Every setting is an `Option<String>` bound to its environment variable, so clap never rejects a
 //! value: [`crate::config::Config::from_args`] parses and validates all of them and names the
 //! variable of every problem. `--help` names each variable and never prints a value, and the
-//! `Debug` output prints the value of a set secret, such as a password or a database URL, as
+//! `Debug` output prints the value of a set secret, such as a password or the Valkey URLs, as
 //! `<redacted>`. A secret flag takes the next
 //! token as its value even when it starts with `-`, so a usage error never names a secret.
 
@@ -26,8 +26,6 @@ pub struct Cli {
 pub enum Command {
     /// Validate the configuration, start logging, serve until SIGTERM or SIGINT, then drain.
     Serve(ServeArgs),
-    /// Wait for the database and apply the pending migrations, or revert the last one.
-    Migrate(MigrateArgs),
     /// Validate the configuration of `serve` without opening a socket or contacting a dependency.
     CheckConfig(ServeArgs),
     /// Write the REST API contract (YAML) to a file or to standard output.
@@ -38,52 +36,40 @@ pub enum Command {
     Healthcheck(HealthcheckArgs),
 }
 
-/// What `service migrate` does besides applying the pending migrations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
-pub enum MigrateAction {
-    /// Revert the most recently applied migration.
-    Revert,
-}
-
-/// Settings of the PostgreSQL pool.
+/// Settings of the Valkey Cluster of the notification history.
 #[derive(Clone, Default, Args)]
-pub struct DatabaseArgs {
-    /// `postgres://` or `postgresql://` URL of the database (required).
-    #[arg(long = "database-url", env = "DATABASE_URL", hide_env_values = true)]
-    pub url: Option<String>,
-    /// Upper bound of open connections, 1 to 100 (default 10).
+pub struct ValkeyArgs {
+    /// Comma-separated seed URLs of the cluster, all `redis://` or all `rediss://` (unset or blank
+    /// disables the notification history).
+    #[arg(long = "valkey-urls", env = "VALKEY_URLS", hide_env_values = true)]
+    pub urls: Option<String>,
+    /// How long a connection to the cluster may take, 100ms to 30s (default 2s).
     #[arg(
-        long = "database-max-connections",
-        env = "DATABASE_MAX_CONNECTIONS",
+        id = "valkey_connect_timeout",
+        long = "valkey-connect-timeout",
+        env = "VALKEY_CONNECT_TIMEOUT",
         hide_env_values = true
     )]
-    pub max_connections: Option<String>,
-    /// How long a caller waits for a free connection (default 2s).
+    pub connect_timeout: Option<String>,
+    /// How long one call to the cluster may take, 50ms to 10s (default 1s).
     #[arg(
-        long = "database-acquire-timeout",
-        env = "DATABASE_ACQUIRE_TIMEOUT",
+        id = "valkey_command_timeout",
+        long = "valkey-command-timeout",
+        env = "VALKEY_COMMAND_TIMEOUT",
         hide_env_values = true
     )]
-    pub acquire_timeout: Option<String>,
-    /// `statement_timeout` of every connection (default 5s).
-    #[arg(
-        long = "database-statement-timeout",
-        env = "DATABASE_STATEMENT_TIMEOUT",
-        hide_env_values = true
-    )]
-    pub statement_timeout: Option<String>,
+    pub command_timeout: Option<String>,
 }
 
-/// Every field as the derived `Debug` prints it, except the value of a set `DATABASE_URL`, which
-/// carries the password and is printed as `<redacted>`.
-impl fmt::Debug for DatabaseArgs {
+/// Every field as the derived `Debug` prints it, except the value of a set `VALKEY_URLS`, which
+/// may carry a password and is printed as `<redacted>`.
+impl fmt::Debug for ValkeyArgs {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("DatabaseArgs")
-            .field("url", &Redacted(self.url.as_deref()))
-            .field("max_connections", &self.max_connections)
-            .field("acquire_timeout", &self.acquire_timeout)
-            .field("statement_timeout", &self.statement_timeout)
+            .debug_struct("ValkeyArgs")
+            .field("urls", &Redacted(self.urls.as_deref()))
+            .field("connect_timeout", &self.connect_timeout)
+            .field("command_timeout", &self.command_timeout)
             .finish()
     }
 }
@@ -103,9 +89,9 @@ pub struct ServeArgs {
     /// `tracing` filter directives of the log output (default `info`).
     #[arg(long = "log-level", env = "LOG_LEVEL", hide_env_values = true)]
     pub log_level: Option<String>,
-    /// Settings of the PostgreSQL pool.
+    /// Settings of the Valkey Cluster of the notification history.
     #[command(flatten)]
-    pub database: DatabaseArgs,
+    pub valkey: ValkeyArgs,
     /// Timeout of one health probe (default 3s).
     #[arg(
         long = "health-probe-timeout",
@@ -376,7 +362,7 @@ pub struct StreamArgs {
     pub keep_alive: Option<String>,
 }
 
-/// Settings of the notification history. They only matter while `DATABASE_URL` is set; they are
+/// Settings of the notification history. They only matter while `VALKEY_URLS` is set; they are
 /// validated either way.
 #[derive(Debug, Clone, Default, Args)]
 pub struct HistoryArgs {
@@ -409,20 +395,6 @@ pub struct HistoryArgs {
     /// Most notifications an owner keeps, 10 to 100 (default 100).
     #[arg(long = "history-cap", env = "HISTORY_CAP", hide_env_values = true)]
     pub cap: Option<String>,
-}
-
-/// Settings of `migrate` and `migrate revert`.
-#[derive(Debug, Clone, Args)]
-pub struct MigrateArgs {
-    /// Settings of the PostgreSQL pool.
-    #[command(flatten)]
-    pub database: DatabaseArgs,
-    /// How long to wait for the database, one attempt per second (default 30s).
-    #[arg(long = "wait-timeout")]
-    pub wait_timeout: Option<String>,
-    /// Revert instead of apply.
-    #[command(subcommand)]
-    pub action: Option<MigrateAction>,
 }
 
 /// Arguments of `openapi-export` and `graphql-export`.

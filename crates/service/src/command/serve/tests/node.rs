@@ -30,9 +30,9 @@ pub(super) fn config(flags: &[&str]) -> Config {
     else {
         panic!("`serve` arguments expected");
     };
-    args.database
-        .url
-        .get_or_insert_with(|| "postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.valkey
+        .urls
+        .get_or_insert_with(|| "redis://127.0.0.1:1".to_owned());
     args.kafka
         .bootstrap_servers
         .get_or_insert_with(|| "localhost:9092".to_owned());

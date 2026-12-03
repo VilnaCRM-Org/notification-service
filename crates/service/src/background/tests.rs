@@ -508,6 +508,7 @@ fn dying_history() -> HistoryBackground {
         registry: Arc::new(PrometheusHistoryMetrics::new()),
         health: Arc::new(HistoryHealth::enabled()),
         store_timeout: Duration::from_secs(7),
+        probe: None,
     };
     let clock: Arc<dyn shared_domain::Clock> = Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH));
     wire(Some(adapters), &config, &clock).background.unwrap()

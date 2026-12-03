@@ -1,10 +1,11 @@
 //! The notification history of a node: its adapters, its readiness and the supervised background
 //! work of its consumer (ADR 0030).
 //!
-//! The history never reaches delivery. With `DATABASE_URL` unset there are no adapters, no
-//! background work and the owner operations answer the 503 problem; with it set, the pool is lazy,
-//! so a node starts while the database is down, and the loops here are supervised apart from the
-//! tail: the death of one is logged and restarted, never a stop of the node.
+//! The history never reaches delivery. With `VALKEY_URLS` unset there are no adapters, no
+//! background work and the owner operations answer the 503 problem; with it set, the cluster
+//! client connects on first use, so a node starts while Valkey is down, and the loops here are
+//! supervised apart from the tail: the death of one is logged and restarted, never a stop of the
+//! node.
 
 pub mod health;
 pub mod supervisor;
@@ -25,15 +26,14 @@ use history_domain::{
 };
 use history_infrastructure::kafka::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
 use history_infrastructure::{
-    GroupSource, PgNotificationRepository, PrometheusHistoryMetrics, UnreadProducer,
+    GroupSource, PrometheusHistoryMetrics, UnreadProducer, ValkeyLink, ValkeyNotificationRepository,
 };
 use shared_domain::Clock;
 use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
 
 use crate::bootstrap::BootstrapError;
-use crate::config::Config;
+use crate::config::{Config, ValkeySettings};
 pub use health::{HistoryHealth, StatusMetrics};
 pub use supervisor::HistoryBackground;
 
@@ -66,7 +66,7 @@ impl fmt::Debug for SourceFactory {
     }
 }
 
-/// The driven ports of the history, present while `DATABASE_URL` is set.
+/// The driven ports of the history, present while `VALKEY_URLS` is set.
 #[derive(Debug, Clone)]
 pub struct HistoryAdapters {
     /// The store of the notifications.
@@ -82,9 +82,12 @@ pub struct HistoryAdapters {
     pub registry: Arc<PrometheusHistoryMetrics>,
     /// The readiness the status route reports.
     pub health: Arc<HistoryHealth>,
-    /// The longest the store step of a batch may take: the acquire timeout plus the statement
-    /// timeout of the database.
+    /// The longest the store step of a batch may take: one command timeout for each owner a
+    /// batch can hold.
     pub store_timeout: Duration,
+    /// The store that the status probe sends a `PING` through; `None` for an adapter set without
+    /// a cluster.
+    pub probe: Option<Arc<ValkeyNotificationRepository>>,
 }
 
 /// What the composition root takes from the history: the state of its routes and its background
@@ -133,20 +136,20 @@ impl HistoryExposition {
     }
 }
 
-/// The production adapters of the history, on the `KAFKA_*` settings of the node.
+/// The production adapters of the history, on the `KAFKA_*` and `VALKEY_*` settings of the node.
 ///
-/// They are a lazy pool behind the store, the producer of the unread count and a factory of
-/// consumer-group sources. Nothing here touches the network: the pool and the clients connect when
-/// first used, so a node starts while PostgreSQL or the broker is down.
+/// They are the cluster client behind the store, the producer of the unread count and a factory
+/// of consumer-group sources. Nothing here touches the network: the clients connect when first
+/// used, so a node starts while Valkey or the broker is down.
 ///
 /// # Errors
 ///
-/// Returns [`BootstrapError::Database`] when the database URL cannot be parsed.
+/// Returns [`BootstrapError::Valkey`] when the seeds cannot be used.
 pub fn connect(
     config: &Config,
-    database: &PostgresSettings,
+    valkey: &ValkeySettings,
 ) -> Result<HistoryAdapters, BootstrapError> {
-    let pool = connect_lazy(database)?;
+    let link = ValkeyLink::new(&valkey.urls, valkey.connect_timeout, valkey.command_timeout)?;
     let health = Arc::new(HistoryHealth::enabled());
     let registry = Arc::new(PrometheusHistoryMetrics::new());
     let metrics: Arc<dyn HistoryMetrics> = Arc::new(StatusMetrics::new(
@@ -164,8 +167,15 @@ pub fn connect(
         config.history.batch_max,
     );
     let source_metrics = Arc::clone(&metrics);
+    let repository = Arc::new(ValkeyNotificationRepository::new(
+        link,
+        config.history.ttl.get(),
+        config.history.cap.get(),
+        Arc::new(SystemClock),
+        Arc::clone(&metrics),
+    ));
     Ok(HistoryAdapters {
-        repository: Arc::new(PgNotificationRepository::new(pool, Arc::clone(&metrics))),
+        repository: Arc::<ValkeyNotificationRepository>::clone(&repository),
         publisher: Arc::new(publisher),
         source: SourceFactory::new(move || {
             Box::new(GroupSource::new(
@@ -178,9 +188,8 @@ pub fn connect(
         metrics,
         registry,
         health,
-        store_timeout: database
-            .acquire_timeout
-            .saturating_add(database.statement_timeout),
+        store_timeout: valkey.command_timeout.saturating_mul(batch_max.get()),
+        probe: Some(repository),
     })
 }
 
@@ -293,6 +302,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
             batch_max: usize::try_from(settings.batch_max.get()).unwrap_or(usize::MAX),
             retry_delay: config.streams.retry_delay,
             health: adapters.health,
+            probe: adapters.probe,
         }),
     }
 }

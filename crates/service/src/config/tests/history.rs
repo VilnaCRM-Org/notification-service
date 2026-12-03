@@ -36,7 +36,7 @@ fn the_defaults_are_the_documented_ones() {
 #[test]
 fn the_history_is_validated_while_it_is_disabled() {
     let mut args = with_history(TTL, "0");
-    args.database.url = None;
+    args.valkey.urls = None;
 
     assert_eq!(variables(args), ["HISTORY_TTL"]);
 }

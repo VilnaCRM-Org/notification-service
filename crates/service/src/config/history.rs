@@ -1,6 +1,6 @@
 //! The settings of the notification history: the consumer group, the stored types and the
-//! time to live and the cap. They are validated whether or not `DATABASE_URL` enables the history, so that
-//! `check-config` finds a fault before a database is added.
+//! time to live and the cap. They are validated whether or not `VALKEY_URLS` enables the history, so that
+//! `check-config` finds a fault before a cluster is added.
 
 use std::time::Duration;
 

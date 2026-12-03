@@ -36,13 +36,11 @@ fn serve_takes_every_setting_as_a_flag() {
         "9000",
         "--log-level",
         "debug",
-        "--database-url",
-        "postgres://u@h/d",
-        "--database-max-connections",
-        "7",
-        "--database-acquire-timeout",
+        "--valkey-urls",
+        "redis://u@h:6379",
+        "--valkey-connect-timeout",
         "1s",
-        "--database-statement-timeout",
+        "--valkey-command-timeout",
         "2s",
         "--health-probe-timeout",
         "4s",
@@ -118,10 +116,9 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(args.app_host.as_deref(), Some("127.0.0.1"));
     assert_eq!(args.app_port.as_deref(), Some("9000"));
     assert_eq!(args.log_level.as_deref(), Some("debug"));
-    assert_eq!(args.database.url.as_deref(), Some("postgres://u@h/d"));
-    assert_eq!(args.database.max_connections.as_deref(), Some("7"));
-    assert_eq!(args.database.acquire_timeout.as_deref(), Some("1s"));
-    assert_eq!(args.database.statement_timeout.as_deref(), Some("2s"));
+    assert_eq!(args.valkey.urls.as_deref(), Some("redis://u@h:6379"));
+    assert_eq!(args.valkey.connect_timeout.as_deref(), Some("1s"));
+    assert_eq!(args.valkey.command_timeout.as_deref(), Some("2s"));
     assert_eq!(args.health_probe_timeout.as_deref(), Some("4s"));
     assert_eq!(args.http_request_timeout.as_deref(), Some("5s"));
     assert_eq!(args.http_max_body_bytes.as_deref(), Some("2048"));
@@ -248,13 +245,13 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
         sasl_password: Some("sasl-secret-value".to_owned()),
         ..KafkaArgs::default()
     };
-    let database = DatabaseArgs {
-        url: Some("postgres://app:database-secret-value@db/app".to_owned()),
-        ..DatabaseArgs::default()
+    let valkey = ValkeyArgs {
+        urls: Some("redis://:valkey-secret-value@cache:6379".to_owned()),
+        ..ValkeyArgs::default()
     };
     let args = ServeArgs {
         app_port: Some("9000".to_owned()),
-        database: database.clone(),
+        valkey: valkey.clone(),
         kafka: kafka.clone(),
         cors_allowed_origins: Some("*".to_owned()),
         ..ServeArgs::default()
@@ -263,12 +260,12 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
     let printed = format!("{args:?}");
 
     assert!(!printed.contains("sasl-secret-value"), "{printed}");
-    assert!(!printed.contains("database-secret-value"), "{printed}");
+    assert!(!printed.contains("valkey-secret-value"), "{printed}");
     assert_eq!(
         printed,
         format!(
             "ServeArgs {{ app_env: None, app_host: None, app_port: Some(\"9000\"), log_level: None, \
-             database: {database:?}, \
+             valkey: {valkey:?}, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
              history: {:?}, \
@@ -281,23 +278,21 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
 }
 
 #[test]
-fn the_debug_output_of_the_database_arguments_changes_only_the_url() {
-    let args = DatabaseArgs {
-        url: Some("postgres://app:database-secret-value@db/app".to_owned()),
-        max_connections: Some("7".to_owned()),
-        acquire_timeout: Some("1s".to_owned()),
-        statement_timeout: Some("2s".to_owned()),
+fn the_debug_output_of_the_valkey_arguments_changes_only_the_urls() {
+    let args = ValkeyArgs {
+        urls: Some("redis://:valkey-secret-value@cache:6379".to_owned()),
+        connect_timeout: Some("1s".to_owned()),
+        command_timeout: Some("2s".to_owned()),
     };
 
     assert_eq!(
         format!("{args:?}"),
-        "DatabaseArgs { url: Some(<redacted>), max_connections: Some(\"7\"), \
-         acquire_timeout: Some(\"1s\"), statement_timeout: Some(\"2s\") }"
+        "ValkeyArgs { urls: Some(<redacted>), connect_timeout: Some(\"1s\"), \
+         command_timeout: Some(\"2s\") }"
     );
     assert_eq!(
-        format!("{:?}", DatabaseArgs::default()),
-        "DatabaseArgs { url: None, max_connections: None, acquire_timeout: None, \
-         statement_timeout: None }"
+        format!("{:?}", ValkeyArgs::default()),
+        "ValkeyArgs { urls: None, connect_timeout: None, command_timeout: None }"
     );
 }
 
@@ -323,23 +318,6 @@ fn the_debug_output_shows_an_unset_secret_as_none() {
 
     assert!(printed.contains("sasl_password: None"), "{printed}");
     assert!(!printed.contains("<redacted>"), "{printed}");
-}
-
-#[test]
-fn migrate_applies_by_default_and_reverts_on_request() {
-    let apply = parse(&["migrate", "--wait-timeout", "5s", "--database-url", "u"]).unwrap();
-    let revert = parse(&["migrate", "revert"]).unwrap();
-
-    let Command::Migrate(apply) = apply.command else {
-        panic!("expected migrate");
-    };
-    assert_eq!(apply.action, None);
-    assert_eq!(apply.wait_timeout.as_deref(), Some("5s"));
-    assert_eq!(apply.database.url.as_deref(), Some("u"));
-    let Command::Migrate(revert) = revert.command else {
-        panic!("expected migrate");
-    };
-    assert_eq!(revert.action, Some(MigrateAction::Revert));
 }
 
 #[test]
@@ -395,7 +373,7 @@ fn healthcheck_takes_a_port_and_a_host() {
 
 #[rstest]
 #[case(&["frobnicate"], ErrorKind::InvalidSubcommand)]
-#[case(&["migrate", "frobnicate"], ErrorKind::InvalidSubcommand)]
+#[case(&["migrate"], ErrorKind::InvalidSubcommand)]
 #[case(&["serve", "--frobnicate"], ErrorKind::UnknownArgument)]
 #[case(&["--frobnicate"], ErrorKind::UnknownArgument)]
 #[case(&[], ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand)]
@@ -452,10 +430,6 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "APP_HOST",
         "APP_PORT",
         "CORS_ALLOWED_ORIGINS",
-        "DATABASE_ACQUIRE_TIMEOUT",
-        "DATABASE_MAX_CONNECTIONS",
-        "DATABASE_STATEMENT_TIMEOUT",
-        "DATABASE_URL",
         "EVENT_MAX_DATA_BYTES",
         "EVENT_REPLAY_MAX_EVENTS",
         "EVENT_REPLAY_PERMITS",
@@ -491,6 +465,9 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "SHUTDOWN_GRACE_PERIOD",
         "STREAM_KEEP_ALIVE",
         "SUBSCRIBER_BUFFER",
+        "VALKEY_COMMAND_TIMEOUT",
+        "VALKEY_CONNECT_TIMEOUT",
+        "VALKEY_URLS",
     ];
     expected.sort_unstable();
     assert_eq!(variables, expected);
@@ -511,41 +488,6 @@ fn the_serve_help_lists_every_variable() {
         let variable = argument.get_env().unwrap().to_string_lossy();
         assert!(help.contains(&format!("[env: {variable}]")));
     }
-}
-
-#[test]
-fn the_migrate_settings_are_bound_to_their_variables() {
-    let migrate = Cli::command();
-    let migrate = migrate.find_subcommand("migrate").unwrap();
-
-    let mut variables: Vec<String> = migrate
-        .get_arguments()
-        .filter_map(|argument| argument.get_env())
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect();
-    variables.sort();
-
-    assert_eq!(
-        variables,
-        [
-            "DATABASE_ACQUIRE_TIMEOUT",
-            "DATABASE_MAX_CONNECTIONS",
-            "DATABASE_STATEMENT_TIMEOUT",
-            "DATABASE_URL",
-        ]
-    );
-    let wait = migrate
-        .get_arguments()
-        .find(|argument| argument.get_id() == "wait_timeout")
-        .unwrap();
-    assert_eq!(wait.get_long(), Some("wait-timeout"));
-    assert!(wait.get_env().is_none());
-    assert!(
-        migrate
-            .get_arguments()
-            .filter(|argument| argument.get_env().is_some())
-            .all(Arg::is_hide_env_values_set)
-    );
 }
 
 #[test]

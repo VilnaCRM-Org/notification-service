@@ -57,7 +57,7 @@ pub struct Adapters {
     pub topic_tail: Box<dyn TopicTail>,
     /// Reader of pages of older records of the event topic, shared by the replays.
     pub topic_replay: Arc<dyn TopicReplay>,
-    /// The ports of the notification history; `None` while `DATABASE_URL` is unset, which
+    /// The ports of the notification history; `None` while `VALKEY_URLS` is unset, which
     /// disables the history without touching delivery.
     pub history: Option<HistoryAdapters>,
 }
@@ -68,23 +68,23 @@ pub enum BootstrapError {
     /// A message has two handlers.
     #[error(transparent)]
     DuplicateHandler(#[from] DuplicateHandler),
-    /// The database URL of the history cannot be parsed.
-    #[error("the database settings of the notification history are invalid")]
-    Database(#[from] sqlx::Error),
+    /// The Valkey seeds of the history cannot be used.
+    #[error("the Valkey settings of the notification history are invalid")]
+    Valkey(#[from] history_infrastructure::LinkError),
 }
 
 impl Adapters {
     /// The production wiring: an in-process cache behind the cache probe, the in-process event
-    /// bus, the three readers of the event topic and, with `DATABASE_URL`, the adapters of the
+    /// bus, the three readers of the event topic and, with `VALKEY_URLS`, the adapters of the
     /// notification history.
     ///
     /// Nothing here touches the network, so the future is ready at once; each reader of the topic
-    /// connects when it is first called and the pool of the history is lazy. The start-up path
+    /// connects when it is first called and the cluster client of the history is lazy. The start-up path
     /// awaits it, so an adapter that must connect first needs no caller change.
     ///
     /// # Errors
     ///
-    /// Returns [`BootstrapError::Database`] when the database URL cannot be parsed, which a
+    /// Returns [`BootstrapError::Valkey`] when the seeds cannot be used, which a
     /// validated configuration never holds.
     pub fn connect(config: &Config) -> impl Future<Output = Result<Self, BootstrapError>> + use<> {
         std::future::ready(Self::wired(config))
@@ -93,8 +93,8 @@ impl Adapters {
     fn wired(config: &Config) -> Result<Self, BootstrapError> {
         let cache = Arc::new(MokaCache::new());
         let topic = KafkaTopic::new(config.kafka.clone());
-        let history = (config.database.as_ref())
-            .map(|database| history::connect(config, database))
+        let history = (config.valkey.as_ref())
+            .map(|valkey| history::connect(config, valkey))
             .transpose()?;
         Ok(Self {
             probes: vec![Arc::new(CacheProbe::new(cache))],
@@ -280,7 +280,7 @@ pub struct Application {
 /// It registers every handler, builds the query bus, the event stream, the history, the state, the
 /// `GraphQL` schema and the router with its middleware. Nothing here touches the network. The
 /// health probes are those of `adapters` followed by the probe of the event stream; the history
-/// has no probe, so a database outage never fails the health answer.
+/// has no probe, so a Valkey outage never fails the health answer.
 ///
 /// # Errors
 ///

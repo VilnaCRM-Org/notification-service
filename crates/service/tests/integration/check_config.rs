@@ -5,18 +5,17 @@ use rstest::rstest;
 
 use crate::support::{Scratch, VALID_ENVIRONMENT, stderr, stdout};
 
-const FULL_ENVIRONMENT: [(&str, &str); 35] = [
+const FULL_ENVIRONMENT: [(&str, &str); 34] = [
     ("APP_ENV", "dev"),
     ("APP_HOST", "127.0.0.1"),
     ("APP_PORT", "0"),
     ("LOG_LEVEL", "debug"),
     (
-        "DATABASE_URL",
-        "postgresql://app:local-dev-only@db:5432/app",
+        "VALKEY_URLS",
+        "rediss://app:local-dev-only@valkey-1:6379,rediss://app:local-dev-only@valkey-2:6379",
     ),
-    ("DATABASE_MAX_CONNECTIONS", "20"),
-    ("DATABASE_ACQUIRE_TIMEOUT", "1s"),
-    ("DATABASE_STATEMENT_TIMEOUT", "3s"),
+    ("VALKEY_CONNECT_TIMEOUT", "1s"),
+    ("VALKEY_COMMAND_TIMEOUT", "300ms"),
     ("HEALTH_PROBE_TIMEOUT", "2s"),
     ("HTTP_REQUEST_TIMEOUT", "5s"),
     ("HTTP_MAX_BODY_BYTES", "2048"),
@@ -79,8 +78,8 @@ fn flags_replace_variables() {
             "check-config",
             "--kafka-bootstrap-servers",
             "a:9092",
-            "--database-url",
-            "postgres://app@db/app",
+            "--valkey-urls",
+            "redis://valkey:6379",
         ],
         &[],
     );
@@ -124,7 +123,6 @@ fn a_readable_ca_file_with_a_tls_protocol_is_accepted() {
     let path = scratch.path().join("ca.pem");
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_SECURITY_PROTOCOL", "sasl_ssl"),
         ("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
         ("KAFKA_SASL_USERNAME", "notification-service"),
@@ -150,7 +148,6 @@ fn an_unusable_ca_file_fails_check_config_without_its_path(
     let path = scratch.path().join(name);
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_SECURITY_PROTOCOL", "ssl"),
         ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
     ];
@@ -170,7 +167,6 @@ fn serve_refuses_to_start_with_an_unreadable_ca_file() {
     let path = scratch.path().join("ca-missing.pem");
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_SECURITY_PROTOCOL", "ssl"),
         ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
     ];
@@ -192,7 +188,6 @@ fn a_ca_file_without_a_tls_protocol_is_rejected() {
     let path = scratch.path().join("ca.pem");
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_TLS_CA_FILE", path.to_str().unwrap()),
     ];
 
@@ -210,7 +205,6 @@ fn an_origin_with_a_malformed_host_is_named_without_its_value() {
     let scratch = Scratch::new();
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("CORS_ALLOWED_ORIGINS", "http://exa mple:4566"),
     ];
 
@@ -233,11 +227,7 @@ fn an_origin_with_a_malformed_host_is_named_without_its_value() {
 #[case("6s")]
 fn a_fetch_wait_outside_its_range_is_rejected(#[case] value: &str) {
     let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("KAFKA_FETCH_MAX_WAIT", value),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], ("KAFKA_FETCH_MAX_WAIT", value)];
 
     let output = scratch.run(&["check-config"], &variables);
 
@@ -264,7 +254,6 @@ fn a_grace_period_not_longer_than_the_keep_alive_is_rejected_and_named(
     let scratch = Scratch::new();
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("SHUTDOWN_GRACE_PERIOD", grace),
         ("STREAM_KEEP_ALIVE", keep_alive),
     ];
@@ -281,7 +270,6 @@ fn serve_refuses_to_start_when_the_grace_period_is_not_longer_than_the_keep_aliv
     let scratch = Scratch::new();
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("SHUTDOWN_GRACE_PERIOD", "15s"),
         ("STREAM_KEEP_ALIVE", "15s"),
     ];
@@ -308,10 +296,7 @@ fn serve_refuses_to_start_when_the_grace_period_is_not_longer_than_the_keep_aliv
 fn check_config_accepts_the_defaults_of_both_variables() {
     let scratch = Scratch::new();
 
-    let output = scratch.run(
-        &["check-config"],
-        &[VALID_ENVIRONMENT[0], VALID_ENVIRONMENT[1]],
-    );
+    let output = scratch.run(&["check-config"], &VALID_ENVIRONMENT);
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "configuration OK\n");
@@ -335,11 +320,7 @@ fn distinct_names(count: usize) -> String {
 #[case::a_thousand_and_one(&distinct_names(1_001))]
 fn check_config_rejects_invalid_event_types_without_their_value(#[case] value: &str) {
     let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("EVENT_TYPES", value),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], ("EVENT_TYPES", value)];
 
     let output = scratch.run(&["check-config"], &variables);
 
@@ -353,11 +334,7 @@ fn check_config_rejects_invalid_event_types_without_their_value(#[case] value: &
 #[case::invalid_name("secret.a,Secret.B")]
 fn serve_rejects_invalid_event_types_without_their_value(#[case] value: &str) {
     let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("EVENT_TYPES", value),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], ("EVENT_TYPES", value)];
 
     let output = scratch.run(&["serve"], &variables);
 
@@ -383,11 +360,7 @@ fn serve_rejects_invalid_event_types_without_their_value(#[case] value: &str) {
 fn check_config_accepts_a_thousand_distinct_event_types() {
     let scratch = Scratch::new();
     let names = distinct_names(1_000);
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("EVENT_TYPES", names.as_str()),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], ("EVENT_TYPES", names.as_str())];
 
     let output = scratch.run(&["check-config"], &variables);
 
@@ -432,11 +405,7 @@ fn check_config_names_one_invalid_stream_variable_without_its_value(
     #[case] reason: &str,
 ) {
     let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        (variable, value),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], (variable, value)];
 
     let output = scratch.run(&["check-config"], &variables);
 
@@ -450,7 +419,6 @@ fn check_config_reports_the_rules_between_kafka_variables_last() {
     let scratch = Scratch::new();
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_CONNECT_TIMEOUT", "4s"),
         ("KAFKA_REQUEST_TIMEOUT", "3s"),
         ("KAFKA_SECURITY_PROTOCOL", "sasl_ssl"),
@@ -475,7 +443,6 @@ fn the_sasl_password_is_never_printed_by_check_config_or_serve() {
     let scratch = Scratch::new();
     let variables = [
         VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
         ("KAFKA_SECURITY_PROTOCOL", "sasl_ssl"),
         ("KAFKA_SASL_MECHANISM", "PLAIN"),
         ("KAFKA_SASL_USERNAME", "reader"),
@@ -523,10 +490,9 @@ fn the_help_lists_every_flag_and_never_a_value() {
         "--app-host",
         "--app-port",
         "--log-level",
-        "--database-url",
-        "--database-max-connections",
-        "--database-acquire-timeout",
-        "--database-statement-timeout",
+        "--valkey-urls",
+        "--valkey-connect-timeout",
+        "--valkey-command-timeout",
         "--health-probe-timeout",
         "--http-request-timeout",
         "--http-max-body-bytes",
@@ -543,9 +509,9 @@ fn the_help_lists_every_flag_and_never_a_value() {
     // unifies it in), so the label is matched with its whitespace collapsed.
     let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("[env: KAFKA_BOOTSTRAP_SERVERS]"));
-    assert!(words.contains("[env: DATABASE_URL]"));
+    assert!(words.contains("[env: VALKEY_URLS]"));
     assert!(stdout(&root).contains("check-config"));
-    assert!(stdout(&root).contains("migrate"));
+    assert!(!stdout(&root).contains("migrate"));
 }
 
 #[test]
@@ -580,7 +546,7 @@ fn the_env_file_of_the_working_directory_is_loaded() {
     let scratch = Scratch::new();
     scratch.write(
         ".env",
-        "PORT_BASE=9000\nAPP_PORT=${PORT_BASE}\nKAFKA_BOOTSTRAP_SERVERS=localhost:9092\nDATABASE_URL=postgres://app@db/app\n",
+        "PORT_BASE=9000\nAPP_PORT=${PORT_BASE}\nKAFKA_BOOTSTRAP_SERVERS=localhost:9092\nVALKEY_URLS=redis://valkey:6379\n",
     );
 
     let output = scratch.run(&["check-config"], &[]);
@@ -596,20 +562,12 @@ fn the_process_environment_wins_over_the_env_file() {
 
     let invalid_in_the_process = scratch.run(
         &["check-config"],
-        &[
-            VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
-            ("APP_PORT", "not-a-port"),
-        ],
+        &[VALID_ENVIRONMENT[0], ("APP_PORT", "not-a-port")],
     );
     scratch.write(".env", "APP_PORT=not-a-port\n");
     let valid_in_the_process = scratch.run(
         &["check-config"],
-        &[
-            VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
-            ("APP_PORT", "9001"),
-        ],
+        &[VALID_ENVIRONMENT[0], ("APP_PORT", "9001")],
     );
 
     assert_eq!(invalid_in_the_process.status.code(), Some(2));
@@ -670,13 +628,13 @@ fn a_failed_write_of_the_help_exits_1() {
 }
 
 #[test]
-fn a_configuration_without_a_database_url_is_valid() {
+fn a_configuration_without_valkey_urls_is_valid() {
     let scratch = Scratch::new();
 
     let missing = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
     let blank = scratch.run(
         &["check-config"],
-        &[VALID_ENVIRONMENT[0], ("DATABASE_URL", "")],
+        &[VALID_ENVIRONMENT[0], ("VALKEY_URLS", "")],
     );
 
     for output in [missing, blank] {
@@ -687,20 +645,20 @@ fn a_configuration_without_a_database_url_is_valid() {
 }
 
 #[test]
-fn an_invalid_database_url_is_named_without_its_value() {
+fn invalid_valkey_urls_are_named_without_their_value() {
     let scratch = Scratch::new();
 
     let output = scratch.run(
         &["check-config"],
         &[
             VALID_ENVIRONMENT[0],
-            ("DATABASE_URL", "mysql://app:hunter2@db/app"),
+            ("VALKEY_URLS", "mysql://app:hunter2@db/app"),
         ],
     );
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stderr(&output),
-        "DATABASE_URL: must be a postgres:// or postgresql:// URL\n"
+        "VALKEY_URLS: must be a comma-separated list of redis:// URLs or of rediss:// URLs\n"
     );
 }

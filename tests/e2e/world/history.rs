@@ -1,15 +1,14 @@
 //! The notification history in a scenario: the users of the scenario, the notifications it writes
-//! to its topic or straight into the table, the REST requests of an owner and the unread count
+//! to its topic, the REST requests of an owner and the unread count
 //! that reaches the stream of its owner.
 //!
-//! The suite shares one database, so every name that a scenario gives a user is made unique with
+//! The suite shares one Valkey Cluster, so every name that a scenario gives a user is made unique with
 //! a suffix of its own, and every scenario reads its topic with a consumer group of its own.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 
 use super::{AppWorld, STATUS_POLL, STREAM_TIMEOUT, percent_encoded};
 
@@ -25,8 +24,6 @@ const UNREAD_SEARCH: usize = 20;
 /// What the scenario keeps about the history.
 #[derive(Debug, Default)]
 pub(super) struct HistoryWorld {
-    /// The connection to the database of the stack, opened by the first step that needs it.
-    pool: Option<PgPool>,
     /// The suffix of the users and the consumer group of the scenario.
     suffix: Option<String>,
     /// The ids that the collecting step read from the pages so far.
@@ -50,14 +47,9 @@ fn resolve_ids(path: &str) -> String {
     format!("{head}{}{tail}", notification_id(number))
 }
 
-/// The database of the stack, as the environment of the run names it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the end-to-end suite runs against the database that the environment of the stack names"
-)]
-fn stack_database() -> String {
-    std::env::var("DATABASE_URL")
-        .expect("DATABASE_URL is not set; run the suite through `make e2e-tests`")
+/// `time` as the `occurredAt` of a record.
+fn occurred_at(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 #[expect(
@@ -84,30 +76,6 @@ impl AppWorld {
         format!("{name}-{}", self.history_suffix())
     }
 
-    /// The connection to the database of the stack.
-    async fn database(&mut self) -> &PgPool {
-        if self.history.pool.is_none() {
-            let pool = PgPoolOptions::new()
-                .max_connections(2)
-                .acquire_timeout(STREAM_TIMEOUT)
-                .connect(&stack_database())
-                .await
-                .expect("the database of the stack is reachable");
-            self.history.pool = Some(pool);
-        }
-        self.history.pool.as_ref().expect("a pool")
-    }
-
-    /// The time of the database now, as the `occurredAt` of a record.
-    async fn database_now(&mut self) -> String {
-        sqlx::query_scalar(
-            r#"SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
-        )
-        .fetch_one(self.database().await)
-        .await
-        .expect("the database tells the time")
-    }
-
     /// Lets the history keep `event_type` with the allow-listed `members`, and read the topic with
     /// a consumer group of the scenario.
     pub(crate) fn keep_in_history(&mut self, event_type: &str, members: &str) {
@@ -127,15 +95,15 @@ impl AppWorld {
     ) {
         let user = self.history_user(user);
         let id = notification_id(number);
-        let occurred_at = self.database_now().await;
+        let occurred_at = occurred_at(Timestamp::now());
         self.write(format!(
             r#"{{"id":"{id}","type":"{event_type}","occurredAt":"{occurred_at}","userId":"{user}","data":{data}}}"#
         ))
         .await;
     }
 
-    /// Stores the notification numbered `number` of `user` in the table, as if it had occurred
-    /// `days` days ago.
+    /// Writes the record numbered `number` of `user` to the topic, as if it had occurred `days`
+    /// days ago.
     pub(crate) async fn insert_notification(
         &mut self,
         number: u64,
@@ -144,17 +112,18 @@ impl AppWorld {
         days: i32,
     ) {
         let user = self.history_user(user);
-        sqlx::query(
-            "INSERT INTO notifications (owner_id, id, type, occurred_at) \
-             VALUES ($1, $2::uuid, $3, now() - make_interval(days => $4))",
-        )
-        .bind(user)
-        .bind(notification_id(number))
-        .bind(event_type)
-        .bind(days)
-        .execute(self.database().await)
-        .await
-        .expect("the notification is stored");
+        let id = notification_id(number);
+        let age = SignedDuration::from_hours(24)
+            .checked_mul(days)
+            .expect("the age fits a duration");
+        let then = Timestamp::now()
+            .checked_sub(age)
+            .expect("the time lies in the range of a timestamp");
+        let occurred_at = occurred_at(then);
+        self.write(format!(
+            r#"{{"id":"{id}","type":"{event_type}","occurredAt":"{occurred_at}","userId":"{user}","data":{{}}}}"#
+        ))
+        .await;
     }
 
     /// Sends `method` `path` as the user `user`: the `userId` parameter is added, and the token

@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use rstest::rstest;
 
 use super::*;
-use crate::cli::HistoryArgs;
+use crate::cli::{HistoryArgs, ValkeyArgs};
 
-/// The arguments with only the required `DATABASE_URL` and `KAFKA_BOOTSTRAP_SERVERS` set.
+/// The arguments with the Valkey seeds and the required `KAFKA_BOOTSTRAP_SERVERS` set.
 fn valid() -> ServeArgs {
     ServeArgs {
-        database: DatabaseArgs {
-            url: Some("postgres://app:secret@db:5432/app".to_owned()),
-            ..DatabaseArgs::default()
+        valkey: ValkeyArgs {
+            urls: Some("redis://:secret@cache-1:6379,redis://:secret@cache-2:6379".to_owned()),
+            ..ValkeyArgs::default()
         },
         kafka: KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
@@ -81,17 +81,19 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.max_body_bytes, 65_536);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(30));
     assert_eq!(
-        config.database.as_ref().unwrap().url,
-        "postgres://app:secret@db:5432/app"
+        config.valkey.as_ref().unwrap().urls,
+        [
+            "redis://:secret@cache-1:6379",
+            "redis://:secret@cache-2:6379"
+        ]
     );
-    assert_eq!(config.database.as_ref().unwrap().max_connections, 10);
     assert_eq!(
-        config.database.as_ref().unwrap().acquire_timeout,
+        config.valkey.as_ref().unwrap().connect_timeout,
         Duration::from_secs(2)
     );
     assert_eq!(
-        config.database.as_ref().unwrap().statement_timeout,
-        Duration::from_secs(5)
+        config.valkey.as_ref().unwrap().command_timeout,
+        Duration::from_secs(1)
     );
     assert_eq!(
         config.kafka,
@@ -134,11 +136,10 @@ fn every_variable_accepts_a_valid_value() {
         app_host: some("127.0.0.1"),
         app_port: some("9000"),
         log_level: some("service=debug,warn"),
-        database: DatabaseArgs {
-            url: some("postgresql://app:secret@db.internal:6432/history?sslmode=require"),
-            max_connections: some("25"),
-            acquire_timeout: some("1500ms"),
-            statement_timeout: some("8s"),
+        valkey: ValkeyArgs {
+            urls: some("rediss://app:secret@valkey.internal:6380"),
+            connect_timeout: some("1500ms"),
+            command_timeout: some("250ms"),
         },
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
@@ -194,17 +195,16 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(25));
     assert_eq!(
-        config.database.as_ref().unwrap().url,
-        "postgresql://app:secret@db.internal:6432/history?sslmode=require"
+        config.valkey.as_ref().unwrap().urls,
+        ["rediss://app:secret@valkey.internal:6380"]
     );
-    assert_eq!(config.database.as_ref().unwrap().max_connections, 25);
     assert_eq!(
-        config.database.as_ref().unwrap().acquire_timeout,
+        config.valkey.as_ref().unwrap().connect_timeout,
         Duration::from_millis(1500)
     );
     assert_eq!(
-        config.database.as_ref().unwrap().statement_timeout,
-        Duration::from_secs(8)
+        config.valkey.as_ref().unwrap().command_timeout,
+        Duration::from_millis(250)
     );
     assert_eq!(
         config.streams.catalog,
@@ -807,30 +807,21 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 43] = [
+const FIELDS: [(&str, Mutator, &str); 42] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
     ("LOG_LEVEL", |a| a.log_level = some("x=y"), "LOG_LEVEL"),
+    ("VALKEY_URLS", |a| a.valkey.urls = some("x"), "VALKEY_URLS"),
     (
-        "DATABASE_URL",
-        |a| a.database.url = some("x"),
-        "DATABASE_URL",
+        "VALKEY_CONNECT_TIMEOUT",
+        |a| a.valkey.connect_timeout = some("x"),
+        "VALKEY_CONNECT_TIMEOUT",
     ),
     (
-        "DATABASE_MAX_CONNECTIONS",
-        |a| a.database.max_connections = some("x"),
-        "DATABASE_MAX_CONNECTIONS",
-    ),
-    (
-        "DATABASE_ACQUIRE_TIMEOUT",
-        |a| a.database.acquire_timeout = some("x"),
-        "DATABASE_ACQUIRE_TIMEOUT",
-    ),
-    (
-        "DATABASE_STATEMENT_TIMEOUT",
-        |a| a.database.statement_timeout = some("x"),
-        "DATABASE_STATEMENT_TIMEOUT",
+        "VALKEY_COMMAND_TIMEOUT",
+        |a| a.valkey.command_timeout = some("x"),
+        "VALKEY_COMMAND_TIMEOUT",
     ),
     (
         "HEALTH_PROBE_TIMEOUT",
@@ -1015,10 +1006,10 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
     }
 }
 
-mod database;
 mod env_file;
 mod history;
 mod kafka;
 mod origins;
 mod streams;
 mod tracing;
+mod valkey;

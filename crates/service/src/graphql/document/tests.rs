@@ -176,9 +176,9 @@ async fn the_example_query_result_is_the_answer_of_a_catalog_of_the_example_type
     let topic = StaticTopic::empty();
     let args = ServeArgs {
         app_env: Some("test".to_owned()),
-        database: crate::cli::DatabaseArgs {
-            url: Some("postgres://app:unused@127.0.0.1:1/app".to_owned()),
-            ..crate::cli::DatabaseArgs::default()
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
         },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
