@@ -211,13 +211,11 @@ impl Core {
     }
 }
 
+/// The message of the warning for a failed call.
+const FAILED: &str = "history database call failed";
+
 fn log_failure(operation: &'static str, reason: &'static str, suppressed: u64) {
-    tracing::warn!(
-        operation,
-        reason,
-        suppressed,
-        "history database call failed"
-    );
+    tracing::warn!(operation, reason, suppressed, "{FAILED}");
 }
 
 /// The ingest of one owner as a task of its own: the places of the notifications and their outcomes.
