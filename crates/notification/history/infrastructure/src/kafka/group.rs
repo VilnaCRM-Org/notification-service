@@ -271,9 +271,6 @@ impl GroupSource {
     /// task and with a consumer that never joins the group, so that it neither delays the next round
     /// nor holds up the rebalance. When nothing answers the gauge keeps its last value.
     fn report_failed_round(&self, settings: &Arc<KafkaSettings>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let mut seen = self
             .session
             .as_ref()
@@ -283,7 +280,7 @@ impl GroupSource {
         seen.dedup();
         let (connector, group) = (self.connector.clone(), self.group.clone());
         let (settings, metrics) = (Arc::clone(settings), Arc::clone(&self.metrics));
-        runtime.spawn(async move {
+        tokio::spawn(async move {
             let ask = async {
                 let kafka = connector.connect().await.ok()?;
                 let probe = kafka.consumer(group.as_str()).metrics_push(false).build();
