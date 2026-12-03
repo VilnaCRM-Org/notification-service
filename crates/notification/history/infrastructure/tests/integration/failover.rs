@@ -254,12 +254,15 @@ async fn owner_per_master(cluster: &LocalCluster) -> [OwnerId; 3] {
 }
 
 fn store_over(cluster: &LocalCluster) -> Arc<ValkeyNotificationRepository> {
-    let link = ValkeyLink::new(
-        &cluster.urls(),
-        Duration::from_secs(2),
-        Duration::from_secs(1),
-    )
-    .unwrap();
+    store_with_command_timeout(cluster, Duration::from_secs(1))
+}
+
+/// A store whose `VALKEY_COMMAND_TIMEOUT` is `command_timeout` and whose `VALKEY_CONNECT_TIMEOUT` is 2 s.
+fn store_with_command_timeout(
+    cluster: &LocalCluster,
+    command_timeout: Duration,
+) -> Arc<ValkeyNotificationRepository> {
+    let link = ValkeyLink::new(&cluster.urls(), Duration::from_secs(2), command_timeout).unwrap();
     Arc::new(ValkeyNotificationRepository::new(
         link,
         Duration::from_hours(24),
@@ -419,12 +422,22 @@ async fn the_first_call_after_a_script_flush_does_not_wait_for_a_frozen_master()
     assert!(counting < HEALTHY_LIMIT, "{counting:?}");
 }
 
-/// The longest that calls for healthy owners may fail after a slot move while a master is frozen: the
-/// slot refresh of the client waits on the frozen node for its response limit and its connect limit
-/// (1.5 s with the limits of these tests), of which one command timeout is covered by the calls that
-/// started before; 2 s leaves room for a loaded runner. Before the connect limit was bounded the
-/// calls failed for 3 to 5 s.
-const TOPOLOGY_WINDOW: Duration = Duration::from_secs(2);
+/// The longest that calls for healthy owners may fail after a slot move while a master is frozen:
+/// the slot refresh of the client pings the existing connection (one command timeout), reconnects
+/// (the connect limit of the node, `min(connect, command / 2)`) and pings again (one command timeout),
+/// and the client dispatches nothing meanwhile, so `2 × command + min(connect, command / 2)`: 2.5 s
+/// with the 2 s and 1 s of these tests. A frozen process still accepts the connection, so these
+/// tests measure the part without the connect limit; the formula is the bound that a master that
+/// drops SYN reaches. Before the connect limit was bounded the calls failed for 3 to 5 s.
+fn topology_window(connect: Duration, command: Duration) -> Duration {
+    command
+        .saturating_mul(2)
+        .saturating_add(connect.min(command.div_f64(2.0)))
+}
+
+/// What a loaded runner may add to [`topology_window`]: the polls start every 100 ms and a call
+/// that started just before the refresh began ends with it.
+const WINDOW_TOLERANCE: Duration = Duration::from_millis(300);
 
 /// Starts a call of its own for each of `owners` every 100 ms until 10 s after `began`, so that a slow
 /// call does not delay the next one, and answers when each failed call started, oldest first.
@@ -463,12 +476,13 @@ async fn timed_list(
 
 /// A slot that moves between two healthy masters while the third is frozen is a change of the topology
 /// that the client learns from `MOVED`; the refresh that follows must not hold up the calls for the
-/// owners that stay where they are for more than [`TOPOLOGY_WINDOW`] during the 10 s of polling.
-#[tokio::test]
-async fn a_slot_move_while_one_master_is_frozen_leaves_the_healthy_owners_available() {
-    let cluster = LocalCluster::start(17500);
+/// owners that stay where they are for more than [`topology_window`] during the 10 s of polling. The
+/// answer is that window, measured from the first failed start to the last, and whether the moved
+/// owner answers once the freeze is lifted.
+async fn slot_move_window(base: u16, command_timeout: Duration) -> (Duration, Vec<Duration>) {
+    let cluster = LocalCluster::start(base);
     let owners = owners_per_master(&cluster, 2).await;
-    let store = store_over(&cluster);
+    let store = store_with_command_timeout(&cluster, command_timeout);
     let healthy = [&owners[0][1], &owners[1][0]];
     ready(
         &store,
@@ -493,10 +507,36 @@ async fn a_slot_move_while_one_master_is_frozen_leaves_the_healthy_owners_availa
     Fault::Freeze.lift(&cluster, 2);
     cluster.heal();
 
+    assert!(after.is_ok(), "{after:?}");
     let window = failures
         .last()
         .zip(failures.first())
         .map_or(Duration::ZERO, |(last, first)| last.saturating_sub(*first));
-    assert!(window <= TOPOLOGY_WINDOW, "{window:?} {failures:?}");
-    assert!(after.is_ok(), "{after:?}");
+    (window, failures)
+}
+
+#[tokio::test]
+async fn a_slot_move_while_one_master_is_frozen_leaves_the_healthy_owners_available() {
+    let command = Duration::from_secs(1);
+
+    let (window, failures) = slot_move_window(17500, command).await;
+
+    let bound = topology_window(Duration::from_secs(2), command) + WINDOW_TOLERANCE;
+    assert!(window <= bound, "{window:?} > {bound:?} {failures:?}");
+}
+
+/// The window follows `VALKEY_COMMAND_TIMEOUT`: with 500 ms the bound is 1.25 s, not the 2.5 s of the
+/// default.
+#[tokio::test]
+async fn the_window_of_a_slot_move_with_a_frozen_master_follows_the_command_timeout() {
+    let command = Duration::from_millis(500);
+
+    let (window, failures) = slot_move_window(17600, command).await;
+
+    let bound = topology_window(Duration::from_secs(2), command) + WINDOW_TOLERANCE;
+    assert!(window <= bound, "{window:?} > {bound:?} {failures:?}");
+    assert!(
+        bound < topology_window(Duration::from_secs(2), Duration::from_secs(1)),
+        "the shorter timeout shrinks the bound"
+    );
 }
