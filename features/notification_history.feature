@@ -3,7 +3,7 @@ Feature: Notification history
   As a frontend developer
   I want the scoped events of the topic stored per owner and read back over REST
 
-  # The users of a scenario get a suffix of their own, because the scenarios share one database.
+  # The users of a scenario get a suffix of their own, because the scenarios share one Valkey Cluster.
 
   Scenario: An owner lists, counts, marks and deletes the notifications that are theirs
     Given the event types "order.paid,notification.unread-count" are configured
@@ -51,6 +51,25 @@ Feature: Notification history
     Then the listed notifications are the numbers "2, 1"
     And the unread count of the user "owner" is 2
 
+  Scenario: A record that is replayed after its delete stays deleted
+    Given the event types "order.paid,notification.unread-count" are configured
+    And the notification history keeps "order.paid" with the members "orderId"
+    And a ready node with a topic of its own
+    When these notifications are produced:
+      | number | type       | user  | data             |
+      | 1      | order.paid | owner | {"orderId": "A"} |
+    And the history of the user "owner" lists 1 notification
+    And the user "owner" sends DELETE to "/api/notifications/<id:1>"
+    Then the response status code should be 204
+    # The replay is followed by a record that works as a barrier: the consumer reads the topic in order.
+    When these notifications are produced:
+      | number | type       | user  | data             |
+      | 1      | order.paid | owner | {"orderId": "A"} |
+      | 2      | order.paid | owner | {"orderId": "B"} |
+    And the history of the user "owner" lists exactly the numbers "2"
+    Then the listed notifications are the numbers "2"
+    And the unread count of the user "owner" is 1
+
   Scenario: Only the allow-listed members of a record are listed as parameters
     Given the event types "order.paid,notification.unread-count" are configured
     And the notification history keeps "order.paid" with the members "orderId"
@@ -76,17 +95,57 @@ Feature: Notification history
     When the listed notifications are collected
     Then the collected notifications are the numbers 35 down to 1
 
-  Scenario: The sweep removes what is older than the retention period
+  Scenario: An owner keeps the newest notifications up to the cap and none that is past the TTL
     Given the event types "order.paid,notification.unread-count" are configured
     And the notification history keeps "order.paid" with the members "orderId"
-    And the environment variable "HISTORY_RETENTION_DAYS" is set to "1"
-    And the notification 98 of type "order.paid" of the user "owner" occurred 3 days ago
+    And the environment variable "HISTORY_CAP" is set to "10"
+    And the environment variable "HISTORY_TTL" is set to "1m"
+    And a ready node with a topic of its own
+    # The record that is two minutes old is past the TTL when it is read, so it is never stored.
+    When the notification 98 of type "order.paid" of the user "owner" is produced as if it occurred 120 seconds ago
+    And 12 "order.paid" notifications of the user "owner" are produced
+    And the history of the user "owner" lists exactly the numbers "12, 11, 10, 9, 8, 7, 6, 5, 4, 3"
+    Then the listed notifications are the numbers "12, 11, 10, 9, 8, 7, 6, 5, 4, 3"
+    And the unread count of the user "owner" is 10
+
+  Scenario: A notification is gone once its occurrence plus the TTL has passed
+    Given the event types "order.paid,notification.unread-count" are configured
+    And the notification history keeps "order.paid" with the members "orderId"
+    And the environment variable "HISTORY_TTL" is set to "1m"
+    And a ready node with a topic of its own
+    When the notification 1 of type "order.paid" of the user "owner" is produced as if it occurred 50 seconds ago
+    And the history of the user "owner" lists 1 notification
+    # About ten seconds later the record is a minute old: the next read prunes it.
+    And the history of the user "owner" lists 0 notifications
+    Then the unread count of the user "owner" is 0
+
+  Scenario: Owners whose keys lie on three different masters each see their own history
+    Given the event types "order.paid,notification.unread-count" are configured
+    And the notification history keeps "order.paid" with the members "orderId"
+    And the owners "first, second, third" lie on three different masters
     And a ready node with a topic of its own
     When these notifications are produced:
-      | number | type       | user  | data             |
-      | 1      | order.paid | owner | {"orderId": "A"} |
-    And the history of the user "owner" lists exactly the numbers "1"
-    Then the listed notifications are the numbers "1"
+      | number | type       | user   | data             |
+      | 1      | order.paid | first  | {"orderId": "A"} |
+      | 2      | order.paid | second | {"orderId": "B"} |
+      | 3      | order.paid | third  | {"orderId": "C"} |
+    And the history of the user "first" lists 1 notification
+    And the history of the user "second" lists 1 notification
+    And the history of the user "third" lists 1 notification
+    Then the unread count of the user "first" is 1
+    And the unread count of the user "second" is 1
+    And the unread count of the user "third" is 1
+    When the user "second" sends PUT to "/api/notifications/<id:2>/read"
+    Then the response status code should be 204
+    And the unread count of the user "second" is 0
+    When the user "third" sends PUT to "/api/notifications/<id:1>/read"
+    Then the response status code should be 404
+    When the user "third" sends DELETE to "/api/notifications/<id:3>"
+    Then the response status code should be 204
+    And the history of the user "third" lists 0 notifications
+    When the user "first" sends POST to "/api/notifications/mark-all-read"
+    Then the response status code should be 204
+    And the unread count of the user "first" is 0
 
   Scenario: A mark-all reaches the stream of its owner as an unread count of zero
     Given the event types "order.paid,notification.unread-count" are configured
@@ -102,12 +161,13 @@ Feature: Notification history
     Then the response status code should be 204
     And the SSE subscriber receives the unread count 0
 
-  Scenario: A database that is down leaves the stream and the health, and the history answers 503
-    # The database is a URL that nothing listens on: the scenarios share the one database of the stack, so a
-    # scenario cannot stop it.
+  Scenario: A Valkey Cluster that is down leaves the stream and the health, and the history answers 503
+    # The cluster is a URL that nothing listens on: the scenarios share the one cluster of the stack, so a scenario
+    # cannot stop it.
     Given the event types "order.paid,notification.unread-count" are configured
     And the notification history keeps "order.paid" with the members "orderId"
-    And the environment variable "DATABASE_URL" is set to "postgres://app:unused@127.0.0.1:1/app_test"
+    And the environment variable "VALKEY_URLS" is set to "redis://127.0.0.1:1"
+    And the environment variable "VALKEY_COMMAND_TIMEOUT" is set to "300ms"
     And a ready node with a topic of its own
     And an SSE subscriber of "order.paid"
     When an "order.paid" event is produced

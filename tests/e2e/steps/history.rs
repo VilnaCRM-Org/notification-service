@@ -21,18 +21,28 @@ fn history_keeps(world: &mut AppWorld, event_type: String, members: String) {
     world.keep_in_history(&event_type, &members);
 }
 
-#[given(
-    expr = "the notification {int} of type {string} of the user {string} occurred {int} days ago"
+#[given(expr = "the owners {string} lie on three different masters")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "cucumber fixes the step signature"
 )]
-async fn stored_days_ago(
+fn owners_on_masters(world: &mut AppWorld, aliases: String) {
+    let aliases: Vec<&str> = aliases.split(',').map(str::trim).collect();
+    world.place_on_masters(&aliases);
+}
+
+#[when(
+    expr = "the notification {int} of type {string} of the user {string} is produced as if it occurred {int} seconds ago"
+)]
+async fn produced_seconds_ago(
     world: &mut AppWorld,
     number: u64,
     event_type: String,
     user: String,
-    days: i32,
+    seconds: i64,
 ) {
     world
-        .insert_notification(number, &event_type, &user, days)
+        .insert_notification(number, &event_type, &user, seconds)
         .await;
 }
 

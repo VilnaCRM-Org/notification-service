@@ -5,6 +5,7 @@
 //! The suite shares one Valkey Cluster, so every name that a scenario gives a user is made unique with
 //! a suffix of its own, and every scenario reads its topic with a consumer group of its own.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
@@ -30,6 +31,40 @@ pub(super) struct HistoryWorld {
     collected: Vec<String>,
     /// The body of the response before the last one.
     previous: Option<String>,
+    /// The users that a step placed on a master of their own: alias to user name.
+    placed: HashMap<String, String>,
+}
+
+/// How many names a step tries for a master; a third of the names lies on each master, so it is never reached.
+const SEARCH_LIMIT: u32 = 1000;
+
+/// The number of hash slots of a Valkey Cluster.
+const SLOTS: u16 = 16_384;
+
+/// The hash slot of `key`: the CRC16 (XMODEM) of the key modulo [`SLOTS`]. An owner is the hash tag
+/// of its keys, so this is the slot of everything the history keeps for it.
+fn slot_of(key: &str) -> u16 {
+    let mut crc: u16 = 0;
+    for byte in key.bytes() {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x1021
+            };
+        }
+    }
+    crc % SLOTS
+}
+
+/// The master that serves `slot` in the cluster of the stack, which gives each of three masters a third.
+fn master_of(slot: u16) -> usize {
+    match slot {
+        0..=5460 => 0,
+        5461..=10922 => 1,
+        _ => 2,
+    }
 }
 
 /// The id of the notification numbered `number` in a record that a scenario writes.
@@ -71,9 +106,26 @@ impl AppWorld {
             .clone()
     }
 
-    /// The user the scenario calls `name`: unique to the scenario.
+    /// The user the scenario calls `name`: unique to the scenario, and the one a step placed on a
+    /// master when `name` is an alias of such a placement.
     pub(crate) fn history_user(&mut self, name: &str) -> String {
+        if let Some(user) = self.history.placed.get(name) {
+            return user.clone();
+        }
         format!("{name}-{}", self.history_suffix())
+    }
+
+    /// Gives each alias of `aliases` a user whose keys lie on another master than the users of
+    /// the aliases before it, so that the scenario crosses the cluster.
+    pub(crate) fn place_on_masters(&mut self, aliases: &[&str]) {
+        let suffix = self.history_suffix();
+        for (master, alias) in aliases.iter().enumerate() {
+            let user = (0_u32..SEARCH_LIMIT)
+                .map(|attempt| format!("{alias}-{suffix}-{attempt}"))
+                .find(|user| master_of(slot_of(user)) == master)
+                .expect("a user lies on every master");
+            self.history.placed.insert((*alias).to_owned(), user);
+        }
     }
 
     /// Lets the history keep `event_type` with the allow-listed `members`, and read the topic with
@@ -102,20 +154,18 @@ impl AppWorld {
         .await;
     }
 
-    /// Writes the record numbered `number` of `user` to the topic, as if it had occurred `days`
-    /// days ago.
+    /// Writes the record numbered `number` of `user` to the topic, as if it had occurred `seconds`
+    /// seconds ago.
     pub(crate) async fn insert_notification(
         &mut self,
         number: u64,
         event_type: &str,
         user: &str,
-        days: i32,
+        seconds: i64,
     ) {
         let user = self.history_user(user);
         let id = notification_id(number);
-        let age = SignedDuration::from_hours(24)
-            .checked_mul(days)
-            .expect("the age fits a duration");
+        let age = SignedDuration::from_secs(seconds);
         let then = Timestamp::now()
             .checked_sub(age)
             .expect("the time lies in the range of a timestamp");
