@@ -331,23 +331,30 @@ async fn fetch(
     seek(&session.consumer, &settings.topic, first_offsets(&dropped)).await?;
     session.uncommitted = spans(&records);
     let partitions = session.consumer.lag().await;
+    let unsettled = (partitions.values()).any(|lag| lag.stale || lag.high_watermark.is_none());
     session.progress.observe(
         partitions
             .iter()
             .map(|(partition, lag)| (partition.partition, lag.high_watermark, lag.position)),
         &session.uncommitted,
     );
-    let behind = if session.progress.assigned.is_empty() {
-        rejoining_lag(&session.consumer, settings, known).await
+    let behind = if session.progress.assigned.is_empty() || unsettled {
+        let mut seen = session.progress.known();
+        seen.extend_from_slice(known);
+        seen.sort_unstable();
+        seen.dedup();
+        rejoining_lag(&session.consumer, settings, &seen).await
     } else {
         session.progress.behind()
     };
     Ok((records, behind))
 }
 
-/// The lag of a member that holds no partition, which is the case while it rejoins the group after
-/// a broker restart (up to the session time-out): the committed offsets that the coordinator holds
-/// against the end offsets that the brokers report, over the `partitions` that the source has seen.
+/// The lag of a member that is not settled, which is the case while it rejoins the group after
+/// a broker restart (up to the session time-out): it holds no partition, or it still holds the old
+/// ones with end offsets that no fetch has refreshed, so that the cached lag would read 0. The
+/// committed offsets that the coordinator holds against the end offsets that the brokers report,
+/// over the `partitions` that the source has seen.
 /// A partition that the group never committed counts from its log start. It is `None` when no
 /// partition has been seen or a broker does not answer, so that the gauge keeps its last value.
 async fn rejoining_lag(

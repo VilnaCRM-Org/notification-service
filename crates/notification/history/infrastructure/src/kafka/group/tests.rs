@@ -266,6 +266,32 @@ async fn a_member_without_a_partition_reports_the_lag_from_the_committed_and_the
     assert_eq!(lags(&metrics).last(), Some(&3), "{:?}", lags(&metrics));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_rejoin_that_still_holds_the_old_assignment_with_stale_ends_reports_the_committed_lag() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    bounded_test(source.commit()).await.unwrap();
+    assert_eq!(lags(&metrics).last(), Some(&0));
+    broker.produce(&["r3", "r4", "r5"]).await;
+    // The broker restarted: the old partitions are still cached, with the end of before, and no
+    // fetch is answered while the member rejoins.
+    tokio::time::advance(REQUEST_TIMEOUT + FETCH_WAIT + Duration::from_secs(1)).await;
+    broker.fake.on(ApiKey::Fetch, |_| Control::Silence);
+
+    let polled = bounded_test(source.poll(10)).await;
+
+    assert_eq!(polled, Ok(Vec::new()));
+    let session = source.session.as_ref().unwrap();
+    assert_eq!(
+        session.progress.assigned.len(),
+        1,
+        "the old assignment is cached"
+    );
+    assert_eq!(lags(&metrics).last(), Some(&3), "{:?}", lags(&metrics));
+}
+
 /// Takes every partition from the member of `source`, as a rejoin after a restart of the broker does.
 async fn drop_assignment(source: &GroupSource) {
     let session = source.session.as_ref().unwrap();
