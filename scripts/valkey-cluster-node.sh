@@ -37,9 +37,10 @@ esac
 
 cli() { valkey-cli -p "${port}" "$@"; }
 
-resolve() { # <name>: print the address once the compose network resolves it
+resolve() { # <name>: print the IPv4 address once the network resolves it (the node binds IPv4 only, and a
+  # host name such as localhost may resolve to ::1 first)
   local address=''
-  until address=$(getent hosts "$1" | awk 'NR == 1 { print $1 }') && [[ -n "${address}" ]]; do
+  until address=$(getent ahostsv4 "$1" | awk 'NR == 1 { print $1 }') && [[ -n "${address}" ]]; do
     sleep 0.5
   done
   printf '%s\n' "${address}"
