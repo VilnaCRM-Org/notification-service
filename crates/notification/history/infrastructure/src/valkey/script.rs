@@ -29,10 +29,18 @@ if #stale > 0 then redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below) end
 ";
 
 /// Ingest: `ARGV[3]` is the cap, then quadruples of id, base score, body and read flag. One
-/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired.
+/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. When the tie-break of a
+/// millisecond is used up, the members of that millisecond are renumbered from 0 in their order.
 const INGEST_BODY: &str = "
 local cap = tonumber(ARGV[3])
 local outcomes = {}
+local function renumber(base)
+  local same = redis.call('ZRANGEBYSCORE', KEYS[1], string.format('%d', base), string.format('%d', base + 2047))
+  for index, member in ipairs(same) do
+    redis.call('ZADD', KEYS[1], string.format('%d', base + index - 1), member)
+  end
+  return math.min(base + #same, base + 2047)
+end
 for i = 4, #ARGV, 4 do
   local id, base, body, read = ARGV[i], tonumber(ARGV[i + 1]), ARGV[i + 2], ARGV[i + 3]
   local outcome = 0
@@ -44,7 +52,10 @@ for i = 4, #ARGV, 4 do
     local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
       string.format('%d', base), 'WITHSCORES', 'LIMIT', 0, 1)
     local score = base
-    if #top > 0 then score = math.min(tonumber(top[2]) + 1, base + 2047) end
+    if #top > 0 then
+      score = tonumber(top[2]) + 1
+      if score > base + 2047 then score = renumber(base) end
+    end
     redis.call('ZADD', KEYS[1], string.format('%d', score), id)
     redis.call('HSET', KEYS[2], id, body)
     if read == '0' then redis.call('SADD', KEYS[3], id) end

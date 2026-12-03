@@ -285,6 +285,38 @@ async fn a_walk_by_cursor_visits_every_notification_once() {
     assert_eq!(seen, (1..=25).rev().collect::<Vec<u128>>());
 }
 
+/// Every id of the history of `owner`, newest first, read `size` at a time by cursor.
+async fn walk(
+    store: &history_infrastructure::ValkeyNotificationRepository,
+    owner: &history_domain::OwnerId,
+    size: u32,
+) -> Vec<u128> {
+    let mut seen = Vec::new();
+    let mut before: Option<HistoryCursor> = None;
+    loop {
+        let page = bounded(store.list(owner, before, size)).await.unwrap();
+        if page.is_empty() {
+            return seen;
+        }
+        seen.extend(ids(&page));
+        before = page.last().map(|stored| stored.cursor);
+    }
+}
+
+#[tokio::test]
+async fn more_arrivals_in_one_millisecond_than_the_tie_break_holds_still_page_every_item_once() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("tiebreak");
+    let batch: Vec<_> = (1..=2060).map(|n| notification(&user, n, NOON)).collect();
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let seen = walk(&store, &owner(&user), 3).await;
+
+    assert_eq!(seen.len(), 10);
+    let unique: std::collections::BTreeSet<u128> = seen.into_iter().collect();
+    assert_eq!(unique.len(), 10);
+}
+
 #[tokio::test]
 async fn deleted_notifications_are_skipped_without_shortening_a_page() {
     let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
