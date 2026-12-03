@@ -33,7 +33,7 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `KAFKA_REQUEST_TIMEOUT` | duration, `1s` to `30s` | `3s` | no | `service` (the request time-out of the client and the base of the time-out of every broker call) | none |
 | `KAFKA_CONNECT_TIMEOUT` | duration, `100ms` to `30s`, not longer than `KAFKA_REQUEST_TIMEOUT` | `2s` | no | `service` (the connect time-out of the client) | none |
 | `KAFKA_FETCH_MAX_WAIT` | duration, `50ms` to `5s` | `500ms` | no | `service` (the long-poll wait of the tail) | none |
-| `KAFKA_RETRY_DELAY` | duration, `100ms` to `1m` | `1s` | no | `service` (the pause after a failed round of the tail, and of the history consumer and sweep, which are supervised apart from the tail) | none |
+| `KAFKA_RETRY_DELAY` | duration, `100ms` to `1m` | `1s` | no | `service` (the pause after a failed round of the tail, and of the history consumer, which is supervised apart from the tail) | none |
 | `EVENT_MAX_DATA_BYTES` | integer 1 to 1 048 576 | `65536` | no | `service` (the size limit of a record value) | none |
 | `EVENT_WINDOW_MAX_EVENTS` | integer 1 to 10 000 000 | `100000` (the production reference `docker-compose.prod.yml` defaults to `20000`) | no | `service` (events in the memory window); compose | none |
 | `EVENT_WINDOW_MAX_BYTES` | integer 2 097 152 to 17 179 869 184 | `67108864` (64 MiB; the production reference `docker-compose.prod.yml` defaults to `16777216`, 16 MiB, so the window stays small against its 256M memory limit) | no | `service` (bytes in the memory window); compose | none |
