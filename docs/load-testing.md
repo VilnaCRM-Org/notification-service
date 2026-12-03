@@ -13,9 +13,9 @@ Each scenario runs up to four profiles. The settings of every profile are declar
 | `stress` | ramp up, plateau, ramp down | peak 150 | 150 | 3 seconds rise, 10 seconds plateau, 3 seconds fall | on demand (`make stress-load-tests`) |
 | `spike` | ramp up, ramp down | peak 200 | 200 | 5 seconds rise, 5 seconds fall | on demand (`make spike-load-tests`) |
 
-`make load-tests` runs all four profiles one after the other, with the pause `delayBetweenScenarios` (60 seconds) between them. Only the smoke profile runs in a pipeline. The table gives the profiles of the `health` scenario; the `subscriptions` scenario has its own (see [The subscriptions scenario](#the-subscriptions-scenario)). The runners take the scenarios in sorted order, `health` then `subscriptions`; their smoke profiles take about 15 and 20 seconds once the environment is up.
+`make load-tests` runs all four profiles one after the other, with the pause `delayBetweenScenarios` (60 seconds) between them. Only the smoke profile runs in a pipeline. The table gives the profiles of the `health` scenario; the `subscriptions` scenario has its own (see [The subscriptions scenario](#the-subscriptions-scenario)). The runners take the scenarios in sorted order, `health`, `history` then `subscriptions`; their smoke profiles take about 15, 15 and 20 seconds once the environment is up (the `history` figure is an estimate from its 10 seconds of load, not a measurement).
 
-A run fails when the p99 of the request duration of a profile exceeds its budget, or when the success rate of its checks is not above 99%; the `subscriptions` scenario also fails when the p99 of its delivery latency exceeds its `deliveryThreshold`. The runners fail with `Error: No load test scenarios found.` when `tests/Load/scripts` holds no scenario.
+A run fails when the p99 of the request duration of a profile exceeds its budget, or when the success rate of its checks is not above 99%; the `subscriptions` scenario also fails when the p99 of its delivery latency exceeds its `deliveryThreshold`, and the `history` scenario fails its setup when the history holds no notification of its owner after 45 attempts. The runners fail with `Error: No load test scenarios found.` when `tests/Load/scripts` holds no scenario.
 
 ## Budgets
 
@@ -93,6 +93,23 @@ Both numbers are budgets derived with the [budget rule](#the-budget-rule) from t
 | `spike` | 213.98 | 650 (3 x 213.98 = 641.94, rounded up to 650) | 275 | 830 (3 x 275 = 825, rounded up to 830) |
 
 The catalog ceilings are those of the `health` scenario; the delivery ceiling of 2 000 milliseconds is the one the requirement sets for the smoke profile, used for every profile because the event rate of the publisher does not change with the profile. No budget reaches its ceiling. The stress and spike p99 values vary much more between runs than the others (catalog stress 9.08 to 77.35 ms, spike 6.40 to 213.98 ms), so their budgets carry the worst run. The delivery interval includes the console producer, the broker, the service's read of the topic and the WebSocket write, so it can neither prove nor disprove the fan-out design target of the service. Unlike the four `health` budgets, the values of this entry are not protected configuration; like them, they are never raised to make a failing run pass, and a change of a budget records its measurement in the table below.
+
+## The history scenario
+
+`tests/Load/scripts/history.js` loads the two reads that a client makes when it opens the notification history ([`notification-history.md`](notification-history.md)): `GET /api/notifications/unread-count` and the first page, `GET /api/notifications?limit=30`, both for the owner `load-user-a`. Every iteration sends the two requests and checks that each answers 200, that the count is a whole number, and that the page lists between one and 30 notifications.
+
+**The data.** The publisher of the load-test stack writes an event of type `load.test` every 100 ms, a third of them for `load-user-a`. The stack lets the history keep that type (`HISTORY_EVENT_TYPES=load.test:owner` in `docker-compose.load_test.override.yml`), and the service waits for the three Valkey nodes of the stack to be healthy before it starts. The `setup` function of the scenario asks the unread count once a second, up to 45 times, until it is above 0, so that the start of the stack and of the consumer stay out of the measured iterations; it fails the run when the history stays empty. The scenario only reads: the history grows while it runs, so the page and the count change between iterations, which the checks allow.
+
+**Configuration.** `endpoints.history` in `tests/Load/config.json.dist` declares the four profiles in the shapes of the table under [Profiles](#profiles), with the request budget `threshold` only (the p99 of every request of the scenario, in milliseconds):
+
+| Profile | `rps` | `vus` | Duration (seconds) | Budget `threshold` (p99, milliseconds) |
+| --- | --- | --- | --- | --- |
+| `smoke` | 10 | 5 | 10 | 100 |
+| `average` | 25 | 25 | 3 rise, 10 plateau, 3 fall | 100 |
+| `stress` | 100 | 100 | 3 rise, 10 plateau, 3 fall | 250 |
+| `spike` | 150 | 150 | 5 rise, 5 fall | 500 |
+
+**These budgets are targets, not measurements.** No run of this scenario has been recorded, so the budget rule above has nothing to derive them from: each value is a target that a read of one owner (one hash slot) should meet, chosen below the ceilings of the rule (smoke 500 ms, average 200 ms, stress 1000 ms, spike 5000 ms). The first measurement of three consecutive local runs of the production image (`make smoke-load-tests BUILD_IMAGE=0`, then the other profiles) replaces them by the rule, and its rows go to the table under [Measured values](#measured-values). Like the budgets of `subscriptions`, they are not protected configuration, and they are never raised to make a failing run pass. One verification run of the smoke profile passed on 2026-12-02 (every check 100%, p99 6.08 ms), but against a debug build of the service run natively with a topic, a database and a publisher of its own, not against the production image (which could not be built in that environment); it derives no budget and is not a row of the measured values. No protected budget, threshold or file changed with the scenario.
 
 ## Measured values
 
@@ -242,7 +259,7 @@ The assistant skill `load-testing` lists the same steps, with the `health` scena
 
 ## The isolated environment
 
-Schemathesis and K6 run against the production image in a compose project of their own, `<project>-load`, never against the development stack. The project has its own network and volumes, publishes no broker port, and publishes the service on `LOAD_TEST_APP_PORT` (default `18081`). It also runs `load-test-publisher`, which writes the events of the `subscriptions` scenario to its broker from the start of the project to its removal. The development service on port 8081 is a debug build and keeps running next to it.
+Schemathesis and K6 run against the production image in a compose project of their own, `<project>-load`, never against the development stack. The project has its own network and volumes, publishes no broker port, and publishes the service on `LOAD_TEST_APP_PORT` (default `18081`). It also runs `load-test-publisher`, which writes the events of the `subscriptions` scenario to its broker from the start of the project to its removal; the service of the project keeps the type of those events in its notification history (`HISTORY_EVENT_TYPES`), and it starts three Valkey nodes (a cluster of three masters) that the service waits for, so the `history` scenario reads the same events. The development service on port 8081 is a debug build and keeps running next to it.
 
 `scripts/with-load-test-stack.sh` builds the production image (unless `BUILD_IMAGE=0`), starts the project and waits until it is healthy, runs the given command with `API_HOST=localhost` and `API_PORT=$LOAD_TEST_APP_PORT`, and always removes the project with its volumes, also when the command fails. When the command fails (a crossed K6 threshold, a failed Schemathesis check), it prints a line with the exit status and the logs of the project, the service's included, to standard error before it removes the project, and exits with the status of the command. It exits with status 2 and prints the logs when the environment does not become healthy.
 

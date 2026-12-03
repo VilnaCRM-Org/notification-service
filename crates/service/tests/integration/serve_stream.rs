@@ -36,6 +36,41 @@ fn route(route: &str) -> String {
     format!("/api/events/{route}{}", subscription(TYPE))
 }
 
+/// Polls the status route of the history until its `state` is `state`, within the limit of the
+/// tests, and returns the status.
+async fn history_status(address: std::net::SocketAddr, state: &str) -> Value {
+    let waited = tokio::time::timeout(crate::limit::LIMIT, async {
+        loop {
+            let answer = get(address, "/api/notifications/status").await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            let body: Value = serde_json::from_str(&answer.body).unwrap();
+            if body["state"] == state {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_elapsed| panic!("the history never became {state}"))
+}
+
+/// Asserts the 503 problem of a history that cannot be used.
+fn assert_unavailable(answer: &Answer) {
+    assert_eq!(answer.status, 503, "{}", answer.body);
+    assert!(
+        answer
+            .head
+            .contains("content-type: application/problem+json"),
+        "{}",
+        answer.head
+    );
+    let problem: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(
+        problem["detail"], "The notification history is unavailable.",
+        "{problem}"
+    );
+}
+
 /// Asserts the 503 problem of a node that is starting.
 fn assert_starting(answer: &Answer) {
     assert_eq!(answer.status, 503, "{}", answer.body);
@@ -235,4 +270,68 @@ async fn a_ready_binary_keeps_its_streams_through_a_broker_outage_and_continues_
         .expect("the recovery is logged");
     assert!(failed < recovered, "{messages:?}");
     assert_eq!(finished.code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binary_with_an_unreachable_valkey_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-valkey", 1).await;
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let mut all = variables(&bootstrap, &topic.name);
+    all.push(("VALKEY_URLS", crate::support::DEAD_VALKEY_URL));
+    let server = serve(&scratch, &all);
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let mut open = Sse::open(address, &subscription(TYPE), None).await;
+    topic.produce(&envelopes(1..=2)).await;
+
+    let health = get(address, "/api/health").await;
+    let delivered = open.events(2).await;
+    let history = history_status(address, "degraded").await;
+    let listed = get(address, "/api/notifications?userId=user-42").await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(health.status, 204, "{}", health.body);
+    assert_eq!(ids(&delivered), [1, 2]);
+    assert_unavailable(&listed);
+    assert_eq!(history["state"], "degraded");
+    assert_eq!(
+        history["databaseReachable"], false,
+        "the probe found Valkey down"
+    );
+    assert_eq!(finished.code, Some(0));
+    assert_eq!(finished.stderr, "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binary_without_valkey_urls_starts_serves_its_health_and_delivers_its_events() {
+    let mut topic = TestTopic::create("serve-no-valkey-urls", 1).await;
+    let scratch = Scratch::new();
+    let bootstrap = bootstrap_servers();
+    let server = serve(&scratch, &variables(&bootstrap, &topic.name));
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let mut open = Sse::open(address, &subscription(TYPE), None).await;
+    topic.produce(&envelopes(1..=2)).await;
+
+    let health = get(address, "/api/health").await;
+    let delivered = open.events(2).await;
+    let history = history_status(address, "degraded").await;
+    let listed = get(address, "/api/notifications?userId=user-42").await;
+    let finished = server.terminate();
+    topic.delete().await;
+    drop(topic);
+
+    assert_eq!(health.status, 204, "{}", health.body);
+    assert_eq!(ids(&delivered), [1, 2]);
+    assert_unavailable(&listed);
+    assert_eq!(
+        history,
+        json!({"state": "degraded", "databaseReachable": false, "consumerRunning": false}),
+        "the history is disabled: no consumer runs"
+    );
+    assert_eq!(finished.code, Some(0));
+    assert_eq!(finished.stderr, "");
 }

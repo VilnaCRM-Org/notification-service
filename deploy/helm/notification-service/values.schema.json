@@ -147,6 +147,85 @@
         }
       }
     },
+    "valkeyUrlsSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      }
+    },
+    "valkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "connectTimeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
+        },
+        "commandTimeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "consumerGroup": {
+          "type": "string",
+          "pattern": "^([A-Za-z0-9._-]{1,255})?$"
+        },
+        "batchMaxRecords": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            {
+              "const": ""
+            }
+          ]
+        },
+        "eventTypes": {
+          "type": "string"
+        },
+        "ttl": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
+        },
+        "cap": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 100
+            },
+            {
+              "const": ""
+            }
+          ]
+        },
+        "sessionTimeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
+        }
+      }
+    },
     "config": {
       "type": "object",
       "additionalProperties": {
@@ -450,6 +529,18 @@
               "type": "array",
               "items": {
                 "type": ["object", "null"]
+              }
+            },
+            "valkey": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "podSelector": {
+                  "type": ["object", "null"]
+                },
+                "namespaceSelector": {
+                  "type": ["object", "null"]
+                }
               }
             }
           }

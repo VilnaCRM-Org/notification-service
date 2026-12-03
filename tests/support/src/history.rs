@@ -1,0 +1,621 @@
+//! Doubles of the ports of the notification history: an in-memory store with the rules of the
+//! Valkey one, a scripted event source, a recording publisher, recording metrics and a fixed
+//! status.
+//!
+//! Each double is a shared handle: a clone sees the same state, so a test keeps a clone after it
+//! hands the double to the code under test.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
+use history_domain::{
+    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryStatus, HistoryStatusSource,
+    Notification, NotificationId, NotificationRepository, OwnerId, Parameters, PublishOutcome,
+    SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount, UnreadPublisher,
+    WarningBound,
+};
+use shared_domain::Clock;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An ordered list of the calls that several doubles share, to assert the order between them.
+#[derive(Debug, Clone, Default)]
+pub struct CallLog(Arc<Mutex<Vec<String>>>);
+
+impl CallLog {
+    /// An empty log.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends an entry.
+    pub fn push(&self, entry: &str) {
+        locked(&self.0).push(entry.to_owned());
+    }
+
+    /// The entries, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> Vec<String> {
+        locked(&self.0).clone()
+    }
+}
+
+#[derive(Debug)]
+struct Row {
+    score: i64,
+    notification: Notification,
+    deleted: bool,
+}
+
+/// The time to live, the cap and the clock of the store: the rules that make a store forget.
+#[derive(Debug, Clone)]
+struct Policy {
+    cap: usize,
+    ttl: Option<Duration>,
+    clock: Option<Arc<dyn Clock>>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            cap: 100,
+            ttl: None,
+            clock: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct StoreState {
+    rows: Vec<Row>,
+    calls: usize,
+    fail_after: Option<usize>,
+    last_not_before: Option<SystemTime>,
+    log: Option<CallLog>,
+    hung: Vec<&'static str>,
+    policy: Policy,
+}
+
+/// An in-memory [`NotificationRepository`] with the rules of the port.
+///
+/// Owner scoping, tombstones, idempotent stores, newest-first pages by score, the cap of each owner
+/// and, once a clock is given, the time to live on every call.
+#[derive(Debug, Clone, Default)]
+pub struct FakeNotificationRepository(Arc<Mutex<StoreState>>);
+
+impl FakeNotificationRepository {
+    /// An empty store with the cap 100 and no time to live.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the cap of each owner, and the time to live read against `clock` on every call.
+    #[must_use]
+    pub fn with_policy(self, cap: usize, ttl: Duration, clock: Arc<dyn Clock>) -> Self {
+        locked(&self.0).policy = Policy {
+            cap,
+            ttl: Some(ttl),
+            clock: Some(clock),
+        };
+        self
+    }
+
+    /// Writes `store`, `unread_count`, ... to `log` at every call.
+    #[must_use]
+    pub fn with_log(self, log: CallLog) -> Self {
+        locked(&self.0).log = Some(log);
+        self
+    }
+
+    /// Makes every call fail with `Unavailable` once `calls` calls have been made; 0 fails all.
+    pub fn fail_after(&self, calls: usize) {
+        locked(&self.0).fail_after = Some(calls);
+    }
+
+    /// Makes every call fail with `Unavailable` (or stop failing, with `false`).
+    pub fn set_unavailable(&self, unavailable: bool) {
+        locked(&self.0).fail_after = unavailable.then_some(0);
+    }
+
+    /// Makes `store` (named by `call`) wait for ever, once it is called; the call is counted.
+    /// Dropping the future of the call ends the wait.
+    pub fn hang(&self, call: &'static str) {
+        locked(&self.0).hung.push(call);
+    }
+
+    /// Adds a row without a call, scored like a stored one and never trimmed.
+    pub fn seed(&self, notification: Notification) {
+        let mut state = locked(&self.0);
+        state.insert(notification);
+    }
+
+    /// The score of the newest row of the store, 0 for an empty store.
+    #[must_use]
+    pub fn last_score(&self) -> i64 {
+        locked(&self.0)
+            .rows
+            .iter()
+            .map(|row| row.score)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The notifications that are not deleted, in insertion order.
+    #[must_use]
+    pub fn notifications(&self) -> Vec<Notification> {
+        locked(&self.0)
+            .rows
+            .iter()
+            .filter(|row| !row.deleted)
+            .map(|row| row.notification.clone())
+            .collect()
+    }
+
+    /// The number of rows, tombstones included.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        locked(&self.0).rows.len()
+    }
+
+    /// How many calls were made, failed ones included.
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        locked(&self.0).calls
+    }
+
+    /// The `not_before` of the last `store`.
+    #[must_use]
+    pub fn last_not_before(&self) -> Option<SystemTime> {
+        locked(&self.0).last_not_before
+    }
+
+    /// Waits for ever when `call` was made to hang; counts the call first.
+    async fn wait_if_hung(&self, call: &'static str) {
+        let hung = {
+            let mut state = locked(&self.0);
+            let hung = state.hung.contains(&call);
+            if hung {
+                state.calls = state.calls.saturating_add(1);
+            }
+            hung
+        };
+        if hung {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Counts the call, writes it to the log, removes the rows older than the time to live and runs
+    /// `action` on the state, or fails when the failure point was passed.
+    fn with<T>(
+        &self,
+        name: &str,
+        action: impl FnOnce(&mut StoreState) -> T,
+    ) -> Result<T, HistoryError> {
+        let mut state = locked(&self.0);
+        state.calls = state.calls.saturating_add(1);
+        if let Some(log) = &state.log {
+            log.push(name);
+        }
+        if state.fail_after.is_some_and(|limit| state.calls > limit) {
+            return Err(HistoryError::Unavailable);
+        }
+        state.expire();
+        let result = action(&mut state);
+        drop(state);
+        Ok(result)
+    }
+}
+
+fn find<'a>(rows: &'a mut [Row], owner: &OwnerId, id: NotificationId) -> Option<&'a mut Row> {
+    rows.iter_mut()
+        .find(|row| row.notification.owner == *owner && row.notification.id == id)
+}
+
+#[async_trait]
+impl NotificationRepository for FakeNotificationRepository {
+    async fn store(
+        &self,
+        batch: &[Notification],
+        not_before: SystemTime,
+    ) -> Result<Vec<StoreOutcome>, HistoryError> {
+        self.wait_if_hung("store").await;
+        self.with("store", |state| {
+            state.last_not_before = Some(not_before);
+            batch
+                .iter()
+                .map(|notification| state.store_one(notification, not_before))
+                .collect()
+        })
+    }
+
+    async fn list(
+        &self,
+        owner: &OwnerId,
+        before: Option<HistoryCursor>,
+        limit: u32,
+    ) -> Result<Vec<StoredNotification>, HistoryError> {
+        self.with("list", |state| {
+            let mut rows: Vec<&Row> = state
+                .rows
+                .iter()
+                .filter(|row| !row.deleted && row.notification.owner == *owner)
+                .filter(|row| before.is_none_or(|cursor| row.score < cursor.value()))
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(row.score));
+            rows.into_iter()
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .filter_map(|row| {
+                    Some(StoredNotification {
+                        cursor: HistoryCursor::new(row.score).ok()?,
+                        notification: row.notification.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    async fn unread_count(&self, owner: &OwnerId) -> Result<UnreadCount, HistoryError> {
+        self.with("unread_count", |state| {
+            let count = state
+                .rows
+                .iter()
+                .filter(|row| {
+                    !row.deleted && !row.notification.read && row.notification.owner == *owner
+                })
+                .count();
+            UnreadCount::new(u64::try_from(count).unwrap_or(u64::MAX))
+        })
+    }
+
+    async fn mark_read(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
+        self.with("mark_read", |state| {
+            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+                Some(row) => {
+                    row.notification.read = true;
+                    1
+                }
+                None => 0,
+            }
+        })
+    }
+
+    async fn mark_all_read(&self, owner: &OwnerId) -> Result<(), HistoryError> {
+        self.with("mark_all_read", |state| {
+            for row in &mut state.rows {
+                if !row.deleted && row.notification.owner == *owner {
+                    row.notification.read = true;
+                }
+            }
+        })
+    }
+
+    async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
+        self.with("delete", |state| {
+            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+                Some(row) => {
+                    row.deleted = true;
+                    row.notification.parameters = Parameters::default();
+                    1
+                }
+                None => 0,
+            }
+        })
+    }
+}
+
+impl StoreState {
+    /// Removes the rows whose event is older than the time to live, when there is one.
+    fn expire(&mut self) {
+        let Some((ttl, clock)) = self.policy.ttl.zip(self.policy.clock.as_ref()) else {
+            return;
+        };
+        let cutoff = clock.now().checked_sub(ttl).unwrap_or(UNIX_EPOCH);
+        self.rows
+            .retain(|row| !row.notification.occurred_at.is_before(cutoff));
+    }
+
+    /// Adds a row with the first free score of its millisecond for its owner and answers the score.
+    fn insert(&mut self, notification: Notification) -> i64 {
+        let millis = notification.occurred_at.unix_millis();
+        let taken: Vec<i64> = self
+            .rows
+            .iter()
+            .filter(|row| row.notification.owner == notification.owner)
+            .map(|row| row.score)
+            .collect();
+        let score = (0..=MAX_TIE_BREAK)
+            .filter_map(|tie_break| HistoryCursor::from_score(millis, tie_break).ok())
+            .map(HistoryCursor::value)
+            .find(|score| !taken.contains(score))
+            .unwrap_or_default();
+        self.rows.push(Row {
+            score,
+            notification,
+            deleted: false,
+        });
+        score
+    }
+
+    /// Keeps the newest `cap` rows of the owner; answers whether the row with `score` was trimmed.
+    fn trim(&mut self, owner: &OwnerId, score: i64) -> bool {
+        let mut scores: Vec<i64> = self
+            .rows
+            .iter()
+            .filter(|row| row.notification.owner == *owner)
+            .map(|row| row.score)
+            .collect();
+        scores.sort_unstable_by_key(|kept| std::cmp::Reverse(*kept));
+        let Some(lowest_kept) = scores.get(self.policy.cap.saturating_sub(1)).copied() else {
+            return false;
+        };
+        self.rows
+            .retain(|row| row.notification.owner != *owner || row.score >= lowest_kept);
+        score < lowest_kept
+    }
+
+    /// Stores one notification of a batch, or tells why it is not stored.
+    fn store_one(&mut self, notification: &Notification, not_before: SystemTime) -> StoreOutcome {
+        if notification.occurred_at.is_before(not_before) {
+            return StoreOutcome::Expired;
+        }
+        let exists = self.rows.iter().any(|row| {
+            row.notification.owner == notification.owner && row.notification.id == notification.id
+        });
+        if exists {
+            return StoreOutcome::Duplicate;
+        }
+        let score = self.insert(notification.clone());
+        if self.trim(&notification.owner, score) {
+            StoreOutcome::OverCap
+        } else {
+            StoreOutcome::Stored
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SourceState {
+    polls: VecDeque<Result<Vec<SourceRecord>, HistoryError>>,
+    commits: VecDeque<Result<(), HistoryError>>,
+    requested: Vec<usize>,
+    committed: usize,
+}
+
+/// An [`EventSource`] that answers from a script of polls and a script of commits. A poll with an
+/// empty script waits for ever; a commit with an empty script succeeds.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedEventSource(Arc<Mutex<SourceState>>);
+
+impl ScriptedEventSource {
+    /// A source with empty scripts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues the answer of the next poll.
+    pub fn push_poll(&self, answer: Result<Vec<SourceRecord>, HistoryError>) {
+        locked(&self.0).polls.push_back(answer);
+    }
+
+    /// Queues the answer of the next commit.
+    pub fn push_commit(&self, answer: Result<(), HistoryError>) {
+        locked(&self.0).commits.push_back(answer);
+    }
+
+    /// The `max_records` of every poll so far.
+    #[must_use]
+    pub fn requested(&self) -> Vec<usize> {
+        locked(&self.0).requested.clone()
+    }
+
+    /// How many commits were made, failed ones included.
+    #[must_use]
+    pub fn commits(&self) -> usize {
+        locked(&self.0).committed
+    }
+}
+
+#[async_trait]
+impl EventSource for ScriptedEventSource {
+    async fn poll(&mut self, max_records: usize) -> Result<Vec<SourceRecord>, HistoryError> {
+        let next = {
+            let mut state = locked(&self.0);
+            state.requested.push(max_records);
+            state.polls.pop_front()
+        };
+        match next {
+            Some(answer) => answer,
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn commit(&mut self) -> Result<(), HistoryError> {
+        let mut state = locked(&self.0);
+        state.committed = state.committed.saturating_add(1);
+        state.commits.pop_front().unwrap_or(Ok(()))
+    }
+}
+
+#[derive(Debug, Default)]
+struct PublisherState {
+    published: Vec<(String, u64)>,
+    failing: bool,
+    log: Option<CallLog>,
+}
+
+/// An [`UnreadPublisher`] that records `(owner, count)` pairs.
+#[derive(Debug, Clone, Default)]
+pub struct RecordingUnreadPublisher(Arc<Mutex<PublisherState>>);
+
+impl RecordingUnreadPublisher {
+    /// A publisher that succeeds and has published nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Writes `publish` to `log` at every call.
+    #[must_use]
+    pub fn with_log(self, log: CallLog) -> Self {
+        locked(&self.0).log = Some(log);
+        self
+    }
+
+    /// Makes every publish fail with `Unavailable` (or stop failing, with `false`).
+    pub fn set_failing(&self, failing: bool) {
+        locked(&self.0).failing = failing;
+    }
+
+    /// The records that were written, as `(owner id, unread)`.
+    #[must_use]
+    pub fn published(&self) -> Vec<(String, u64)> {
+        locked(&self.0).published.clone()
+    }
+}
+
+#[async_trait]
+impl UnreadPublisher for RecordingUnreadPublisher {
+    async fn publish(&self, owner: &OwnerId, unread: UnreadCount) -> Result<(), HistoryError> {
+        let (failing, log) = {
+            let state = locked(&self.0);
+            (state.failing, state.log.clone())
+        };
+        if let Some(log) = log {
+            log.push("publish");
+        }
+        if failing {
+            return Err(HistoryError::Unavailable);
+        }
+        locked(&self.0)
+            .published
+            .push((owner.as_str().to_owned(), unread.value()));
+        Ok(())
+    }
+}
+
+/// A [`WarningBound`] with a script: each call takes the next answer, and once the script is used
+/// up every call is admitted with nothing left out. It records `(operation, reason)` pairs.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedWarningBound(Arc<Mutex<BoundState>>);
+
+#[derive(Debug, Default)]
+struct BoundState {
+    answers: VecDeque<Option<u64>>,
+    asked: Vec<(String, String)>,
+}
+
+impl ScriptedWarningBound {
+    /// A bound that admits every failure with nothing left out.
+    #[must_use]
+    pub fn admitting() -> Self {
+        Self::default()
+    }
+
+    /// A bound that gives `answers` to the first calls, then admits.
+    #[must_use]
+    pub fn with_answers(answers: impl IntoIterator<Item = Option<u64>>) -> Self {
+        let bound = Self::default();
+        locked(&bound.0).answers.extend(answers);
+        bound
+    }
+
+    /// The `(operation, reason)` of every call so far.
+    #[must_use]
+    pub fn asked(&self) -> Vec<(String, String)> {
+        locked(&self.0).asked.clone()
+    }
+}
+
+impl WarningBound for ScriptedWarningBound {
+    fn admit(&self, operation: &'static str, reason: &'static str) -> Option<u64> {
+        let mut state = locked(&self.0);
+        state.asked.push((operation.to_owned(), reason.to_owned()));
+        state.answers.pop_front().unwrap_or(Some(0))
+    }
+}
+
+/// One call made to a [`RecordingHistoryMetrics`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryMetricCall {
+    /// `stored`.
+    Stored(usize),
+    /// `skipped`.
+    Skipped(SkipReason),
+    /// `unread_published`.
+    UnreadPublished(PublishOutcome),
+    /// `database_up`.
+    DatabaseUp(bool),
+    /// `consumer_lag`.
+    ConsumerLag(u64),
+}
+
+/// A [`HistoryMetrics`] that appends every call to a list.
+#[derive(Debug, Clone, Default)]
+pub struct RecordingHistoryMetrics(Arc<Mutex<Vec<HistoryMetricCall>>>);
+
+impl RecordingHistoryMetrics {
+    /// A double without calls.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every call so far, oldest first.
+    #[must_use]
+    pub fn calls(&self) -> Vec<HistoryMetricCall> {
+        locked(&self.0).clone()
+    }
+
+    /// How many calls equal `call`.
+    #[must_use]
+    pub fn count(&self, call: HistoryMetricCall) -> usize {
+        locked(&self.0).iter().filter(|seen| **seen == call).count()
+    }
+
+    fn push(&self, call: HistoryMetricCall) {
+        locked(&self.0).push(call);
+    }
+}
+
+impl HistoryMetrics for RecordingHistoryMetrics {
+    fn stored(&self, count: usize) {
+        self.push(HistoryMetricCall::Stored(count));
+    }
+
+    fn skipped(&self, reason: SkipReason) {
+        self.push(HistoryMetricCall::Skipped(reason));
+    }
+
+    fn unread_published(&self, outcome: PublishOutcome) {
+        self.push(HistoryMetricCall::UnreadPublished(outcome));
+    }
+
+    fn database_up(&self, up: bool) {
+        self.push(HistoryMetricCall::DatabaseUp(up));
+    }
+
+    fn consumer_lag(&self, records: u64) {
+        self.push(HistoryMetricCall::ConsumerLag(records));
+    }
+}
+
+/// A [`HistoryStatusSource`] that always answers the same status.
+#[derive(Debug, Clone, Copy)]
+pub struct StaticHistoryStatus(pub HistoryStatus);
+
+impl HistoryStatusSource for StaticHistoryStatus {
+    fn status(&self) -> HistoryStatus {
+        self.0
+    }
+}
+
+#[cfg(test)]
+mod tests;

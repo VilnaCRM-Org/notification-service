@@ -61,19 +61,22 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 
 ## The registry
 
-[`event-types.yaml`](../event-types.yaml) lists every type with its owner service, the JSON Schema of `data`, its scope and a one-line meaning. It is the source for three things:
+[`event-types.yaml`](../event-types.yaml) lists every type with its owner service, the JSON Schema of `data`, its scope and a one-line meaning. It is the source for four things:
 
 1. The `EVENT_TYPES` value of a deployment, the catalog that `GET /api/event-types` announces. Print it with `cargo run --locked -p xtask --bin event-types -- value`.
 2. The table below, which `make check-event-types` compares with the registry. Print the table with the same command and `table`.
 3. The API gateway and IAM, which read the registry to know which types exist and how each is scoped when they grant subscriptions.
+4. The `HISTORY_EVENT_TYPES` value of a deployment, the types that the notification history stores. A type opts in with `history: { parameters: [..] }`, where `parameters` lists the members of `data` that are copied into the parameters of a notification: scalars (a string, a number, an integer or a boolean) that are properties of `data`, named `^[a-z][A-Za-z0-9]*$`, and never named like a credential or an address (a name that contains `password`, `token`, `secret`, `code`, `otp`, `recovery`, `email` or `mail`, in any letter case). Print the value with the same command and `history-value`; its entries are `<type>` or `<type>:<member>+<member>`.
 
 <!-- event-types:start -->
 | Type | Owner | Scope | Meaning |
 | --- | --- | --- | --- |
 | `crm.broadcast` | `core-service` | none | A short message for every subscriber of the type, such as an announcement or a maintenance notice |
+| `load.test` | `notification-service` | user | A synthetic event that only the isolated load-test stack publishes, so that the history scenario has notifications to read; no production producer writes it |
+| `notification.unread-count` | `notification-service` | user | The number of unread notifications of a user, written by the notification service itself after a change of the history |
 <!-- event-types:end -->
 
-`make check-event-types` (gate G32, stage 2 of `make ci`) fails when the registry does not parse (an unknown scope or member, a missing `data`), has a type name that breaks the naming rule, a duplicate, an owner that is not a service name, or a data schema that is not an object schema that states `additionalProperties`, when the table above differs from the registry, or when a configuration file of this repository (`.env`, `.env.test`, the compose files) sets `EVENT_TYPES` to a name that the registry does not list. The gate does not check a data schema against the JSON Schema meta-schema: a malformed keyword value (for example `required: message`) is found by the validator library that the producer uses on its own samples. A type therefore cannot be added to a deployment or to this page without a registry entry. The job runs on every pull request, also when only documentation changes.
+`make check-event-types` (gate G32, stage 2 of `make ci`) fails when the registry does not parse (an unknown scope or member, a missing `data`), has a type name that breaks the naming rule, a duplicate, an owner that is not a service name, or a data schema that is not an object schema that states `additionalProperties`, when the table above differs from the registry, when a `history` member lists a parameter that is not a scalar property of `data`, is listed twice or is named like a credential or an address, when a configuration file of this repository (`.env`, `.env.test`, the compose files) sets `EVENT_TYPES` to a name that the registry does not list, or when such a file sets `HISTORY_EVENT_TYPES` to a type that the registry does not mark with `history` or to a parameter list that differs from the registry's. The gate does not check a data schema against the JSON Schema meta-schema: a malformed keyword value (for example `required: message`) is found by the validator library that the producer uses on its own samples. A type therefore cannot be added to a deployment or to this page without a registry entry. The job runs on every pull request, also when only documentation changes.
 
 **To add a type,** a producer team opens a pull request here that adds the entry to `event-types.yaml`, pastes the output of `table` between the markers, and, when the type is scoped, adds a sample to the [conformance kit](#conformance-kit). Adding a type to the registry does not make the service validate `data` against its schema: the service checks the envelope only (the registry's schema is for producers and for the gateway), so a producer validates `data` itself.
 
@@ -94,6 +97,18 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 - **No personal data in unscoped events.** An event with scope `none` reaches every subscriber of its type, so it holds nothing that is meant for one user or one project.
 - **Scoped data only in scoped events.** Data for one user or project goes only in an event whose type has the matching scope and carries `userId` or `projectId`. Even then, never an e-mail address, a phone number or a token; send identifiers and let the client fetch details.
 - **Minimal data.** Include only what a client needs to react to the event. The gateway scopes who may subscribe; it cannot hide a member of an event the subscriber may receive.
+
+## Events that become notifications
+
+The notification history ([`notification-history.md`](notification-history.md)) stores an event for its user when the event has a `userId` and its type is in `HISTORY_EVENT_TYPES`. A producer that wants an event in the history of a user follows the checklist below, on top of every rule of this page.
+
+1. **Scope the event to one user.** Write `userId`. An event without a scope, or with a `projectId` only, is not stored.
+2. **Reuse the `id` on a retry.** The envelope `id` is the id of the notification, and a repeated `id` of the same user stores nothing twice. Write `occurredAt` as the time of the fact: a record older than `HISTORY_TTL` is not stored.
+3. **Keep `data` small and plain.** The history copies only the members that the registry lists under `history.parameters`, and only a string of at most 256 characters, a number or a boolean at the top level. Carry identifiers and let the CRM fetch details. Never put an e-mail address, a phone number, a token or any secret in `data`.
+4. **List the members in the registry.** Add `history: { parameters: [..] }` to the entry of the type in `event-types.yaml`. `make check-event-types` refuses a member that is not a scalar property of `data`, a member listed twice and a member named like a credential or an address (`password`, `token`, `secret`, `code`, `otp`, `recovery`, `email`, `mail`).
+5. **A change of a parameter is additive.** Add a member and list it; never rename or retype one. A breaking change is a new type name.
+
+The service writes one type itself: `notification.unread-count`, scoped to the user, with `data` `{"unread": N}`, after every change of the history. It is owned by `notification-service`, so no other producer writes it, and it is never stored in the history.
 
 ## Kafka settings producers must use
 

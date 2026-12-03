@@ -286,3 +286,29 @@ tests:
       - matchRegex:
           path: spec.template.metadata.annotations["checksum/config"]
           pattern: ^[0-9a-f]{64}$
+
+  - it: sets no VALKEY_URLS for a delivery-only deployment
+    template: templates/deployment.yaml.txt
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_URLS
+            valueFrom:
+              secretKeyRef:
+                name: notification-history-valkey
+                key: urls
+
+  - it: reads VALKEY_URLS from the Secret when the history is on
+    template: templates/deployment.yaml.txt
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_URLS
+            valueFrom:
+              secretKeyRef:
+                name: notification-history-valkey
+                key: urls

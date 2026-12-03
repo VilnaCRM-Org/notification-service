@@ -28,9 +28,9 @@ const SNAPSHOT: &str = include_str!("../../../../.github/openapi-spec/spec.yaml"
 /// The bound of every request of these tests.
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// The twelve operations of FR-26 and ADR 0027: method, path, operation id and tag, in the order of
-/// the document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 12] = [
+/// The operations of FR-26, ADR 0027 and ADR 0030: method, path, operation id and tag, in the order
+/// of the document (paths sorted, then methods).
+const OPERATIONS: [(&str, &str, &str, &str); 18] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -66,6 +66,42 @@ const OPERATIONS: [(&str, &str, &str, &str); 12] = [
     ("get", "/api/graphql", "api_graphql_get", "GraphQL"),
     ("post", "/api/graphql", "api_graphql_post", "GraphQL"),
     ("get", "/api/health", "api_health_get", "HealthCheck"),
+    (
+        "get",
+        "/api/notifications",
+        "api_notifications_get",
+        "Notification",
+    ),
+    (
+        "post",
+        "/api/notifications/mark-all-read",
+        "api_notifications_mark_all_read_post",
+        "Notification",
+    ),
+    (
+        "get",
+        "/api/notifications/status",
+        "api_notifications_status_get",
+        "Notification",
+    ),
+    (
+        "get",
+        "/api/notifications/unread-count",
+        "api_notifications_unread_count_get",
+        "Notification",
+    ),
+    (
+        "delete",
+        "/api/notifications/{id}",
+        "api_notifications_id_delete",
+        "Notification",
+    ),
+    (
+        "put",
+        "/api/notifications/{id}/read",
+        "api_notifications_id_read_put",
+        "Notification",
+    ),
     ("get", "/metrics", "metrics_get", "Metrics"),
     ("get", "/ping", "ping_get", "HealthCheck"),
 ];
@@ -85,10 +121,11 @@ const UNDOCUMENTED_REGISTRATIONS: [&str; 3] = [".route(", ".route_service(", ".n
 
 /// The source roots the route oracle reads, relative to the workspace: the composition root and
 /// the application crates whose routers `api_router()` nests.
-const ROUTE_SOURCE_ROOTS: [&str; 3] = [
+const ROUTE_SOURCE_ROOTS: [&str; 4] = [
     "crates/service/src",
     "crates/internal/health-check/application/src",
     "crates/notification/event-stream/application/src",
+    "crates/notification/history/application/src",
 ];
 
 fn json_document() -> Value {
@@ -144,6 +181,48 @@ fn json_document() -> Value {
     "api_graphql_get",
     "GraphQL",
     ("Runs the GraphQL operation of the query string as an event stream.", GET_TEXT, "200 400 405 414 422 503 default")
+)]
+#[case(
+    "/api/notifications",
+    "get",
+    "api_notifications_get",
+    "Notification",
+    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/unread-count",
+    "get",
+    "api_notifications_unread_count_get",
+    "Notification",
+    ("Retrieves the unread count of an owner.", "Returns the exact number of the unread, not deleted notifications of `userId`. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/{id}/read",
+    "put",
+    "api_notifications_id_read_put",
+    "Notification",
+    ("Marks a notification read.", "Marks the notification `id` of `userId` read; marking one that is read already succeeds. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).", "204 400 404 422 503 default")
+)]
+#[case(
+    "/api/notifications/mark-all-read",
+    "post",
+    "api_notifications_mark_all_read_post",
+    "Notification",
+    ("Marks every notification of an owner read.", "Marks every unread notification of `userId` read. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503).", "204 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/{id}",
+    "delete",
+    "api_notifications_id_delete",
+    "Notification",
+    ("Deletes a notification.", "Deletes the notification `id` of `userId`; a replay of its event does not bring it back. The owner's streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).", "204 400 404 422 503 default")
+)]
+#[case(
+    "/api/notifications/status",
+    "get",
+    "api_notifications_status_get",
+    "Notification",
+    ("Retrieves the notification history status.", "Returns whether the history is ready on the answering instance, whether its database answered the last call and whether its consumer runs. It holds no owner data and answers while the database is down or when the history is disabled; `GET /api/health` does not depend on it.", "200 default")
 )]
 #[case(
     "/metrics",
@@ -342,7 +421,7 @@ fn documentation_faults(operation: &Value) -> Vec<String> {
 }
 
 #[test]
-fn documents_exactly_the_twelve_operations() {
+fn documents_exactly_the_operations_of_the_table() {
     let json = json_document();
 
     let found: Vec<(String, String, String, Value)> = operations(&json)
@@ -623,6 +702,10 @@ fn the_route_oracle_skips_the_test_sources() {
 fn config(app_env: &str) -> Config {
     let args = ServeArgs {
         app_env: Some(app_env.to_owned()),
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
+        },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..crate::cli::KafkaArgs::default()
@@ -822,7 +905,7 @@ fn carries_the_service_identity_and_the_contract_version() {
             env!("CARGO_PKG_DESCRIPTION")
         )
     );
-    assert_eq!(info["version"], "2.2.0");
+    assert_eq!(info["version"], "2.3.0");
     assert_eq!(info["version"], API_VERSION);
     assert_eq!(
         info["contact"],
@@ -863,6 +946,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
             { "name": "GraphQL", "description": "GraphQL queries and subscriptions over Server-Sent Events." },
             { "name": "HealthCheck", "description": "Runtime health-check endpoints." },
             { "name": "Metrics", "description": "The Prometheus metrics of the node, for the monitoring system." },
+            { "name": "Notification", "description": "The per-user notification history: status and owner operations." },
         ])
     );
     assert!(json["components"].get("securitySchemes").is_none());
@@ -870,7 +954,7 @@ fn carries_the_server_the_tags_and_no_security_scheme() {
 }
 
 #[test]
-fn defines_exactly_the_nine_schemas() {
+fn defines_exactly_the_schemas_of_the_table() {
     let json = json_document();
     let schemas = json["components"]["schemas"].as_object().unwrap();
 
@@ -884,8 +968,12 @@ fn defines_exactly_the_nine_schemas() {
             "GraphQLEvent",
             "GraphQLRequest",
             "GraphQLResponse",
+            "Notification",
+            "NotificationHistoryStatus",
+            "NotificationPage",
             "Problem",
             "SseFrame",
+            "UnreadCount",
             "Violation"
         ]
     );

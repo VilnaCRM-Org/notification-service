@@ -129,3 +129,125 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: replicas
+
+  - it: leaves every history and Valkey setting out of a delivery-only deployment
+    asserts:
+      - notExists:
+          path: data.VALKEY_URLS
+      - notExists:
+          path: data.VALKEY_COMMAND_TIMEOUT
+      - notExists:
+          path: data.HISTORY_EVENT_TYPES
+      - notExists:
+          path: data.HISTORY_TTL
+
+  - it: carries the history settings that are set and never the Valkey URLs
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - equal:
+          path: data.HISTORY_CONSUMER_GROUP
+          value: notification-history
+      - equal:
+          path: data.HISTORY_BATCH_MAX_RECORDS
+          value: '200'
+      - equal:
+          path: data.HISTORY_EVENT_TYPES
+          value: user.registered,order.paid:orderId+amount
+      - equal:
+          path: data.HISTORY_TTL
+          value: 12h
+      - equal:
+          path: data.HISTORY_CAP
+          value: '50'
+      - equal:
+          path: data.VALKEY_CONNECT_TIMEOUT
+          value: 3s
+      - equal:
+          path: data.VALKEY_COMMAND_TIMEOUT
+          value: 500ms
+      - notExists:
+          path: data.VALKEY_URLS
+
+  - it: leaves a history setting unset when its value is empty, so that the default of the service applies
+    values:
+      - ../ci/history-values.yaml
+    set:
+      history.consumerGroup: ''
+      history.ttl: ''
+      valkey.commandTimeout: ''
+    asserts:
+      - notExists:
+          path: data.HISTORY_CONSUMER_GROUP
+      - notExists:
+          path: data.HISTORY_TTL
+      - notExists:
+          path: data.VALKEY_COMMAND_TIMEOUT
+
+  - it: refuses the history without the Secret of VALKEY_URLS, with a message that names the value
+    set:
+      history.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: history.enabled needs valkeyUrlsSecret.name
+
+  - it: refuses a Secret name without a key
+    set:
+      history.enabled: true
+      valkeyUrlsSecret.name: urls
+      valkeyUrlsSecret.key: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: valkeyUrlsSecret.key is required
+
+  - it: carries the session time-out of the history consumer when it is set and leaves it unset when it is empty
+    values:
+      - ../ci/history-values.yaml
+    set:
+      history.sessionTimeout: 30s
+    asserts:
+      - equal:
+          path: data.HISTORY_SESSION_TIMEOUT
+          value: 30s
+
+  - it: leaves the session time-out of the history consumer unset by default
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - notExists:
+          path: data.HISTORY_SESSION_TIMEOUT
+
+  - it: refuses HISTORY_SESSION_TIMEOUT in config, because history.sessionTimeout sets it
+    set:
+      config.HISTORY_SESSION_TIMEOUT: 30s
+    asserts:
+      - failedTemplate:
+          errorPattern: config.HISTORY_SESSION_TIMEOUT is set by the chart
+
+  - it: refuses a session time-out that is no duration through the values schema
+    set:
+      history.sessionTimeout: soon
+    asserts:
+      - failedTemplate:
+          errorPattern: sessionTimeout
+
+  - it: refuses a config entry that the chart sets for the history
+    set:
+      config.HISTORY_TTL: 1h
+    asserts:
+      - failedTemplate:
+          errorPattern: config.HISTORY_TTL is set by the chart
+
+  - it: refuses VALKEY_URLS in config, because the URLs may carry a password
+    set:
+      config.VALKEY_URLS: redis://u:p@h:6379
+    asserts:
+      - failedTemplate:
+          errorPattern: config.VALKEY_URLS is set by the chart
+
+  - it: refuses a history cap outside 10 to 100 through the values schema
+    set:
+      history.cap: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: cap

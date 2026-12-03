@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Logs and request ids](#logs-and-request-ids)
 - [Shutdown sequence](#shutdown-sequence)
 - [Event stream](#event-stream)
+- [Notification history](#notification-history)
 - [Observability](#observability)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
@@ -106,6 +107,8 @@ Fixed messages:
 | `request failed` | ERROR | `error` | the error chain behind a 5xx problem |
 | `panic` | ERROR | `panic` | message and location; the request gets a 500 problem and the process keeps running |
 | `health probe failed` | WARN | `dependency`, `cause` | see the health-probe runbook |
+| `unread count not published` | WARN | `operation` (`unread publish`), `reason` (`unavailable`), `suppressed`, `error` | the unread count of an owner could not be published to Kafka (the broker is down or too slow); best effort, the next change publishes the current count. Rate bounded per operation and reason: the first line at once, then at most one every 10 seconds, whose `suppressed` counts the failures left out since the previous line |
+| `unread count not read` | WARN | `operation` (`unread read`), `reason` (`unavailable`), `suppressed`, `error` | the unread count could not be read from the notification history, so none was published; bounded like `unread count not published` |
 | `event tail ready` | INFO | `position` | the node read to the end of the topic for the first time and accepts subscriptions from now on; written once |
 | `event topic invalid` | ERROR | `reason` (`topic-not-found`, `partition-count`), `topic`, `partitions` (only with `partition-count`: the number the topic has) | once per change of the fault: the topic does not exist or has not exactly one partition. At start the node stays `starting` and retries after `KAFKA_RETRY_DELAY`; on a started node (a partition added while it runs) the readiness probe fails, the node keeps reading partition 0 and the count is read again every 10 seconds |
 | `event topic valid again` | INFO | `topic`, `partitions` (1) | a started node whose partition count was wrong found one partition again |
@@ -128,7 +131,7 @@ Fixed messages:
 
 Lines written outside a request (start-up, shutdown) carry no request span.
 
-The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,event_stream_application=debug`. The directive `krafka=error` is always added: the Kafka client writes errors only, and the entries of the event tail report its states. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and the value of the secret variable `KAFKA_SASL_PASSWORD` are never logged.
+The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,event_stream_application=debug`. The directive `krafka=error` is always added: the Kafka client writes errors only, and the entries of the event tail report its states. The directive `redis=off` is added too: the Valkey client writes nothing, because its warnings name the host and port of a node that is down and its errors repeat about 280 times a second while the whole cluster is unreachable. The history reports that outage with its own `history database call failed` warning, which is rate bounded: per operation and reason it writes the first failure at once, then at most one line every 10 seconds, whose field `suppressed` counts the failures that were left out since the previous line. The warnings `history kafka call failed` (per operation and reason), `history round failed, retrying` (per task), `unread count not published` and `unread count not read` (per operation and reason) of a broker or store outage are bounded the same way. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and the value of the secret variable `KAFKA_SASL_PASSWORD` are never logged.
 
 ### Request ids
 
@@ -343,6 +346,36 @@ Events below that floor are not delivered and the client is not told; a replay t
 
 A resume within the memory window reads nothing from Kafka. The window starts at `EVENT_WINDOW_START_EVENTS` offsets below the end of the topic when the node starts and keeps the newest `EVENT_WINDOW_MAX_EVENTS` events within `EVENT_WINDOW_MAX_BYTES`; `windowFirst` of the status route shows where it starts.
 
+## Notification history
+
+The history ([`notification-history.md`](notification-history.md)) is the one part of the service that keeps data, in a Valkey Cluster. Everything here concerns a deployment that sets `VALKEY_URLS`; a delivery-only deployment needs none of it.
+
+### The cluster
+
+The service needs a Valkey Cluster (Valkey 8 or later, cluster mode, three masters or more) that it reaches through the seed URLs of `VALKEY_URLS`. Set `cluster-require-full-coverage no` on every node: with the default `yes`, one master that is down for the cluster node timeout (and has no replica to take over) puts the whole cluster in the state `fail`, and the owners of the masters that are still up get 503 as well. With `no`, only the owners whose slots lie on the failed master see errors, while the other owners keep their answers. Give every master a replica so that a failover restores the failed slots; a cluster whose live masters are a minority (two of three down) refuses every call, whatever the setting. Locally, `make ensure-valkey` runs a cluster of three masters on `localhost:7001` to `7003` for the host tests, and the compose stack runs `valkey-1` to `valkey-3` inside its network ([`make-targets-service.md`](make-targets-service.md)). The Helm chart deploys no Valkey: it takes the URLs from the Secret `valkeyUrlsSecret` and allows egress on `valkey.port` ([deployment.md](deployment.md#the-notification-history)). The history has no schema and no migration, so there is nothing to apply before a new version starts, and a rollback of the service needs no step on the cluster.
+
+### Durability
+
+Run the managed cluster with AOF and `appendfsync everysec`. A crash of a master can then lose about one second of acknowledged writes:
+
+- User actions in that second (a mark or a delete) are undone: the notification comes back as it was before the action, and the client repeats the action.
+- Notifications are not lost for good: the consumer replays them from Kafka. Its offsets are committed only after the scripts of a batch are acknowledged and a replay is idempotent, so a notification that the cluster lost is stored again when the group reads the record again.
+
+After a restore of the cluster from a snapshot or after a failover that lost more than a second, reset the offsets of `HISTORY_CONSUMER_GROUP` to the time of the snapshot, so that the notifications since then are read again; the ids make this safe, and a notification that expired or was deleted stays so (a tombstone absorbs the replay). A rebuild reaches only as far back as the topic retains records ([How far back a replay reaches](#how-far-back-a-replay-reaches)) and, for the history, as far back as `HISTORY_TTL`.
+
+### Retention and sizing
+
+`HISTORY_TTL` (default 24 hours) and `HISTORY_CAP` (default 100) decide what is kept: a notification expires one TTL after its `occurredAt`, and an owner keeps the newest `HISTORY_CAP` ([`notification-history.md`](notification-history.md#the-ttl-and-the-cap)). There is no sweep and no job: scripts prune an owner before every read and write, and Valkey expires the keys. `reason="expired"` and `reason="over_cap"` of `notification_history_skipped_total` count the records that were too old or too far down to store.
+
+- **Shorten the TTL or lower the cap.** The next read or write of an owner prunes what is now outside; an owner that nobody touches again expires by the `EXPIRE` of its keys within the old TTL. The notifications are gone for good.
+- **Lengthen the TTL or raise the cap.** Only notifications that are still stored are kept longer. A consumer group that is new (a changed `HISTORY_CONSUMER_GROUP`) starts at the earliest offset the topic still retains and stores what is within the new TTL and cap.
+- **The topic bounds a rebuild.** The history can be rebuilt from the topic only as far back as the topic retains records.
+- **Sizing.** One notification is at most 4 KiB (its parameters, plus a few bytes of the type code, the time and the id), and an active owner holds up to `HISTORY_CAP` of them, so about 100 notifications of at most 4 KiB: up to roughly 400 KiB for one active owner, much less for typical parameters. Plan the memory of the cluster as the owners active within one TTL times that figure, plus the same again for the replicas and the headroom for the AOF rewrite. Tombstones count toward the cap and are as small as an id and a score.
+
+### Valkey outage
+
+While the cluster is unreachable the node keeps delivering events and answering `GET /api/health`. A history operation that cannot reach it within `VALKEY_COMMAND_TIMEOUT` answers 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0, `notification_history_consumer_lag` rises with the records that are written meanwhile (the consumer reads the same batch again and commits nothing) and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them, so no notification is lost unless the outage lasted longer than the retention of the topic. A failover inside the cluster is followed by the client on its own (`MOVED`, `ASK` and a new topology); the calls that fail in the meantime answer 503 and are safe to retry. The failure of one master leaves the owners of the other masters served (`cluster-require-full-coverage no`): the calls to the owners on the failed master answer 503 within `VALKEY_COMMAND_TIMEOUT` until a replica takes over or the master returns. One bounded exception: when a slot moves (a reshard or a replica promotion) while another master is frozen, that is unresponsive with its connections open or with its packets dropped, the first call that meets `MOVED` makes the client refresh its slot map, and the redis cluster client dispatches no call until the refresh is over. The refresh pings the existing connection of every known node (bounded by `VALKEY_COMMAND_TIMEOUT`), reconnects to a node that did not answer (bounded by the connect limit of the node) and pings again (`VALKEY_COMMAND_TIMEOUT` again). Calls to the owners of the healthy masters can then answer 503 for a transient of at most 2 × `VALKEY_COMMAND_TIMEOUT` + min(`VALKEY_CONNECT_TIMEOUT`, `VALKEY_COMMAND_TIMEOUT`/2): 2.5 s with the defaults (1 s and 2 s), measured at 2.43 to 2.47 s with a frozen master that drops SYN, 7.43 to 7.47 s with `VALKEY_COMMAND_TIMEOUT=3s` and 1.21 s with 500 ms. It is a property of the client, which stops dispatching during a slot refresh; the service does not shorten the per-call bound of `VALKEY_COMMAND_TIMEOUT` to hide it, and lowering `VALKEY_COMMAND_TIMEOUT` shrinks the window in proportion. It happens only during a topology change while a master is frozen or unreachable without a refused connection: a master that is stopped refuses the connection at once and causes no transient. The integration tests `a_slot_move_while_one_master_is_frozen_leaves_the_healthy_owners_available` and `the_window_of_a_slot_move_with_a_frozen_master_follows_the_command_timeout` assert the bound.
+
 ## Observability
 
 The node reports on itself in three ways: JSON logs (see [Logs and request ids](#logs-and-request-ids)), Prometheus metrics and OpenTelemetry traces. The decision is [ADR 0027](adr/0027-metrics-tracing-and-alerts-as-code.md).
@@ -372,6 +405,13 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
 | `notification_broker_reachable` | gauge | none | 1 while the last watermark read succeeded |
 | `notification_build_info` | gauge | `version` | always 1 |
+| `notification_history_stored_total` | counter | none | notifications the history consumer stored (only while `VALKEY_URLS` is set; the history series are absent while the history is disabled) |
+| `notification_history_skipped_total` | counter | `reason` (`not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`, `over_cap`) | records the history consumer did not store |
+| `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
+| `notification_history_database_up` | gauge | none | 1 while the last call to the Valkey Cluster succeeded; 0 until the first success |
+| `notification_history_consumer_running` | gauge | none | 1 once a consumer round has succeeded, 0 at the start, after a failed round and after a restart; a consumer that fails every round stays at 0 |
+| `notification_history_consumer_lag` | gauge | none | records between the committed offset of the history consumer and the high watermark, summed over its partitions: a batch that was read and not yet stored is still behind. It keeps its last value while the broker does not answer, and is updated after every poll and every commit; while the consumer holds no partition (it rejoins its group after a restart of the broker, for at most `HISTORY_SESSION_TIMEOUT`) it is computed from the committed offsets of the group and the end offsets of the partitions it had before |
+| `notification_history_restarts_total` | counter | none | restarts of the history consumer after a failure |
 
 Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
 
@@ -387,6 +427,7 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationKafkaReadErrors` | warning | reads of the topic fail, for 5 minutes | [below](#notificationkafkareaderrors) |
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
+| `NotificationHistoryDown` | warning | the history Valkey Cluster is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
 
 The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
 
@@ -445,6 +486,17 @@ A node holds more than 80% of `MAX_SUBSCRIBERS` connections; at the limit it ans
 1. The dashboard shows the split by `transport`. A sudden rise is a client that reconnects in a loop or a fleet restart; look at the gateway's logs for the source.
 2. Add replicas: the gateway spreads new connections over the nodes. Every node reads the whole partition, so the replicas cost memory and CPU, not Kafka reads of a different part.
 3. Raise `MAX_SUBSCRIBERS` only with the memory rule of [Sizing a node](#sizing-a-node) and the open-file limit of [Open files, sockets, allocator and build](#open-files-sockets-allocator-and-build) in mind, and change the limit in the rule if it is not a ratio.
+
+#### NotificationHistoryDown
+
+The notification history of a node cannot reach its Valkey Cluster, or its consumer has stopped, for 5 minutes. New notifications are not stored (the consumer pauses without committing its offsets and retries after `KAFKA_RETRY_DELAY`, so nothing is lost while Kafka retains the records), and the history routes answer the 503 problem `The notification history is unavailable.`. Event delivery and `GET /api/health` are not affected: the alert is a warning and does not page for delivery. A node whose `VALKEY_URLS` is unset exports no history series, so it never fires this alert.
+
+1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is Valkey, `consumerRunning` false with a reachable cluster is the consumer.
+2. Valkey: check the Valkey pods or the managed service, `CLUSTER INFO` (`cluster_state:ok`), the Secret behind `VALKEY_URLS`, the `NetworkPolicy` towards the Valkey port of every node and `VALKEY_COMMAND_TIMEOUT`; the log lines of the history carry the error class and never a URL.
+3. Consumer: `notification_history_consumer_lag` that keeps rising while `notification_history_database_up` is 0 is the backlog of the outage; `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running, because its empty polls succeed. A consumer that has not yet completed a round, or fails every round, reports `consumerRunning` false and holds the gauge at 0, so the alert counts its whole outage.
+4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
+
+The alert clears when both Valkey and the consumer have been up for one evaluation.
 
 ### Tracing
 

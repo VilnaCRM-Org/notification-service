@@ -162,3 +162,76 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: opens no Valkey egress for a delivery-only deployment
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: valkey
+            ports:
+              - protocol: TCP
+                port: 6379
+
+  - it: allows the egress to the Valkey port when the history is on
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: valkey
+            ports:
+              - protocol: TCP
+                port: 6379
+
+  - it: names the namespace of the cluster next to its pod selector and follows valkey.port
+    values:
+      - ../ci/history-values.yaml
+    set:
+      valkey.port: 6380
+      networkPolicy.egress.valkey.namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: databases
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: databases
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: valkey
+            ports:
+              - protocol: TCP
+                port: 6380
+
+  - it: takes an additional egress rule for a cluster outside Kubernetes
+    values:
+      - ../ci/history-values.yaml
+    set:
+      networkPolicy.egress.additionalTo:
+        - to:
+            - ipBlock:
+                cidr: 10.20.0.0/16
+          ports:
+            - protocol: TCP
+              port: 6379
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock:
+                  cidr: 10.20.0.0/16
+            ports:
+              - protocol: TCP
+                port: 6379

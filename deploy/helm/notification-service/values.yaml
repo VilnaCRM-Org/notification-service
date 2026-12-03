@@ -65,8 +65,49 @@ kafka:
     caKey: ca.crt
     mountPath: /etc/kafka-ca
 
+# The notification history (ADR 0030) keeps user-scoped notifications in a Valkey Cluster that this chart does not
+# deploy. It is off by default: the service then runs as a delivery-only node with no Valkey. Turn it on with
+# history.enabled and the Secret that holds VALKEY_URLS; `helm template` fails when it is enabled without that
+# Secret. Nothing here is required for a delivery-only deployment.
+valkeyUrlsSecret:
+  # The Secret that holds the seed URLs of the cluster, comma-separated (redis://host:6379,redis://host2:6379 or
+  # rediss://). The URLs may carry a password, so they are injected with secretKeyRef and are never a value of this
+  # chart and never land in the ConfigMap.
+  name: ''
+  key: valkey-urls
+
+# The Valkey Cluster itself is yours (docs/operations.md#the-cluster): Valkey 8 or later in cluster mode with AOF
+# (appendfsync everysec), three masters or more, `cluster-require-full-coverage no` on every node (with the default
+# `yes` one failed master fails the whole cluster, and the owners of the healthy masters get 503 as well) and at
+# least one replica per master, so that a failover restores the slots of a failed master.
+valkey:
+  # The port of the egress rule of the NetworkPolicy (networkPolicy.egress.valkey); the seeds in the Secret name
+  # their own ports.
+  port: 6379
+  # VALKEY_CONNECT_TIMEOUT and VALKEY_COMMAND_TIMEOUT of docs/environment.md. An empty value leaves the variable
+  # unset, so the default of the service applies (2s and 1s).
+  connectTimeout: ''
+  commandTimeout: ''
+
+history:
+  enabled: false
+  # The HISTORY_* settings of docs/environment.md. An empty value leaves the variable unset, so the default of the
+  # service applies (consumer group notification-history, 500 records a batch, 24h, the 100 newest notifications of
+  # an owner). eventTypes unset stores nothing: set it to the types the history keeps, with their parameters.
+  consumerGroup: ''
+  batchMaxRecords: ''
+  eventTypes: ''
+  # How long a notification is kept after its occurredAt (1m to 168h) and how many an owner keeps (10 to 100).
+  ttl: ''
+  cap: ''
+  # HISTORY_SESSION_TIMEOUT of docs/environment.md (6s to 5m): how long the broker waits for a heartbeat of the consumer
+  # before it takes the partitions away, so how long the history consumer waits for a partition after a restart of
+  # the broker. Empty leaves the variable unset (10s).
+  sessionTimeout: ''
+
 # Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are
-# strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE) are refused here.
+# strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE, VALKEY_* and
+# HISTORY_*, HISTORY_SESSION_TIMEOUT included) are refused here.
 config:
   LOG_LEVEL: info
   MAX_SUBSCRIBERS: '5000'
@@ -200,6 +241,14 @@ networkPolicy:
       ports:
         - 9092
         - 9093
+    # The Valkey Cluster of the history on valkey.port, rendered only with history.enabled. An empty
+    # namespaceSelector is the namespace of the release. Clear both selectors and use additionalTo for a cluster
+    # outside the Kubernetes cluster.
+    valkey:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: valkey
+      namespaceSelector:
     dns:
       podSelector:
         matchLabels:

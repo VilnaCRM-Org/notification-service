@@ -55,7 +55,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "notification-service.fullname" . }}
-          {{- if or $sasl .Values.extraEnv }}
+          {{- if or $sasl .Values.history.enabled .Values.extraEnv }}
           env:
             {{- if $sasl }}
             - name: KAFKA_SASL_PASSWORD
@@ -70,6 +70,9 @@ spec:
                   name: {{ $k.sasl.existingSecret }}
                   key: {{ $k.sasl.usernameKey }}
             {{- end }}
+            {{- end }}
+            {{- if .Values.history.enabled }}
+            {{- include "notification-service.valkeyUrlsEnv" . | nindent 12 }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

@@ -5,7 +5,7 @@
 # not in make/tool-versions.mk, which is protected configuration.
 export PROMTOOL_IMAGE := prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
 
-.PHONY: ensure-kafka kafka-tls-dir validate-alerts
+.PHONY: ensure-kafka ensure-valkey kafka-tls-dir validate-alerts
 
 # Where the tests read the certificates of the TLS test broker. Absolute, so that a test run in a copy of the tree
 # (cargo-mutants) finds them; the development container sets its own value (docker-compose.override.yml).
@@ -20,11 +20,15 @@ kafka-tls-dir: ## Create target/kafka-tls, where the TLS test broker writes its 
 ensure-kafka: kafka-tls-dir ## Start the Kafka brokers (plain and TLS) with their host listeners unless this shell is the development container
 	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.kafka-host.yml up --detach --wait kafka kafka-tls
 
+ensure-valkey: ## Start the Valkey Cluster of the host tests (localhost:7001 to 7003) unless this shell is the development container
+	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) -f docker-compose.valkey-host.yml up --detach --wait
+
 # The development environment starts the TLS test broker with the rest of it.
 start: kafka-tls-dir
 
-# The test targets that need services (integration, coverage, end-to-end, mutation) start the broker first.
-ensure-deps: ensure-kafka
+# The test targets that need services (integration, coverage, end-to-end, mutation) start the brokers and the Valkey
+# Cluster first.
+ensure-deps: ensure-kafka ensure-valkey
 
 # ---------------------------------------------------------------------------------------------------------------
 # Helm chart (deploy/helm/notification-service) and the Strimzi examples (deploy/strimzi)

@@ -24,3 +24,34 @@ types:
         level:
           type: string
           enum: [info, warning, critical]
+  - name: load.test
+    owner: notification-service
+    scope: user
+    description: A synthetic event that only the isolated load-test stack publishes, so that the history scenario has notifications to read; no production producer writes it
+    history:
+      parameters: [owner]
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [sentAtMs]
+      properties:
+        sentAtMs:
+          type: integer
+          minimum: 0
+        owner:
+          type: string
+          maxLength: 128
+  - name: notification.unread-count
+    owner: notification-service
+    scope: user
+    description: The number of unread notifications of a user, written by the notification service itself after a change of the history
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [unread]
+      properties:
+        unread:
+          type: integer
+          minimum: 0

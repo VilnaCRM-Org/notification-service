@@ -9,7 +9,7 @@ info:
   license:
     name: CC0-1.0
     url: https://creativecommons.org/publicdomain/zero/1.0/
-  version: 2.2.0
+  version: 2.3.0
 servers:
 - url: /
   description: Current host
@@ -879,6 +879,450 @@ paths:
                 status: 500
                 title: Internal Server Error
                 type: about:blank
+  /api/notifications:
+    get:
+      tags:
+      - Notification
+      summary: Retrieves the collection of Notification resources of an owner.
+      description: 'Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. The checks run in this order: the query string (400), the parameters (422), the history (503).'
+      operationId: api_notifications_get
+      parameters:
+      - name: userId
+        in: query
+        description: 'The owner of the notifications: a user id of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The API gateway authorizes it; the service reads no token. Required.'
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: user-42
+      - name: cursor
+        in: query
+        description: 'The cursor of the page to read: the `nextCursor` of the previous page, ASCII digits of a number up to 9007199254740991. Without it the first page is read.'
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]{1,19}$
+        example: '1043'
+      - name: limit
+        in: query
+        description: The most notifications of the page, 1 to 100 (default 30).
+        required: false
+        schema:
+          type: integer
+          default: 30
+          maximum: 100
+          minimum: 1
+        example: 30
+      responses:
+        '200':
+          description: Notification page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+              example:
+                items:
+                - id: 0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10
+                  occurredAt: 2026-12-01T10:00:00Z
+                  parameters:
+                    orderNumber: 1043
+                    paid: true
+                  read: false
+                  type: order.paid
+                nextCursor: '1043'
+        '400':
+          description: 'The query string cannot be read: a parameter is given twice.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: 'Failed to deserialize query string: duplicate field `userId`'
+                status: 400
+                title: Bad Request
+                type: about:blank
+        '422':
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), or `limit` is not a whole number from 1 to 100 (`range`): one violation on the first faulty parameter, in this order. A violation never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 422
+                title: Unprocessable Entity
+                type: /problems/validation-failed
+                violations:
+                - code: range
+                  message: A limit must be between 1 and 100.
+                  propertyPath: limit
+        '503':
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification history is unavailable.
+                status: 503
+                title: Service Unavailable
+                type: about:blank
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
+  /api/notifications/mark-all-read:
+    post:
+      tags:
+      - Notification
+      summary: Marks every notification of an owner read.
+      description: 'Marks every unread notification of `userId` read. The owner''s streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503).'
+      operationId: api_notifications_mark_all_read_post
+      parameters:
+      - name: userId
+        in: query
+        description: 'The owner of the notifications: a user id of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The API gateway authorizes it; the service reads no token. Required.'
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: user-42
+      responses:
+        '204':
+          description: Every notification of the owner is read.
+        '400':
+          description: 'The query string cannot be read: a parameter is given twice.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: 'Failed to deserialize query string: duplicate field `userId`'
+                status: 400
+                title: Bad Request
+                type: about:blank
+        '422':
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on `userId`. A violation never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 422
+                title: Unprocessable Entity
+                type: /problems/validation-failed
+                violations:
+                - code: required
+                  message: A user id is required.
+                  propertyPath: userId
+        '503':
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification history is unavailable.
+                status: 503
+                title: Service Unavailable
+                type: about:blank
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
+  /api/notifications/status:
+    get:
+      tags:
+      - Notification
+      summary: Retrieves the notification history status.
+      description: Returns whether the history is ready on the answering instance, whether its database answered the last call and whether its consumer runs. It holds no owner data and answers while the database is down or when the history is disabled; `GET /api/health` does not depend on it.
+      operationId: api_notifications_status_get
+      responses:
+        '200':
+          description: NotificationHistoryStatus resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationHistoryStatus'
+              example:
+                consumerRunning: true
+                databaseReachable: true
+                state: ready
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
+  /api/notifications/unread-count:
+    get:
+      tags:
+      - Notification
+      summary: Retrieves the unread count of an owner.
+      description: 'Returns the exact number of the unread, not deleted notifications of `userId`. The checks run in this order: the query string (400), the parameters (422), the history (503).'
+      operationId: api_notifications_unread_count_get
+      parameters:
+      - name: userId
+        in: query
+        description: 'The owner of the notifications: a user id of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The API gateway authorizes it; the service reads no token. Required.'
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: user-42
+      responses:
+        '200':
+          description: UnreadCount resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCount'
+              example:
+                unread: 3
+        '400':
+          description: 'The query string cannot be read: a parameter is given twice.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: 'Failed to deserialize query string: duplicate field `userId`'
+                status: 400
+                title: Bad Request
+                type: about:blank
+        '422':
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on `userId`. A violation never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 422
+                title: Unprocessable Entity
+                type: /problems/validation-failed
+                violations:
+                - code: required
+                  message: A user id is required.
+                  propertyPath: userId
+        '503':
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification history is unavailable.
+                status: 503
+                title: Service Unavailable
+                type: about:blank
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
+  /api/notifications/{id}:
+    delete:
+      tags:
+      - Notification
+      summary: Deletes a notification.
+      description: 'Deletes the notification `id` of `userId`; a replay of its event does not bring it back. The owner''s streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).'
+      operationId: api_notifications_id_delete
+      parameters:
+      - name: userId
+        in: query
+        description: 'The owner of the notifications: a user id of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The API gateway authorizes it; the service reads no token. Required.'
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: user-42
+      - name: id
+        in: path
+        description: 'The id of the notification: a UUID in the 36-character hyphenated form.'
+        required: true
+        schema:
+          type: string
+          format: uuid
+        example: 0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10
+      responses:
+        '204':
+          description: The notification is deleted.
+        '400':
+          description: 'The query string cannot be read: a parameter is given twice.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: 'Failed to deserialize query string: duplicate field `userId`'
+                status: 400
+                title: Bad Request
+                type: about:blank
+        '404':
+          description: 'The notification does not exist, belongs to another owner or is deleted: the three cases give the same problem, byte for byte.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification was not found.
+                status: 404
+                title: Not Found
+                type: about:blank
+        '422':
+          description: '`userId` is missing (`required`) or malformed (`length` or `pattern`), or `id` is not a UUID in the 36-character hyphenated form (`format`): one violation on the first faulty parameter, `userId` first. A violation never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 422
+                title: Unprocessable Entity
+                type: /problems/validation-failed
+                violations:
+                - code: format
+                  message: A notification id must be a UUID in the hyphenated form.
+                  propertyPath: id
+        '503':
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification history is unavailable.
+                status: 503
+                title: Service Unavailable
+                type: about:blank
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
+  /api/notifications/{id}/read:
+    put:
+      tags:
+      - Notification
+      summary: Marks a notification read.
+      description: 'Marks the notification `id` of `userId` read; marking one that is read already succeeds. The owner''s streams are told the new unread count. The checks run in this order: the query string (400), the parameters (422), the history (503), the notification (404).'
+      operationId: api_notifications_id_read_put
+      parameters:
+      - name: userId
+        in: query
+        description: 'The owner of the notifications: a user id of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The API gateway authorizes it; the service reads no token. Required.'
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[A-Za-z0-9._:-]+$
+        example: user-42
+      - name: id
+        in: path
+        description: 'The id of the notification: a UUID in the 36-character hyphenated form.'
+        required: true
+        schema:
+          type: string
+          format: uuid
+        example: 0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10
+      responses:
+        '204':
+          description: The notification is read.
+        '400':
+          description: 'The query string cannot be read: a parameter is given twice.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: 'Failed to deserialize query string: duplicate field `userId`'
+                status: 400
+                title: Bad Request
+                type: about:blank
+        '404':
+          description: 'The notification does not exist, belongs to another owner or is deleted: the three cases give the same problem, byte for byte.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification was not found.
+                status: 404
+                title: Not Found
+                type: about:blank
+        '422':
+          description: '`userId` is missing (`required`) or malformed (`length` or `pattern`), or `id` is not a UUID in the 36-character hyphenated form (`format`): one violation on the first faulty parameter, `userId` first. A violation never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 422
+                title: Unprocessable Entity
+                type: /problems/validation-failed
+                violations:
+                - code: format
+                  message: A notification id must be a UUID in the hyphenated form.
+                  propertyPath: id
+        '503':
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The notification history is unavailable.
+                status: 503
+                title: Service Unavailable
+                type: about:blank
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                title: Internal Server Error
+                type: about:blank
   /metrics:
     get:
       tags:
@@ -1147,6 +1591,90 @@ components:
         extensions:
           type: object
           description: Protocol extensions of the result.
+    Notification:
+      type: object
+      description: |-
+        A notification of the history: a stable type code and the allow-listed parameters, never a
+        sentence. The client writes the text from `type` and `parameters`.
+      required:
+      - id
+      - type
+      - occurredAt
+      - read
+      - parameters
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 'The id of the notification: the id of the event that made it.'
+          example: 0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the event occurred, RFC 3339 in UTC.
+          example: 2026-12-01T10:00:00Z
+        parameters:
+          type: object
+          description: 'The allow-listed members of the event data: texts of at most 256 characters, numbers and booleans.'
+          additionalProperties:
+            oneOf:
+            - type: string
+              maxLength: 256
+            - type: number
+            - type: boolean
+          examples:
+          - orderNumber: 1043
+            paid: true
+        read:
+          type: boolean
+          description: Whether the owner marked the notification read.
+        type:
+          type: string
+          description: The stable type code of the event.
+          example: order.paid
+          maxLength: 128
+          minLength: 1
+          pattern: ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$
+    NotificationHistoryStatus:
+      type: object
+      description: The status of the notification history on the answering instance. It holds no owner data.
+      required:
+      - state
+      - databaseReachable
+      - consumerRunning
+      properties:
+        consumerRunning:
+          type: boolean
+          description: Whether the consumer of the history is running.
+        databaseReachable:
+          type: boolean
+          description: Whether the last use of the database succeeded.
+        state:
+          type: string
+          description: |-
+            `ready`: the database answers and the consumer runs. `starting`: the history started and
+            has not yet used the database. `degraded`: the history is disabled, or the database or the
+            consumer is down.
+          example: ready
+    NotificationPage:
+      type: object
+      description: One page of the history, newest first.
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+          description: The notifications of the page.
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: The cursor of the next page; `null` on the last page.
+          example: '1043'
+          pattern: ^[0-9]{1,19}$
     Problem:
       type: object
       description: An RFC 9457 problem document.
@@ -1243,6 +1771,18 @@ components:
           maxLength: 20
           minLength: 1
           pattern: ^[1-9][0-9]*$
+    UnreadCount:
+      type: object
+      description: The number of unread notifications of an owner.
+      required:
+      - unread
+      properties:
+        unread:
+          type: integer
+          format: int64
+          description: The exact number of the unread notifications that are not deleted.
+          example: 3
+          minimum: 0
     Violation:
       type: object
       description: One violated constraint.
@@ -1271,3 +1811,5 @@ tags:
   description: Runtime health-check endpoints.
 - name: Metrics
   description: The Prometheus metrics of the node, for the monitoring system.
+- name: Notification
+  description: 'The per-user notification history: status and owner operations.'

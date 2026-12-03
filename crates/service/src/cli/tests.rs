@@ -36,6 +36,12 @@ fn serve_takes_every_setting_as_a_flag() {
         "9000",
         "--log-level",
         "debug",
+        "--valkey-urls",
+        "redis://u@h:6379",
+        "--valkey-connect-timeout",
+        "1s",
+        "--valkey-command-timeout",
+        "2s",
         "--health-probe-timeout",
         "4s",
         "--http-request-timeout",
@@ -88,6 +94,16 @@ fn serve_takes_every_setting_as_a_flag() {
         "9",
         "--stream-keep-alive",
         "30s",
+        "--history-consumer-group",
+        "history-b",
+        "--history-batch-max-records",
+        "50",
+        "--history-event-types",
+        "order.paid:amount",
+        "--history-ttl",
+        "10m",
+        "--history-cap",
+        "20",
         "--cors-allowed-origins",
         "*",
     ])
@@ -100,6 +116,9 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(args.app_host.as_deref(), Some("127.0.0.1"));
     assert_eq!(args.app_port.as_deref(), Some("9000"));
     assert_eq!(args.log_level.as_deref(), Some("debug"));
+    assert_eq!(args.valkey.urls.as_deref(), Some("redis://u@h:6379"));
+    assert_eq!(args.valkey.connect_timeout.as_deref(), Some("1s"));
+    assert_eq!(args.valkey.command_timeout.as_deref(), Some("2s"));
     assert_eq!(args.health_probe_timeout.as_deref(), Some("4s"));
     assert_eq!(args.http_request_timeout.as_deref(), Some("5s"));
     assert_eq!(args.http_max_body_bytes.as_deref(), Some("2048"));
@@ -128,6 +147,12 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(streams.subscriber_buffer.as_deref(), Some("8"));
     assert_eq!(streams.max_subscribers.as_deref(), Some("9"));
     assert_eq!(streams.keep_alive.as_deref(), Some("30s"));
+    let history = &args.history;
+    assert_eq!(history.consumer_group.as_deref(), Some("history-b"));
+    assert_eq!(history.batch_max_records.as_deref(), Some("50"));
+    assert_eq!(history.types.as_deref(), Some("order.paid:amount"));
+    assert_eq!(history.ttl.as_deref(), Some("10m"));
+    assert_eq!(history.cap.as_deref(), Some("20"));
     assert_eq!(args.cors_allowed_origins.as_deref(), Some("*"));
 }
 
@@ -220,8 +245,13 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
         sasl_password: Some("sasl-secret-value".to_owned()),
         ..KafkaArgs::default()
     };
+    let valkey = ValkeyArgs {
+        urls: Some("redis://:valkey-secret-value@cache:6379".to_owned()),
+        ..ValkeyArgs::default()
+    };
     let args = ServeArgs {
         app_port: Some("9000".to_owned()),
+        valkey: valkey.clone(),
         kafka: kafka.clone(),
         cors_allowed_origins: Some("*".to_owned()),
         ..ServeArgs::default()
@@ -230,16 +260,39 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
     let printed = format!("{args:?}");
 
     assert!(!printed.contains("sasl-secret-value"), "{printed}");
+    assert!(!printed.contains("valkey-secret-value"), "{printed}");
     assert_eq!(
         printed,
         format!(
             "ServeArgs {{ app_env: None, app_host: None, app_port: Some(\"9000\"), log_level: None, \
+             valkey: {valkey:?}, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
+             history: {:?}, \
              cors_allowed_origins: Some(\"*\"), otel_exporter_otlp_endpoint: None, \
              otel_traces_sampler_arg: None }}",
-            StreamArgs::default()
+            StreamArgs::default(),
+            HistoryArgs::default()
         )
+    );
+}
+
+#[test]
+fn the_debug_output_of_the_valkey_arguments_changes_only_the_urls() {
+    let args = ValkeyArgs {
+        urls: Some("redis://:valkey-secret-value@cache:6379".to_owned()),
+        connect_timeout: Some("1s".to_owned()),
+        command_timeout: Some("2s".to_owned()),
+    };
+
+    assert_eq!(
+        format!("{args:?}"),
+        "ValkeyArgs { urls: Some(<redacted>), connect_timeout: Some(\"1s\"), \
+         command_timeout: Some(\"2s\") }"
+    );
+    assert_eq!(
+        format!("{:?}", ValkeyArgs::default()),
+        "ValkeyArgs { urls: None, connect_timeout: None, command_timeout: None }"
     );
 }
 
@@ -386,6 +439,12 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "EVENT_WINDOW_MAX_EVENTS",
         "EVENT_WINDOW_START_EVENTS",
         "HEALTH_PROBE_TIMEOUT",
+        "HISTORY_BATCH_MAX_RECORDS",
+        "HISTORY_CAP",
+        "HISTORY_CONSUMER_GROUP",
+        "HISTORY_EVENT_TYPES",
+        "HISTORY_SESSION_TIMEOUT",
+        "HISTORY_TTL",
         "HTTP_MAX_BODY_BYTES",
         "HTTP_REQUEST_TIMEOUT",
         "KAFKA_BOOTSTRAP_SERVERS",
@@ -407,6 +466,9 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "SHUTDOWN_GRACE_PERIOD",
         "STREAM_KEEP_ALIVE",
         "SUBSCRIBER_BUFFER",
+        "VALKEY_COMMAND_TIMEOUT",
+        "VALKEY_CONNECT_TIMEOUT",
+        "VALKEY_URLS",
     ];
     expected.sort_unstable();
     assert_eq!(variables, expected);

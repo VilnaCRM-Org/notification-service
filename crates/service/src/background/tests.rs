@@ -10,14 +10,23 @@ use event_stream_application::{
 use event_stream_domain::{
     Batch, Cursor, EventType, Scope, TopicError, TopicProbe, TopicTail, Watermarks,
 };
+use history_domain::NoMetrics;
+use history_infrastructure::PrometheusHistoryMetrics;
 use test_support::clock::FixedClock;
+use test_support::history::{FakeNotificationRepository, RecordingUnreadPublisher};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::topic::{PanickingTopicProbe, ScriptedTopicProbe, ScriptedTopicTail};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::Level;
 
-use super::{Background, BackgroundTaskFailed, Cause, Running, STREAM_DRAIN_TIMEOUT, after_round};
+use super::{
+    Background, BackgroundTaskFailed, Cause, HISTORY_JOIN_TIMEOUT, Running, STREAM_DRAIN_TIMEOUT,
+    after_round,
+};
+use crate::cli::{KafkaArgs, ServeArgs};
+use crate::config::Config;
+use crate::history::{HistoryAdapters, HistoryBackground, HistoryHealth, SourceFactory, wire};
 
 /// `KAFKA_RETRY_DELAY` of the tests.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -169,6 +178,7 @@ fn node(ports: TailPorts) -> Node {
             tail,
             hub: Arc::clone(&hub),
             retry_delay: RETRY_DELAY,
+            history: None,
         },
         hub,
         state,
@@ -221,6 +231,11 @@ fn entries(logs: &LogRecorder, message: &str) -> Vec<LogLine> {
 #[test]
 fn a_node_waits_two_seconds_for_its_streams() {
     assert_eq!(STREAM_DRAIN_TIMEOUT, Duration::from_secs(2));
+}
+
+#[test]
+fn a_node_waits_two_seconds_for_its_history() {
+    assert_eq!(HISTORY_JOIN_TIMEOUT, Duration::from_secs(2));
 }
 
 #[test]
@@ -472,4 +487,86 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
 
     assert_eq!(took, ending);
     assert_eq!(node.hub.subscriber_count(), 0);
+}
+
+/// The background of a history whose consumer dies at every start, on the fake store.
+fn dying_history() -> HistoryBackground {
+    let config = Config::from_args(ServeArgs {
+        kafka: KafkaArgs {
+            bootstrap_servers: Some("localhost:9092".to_owned()),
+            ..KafkaArgs::default()
+        },
+        ..ServeArgs::default()
+    })
+    .unwrap();
+    let adapters = HistoryAdapters {
+        repository: Arc::new(FakeNotificationRepository::new()),
+        publisher: Arc::new(RecordingUnreadPublisher::new()),
+        source: SourceFactory::new(|| panic!("the consumer dies")),
+        metrics: Arc::new(NoMetrics),
+        registry: Arc::new(PrometheusHistoryMetrics::new()),
+        health: Arc::new(HistoryHealth::enabled()),
+        store_timeout: Duration::from_secs(7),
+        probe: None,
+    };
+    let clock: Arc<dyn shared_domain::Clock> = Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH));
+    wire(Some(adapters), &config, &clock).background.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dying_history_never_stops_the_node_and_its_shutdown_ends_the_history_too() {
+    let fakes = Fakes::new();
+    let mut node = node(fakes.ports());
+    node.background.history = Some(dying_history());
+
+    let mut running = node.background.spawn();
+    let cause = timeout(LIMIT, running.stopped(std::future::pending())).await;
+    let took = timed_shutdown(running).await;
+
+    assert!(cause.is_err(), "no cause: the tail still runs, {cause:?}");
+    assert!(node.hub.is_closed());
+    assert_eq!(took, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hub_closes_at_once_even_while_a_history_task_is_stuck() {
+    let fakes = Fakes::new();
+    let node = node(fakes.ports());
+    let mut running = node.background.spawn();
+    running.history.spawn(std::future::pending());
+    let started = Instant::now();
+
+    let shutdown = tokio::spawn(running.shutdown());
+    sleep(Duration::from_millis(1)).await;
+    let closed_while_stuck = node.hub.is_closed();
+    let finished_while_stuck = shutdown.is_finished();
+    timeout(LIMIT, shutdown)
+        .await
+        .expect("the shutdown ends")
+        .unwrap();
+
+    assert!(
+        closed_while_stuck,
+        "the hub is closed before the history is joined"
+    );
+    assert!(!finished_while_stuck, "the stuck task is waited for");
+    assert_eq!(started.elapsed(), HISTORY_JOIN_TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_history_task_is_aborted_when_its_wait_ends() {
+    let fakes = Fakes::new();
+    let node = node(fakes.ports());
+    let mut running = node.background.spawn();
+    let stuck = Arc::new(());
+    let guard = Arc::clone(&stuck);
+    running.history.spawn(std::future::poll_fn(move |_context| {
+        std::hint::black_box(&guard);
+        std::task::Poll::<()>::Pending
+    }));
+
+    timed_shutdown(running).await;
+    settle().await;
+
+    assert_eq!(Arc::strong_count(&stuck), 1, "the stuck task was dropped");
 }

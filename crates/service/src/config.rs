@@ -21,6 +21,13 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
 
+mod history;
+
+mod valkey;
+
+pub use history::HistoryConfig;
+pub use valkey::ValkeySettings;
+
 /// Deployment environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEnv {
@@ -74,10 +81,15 @@ pub struct Config {
     pub max_body_bytes: usize,
     /// Time the in-flight requests get to finish after a termination signal.
     pub shutdown_grace_period: Duration,
+    /// Settings of the Valkey Cluster of the notification history; `None` while `VALKEY_URLS` is
+    /// unset, which disables the history.
+    pub valkey: Option<ValkeySettings>,
     /// Settings of the Kafka connection.
     pub kafka: KafkaSettings,
     /// Settings of the event stream.
     pub streams: StreamConfig,
+    /// Settings of the notification history, validated while the history is disabled too.
+    pub history: HistoryConfig,
     /// The browser origins whose pages may use the service (`CORS_ALLOWED_ORIGINS`).
     pub allowed_origins: AllowedOrigins,
     /// The trace export, `None` while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
@@ -159,9 +171,11 @@ impl Config {
     pub fn from_args(args: ServeArgs) -> Result<Self, ConfigErrors> {
         let mut collector = Collector::default();
         let server = server(&mut collector, &args);
+        let valkey = valkey::valkey_settings(&mut collector, &args.valkey);
         let limits = limits(&mut collector, &args);
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
+        let history = history::history_settings(&mut collector, &args.history);
         let allowed_origins = allowed_origins(&mut collector, &args);
         let tracing = tracing_config(&mut collector, &args);
         collector.cross_field_rules(
@@ -175,8 +189,10 @@ impl Config {
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
             server,
+            valkey,
             limits,
             streams,
+            history,
             allowed_origins,
             tracing,
         };
@@ -190,9 +206,11 @@ impl Config {
 /// The groups of a configuration, each `None` when one of its variables is invalid.
 struct Parts {
     server: Option<Server>,
+    valkey: Result<Option<ValkeySettings>, Invalid>,
     limits: Option<Limits>,
     kafka: Option<KafkaSettings>,
     streams: Option<StreamConfig>,
+    history: Option<HistoryConfig>,
     allowed_origins: Option<AllowedOrigins>,
     tracing: Option<Export>,
 }
@@ -210,8 +228,10 @@ impl Parts {
             request_timeout: limits.request_timeout,
             max_body_bytes: limits.max_body_bytes,
             shutdown_grace_period: limits.shutdown_grace_period,
+            valkey: self.valkey.ok()?,
             kafka: self.kafka?,
             streams: self.streams?,
+            history: self.history?,
             allowed_origins: self.allowed_origins?,
             tracing: self.tracing?.into_config(),
         })
@@ -340,6 +360,9 @@ fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
         log_level: log_level?,
     })
 }
+
+/// A group of variables of which at least one is invalid; the problems are in the collector.
+struct Invalid;
 
 fn limits(collector: &mut Collector, args: &ServeArgs) -> Option<Limits> {
     let probe = collector.collect(

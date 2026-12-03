@@ -3,10 +3,15 @@ use std::path::PathBuf;
 use rstest::rstest;
 
 use super::*;
+use crate::cli::{HistoryArgs, ValkeyArgs};
 
-/// The arguments with only the required `KAFKA_BOOTSTRAP_SERVERS` set.
+/// The arguments with the Valkey seeds and the required `KAFKA_BOOTSTRAP_SERVERS` set.
 fn valid() -> ServeArgs {
     ServeArgs {
+        valkey: ValkeyArgs {
+            urls: Some("redis://:secret@cache-1:6379,redis://:secret@cache-2:6379".to_owned()),
+            ..ValkeyArgs::default()
+        },
         kafka: KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..KafkaArgs::default()
@@ -76,6 +81,21 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.max_body_bytes, 65_536);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(30));
     assert_eq!(
+        config.valkey.as_ref().unwrap().urls,
+        [
+            "redis://:secret@cache-1:6379",
+            "redis://:secret@cache-2:6379"
+        ]
+    );
+    assert_eq!(
+        config.valkey.as_ref().unwrap().connect_timeout,
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        config.valkey.as_ref().unwrap().command_timeout,
+        Duration::from_secs(1)
+    );
+    assert_eq!(
         config.kafka,
         KafkaSettings {
             bootstrap_servers: "localhost:9092".to_owned(),
@@ -116,6 +136,11 @@ fn every_variable_accepts_a_valid_value() {
         app_host: some("127.0.0.1"),
         app_port: some("9000"),
         log_level: some("service=debug,warn"),
+        valkey: ValkeyArgs {
+            urls: some("rediss://app:secret@valkey.internal:6380"),
+            connect_timeout: some("1500ms"),
+            command_timeout: some("250ms"),
+        },
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
         http_max_body_bytes: some("2048"),
@@ -147,6 +172,14 @@ fn every_variable_accepts_a_valid_value() {
             max_subscribers: some("50"),
             keep_alive: some("20s"),
         },
+        history: HistoryArgs {
+            consumer_group: some("history-b"),
+            batch_max_records: some("50"),
+            session_timeout: some("20s"),
+            types: some("order.paid:amount+orderNumber,user.registered"),
+            ttl: some("10m"),
+            cap: some("20"),
+        },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
         otel_traces_sampler_arg: some("0.5"),
@@ -163,9 +196,30 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(25));
     assert_eq!(
+        config.valkey.as_ref().unwrap().urls,
+        ["rediss://app:secret@valkey.internal:6380"]
+    );
+    assert_eq!(
+        config.valkey.as_ref().unwrap().connect_timeout,
+        Duration::from_millis(1500)
+    );
+    assert_eq!(
+        config.valkey.as_ref().unwrap().command_timeout,
+        Duration::from_millis(250)
+    );
+    assert_eq!(
         config.streams.catalog,
         catalog(&["order.paid", "user.created"])
     );
+    assert_eq!(config.history.consumer_group.as_str(), "history-b");
+    assert_eq!(config.history.batch_max.get(), 50);
+    assert_eq!(
+        config.history.session_timeout.get(),
+        Duration::from_secs(20)
+    );
+    assert_eq!(config.history.types.len(), 2);
+    assert_eq!(config.history.ttl.get(), Duration::from_mins(10));
+    assert_eq!(config.history.cap.get(), 20);
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -758,11 +812,22 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 34] = [
+const FIELDS: [(&str, Mutator, &str); 43] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
     ("LOG_LEVEL", |a| a.log_level = some("x=y"), "LOG_LEVEL"),
+    ("VALKEY_URLS", |a| a.valkey.urls = some("x"), "VALKEY_URLS"),
+    (
+        "VALKEY_CONNECT_TIMEOUT",
+        |a| a.valkey.connect_timeout = some("x"),
+        "VALKEY_CONNECT_TIMEOUT",
+    ),
+    (
+        "VALKEY_COMMAND_TIMEOUT",
+        |a| a.valkey.command_timeout = some("x"),
+        "VALKEY_COMMAND_TIMEOUT",
+    ),
     (
         "HEALTH_PROBE_TIMEOUT",
         |a| a.health_probe_timeout = some("x"),
@@ -891,6 +956,28 @@ const FIELDS: [(&str, Mutator, &str); 34] = [
         "STREAM_KEEP_ALIVE",
     ),
     (
+        "HISTORY_CONSUMER_GROUP",
+        |a| a.history.consumer_group = some(""),
+        "HISTORY_CONSUMER_GROUP",
+    ),
+    (
+        "HISTORY_BATCH_MAX_RECORDS",
+        |a| a.history.batch_max_records = some("x"),
+        "HISTORY_BATCH_MAX_RECORDS",
+    ),
+    (
+        "HISTORY_SESSION_TIMEOUT",
+        |a| a.history.session_timeout = some("x"),
+        "HISTORY_SESSION_TIMEOUT",
+    ),
+    (
+        "HISTORY_EVENT_TYPES",
+        |a| a.history.types = some("X"),
+        "HISTORY_EVENT_TYPES",
+    ),
+    ("HISTORY_TTL", |a| a.history.ttl = some("x"), "HISTORY_TTL"),
+    ("HISTORY_CAP", |a| a.history.cap = some("x"), "HISTORY_CAP"),
+    (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),
         "CORS_ALLOWED_ORIGINS",
@@ -930,7 +1017,9 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
 }
 
 mod env_file;
+mod history;
 mod kafka;
 mod origins;
 mod streams;
 mod tracing;
+mod valkey;

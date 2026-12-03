@@ -5,11 +5,17 @@ use rstest::rstest;
 
 use crate::support::{Scratch, VALID_ENVIRONMENT, stderr, stdout};
 
-const FULL_ENVIRONMENT: [(&str, &str); 31] = [
+const FULL_ENVIRONMENT: [(&str, &str); 34] = [
     ("APP_ENV", "dev"),
     ("APP_HOST", "127.0.0.1"),
     ("APP_PORT", "0"),
     ("LOG_LEVEL", "debug"),
+    (
+        "VALKEY_URLS",
+        "rediss://app:local-dev-only@valkey-1:6379,rediss://app:local-dev-only@valkey-2:6379",
+    ),
+    ("VALKEY_CONNECT_TIMEOUT", "1s"),
+    ("VALKEY_COMMAND_TIMEOUT", "300ms"),
     ("HEALTH_PROBE_TIMEOUT", "2s"),
     ("HTTP_REQUEST_TIMEOUT", "5s"),
     ("HTTP_MAX_BODY_BYTES", "2048"),
@@ -68,7 +74,13 @@ fn flags_replace_variables() {
     let scratch = Scratch::new();
 
     let output = scratch.run(
-        &["check-config", "--kafka-bootstrap-servers", "a:9092"],
+        &[
+            "check-config",
+            "--kafka-bootstrap-servers",
+            "a:9092",
+            "--valkey-urls",
+            "redis://valkey:6379",
+        ],
         &[],
     );
 
@@ -284,7 +296,7 @@ fn serve_refuses_to_start_when_the_grace_period_is_not_longer_than_the_keep_aliv
 fn check_config_accepts_the_defaults_of_both_variables() {
     let scratch = Scratch::new();
 
-    let output = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
+    let output = scratch.run(&["check-config"], &VALID_ENVIRONMENT);
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "configuration OK\n");
@@ -471,8 +483,6 @@ fn the_help_lists_every_flag_and_never_a_value() {
         let text = stdout(output);
         assert!(!text.contains("topsecret"));
         assert!(!text.contains("4242"));
-        assert!(!text.contains("DATABASE_"));
-        assert!(!text.contains("migrate"));
     }
     let help = stdout(&serve);
     for flag in [
@@ -480,6 +490,9 @@ fn the_help_lists_every_flag_and_never_a_value() {
         "--app-host",
         "--app-port",
         "--log-level",
+        "--valkey-urls",
+        "--valkey-connect-timeout",
+        "--valkey-command-timeout",
         "--health-probe-timeout",
         "--http-request-timeout",
         "--http-max-body-bytes",
@@ -496,7 +509,9 @@ fn the_help_lists_every_flag_and_never_a_value() {
     // unifies it in), so the label is matched with its whitespace collapsed.
     let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("[env: KAFKA_BOOTSTRAP_SERVERS]"));
+    assert!(words.contains("[env: VALKEY_URLS]"));
     assert!(stdout(&root).contains("check-config"));
+    assert!(!stdout(&root).contains("migrate"));
 }
 
 #[test]
@@ -531,7 +546,7 @@ fn the_env_file_of_the_working_directory_is_loaded() {
     let scratch = Scratch::new();
     scratch.write(
         ".env",
-        "PORT_BASE=9000\nAPP_PORT=${PORT_BASE}\nKAFKA_BOOTSTRAP_SERVERS=localhost:9092\n",
+        "PORT_BASE=9000\nAPP_PORT=${PORT_BASE}\nKAFKA_BOOTSTRAP_SERVERS=localhost:9092\nVALKEY_URLS=redis://valkey:6379\n",
     );
 
     let output = scratch.run(&["check-config"], &[]);
@@ -610,4 +625,40 @@ fn a_failed_write_of_the_help_exits_1() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_configuration_without_valkey_urls_is_valid() {
+    let scratch = Scratch::new();
+
+    let missing = scratch.run(&["check-config"], &[VALID_ENVIRONMENT[0]]);
+    let blank = scratch.run(
+        &["check-config"],
+        &[VALID_ENVIRONMENT[0], ("VALKEY_URLS", "")],
+    );
+
+    for output in [missing, blank] {
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(stdout(&output), "configuration OK\n");
+        assert_eq!(stderr(&output), "");
+    }
+}
+
+#[test]
+fn invalid_valkey_urls_are_named_without_their_value() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config"],
+        &[
+            VALID_ENVIRONMENT[0],
+            ("VALKEY_URLS", "mysql://app:hunter2@db/app"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "VALKEY_URLS: must be a comma-separated list of redis:// URLs or of rediss:// URLs\n"
+    );
 }

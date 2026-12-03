@@ -39,6 +39,10 @@ struct Answer {
 fn config(app_env: &str) -> Config {
     let args = ServeArgs {
         app_env: Some(app_env.to_owned()),
+        valkey: crate::cli::ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..crate::cli::ValkeyArgs::default()
+        },
         kafka: crate::cli::KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             ..crate::cli::KafkaArgs::default()
@@ -1578,6 +1582,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
                     &[],
                     &[],
                 )),
+                history: None,
                 status: Arc::clone(&status),
                 tail: tail_state.clone(),
                 clock: Arc::clone(&clock),
@@ -1612,6 +1617,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
     let state = crate::http::AppState {
         health_check,
         event_stream,
+        history: crate::history::History::disabled().api,
         metrics,
     };
     assemble(state, schema, config)

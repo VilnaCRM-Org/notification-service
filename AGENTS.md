@@ -12,6 +12,7 @@ This file tells AI coding assistants how to work in this repository: a Rust serv
 
 - Run every tool through `make`. Do not call cargo, docker or the linters directly unless a skill says so; `make help` lists the targets.
 - Never change an item listed in `protected-config.toml` to obtain a pass. A maintainer approves such a change: the session is restarted with `ALLOW_PROTECTED_CONFIG_EDIT=1` and the pull request carries the label `approved-config-change`.
+- The tests that need services run through `make`, which starts the Kafka brokers and the three-master Valkey Cluster of the notification history (`make ensure-deps`). Use the cluster client in code and tests, key every history key `nh:{<owner>}:<suffix>`, keep every script on the keys of one owner and never scan or flush the cluster; a test uses an owner of its own.
 - Keep Domain crates free of frameworks and I/O. `make architecture` fails when a layer or a bounded context reaches across a boundary.
 - Regenerate the contract snapshots and update `workspace.dsl` in the same change that alters a contract or adds, removes or relates a crate.
 - Follow the commit and pull-request title form `type(#issue): subject` described in `CONTRIBUTING.md`.

@@ -7,6 +7,9 @@ members = [
     "crates/notification/event-stream/application",
     "crates/notification/event-stream/domain",
     "crates/notification/event-stream/infrastructure",
+    "crates/notification/history/application",
+    "crates/notification/history/domain",
+    "crates/notification/history/infrastructure",
     "crates/service",
     "crates/shared/application",
     "crates/shared/domain",
@@ -35,6 +38,9 @@ event-stream-infrastructure = { path = "crates/notification/event-stream/infrast
 health-check-application = { path = "crates/internal/health-check/application" }
 health-check-domain = { path = "crates/internal/health-check/domain" }
 health-check-infrastructure = { path = "crates/internal/health-check/infrastructure" }
+history-application = { path = "crates/notification/history/application" }
+history-domain = { path = "crates/notification/history/domain" }
+history-infrastructure = { path = "crates/notification/history/infrastructure" }
 service = { path = "crates/service" }
 shared-application = { path = "crates/shared/application" }
 shared-domain = { path = "crates/shared/domain" }
@@ -63,6 +69,13 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.0", default-features = false, features = ["trace"] }
 # Raises the soft limit of open files of `serve` to the hard limit without unsafe code.
 rlimit = "0.12.0"
+# The Valkey Cluster client of the notification history (ADR 0030): rustls only, no native-tls or openssl.
+redis = { version = "1.8.3", default-features = false, features = [
+    "cluster-async",
+    "tokio-comp",
+    "tokio-rustls-comp",
+    "script",
+] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 socket2 = { version = "0.6.5", features = ["all"] }

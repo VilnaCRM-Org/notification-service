@@ -5,6 +5,7 @@ pub mod bus;
 pub mod cache;
 pub mod clock;
 pub mod fixture;
+pub mod history;
 pub mod id;
 pub mod log;
 pub mod metrics;

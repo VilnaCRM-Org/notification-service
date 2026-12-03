@@ -52,6 +52,22 @@
         "duration": { "rise": 5, "fall": 5 },
         "hold": 5
       }
+    },
+    "history": {
+      "smoke": { "threshold": 100, "rps": 10, "vus": 5, "duration": 10 },
+      "average": {
+        "threshold": 100,
+        "rps": 25,
+        "vus": 25,
+        "duration": { "rise": 3, "plateau": 10, "fall": 3 }
+      },
+      "stress": {
+        "threshold": 250,
+        "rps": 100,
+        "vus": 100,
+        "duration": { "rise": 3, "plateau": 10, "fall": 3 }
+      },
+      "spike": { "threshold": 500, "rps": 150, "vus": 150, "duration": { "rise": 5, "fall": 5 } }
     }
   }
 }

@@ -1,0 +1,357 @@
+//! The Lua scripts of the store (decision D20) and the requests that run them.
+//!
+//! Every script names the four keys of one owner, so it runs on one node and never meets a
+//! `CROSSSLOT` error. Every script starts with the same prelude: it removes the entries older than
+//! `now - ttl`, with their bodies and unread marks. There is no sweep; a key that nobody touches
+//! expires through the `PEXPIRE` of the last write. A score is an integer below 2^53, so it is exact
+//! in a double, and it leaves a script only through `string.format('%d', ..)`.
+
+use std::sync::LazyLock;
+
+use redis::Script;
+
+use super::key::OwnerKeys;
+use super::link::Request;
+
+/// The prelude: `KEYS` are the ranking, the bodies, the unread set and the trim watermark; `ARGV[1]`
+/// is now and `ARGV[2]` the time to live, both in milliseconds, and `ARGV[3]` the cap.
+///
+/// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
+/// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
+/// removed from the millisecond of `m`, so that a replay of one of them is refused (decision D8).
+/// When a removal reaches a later millisecond, the ids of the earlier one are dropped. The hash never
+/// holds more than the cap of ids: when one more would pass it, the whole millisecond is closed
+/// instead, `m` is set to the last score of that millisecond and the ids are dropped, so that
+/// everything at or below that millisecond is refused.
+const PRELUDE: &str = "
+local now = tonumber(ARGV[1])
+local floor = (now - tonumber(ARGV[2])) * 2048
+if floor < 0 then floor = 0 end
+local below = '(' .. string.format('%d', floor)
+local cap = tonumber(ARGV[3])
+local function raise(removed)
+  local top = tonumber(removed[#removed])
+  local current = tonumber(redis.call('HGET', KEYS[4], 'm'))
+  local current_base = -1
+  if current then current_base = current - current % 2048 end
+  local top_base = top - top % 2048
+  if top_base > current_base then
+    redis.call('DEL', KEYS[4])
+    current_base = top_base
+  end
+  if not current or top > current then redis.call('HSET', KEYS[4], 'm', string.format('%d', top)) end
+  for r = 1, #removed, 2 do
+    local score = tonumber(removed[r + 1])
+    if score - score % 2048 == current_base then
+      if redis.call('HLEN', KEYS[4]) > cap then
+        redis.call('DEL', KEYS[4])
+        redis.call('HSET', KEYS[4], 'm', string.format('%d', current_base + 2047))
+        break
+      end
+      redis.call('HSET', KEYS[4], removed[r], '1')
+    end
+  end
+  redis.call('PEXPIRE', KEYS[4], ARGV[2])
+end
+local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below, 'WITHSCORES')
+for i = 1, #stale, 2 do
+  redis.call('HDEL', KEYS[2], stale[i])
+  redis.call('SREM', KEYS[3], stale[i])
+end
+if #stale > 0 then
+  redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below)
+  raise(stale)
+end
+";
+
+/// Ingest: `ARGV[4..]` are quadruples of id, base score, body and read flag. One outcome per
+/// quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored is over the
+/// cap when its millisecond is before that of the watermark, or is that millisecond and the id was
+/// removed there or the millisecond is closed: it is a replay of a trimmed notification. A stored one
+/// that a later notification of the batch trimmed is over the cap too. A score is never moved once
+/// it is given, so a cursor stays valid: when the tie-break of a millisecond is used up, a newcomer
+/// of that millisecond is over the cap (at most 100 are kept, so over 1900 of its members were
+/// trimmed already).
+const INGEST_BODY: &str = "
+local outcomes = {}
+local function refused(id, base)
+  local mark = tonumber(redis.call('HGET', KEYS[4], 'm'))
+  if not mark then return false end
+  local mark_base = mark - mark % 2048
+  if base ~= mark_base then return base < mark_base end
+  return mark % 2048 == 2047 or redis.call('HEXISTS', KEYS[4], id) == 1
+end
+local function place(base)
+  local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
+    string.format('%d', base), 'WITHSCORES', 'LIMIT', 0, 1)
+  if #top == 0 then return base end
+  return tonumber(top[2]) + 1
+end
+local function trim()
+  local excess = redis.call('ZCARD', KEYS[1]) - cap
+  if excess <= 0 then return end
+  local trimmed = redis.call('ZRANGE', KEYS[1], 0, excess - 1, 'WITHSCORES')
+  for t = 1, #trimmed, 2 do
+    redis.call('ZREM', KEYS[1], trimmed[t])
+    redis.call('HDEL', KEYS[2], trimmed[t])
+    redis.call('SREM', KEYS[3], trimmed[t])
+  end
+  raise(trimmed)
+end
+local function store(id, base, body, read)
+  local score = place(base)
+  if score > base + 2047 then return 2 end
+  redis.call('ZADD', KEYS[1], string.format('%d', score), id)
+  redis.call('HSET', KEYS[2], id, body)
+  if read == '0' then redis.call('SADD', KEYS[3], id) end
+  trim()
+  return 0
+end
+for i = 4, #ARGV, 4 do
+  local id, base, body, read = ARGV[i], tonumber(ARGV[i + 1]), ARGV[i + 2], ARGV[i + 3]
+  local outcome
+  if base < floor then
+    outcome = 3
+  elseif redis.call('ZSCORE', KEYS[1], id) then
+    outcome = 1
+  elseif refused(id, base) then
+    outcome = 2
+  else
+    outcome = store(id, base, body, read)
+  end
+  outcomes[#outcomes + 1] = outcome
+end
+for i, outcome in ipairs(outcomes) do
+  if outcome == 0 and not redis.call('ZSCORE', KEYS[1], ARGV[4 * i]) then outcomes[i] = 2 end
+end
+for k = 1, 4 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
+return outcomes
+";
+
+/// Page: `ARGV[4]` is the cursor (empty for none) and `ARGV[5]` the limit. The answer is the
+/// quadruples score, id, body and unread flag of the live notifications, newest first.
+const PAGE_BODY: &str = "
+local limit = tonumber(ARGV[5])
+local high = '+inf'
+if ARGV[4] ~= '' then high = '(' .. ARGV[4] end
+local page = {}
+local found = 0
+local offset = 0
+while found < limit do
+  local chunk = redis.call('ZREVRANGEBYSCORE', KEYS[1], high, '-inf', 'WITHSCORES', 'LIMIT', offset, 100)
+  if #chunk == 0 then break end
+  for i = 1, #chunk, 2 do
+    local body = redis.call('HGET', KEYS[2], chunk[i])
+    if body and body ~= '' and found < limit then
+      found = found + 1
+      page[#page + 1] = string.format('%d', tonumber(chunk[i + 1]))
+      page[#page + 1] = chunk[i]
+      page[#page + 1] = body
+      page[#page + 1] = redis.call('SISMEMBER', KEYS[3], chunk[i]) == 1 and '1' or '0'
+    end
+  end
+  offset = offset + 100
+  if #chunk < 200 then break end
+end
+return page
+";
+
+/// Count: the number of unread live notifications.
+const COUNT_BODY: &str = "return redis.call('SCARD', KEYS[3])";
+
+/// Mark: `ARGV[4]` is the id; 1 when the notification is live, else 0.
+const MARK_BODY: &str = "
+local body = redis.call('HGET', KEYS[2], ARGV[4])
+if not body or body == '' then return 0 end
+redis.call('SREM', KEYS[3], ARGV[4])
+return 1
+";
+
+/// Delete: `ARGV[4]` is the id; leaves the tombstone and answers 1, or 0 when it is not live.
+const DELETE_BODY: &str = "
+local body = redis.call('HGET', KEYS[2], ARGV[4])
+if not body or body == '' then return 0 end
+redis.call('HSET', KEYS[2], ARGV[4], '')
+redis.call('SREM', KEYS[3], ARGV[4])
+return 1
+";
+
+/// A script: its text and the hash of its text.
+struct Program {
+    body: String,
+    hash: Script,
+}
+
+impl Program {
+    fn new(body: &str) -> Self {
+        let body = format!("{PRELUDE}{body}");
+        Self {
+            hash: Script::new(&body),
+            body,
+        }
+    }
+}
+
+static INGEST: LazyLock<Program> = LazyLock::new(|| Program::new(INGEST_BODY));
+static PAGE: LazyLock<Program> = LazyLock::new(|| Program::new(PAGE_BODY));
+static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
+static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
+static DELETE: LazyLock<Program> = LazyLock::new(|| Program::new(DELETE_BODY));
+
+/// A call of a script, sent as `EVALSHA`, and as `EVAL` when the node does not know the script.
+///
+/// Both commands name the keys, so the cluster connection routes them to the node of the owner and to
+/// that node only; the `SCRIPT LOAD` of the library would go to every master, and one paused master
+/// would then hold up the first call of every script after a restart or a `SCRIPT FLUSH`.
+pub struct Eval {
+    program: &'static Program,
+    keys: Vec<Vec<u8>>,
+    args: Vec<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Eval {
+    /// Names the script only: the keys and the arguments hold owner ids.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Eval")
+            .field("script", &self.program.hash.get_hash())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Eval {
+    const fn new(program: &'static Program) -> Self {
+        Self {
+            program,
+            keys: Vec::new(),
+            args: Vec::new(),
+        }
+    }
+
+    fn key(&mut self, key: impl redis::ToRedisArgs) -> &mut Self {
+        key.write_redis_args(&mut self.keys);
+        self
+    }
+
+    fn arg(&mut self, arg: impl redis::ToRedisArgs) -> &mut Self {
+        arg.write_redis_args(&mut self.args);
+        self
+    }
+
+    fn command(&self, name: &str, script: &[u8]) -> redis::Cmd {
+        let mut command = redis::cmd(name);
+        command
+            .arg(script)
+            .arg(self.keys.len())
+            .arg(self.keys.as_slice())
+            .arg(self.args.as_slice());
+        command
+    }
+
+    /// The call by the hash of the script.
+    #[must_use]
+    pub fn by_hash(&self) -> redis::Cmd {
+        self.command("EVALSHA", self.program.hash.get_hash().as_bytes())
+    }
+
+    /// The call with the whole script, which also caches it on the node that runs it.
+    #[must_use]
+    pub fn by_body(&self) -> redis::Cmd {
+        self.command("EVAL", self.program.body.as_bytes())
+    }
+}
+
+/// One notification of an ingest: its id, base score, body and read flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The id, as the hyphenated text.
+    pub id: String,
+    /// The time of the event in milliseconds times 2048.
+    pub base_score: u64,
+    /// The encoded body.
+    pub body: Vec<u8>,
+    /// Whether the notification is read already.
+    pub read: bool,
+}
+
+/// The clock and the policy that every script gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// Now in Unix milliseconds.
+    pub now_ms: u64,
+    /// The time to live in milliseconds.
+    pub ttl_ms: u64,
+    /// The most notifications an owner keeps.
+    pub cap: u32,
+}
+
+fn invocation(program: &'static Program, keys: &OwnerKeys, window: Window) -> Eval {
+    let mut invocation = Eval::new(program);
+    invocation
+        .key(&keys.ranking)
+        .key(&keys.bodies)
+        .key(&keys.unread)
+        .key(&keys.watermark)
+        .arg(window.now_ms)
+        .arg(window.ttl_ms)
+        .arg(window.cap);
+    invocation
+}
+
+/// The ingest of `items` into the history of an owner, keeping at most `window.cap`.
+#[must_use]
+pub fn ingest(keys: &OwnerKeys, window: Window, items: &[Item]) -> Request {
+    let mut call = invocation(&INGEST, keys, window);
+    for item in items {
+        call.arg(&item.id)
+            .arg(item.base_score)
+            .arg(item.body.as_slice())
+            .arg(if item.read { "1" } else { "0" });
+    }
+    Request::Eval(call)
+}
+
+/// A page of at most `limit` live notifications below `before`.
+#[must_use]
+pub fn page(keys: &OwnerKeys, window: Window, before: Option<i64>, limit: u32) -> Request {
+    let mut call = invocation(&PAGE, keys, window);
+    call.arg(before.map_or_else(String::new, |score| score.to_string()))
+        .arg(limit);
+    Request::Eval(call)
+}
+
+/// The number of unread live notifications.
+#[must_use]
+pub fn count(keys: &OwnerKeys, window: Window) -> Request {
+    Request::Eval(invocation(&COUNT, keys, window))
+}
+
+/// Marks `id` read.
+#[must_use]
+pub fn mark(keys: &OwnerKeys, window: Window, id: &str) -> Request {
+    let mut call = invocation(&MARK, keys, window);
+    call.arg(id);
+    Request::Eval(call)
+}
+
+/// Deletes `id`, leaving a tombstone.
+#[must_use]
+pub fn delete(keys: &OwnerKeys, window: Window, id: &str) -> Request {
+    let mut call = invocation(&DELETE, keys, window);
+    call.arg(id);
+    Request::Eval(call)
+}
+
+/// Marks everything read: drops the unread set, a single-key command.
+#[must_use]
+pub fn mark_all(keys: &OwnerKeys) -> Request {
+    let mut command = redis::cmd("DEL");
+    command.arg(&keys.unread);
+    Request::Command(command)
+}
+
+/// The liveness probe.
+#[must_use]
+pub fn ping() -> Request {
+    Request::Command(redis::cmd("PING"))
+}

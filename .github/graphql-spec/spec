@@ -45,12 +45,48 @@ type EventType {
 "A scalar that can represent any JSON value."
 scalar JSON
 
+"Mutation root: the owner operations of the notification history."
+type Mutation {
+  "Deletes a notification of a user; a replay of its event does not bring it back."
+  deleteNotification(id: ID!, userId: String!): Boolean!
+  "Marks every notification of a user read."
+  markAllNotificationsRead(userId: String!): Boolean!
+  "Marks a notification of a user read; marking one that is read already succeeds."
+  markNotificationRead(id: ID!, userId: String!): Boolean!
+}
+
+"A notification of the history: a stable type code and allow-listed parameters, never a sentence."
+type Notification {
+  "The id of the notification: the id of the event that made it."
+  id: ID!
+  "When the event occurred, RFC 3339 in UTC."
+  occurredAt: String!
+  "The allow-listed members of the event data: texts, numbers and booleans."
+  parameters: JSON!
+  "Whether the owner marked the notification read."
+  read: Boolean!
+  "The stable type code of the event."
+  type: String!
+}
+
+"One page of the history, newest first."
+type NotificationPage {
+  "The notifications of the page."
+  items: [Notification!]!
+  "The cursor of the next page; null on the last page."
+  nextCursor: String
+}
+
 "Query root."
 type Query {
   "Retrieves the status of the event stream on the answering instance."
   eventStreamStatus: EventStreamStatus!
   "Retrieves one page of the subscribable event types, in byte order of their names."
   eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!
+  "Retrieves one page of the notifications of a user, newest first; `limit` is 1 to 100."
+  notifications(cursor: String, limit: Int! = 30, userId: String!): NotificationPage!
+  "Retrieves the exact number of the unread, not deleted notifications of a user."
+  unreadNotificationCount(userId: String!): Int!
 }
 
 "Subscription root."
@@ -65,5 +101,6 @@ directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 schema {
   query: Query
+  mutation: Mutation
   subscription: Subscription
 }

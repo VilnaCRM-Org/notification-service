@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use serde_json::json;
 use service::background::Running;
 use service::bootstrap::{Adapters, Application, application};
-use service::cli::{KafkaArgs, ServeArgs, StreamArgs};
+use service::cli::{KafkaArgs, ServeArgs, StreamArgs, ValkeyArgs};
 use service::config::Config;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -22,6 +22,10 @@ use crate::limit::{bounded, listen_on};
 fn config(topic: &str) -> Config {
     Config::from_args(ServeArgs {
         event_types: Some(TYPE.to_owned()),
+        valkey: ValkeyArgs {
+            urls: Some("redis://127.0.0.1:1".to_owned()),
+            ..ValkeyArgs::default()
+        },
         kafka: KafkaArgs {
             bootstrap_servers: Some(bootstrap_servers()),
             topic: Some(topic.to_owned()),
@@ -49,7 +53,7 @@ struct Node {
 impl Node {
     /// Wires a node from `config` with the production adapters, serves it and starts its tail.
     async fn start(config: &Config) -> Self {
-        let adapters = bounded(Box::pin(Adapters::connect(config))).await;
+        let adapters = bounded(Box::pin(Adapters::connect(config))).await.unwrap();
         let Application { router, background } = application(adapters, config).unwrap();
         let listener = listen_on(local(0)).await;
         let address = listener.local_addr().unwrap();

@@ -1,0 +1,25 @@
+# The notification history on: the Secret of VALKEY_URLS and the settings that the history reads.
+# The required values of minimal-values.yaml are repeated because a values file is used alone.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+kafka:
+  bootstrapServers: kafka-kafka-bootstrap.kafka.svc:9093
+  sasl:
+    username: notification-service
+    existingSecret: notification-service
+  tls:
+    caSecret: kafka-cluster-ca-cert
+valkeyUrlsSecret:
+  name: notification-history-valkey
+  key: urls
+valkey:
+  port: 6379
+  connectTimeout: 3s
+  commandTimeout: 500ms
+history:
+  enabled: true
+  consumerGroup: notification-history
+  batchMaxRecords: 200
+  eventTypes: user.registered,order.paid:orderId+amount
+  ttl: 12h
+  cap: 50

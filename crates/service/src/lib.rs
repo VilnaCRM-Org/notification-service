@@ -14,6 +14,7 @@ pub mod command;
 pub mod config;
 pub mod event_stream_probe;
 pub mod graphql;
+pub mod history;
 pub mod http;
 pub mod openapi;
 pub mod otel;

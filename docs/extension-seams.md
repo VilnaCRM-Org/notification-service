@@ -9,6 +9,7 @@ Most seams change files that the template sync keeps in step with the template. 
 - [Redis adapter through the `Cache` port](#redis-adapter-through-the-cache-port)
 - [Tracing and metrics at the request span](#tracing-and-metrics-at-the-request-span)
 - [Authentication layer](#authentication-layer)
+- [The store of the notification history](#the-store-of-the-notification-history)
 - [Seams and the template sync](#seams-and-the-template-sync)
 
 ## Redis adapter through the `Cache` port
@@ -63,6 +64,12 @@ The template has no authentication: every route is public. The seam is the route
 Synchronised files this seam changes: `crates/service/src/http/router.rs`, and `crates/service/src/graphql/handler.rs` when a resolver needs the identity (its `execute` passes the request to the schema). The middleware itself and the feature file of step 6 are new files of your own, which the sync never touches; the module declaration of the middleware goes into `crates/service/src/http.rs`, the OpenAPI changes into the OpenAPI module and the snapshots, all of which the template already ignores. `features/health_check.feature` is not among the files this seam changes: it changes only together with the PHP template, and the test "FR55(a): features/health_check.feature is the PHP template file without its database and queue scenarios" of `make_general.bats` fails when its content differs from that file. The `Makefile` and the workflows are synchronised too: give Schemathesis its credentials through `SCHEMATHESIS_FLAGS` instead of changing the recipe.
 
 Rate limiting, CORS and similar edge concerns belong to the same stack and follow the same pattern: one layer, placed deliberately in the order, with a test.
+
+## The store of the notification history
+
+This service stores the notification history of issue #17 in a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)). The template's database wiring does not return: there is no pool, no migration, no migrate command and no database service in the compose files. The adapter lives in the `valkey` module of `history-infrastructure`, behind the ports of the history Domain crate, and the cluster is reached through the `redis` crate (cluster client, always, also in tests). Valkey is the one stateful dependency of the service besides Kafka, and it is optional at run time: without `VALKEY_URLS` the history is disabled and the delivery path is unaffected.
+
+Synchronised files that differ from the template for this reason, all on the `.templatesyncignore` list of this service: `Cargo.toml` and `Cargo.lock` (the `redis` dependency), `crates/service/Cargo.toml`, `src/cli.rs`, `src/config.rs`, `src/config/` (the `VALKEY_*` and `HISTORY_*` settings), `src/history.rs` and `src/history/`, `src/background/`, `crates/service/tests/integration/` (`serve.rs`, `support.rs` and the history tests), `docker-compose.yml` (the three Valkey nodes), `docker-compose.override.yml`, `docker-compose.prod.yml`, `docker-compose.load_test.override.yml`, `.env` (`VALKEY_URLS`), `make/service.mk` (`ensure-valkey`), `docker-compose.valkey-host.yml` and `scripts/valkey-cluster-node.sh` (the cluster of the host tests) and `docs/environment.md`. The `Makefile`, `.env.test` and the scripts of the database are back to the state of `main`.
 
 ## Seams and the template sync
 

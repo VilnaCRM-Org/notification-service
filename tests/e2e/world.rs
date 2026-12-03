@@ -37,6 +37,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tower::ServiceExt as _;
 
+mod history;
+
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
 
@@ -491,6 +493,8 @@ pub(crate) struct AppWorld {
     graphql_sent: Option<Instant>,
     /// The id of the last GraphQL subscription result received, kept across a disconnect.
     graphql_last_id: Option<String>,
+    /// What the scenario keeps about the notification history.
+    history: history::HistoryWorld,
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -706,7 +710,9 @@ impl AppWorld {
 
     /// The production wiring with the failing probes of the scenario.
     async fn adapters(&self, config: &Config) -> Adapters {
-        let mut adapters = Adapters::connect(config).await;
+        let mut adapters = Adapters::connect(config)
+            .await
+            .expect("the production wiring");
         for dependency in &self.failing {
             adapters = adapters.with_probe(Arc::new(StubProbe::failing(*dependency)));
         }

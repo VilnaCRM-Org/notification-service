@@ -3,7 +3,8 @@
 //! Every setting is an `Option<String>` bound to its environment variable, so clap never rejects a
 //! value: [`crate::config::Config::from_args`] parses and validates all of them and names the
 //! variable of every problem. `--help` names each variable and never prints a value, and the
-//! `Debug` output prints the value of a set secret as `<redacted>`. A secret flag takes the next
+//! `Debug` output prints the value of a set secret, such as a password or the Valkey URLs, as
+//! `<redacted>`. A secret flag takes the next
 //! token as its value even when it starts with `-`, so a usage error never names a secret.
 
 use std::fmt;
@@ -35,6 +36,44 @@ pub enum Command {
     Healthcheck(HealthcheckArgs),
 }
 
+/// Settings of the Valkey Cluster of the notification history.
+#[derive(Clone, Default, Args)]
+pub struct ValkeyArgs {
+    /// Comma-separated seed URLs of the cluster, all `redis://` or all `rediss://` (unset or blank
+    /// disables the notification history).
+    #[arg(long = "valkey-urls", env = "VALKEY_URLS", hide_env_values = true)]
+    pub urls: Option<String>,
+    /// How long a connection to the cluster may take, 100ms to 30s (default 2s).
+    #[arg(
+        id = "valkey_connect_timeout",
+        long = "valkey-connect-timeout",
+        env = "VALKEY_CONNECT_TIMEOUT",
+        hide_env_values = true
+    )]
+    pub connect_timeout: Option<String>,
+    /// How long one call to the cluster may take, 50ms to 10s (default 1s).
+    #[arg(
+        id = "valkey_command_timeout",
+        long = "valkey-command-timeout",
+        env = "VALKEY_COMMAND_TIMEOUT",
+        hide_env_values = true
+    )]
+    pub command_timeout: Option<String>,
+}
+
+/// Every field as the derived `Debug` prints it, except the value of a set `VALKEY_URLS`, which
+/// may carry a password and is printed as `<redacted>`.
+impl fmt::Debug for ValkeyArgs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ValkeyArgs")
+            .field("urls", &Redacted(self.urls.as_deref()))
+            .field("connect_timeout", &self.connect_timeout)
+            .field("command_timeout", &self.command_timeout)
+            .finish()
+    }
+}
+
 /// Settings of `serve` and `check-config`: every service variable.
 #[derive(Debug, Clone, Default, Args)]
 pub struct ServeArgs {
@@ -50,6 +89,9 @@ pub struct ServeArgs {
     /// `tracing` filter directives of the log output (default `info`).
     #[arg(long = "log-level", env = "LOG_LEVEL", hide_env_values = true)]
     pub log_level: Option<String>,
+    /// Settings of the Valkey Cluster of the notification history.
+    #[command(flatten)]
+    pub valkey: ValkeyArgs,
     /// Timeout of one health probe (default 3s).
     #[arg(
         long = "health-probe-timeout",
@@ -88,6 +130,9 @@ pub struct ServeArgs {
     /// Limits of the event stream.
     #[command(flatten)]
     pub streams: StreamArgs,
+    /// Settings of the notification history.
+    #[command(flatten)]
+    pub history: HistoryArgs,
     /// `*`, or comma-separated origins such as `https://app.example.com` whose pages may use the
     /// service (default: none).
     #[arg(
@@ -315,6 +360,49 @@ pub struct StreamArgs {
         hide_env_values = true
     )]
     pub keep_alive: Option<String>,
+}
+
+/// Settings of the notification history. They only matter while `VALKEY_URLS` is set; they are
+/// validated either way.
+#[derive(Debug, Clone, Default, Args)]
+pub struct HistoryArgs {
+    /// Consumer group of the history, 1 to 255 characters of `A-Za-z0-9._-` (default
+    /// `notification-history`).
+    #[arg(
+        long = "history-consumer-group",
+        env = "HISTORY_CONSUMER_GROUP",
+        hide_env_values = true
+    )]
+    pub consumer_group: Option<String>,
+    /// Most records one round of the history consumer reads, 1 to 10000 (default 500).
+    #[arg(
+        long = "history-batch-max-records",
+        env = "HISTORY_BATCH_MAX_RECORDS",
+        hide_env_values = true
+    )]
+    pub batch_max_records: Option<String>,
+    /// How long the broker waits for a heartbeat of the history consumer before it takes the
+    /// partitions away, `6s` to `5m` (default 10s). It bounds the rejoin after a broker restart.
+    #[arg(
+        long = "history-session-timeout",
+        env = "HISTORY_SESSION_TIMEOUT",
+        hide_env_values = true
+    )]
+    pub session_timeout: Option<String>,
+    /// Comma-separated `<type>` or `<type>:<member>+<member>` entries: the event types the history
+    /// stores and the members of `data` that become parameters (default: none).
+    #[arg(
+        long = "history-event-types",
+        env = "HISTORY_EVENT_TYPES",
+        hide_env_values = true
+    )]
+    pub types: Option<String>,
+    /// How long a notification lives, `1m` to `168h` (default 24h).
+    #[arg(long = "history-ttl", env = "HISTORY_TTL", hide_env_values = true)]
+    pub ttl: Option<String>,
+    /// Most notifications an owner keeps, 10 to 100 (default 100).
+    #[arg(long = "history-cap", env = "HISTORY_CAP", hide_env_values = true)]
+    pub cap: Option<String>,
 }
 
 /// Arguments of `openapi-export` and `graphql-export`.

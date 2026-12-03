@@ -1,0 +1,66 @@
+# A separate three-master Valkey Cluster for the tests that run on the host (make ensure-valkey). Its nodes listen on,
+# publish and announce localhost:7001 to 7003, so a cluster client on the host follows redirections to addresses it can
+# reach. The development stack (make start) does not read this file: its app reaches the cluster of docker-compose.yml
+# by service name. The two clusters share no service name and no port, so they run side by side. Each node runs
+# scripts/valkey-cluster-node.sh (ADR 0030).
+x-valkey-host-node: &valkey-host-node
+  image: valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8
+  entrypoint: ['bash', '/setup/valkey-cluster-node.sh']
+  user: '999:999'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        info=$$(valkey-cli -p "$$VALKEY_PORT" cluster info) && echo "$$info" | grep -q 'cluster_state:ok'
+        && echo "$$info" | grep -q 'cluster_known_nodes:3' && echo "$$info" | grep -q 'cluster_size:3'
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+    start_interval: 1s
+  restart: unless-stopped
+
+services:
+  valkey-host-1:
+    <<: *valkey-host-node
+    environment:
+      VALKEY_NODE_INDEX: '1'
+      VALKEY_PORT: '7001'
+      VALKEY_ANNOUNCE_HOSTNAME: localhost
+      VALKEY_PEERS: valkey-host-2:7002 valkey-host-3:7003
+    ports: ['127.0.0.1:7001:7001']
+    volumes:
+      - valkey_host_1_data:/data
+      - ./scripts/valkey-cluster-node.sh:/setup/valkey-cluster-node.sh:ro
+
+  valkey-host-2:
+    <<: *valkey-host-node
+    environment:
+      VALKEY_NODE_INDEX: '2'
+      VALKEY_PORT: '7002'
+      VALKEY_ANNOUNCE_HOSTNAME: localhost
+      VALKEY_PEERS: valkey-host-1:7001 valkey-host-3:7003
+    ports: ['127.0.0.1:7002:7002']
+    volumes:
+      - valkey_host_2_data:/data
+      - ./scripts/valkey-cluster-node.sh:/setup/valkey-cluster-node.sh:ro
+
+  valkey-host-3:
+    <<: *valkey-host-node
+    environment:
+      VALKEY_NODE_INDEX: '3'
+      VALKEY_PORT: '7003'
+      VALKEY_ANNOUNCE_HOSTNAME: localhost
+      VALKEY_PEERS: valkey-host-1:7001 valkey-host-2:7002
+    ports: ['127.0.0.1:7003:7003']
+    volumes:
+      - valkey_host_3_data:/data
+      - ./scripts/valkey-cluster-node.sh:/setup/valkey-cluster-node.sh:ro
+
+volumes:
+  valkey_host_1_data:
+  valkey_host_2_data:
+  valkey_host_3_data:

@@ -12,10 +12,12 @@ x-dev: &dev
     - cargo_home:/cargo
 
 services:
-  app: # no command: the dev image's CMD (watchexec) applies
+  app: # no command: the dev image's CMD (watchexec) applies; no depends_on: the base file's apply
     <<: *dev
     environment:
       IN_DEV_CONTAINER: '1'
+      # The Valkey Cluster inside the compose network (the host uses .env, the cluster of docker-compose.valkey-host.yml).
+      VALKEY_URLS: redis://valkey-1:6379,redis://valkey-2:6379,redis://valkey-3:6379
       # The SASL_SSL listener of the TLS test broker on the compose network (the host uses .env).
       KAFKA_TLS_TEST_BOOTSTRAP_SERVERS: kafka-tls:9096
       KAFKA_TLS_TEST_DIR: /app/target/kafka-tls

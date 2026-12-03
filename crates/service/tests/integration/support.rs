@@ -16,6 +16,9 @@ use serde_json::Value;
 pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 1] =
     [("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")];
 
+/// URL that nothing listens on: the "unreachable Valkey" case. No container is stopped.
+pub(crate) const DEAD_VALKEY_URL: &str = "redis://127.0.0.1:1";
+
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 /// An empty directory under the system temporary directory, removed when the value is dropped.
@@ -110,6 +113,14 @@ pub(crate) fn stdout(output: &Output) -> String {
 /// Standard error as text.
 pub(crate) fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// The seed URLs of the Valkey Cluster of the test stack: `VALKEY_URLS`.
+pub(crate) fn valkey_urls() -> String {
+    from_environment("VALKEY_URLS")
+        .expect("VALKEY_URLS is not set; run the tests through `make`")
+        .into_string()
+        .unwrap()
 }
 
 /// A listener on a free loopback port that accepts connections (the kernel does) and never
@@ -265,7 +276,9 @@ pub(crate) fn serve_with_soft_file_limit(
     started(scratch.service_with_soft_file_limit(soft, &["serve"], &all))
 }
 
-/// `variables` after the loopback host and the ephemeral port.
+/// `variables` after the loopback host and the ephemeral port. There is no `VALKEY_URLS` unless
+/// a test names one: the notification history is disabled then, so the log of the node holds only
+/// what the tail and the server write. A test of the history names the cluster itself.
 fn serve_variables<'a>(variables: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
     all.extend_from_slice(variables);

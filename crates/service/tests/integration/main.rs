@@ -17,9 +17,14 @@ mod graphql_sse;
 #[cfg(test)]
 mod healthcheck;
 #[cfg(test)]
+mod history_parity;
+#[cfg(test)]
+mod history_runtime;
+#[cfg(test)]
 mod limit;
 #[cfg(test)]
 mod metrics;
+#[cfg(test)]
 #[cfg(test)]
 mod panic;
 #[cfg(test)]
@@ -36,3 +41,5 @@ mod serve_stream;
 mod support;
 #[cfg(test)]
 mod tracing;
+#[cfg(test)]
+mod unread_count;

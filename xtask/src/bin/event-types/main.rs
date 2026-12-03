@@ -35,6 +35,8 @@ enum Command {
     Value(RegistryArgs),
     /// Print the table of the producer contract generated from the registry
     Table(RegistryArgs),
+    /// Print the value of `HISTORY_EVENT_TYPES` generated from the registry
+    HistoryValue(RegistryArgs),
 }
 
 #[derive(Debug, Args)]
@@ -51,7 +53,8 @@ struct CheckArgs {
     /// The producer contract, whose table must equal the generated one
     #[arg(long, value_name = "FILE", default_value = "docs/producer-contract.md")]
     contract: PathBuf,
-    /// A file that may set `EVENT_TYPES`; every name in it must be registered (repeatable)
+    /// A file that may set `EVENT_TYPES` or `HISTORY_EVENT_TYPES`; every name in it must be
+    /// registered and every history entry must equal the registry's (repeatable)
     #[arg(long = "config-file", value_name = "FILE")]
     config_files: Vec<PathBuf>,
 }
@@ -91,6 +94,9 @@ where
         Command::Check(args) => check(&args),
         Command::Value(args) => {
             load(&args.registry).map(|registry| (registry::event_types_value(&registry), true))
+        }
+        Command::HistoryValue(args) => {
+            load(&args.registry).map(|registry| (registry::history_types_value(&registry), true))
         }
         Command::Table(args) => load(&args.registry)
             .map(|registry| (registry::table(&registry).trim_end().to_owned(), true)),
@@ -152,11 +158,15 @@ fn check(args: &CheckArgs) -> Result<(String, bool), String> {
         Some(_) => {}
     }
     for file in &args.config_files {
-        for name in registry::unregistered(&registry, &read(file)?) {
+        let text = read(file)?;
+        for name in registry::unregistered(&registry, &text) {
             problems.push(format!(
                 "{} sets EVENT_TYPES to `{name}`, which is not in the registry",
                 file.display()
             ));
+        }
+        for problem in registry::history_problems(&registry, &text) {
+            problems.push(format!("{} {problem}", file.display()));
         }
     }
     if problems.is_empty() {

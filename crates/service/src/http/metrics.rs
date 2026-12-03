@@ -21,12 +21,14 @@ use shared_domain::Clock;
 use tokio::sync::watch;
 
 use crate::event_stream_probe::EventStreamProbe;
+use crate::history::HistoryExposition;
 
 /// What a scrape reads: the registry, the status of the node, the tail state and the readiness
 /// rule.
 #[derive(Debug)]
 pub struct MetricsSource {
     registry: Arc<PrometheusMetrics>,
+    history: Option<Arc<HistoryExposition>>,
     status: Arc<StatusSource>,
     tail: watch::Receiver<TailState>,
     clock: Arc<dyn Clock>,
@@ -40,6 +42,8 @@ pub struct MetricsSource {
 pub struct MetricsPorts {
     /// The registry the node records in.
     pub registry: Arc<PrometheusMetrics>,
+    /// The series of the notification history; `None` while the history is disabled.
+    pub history: Option<Arc<HistoryExposition>>,
     /// The status of the node.
     pub status: Arc<StatusSource>,
     /// The state the tail publishes.
@@ -56,6 +60,7 @@ impl MetricsSource {
     pub fn new(ports: MetricsPorts, max_subscribers: usize) -> Self {
         Self {
             registry: ports.registry,
+            history: ports.history,
             status: ports.status,
             tail: ports.tail,
             clock: ports.clock,
@@ -70,7 +75,11 @@ impl MetricsSource {
         let mut out = Exposition::new();
         self.registry.write(&mut out);
         self.write_gauges(&mut out);
-        out.finish()
+        let mut text = out.finish();
+        if let Some(history) = &self.history {
+            text.push_str(&history.render());
+        }
+        text
     }
 
     fn write_gauges(&self, out: &mut Exposition) {

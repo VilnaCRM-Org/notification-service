@@ -24,6 +24,11 @@
 {{- $kafka := dict -}}
 {{- with $np.egress.kafka.namespaceSelector }}{{ $_ := set $kafka "namespaceSelector" . }}{{ end -}}
 {{- with $np.egress.kafka.podSelector }}{{ $_ := set $kafka "podSelector" . }}{{ end -}}
+{{- $valkey := dict -}}
+{{- if .Values.history.enabled -}}
+{{- with $np.egress.valkey.namespaceSelector }}{{ $_ := set $valkey "namespaceSelector" . }}{{ end -}}
+{{- with $np.egress.valkey.podSelector }}{{ $_ := set $valkey "podSelector" . }}{{ end -}}
+{{- end -}}
 {{- $dns := dict -}}
 {{- with $np.egress.dns.namespaceSelector }}{{ $_ := set $dns "namespaceSelector" . }}{{ end -}}
 {{- with $np.egress.dns.podSelector }}{{ $_ := set $dns "podSelector" . }}{{ end -}}
@@ -55,6 +60,13 @@ spec:
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- end }}
+    {{- if $valkey }}
+    - to:
+        {{- toYaml (list $valkey) | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.valkey.port }}
     {{- end }}
     {{- if $dns }}
     - to:

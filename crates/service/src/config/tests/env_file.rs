@@ -19,6 +19,9 @@ const COMPOSE_FILE: &str = include_str!("../../../../../docker-compose.yml");
 /// The address of the local broker: the `EXTERNAL` listener of the compose stack.
 const LOCAL_BROKER: &str = "localhost:9095";
 
+/// The seeds of the local Valkey Cluster: the published ports of the host cluster of the tests.
+const LOCAL_VALKEY: &str = "redis://localhost:7001,redis://localhost:7002,redis://localhost:7003";
+
 /// The FR-29 variables that have a default, and the required `KAFKA_BOOTSTRAP_SERVERS`.
 const DEFAULTED: [&str; 18] = [
     "KAFKA_BOOTSTRAP_SERVERS",
@@ -61,8 +64,8 @@ fn env_file_variables(contents: &str) -> BTreeMap<String, String> {
 }
 
 /// The arguments of `serve` when only `variable` and the required `KAFKA_BOOTSTRAP_SERVERS` (the
-/// local broker, unless `variable` is that one) are set: the value reaches the field that clap binds
-/// to the variable, and the process environment is not read.
+/// local broker, unless `variable` is that one) are set: the value reaches the field that clap binds to the variable, and the process environment is
+/// not read.
 fn serve_args_with(variable: &str, value: &str) -> ServeArgs {
     let command = ServeArgs::augment_args(Command::new("serve"));
     let flag = command
@@ -73,9 +76,9 @@ fn serve_args_with(variable: &str, value: &str) -> ServeArgs {
         .to_owned();
     let assignment = format!("--{flag}={value}");
     let broker = format!("--kafka-bootstrap-servers={LOCAL_BROKER}");
-    let required = (variable != "KAFKA_BOOTSTRAP_SERVERS").then_some(broker.as_str());
+    let broker = (variable != "KAFKA_BOOTSTRAP_SERVERS").then_some(broker.as_str());
     let arguments = std::iter::once("serve")
-        .chain(required)
+        .chain(broker)
         .chain(std::iter::once(assignment.as_str()));
     let matches = command
         .mut_args(|argument| argument.env(None::<&'static str>))
@@ -114,6 +117,15 @@ fn the_env_file_holds_every_default_the_local_broker_and_no_unset_variable() {
     assert!(COMPOSE_FILE.contains(&format!("EXTERNAL://{LOCAL_BROKER}")));
 
     assert_eq!(drift(REPOSITORY_ENV_FILE), Vec::<&str>::new());
+}
+
+#[test]
+fn the_env_file_points_the_valkey_urls_at_the_local_cluster() {
+    let variables = env_file_variables(REPOSITORY_ENV_FILE);
+
+    assert_eq!(variables["VALKEY_URLS"], LOCAL_VALKEY);
+    let config = Config::from_args(serve_args_with("VALKEY_URLS", LOCAL_VALKEY)).unwrap();
+    assert_eq!(config.valkey.unwrap().urls.len(), 3);
 }
 
 #[rstest]

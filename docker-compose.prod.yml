@@ -2,10 +2,12 @@
 #   docker compose --env-file /etc/service/prod.env -f docker-compose.yml -f docker-compose.prod.yml up --detach --wait
 services:
   app:
-    # No dependency: the base dependency on kafka belongs to the inactive profile local.
+    # No dependency: the base dependencies on kafka and on the Valkey nodes belong to the inactive profile local.
     depends_on: !reset null
     environment:
       APP_ENV: prod
+      # The seed URLs of the managed Valkey Cluster. Optional: empty or unset disables the notification history (ADR 0030).
+      VALKEY_URLS: ${VALKEY_URLS:-}
       # The real cluster: the kafka service of the base file belongs to the inactive profile local.
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
       # Production reference cap (NFR-9), far below the open-file limit below (one socket each).
@@ -31,6 +33,16 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+
+  # The Valkey nodes of the base file are for the local stack; production points VALKEY_URLS at a managed cluster.
+  valkey-1:
+    profiles: [local]
+
+  valkey-2:
+    profiles: [local]
+
+  valkey-3:
+    profiles: [local]
 
   kafka:
     profiles: [local]

@@ -32,6 +32,12 @@ allow = [
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
 
+# BSL-1.0 is allowed for this one crate only: `redis` (the Valkey Cluster client of the
+# notification history) depends on it without a feature to turn it off.
+[[licenses.exceptions]]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [licenses.private]
 # Workspace crates are `publish = false`; they carry the repository licence.
 ignore = true

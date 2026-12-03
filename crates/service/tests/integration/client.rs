@@ -27,8 +27,29 @@ pub(crate) fn subscription(event_type: &str) -> String {
 
 /// Sends a `GET` with `connection: close` and reads the whole answer.
 pub(crate) async fn get(address: SocketAddr, path: &str) -> Answer {
+    send(address, "GET", path).await
+}
+
+/// Sends a request of `method` without a body, with `connection: close`, and reads the whole
+/// answer.
+pub(crate) async fn send(address: SocketAddr, method: &str, path: &str) -> Answer {
     let mut stream = dial(address).await;
-    let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
+    bounded(stream.write_all(request.as_bytes())).await.unwrap();
+    let mut raw = Vec::new();
+    bounded(stream.read_to_end(&mut raw)).await.unwrap();
+    Answer::parse(&String::from_utf8(raw).unwrap())
+}
+
+/// Posts the JSON `body` to `path` with `connection: close` and reads the whole answer.
+pub(crate) async fn post_json(address: SocketAddr, path: &str, body: &str) -> Answer {
+    let mut stream = dial(address).await;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
     bounded(stream.write_all(request.as_bytes())).await.unwrap();
     let mut raw = Vec::new();
     bounded(stream.read_to_end(&mut raw)).await.unwrap();

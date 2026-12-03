@@ -52,12 +52,48 @@ type EventType {
 "A scalar that can represent any JSON value."
 scalar JSON
 
+"Mutation root: the owner operations of the notification history."
+type Mutation {
+  "Deletes a notification of a user; a replay of its event does not bring it back."
+  deleteNotification(id: ID!, userId: String!): Boolean!
+  "Marks every notification of a user read."
+  markAllNotificationsRead(userId: String!): Boolean!
+  "Marks a notification of a user read; marking one that is read already succeeds."
+  markNotificationRead(id: ID!, userId: String!): Boolean!
+}
+
+"A notification of the history: a stable type code and allow-listed parameters, never a sentence."
+type Notification {
+  "The id of the notification: the id of the event that made it."
+  id: ID!
+  "When the event occurred, RFC 3339 in UTC."
+  occurredAt: String!
+  "The allow-listed members of the event data: texts, numbers and booleans."
+  parameters: JSON!
+  "Whether the owner marked the notification read."
+  read: Boolean!
+  "The stable type code of the event."
+  type: String!
+}
+
+"One page of the history, newest first."
+type NotificationPage {
+  "The notifications of the page."
+  items: [Notification!]!
+  "The cursor of the next page; null on the last page."
+  nextCursor: String
+}
+
 "Query root."
 type Query {
   "Retrieves the status of the event stream on the answering instance."
   eventStreamStatus: EventStreamStatus!
   "Retrieves one page of the subscribable event types, in byte order of their names."
   eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!
+  "Retrieves one page of the notifications of a user, newest first; `limit` is 1 to 100."
+  notifications(cursor: String, limit: Int! = 30, userId: String!): NotificationPage!
+  "Retrieves the exact number of the unread, not deleted notifications of a user."
+  unreadNotificationCount(userId: String!): Int!
 }
 
 "Subscription root."
@@ -72,6 +108,7 @@ directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 schema {
   query: Query
+  mutation: Mutation
   subscription: Subscription
 }
 "#;
@@ -82,7 +119,7 @@ fn the_sdl_is_the_documented_schema() {
 }
 
 #[test]
-fn the_sdl_has_the_two_queries_the_one_subscription_and_no_mutation() {
+fn the_sdl_has_the_queries_the_mutations_of_the_history_and_the_one_subscription() {
     let text = sdl();
 
     assert!(text.contains("eventStreamStatus: EventStreamStatus!"));
@@ -91,16 +128,22 @@ fn the_sdl_has_the_two_queries_the_one_subscription_and_no_mutation() {
     assert!(text.contains(
         "events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!"
     ));
-    assert!(text.contains("schema {\n  query: Query\n  subscription: Subscription\n}\n"));
-    for absent in [
-        "node",
-        "Connection",
-        "update",
-        "delete",
-        "input ",
-        "type Mutation",
-        "mutation:",
+    assert!(text.contains(
+        "notifications(cursor: String, limit: Int! = 30, userId: String!): NotificationPage!"
+    ));
+    assert!(text.contains("unreadNotificationCount(userId: String!): Int!"));
+    assert!(text.contains("type Mutation {"));
+    for field in [
+        "deleteNotification(id: ID!, userId: String!): Boolean!",
+        "markAllNotificationsRead(userId: String!): Boolean!",
+        "markNotificationRead(id: ID!, userId: String!): Boolean!",
     ] {
+        assert!(text.contains(field), "the SDL lacks `{field}`");
+    }
+    assert!(text.contains(
+        "schema {\n  query: Query\n  mutation: Mutation\n  subscription: Subscription\n}\n"
+    ));
+    for absent in ["node", "Connection", "input "] {
         assert!(!text.contains(absent), "the SDL contains `{absent}`");
     }
 }
@@ -114,7 +157,7 @@ fn every_description_is_one_line_and_no_argument_carries_one() {
         .lines()
         .filter(|line| line.trim_start().starts_with('"'))
         .collect();
-    assert_eq!(descriptions.len(), 27);
+    assert_eq!(descriptions.len(), 42);
     for line in descriptions {
         let quoted = line.trim_start();
         assert!(
@@ -150,7 +193,7 @@ fn the_first_type_is_the_event_with_three_single_line_fields() {
     );
     assert!(text.contains("type EventType {\n  \"Name of the event type.\"\n  name: String!\n}"));
     assert!(text.contains(
-        "\"A scalar that can represent any JSON value.\"\nscalar JSON\n\n\"Query root.\""
+        "\"A scalar that can represent any JSON value.\"\nscalar JSON\n\n\"Mutation root: the owner operations of the notification history.\""
     ));
 }
 
@@ -164,7 +207,7 @@ fn twenty_generations_are_byte_identical() {
 }
 
 #[tokio::test]
-async fn the_builder_gives_a_schema_with_a_query_root_and_no_mutation_root() {
+async fn the_builder_gives_a_schema_with_a_query_root_and_a_mutation_root() {
     let schema: ApiSchema = builder().finish();
 
     let response = schema.execute(Request::new("{ query: __typename }")).await;
@@ -176,6 +219,26 @@ async fn the_builder_gives_a_schema_with_a_query_root_and_no_mutation_root() {
         response.data.into_json().unwrap(),
         serde_json::json!({ "query": "Query" })
     );
+    assert!(mutation.errors.is_empty(), "{:?}", mutation.errors);
+    assert_eq!(
+        mutation.data.into_json().unwrap(),
+        serde_json::json!({ "mutation": "Mutation" })
+    );
+}
+
+#[tokio::test]
+async fn the_refusal_schema_is_the_schema_before_the_mutation_root_with_the_same_limits() {
+    let schema = refusal();
+
+    let mutation = schema
+        .execute(Request::new("mutation { mutation: __typename }"))
+        .await;
+    let query = schema.execute(Request::new("{ query: __typename }")).await;
+    let too_complex = schema
+        .execute(Request::new(aliases(MAX_COMPLEXITY + 1)))
+        .await;
+    let too_deep = schema.execute(Request::new(nested(MAX_DEPTH + 1))).await;
+
     assert!(mutation.data.into_json().unwrap().is_null());
     let mut messages: Vec<&str> = mutation
         .errors
@@ -184,6 +247,12 @@ async fn the_builder_gives_a_schema_with_a_query_root_and_no_mutation_root() {
         .collect();
     messages.dedup();
     assert_eq!(messages, ["Schema is not configured for mutations."]);
+    assert_eq!(
+        query.data.into_json().unwrap(),
+        serde_json::json!({ "query": "Query" })
+    );
+    refused_with(&too_complex, "Query is too complex.");
+    refused_with(&too_deep, "Query is nested too deep.");
 }
 
 #[tokio::test]
@@ -202,7 +271,7 @@ async fn the_builder_gives_a_schema_whose_subscription_root_is_the_event_stream(
         roots.data.into_json().unwrap(),
         serde_json::json!({ "__schema": {
             "queryType": { "name": "Query" },
-            "mutationType": null,
+            "mutationType": { "name": "Mutation" },
             "subscriptionType": { "name": "Subscription" }
         } })
     );
@@ -313,7 +382,7 @@ async fn the_standard_introspection_query_of_the_explorer_is_answered() {
     let data = response.data.into_json().unwrap();
     assert_eq!(data["__schema"]["queryType"]["name"], "Query");
     assert_eq!(data["__schema"]["subscriptionType"]["name"], "Subscription");
-    assert!(data["__schema"]["mutationType"].is_null());
+    assert_eq!(data["__schema"]["mutationType"]["name"], "Mutation");
 }
 
 #[test]

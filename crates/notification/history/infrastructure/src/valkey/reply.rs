@@ -1,0 +1,141 @@
+//! Reads the answers of the scripts. Every function is pure and answers `None` for a value that is
+//! not shaped as the script writes it, which the repository reports as a failed call.
+
+use history_domain::{
+    HistoryCursor, Notification, NotificationId, OwnerId, StoreOutcome, StoredNotification,
+};
+use redis::Value;
+
+use super::codec;
+
+/// A page as the script answers it: the notifications that read back and how many bodies did not.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Page {
+    /// The notifications, newest first.
+    pub items: Vec<StoredNotification>,
+    /// The number of bodies that the codec or the domain refused; they are left out.
+    pub invalid: usize,
+    /// The number of entries that the script answered, the refused bodies included.
+    pub raw: usize,
+    /// The score of the last entry that the script answered, the refused bodies included: the
+    /// cursor from which the walk goes on. `None` for no entry or a score that is no integer.
+    pub last_score: Option<i64>,
+}
+
+/// An integer answer.
+#[must_use]
+pub const fn integer(value: &Value) -> Option<i64> {
+    if let Value::Int(number) = value {
+        Some(*number)
+    } else {
+        None
+    }
+}
+
+const fn outcome(code: i64) -> Option<StoreOutcome> {
+    match code {
+        0 => Some(StoreOutcome::Stored),
+        1 => Some(StoreOutcome::Duplicate),
+        2 => Some(StoreOutcome::OverCap),
+        3 => Some(StoreOutcome::Expired),
+        _ => None,
+    }
+}
+
+/// The outcomes of an ingest of `expected` notifications.
+#[must_use]
+pub fn outcomes(value: &Value, expected: usize) -> Option<Vec<StoreOutcome>> {
+    let Value::Array(codes) = value else {
+        return None;
+    };
+    if codes.len() != expected {
+        return None;
+    }
+    codes
+        .iter()
+        .map(|code| integer(code).and_then(outcome))
+        .collect()
+}
+
+const fn bytes(value: &Value) -> Option<&[u8]> {
+    if let Value::BulkString(bytes) = value {
+        Some(bytes.as_slice())
+    } else {
+        None
+    }
+}
+
+/// One quadruple of a page, read.
+enum Entry {
+    /// A notification.
+    Valid(Box<StoredNotification>),
+    /// A body that the codec or the domain refuses.
+    Invalid,
+}
+
+/// One quadruple of a page: score, id, body and unread flag. `None` is a shape that the script
+/// never writes.
+fn entry(owner: &OwnerId, quad: &[Value; 4]) -> Option<Entry> {
+    let [score, id, body, unread] = quad;
+    let score = std::str::from_utf8(bytes(score)?).ok()?;
+    let id = std::str::from_utf8(bytes(id)?).ok()?;
+    let body = bytes(body)?;
+    let unread = bytes(unread)? == b"1";
+    Some(
+        stored(owner, score, id, body, unread)
+            .map_or(Entry::Invalid, |item| Entry::Valid(Box::new(item))),
+    )
+}
+
+fn stored(
+    owner: &OwnerId,
+    score: &str,
+    id: &str,
+    body: &[u8],
+    unread: bool,
+) -> Option<StoredNotification> {
+    let body = codec::decode(body).ok()?;
+    Some(StoredNotification {
+        cursor: HistoryCursor::parse(score).ok()?,
+        notification: Notification {
+            id: NotificationId::parse(id).ok()?,
+            owner: owner.clone(),
+            type_code: body.type_code,
+            occurred_at: body.occurred_at,
+            parameters: body.parameters,
+            read: !unread,
+        },
+    })
+}
+
+/// The score of one quadruple of a page, as an integer.
+fn raw_score(quad: &[Value; 4]) -> Option<i64> {
+    std::str::from_utf8(bytes(&quad[0])?).ok()?.parse().ok()
+}
+
+/// The page of `owner` in `value`.
+#[must_use]
+pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
+    let Value::Array(flat) = value else {
+        return None;
+    };
+    let (quads, rest) = flat.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut page = Page {
+        raw: quads.len(),
+        last_score: quads.last().and_then(raw_score),
+        ..Page::default()
+    };
+    for quad in quads {
+        match entry(owner, quad)? {
+            Entry::Valid(item) => page.items.push(*item),
+            Entry::Invalid => page.invalid = page.invalid.saturating_add(1),
+        }
+    }
+    Some(page)
+}
+
+#[cfg(test)]
+mod tests;

@@ -31,7 +31,7 @@ These files name the template and belong to the service from the start; the temp
 
 The template ships one example bounded context, with a PostgreSQL adapter, its migration, its routes in the snapshots and its end-to-end features. Keep it while you learn the layout, then remove the crates, the three paths in `[workspace].members`, the `[workspace.dependencies]` entries, the example migration, the example feature files, the wiring in the `service` crate and the components in `workspace.dsl`. Run `make ci` afterwards: every gate must pass without the example. The Bats suite never depends on the example context, so it keeps passing.
 
-This service has removed the example context, and PostgreSQL with it ([ADR 0020](adr/0020-postgresql-is-removed.md)): it has no database, no migration and no database target, and its bounded context `notification/event-stream` shows the layout instead. A template change that touches the example context or the database does not apply here; the sync guide lists the paths this service keeps ignored for that reason.
+This service has removed the example context, and PostgreSQL with it ([ADR 0020](adr/0020-postgresql-is-removed.md)): its delivery path has no database, and the only store is the Valkey Cluster of the notification history ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)), which needs no schema and no migration; its bounded contexts `notification/event-stream` and `notification/history` show the layout instead. A template change that touches the example context or the database does not apply here; the sync guide lists the paths this service keeps ignored for that reason.
 
 ## 5. Add a bounded context
 

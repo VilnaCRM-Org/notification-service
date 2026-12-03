@@ -122,5 +122,29 @@ The Kafka settings are checked together: a protocol with SASL needs the credenti
 Variables that the chart sets itself: a config entry of the same name would be a second, conflicting source.
 */}}
 {{- define "notification-service.reservedEnv" -}}
-APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE
+APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE VALKEY_URLS VALKEY_CONNECT_TIMEOUT VALKEY_COMMAND_TIMEOUT HISTORY_CONSUMER_GROUP HISTORY_BATCH_MAX_RECORDS HISTORY_EVENT_TYPES HISTORY_TTL HISTORY_CAP HISTORY_SESSION_TIMEOUT
+{{- end -}}
+
+{{/*
+The history needs its Valkey Cluster: enabled without the Secret that holds VALKEY_URLS is refused. Without history.enabled the
+chart renders a delivery-only deployment: VALKEY_URLS is unset and there is no Valkey egress.
+*/}}
+{{- define "notification-service.historyChecks" -}}
+{{- if and .Values.history.enabled (not .Values.valkeyUrlsSecret.name) -}}
+{{- fail "history.enabled needs valkeyUrlsSecret.name (and key): the Secret that holds VALKEY_URLS; leave history.enabled false for a delivery-only deployment with no Valkey" -}}
+{{- end -}}
+{{- if and .Values.history.enabled .Values.valkeyUrlsSecret.name (not .Values.valkeyUrlsSecret.key) -}}
+{{- fail "valkeyUrlsSecret.key is required with valkeyUrlsSecret.name: the key of the Secret that holds VALKEY_URLS" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+VALKEY_URLS from the Secret, as one env entry.
+*/}}
+{{- define "notification-service.valkeyUrlsEnv" -}}
+- name: VALKEY_URLS
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.valkeyUrlsSecret.name }}
+      key: {{ .Values.valkeyUrlsSecret.key }}
 {{- end -}}
