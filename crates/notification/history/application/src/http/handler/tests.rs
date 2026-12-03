@@ -256,6 +256,7 @@ async fn the_limit_accepts_both_of_its_bounds(#[case] query: &str, #[case] expec
 #[case::cursor_sign("userId=u&cursor=-1", "cursor", "format")]
 #[case::cursor_empty("userId=u&cursor=", "cursor", "format")]
 #[case::cursor_too_big("userId=u&cursor=9223372036854775808", "cursor", "format")]
+#[case::cursor_two_to_the_53("userId=u&cursor=9007199254740992", "cursor", "format")]
 #[case::limit_zero("userId=u&limit=0", "limit", "range")]
 #[case::limit_above("userId=u&limit=101", "limit", "range")]
 #[case::limit_text("userId=u&limit=many", "limit", "range")]
@@ -283,6 +284,21 @@ async fn a_faulty_list_parameter_is_one_422_violation_on_its_name_in_a_fixed_ord
         vec![(property.to_owned(), code.to_owned())]
     );
     assert_eq!(reply.json()["type"], "/problems/validation-failed");
+}
+
+#[tokio::test]
+async fn the_largest_cursor_is_two_to_the_53_minus_one() {
+    let app = app(fixture(READY).api);
+
+    let largest = get(&app, "/notifications?userId=u&cursor=9007199254740991").await;
+    let above = get(&app, "/notifications?userId=u&cursor=9007199254740992").await;
+
+    assert_eq!(largest.status, StatusCode::OK);
+    assert_eq!(above.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        above.violations(),
+        vec![("cursor".to_owned(), "format".to_owned())]
+    );
 }
 
 #[tokio::test]

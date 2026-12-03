@@ -21,6 +21,14 @@ fn every_variant_has_its_own_message() {
 }
 
 #[test]
+fn the_cursor_error_names_the_largest_cursor_the_service_accepts() {
+    assert_eq!(
+        InvalidValue::Cursor.to_string(),
+        "A cursor must be a decimal number between 0 and 9007199254740991."
+    );
+}
+
+#[test]
 fn variants_compare_by_kind() {
     assert_eq!(HistoryError::NotFound, HistoryError::NotFound);
     assert_ne!(HistoryError::NotFound, HistoryError::Unavailable);

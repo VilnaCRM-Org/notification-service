@@ -41,8 +41,8 @@ pub enum InvalidValue {
     /// The parameters are more than 4096 bytes as compact JSON.
     #[error("The parameters must not exceed 4096 bytes.")]
     ParametersSize,
-    /// The cursor is not ASCII digits of a number from 0 to 9223372036854775807.
-    #[error("A cursor must be a decimal number between 0 and 9223372036854775807.")]
+    /// The cursor is not ASCII digits of a number from 0 to 9007199254740991.
+    #[error("A cursor must be a decimal number between 0 and 9007199254740991.")]
     Cursor,
     /// The page size is outside 1 to 100.
     #[error("A limit must be between 1 and 100.")]

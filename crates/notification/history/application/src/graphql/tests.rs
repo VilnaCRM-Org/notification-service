@@ -362,6 +362,11 @@ async fn a_foreign_a_deleted_and_an_unknown_notification_are_one_not_found_with_
     "cursor",
     "format"
 )]
+#[case::cursor_two_to_the_53(
+    r#"{ notifications(userId: "u", cursor: "9007199254740992") { items { id } } }"#,
+    "cursor",
+    "format"
+)]
 #[case::limit_zero(
     r#"{ notifications(userId: "u", limit: 0) { items { id } } }"#,
     "limit",
@@ -414,6 +419,20 @@ async fn a_faulty_input_is_validation_failed_with_the_violation_of_the_rest_prob
         vec![(property.to_owned(), code.to_owned())]
     );
     assert!(!response.to_string().contains("nope"), "{response}");
+}
+
+#[tokio::test]
+async fn the_largest_cursor_is_two_to_the_53_minus_one() {
+    let schema = schema(fixture(READY).api);
+
+    let largest = run(
+        &schema,
+        r#"{ notifications(userId: "u", cursor: "9007199254740991") { items { id } } }"#,
+    )
+    .await;
+
+    assert_eq!(largest["errors"], Value::Null, "{largest}");
+    assert_eq!(largest["data"]["notifications"]["items"], json!([]));
 }
 
 #[tokio::test]

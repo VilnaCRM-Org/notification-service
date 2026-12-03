@@ -899,7 +899,7 @@ paths:
         example: user-42
       - name: cursor
         in: query
-        description: 'The cursor of the page to read: the `nextCursor` of the previous page, ASCII digits of a number up to 9223372036854775807. Without it the first page is read.'
+        description: 'The cursor of the page to read: the `nextCursor` of the previous page, ASCII digits of a number up to 9007199254740991. Without it the first page is read.'
         required: false
         schema:
           type: string
@@ -944,7 +944,7 @@ paths:
                 title: Bad Request
                 type: about:blank
         '422':
-          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9223372036854775807 (`format`), or `limit` is not a whole number from 1 to 100 (`range`): one violation on the first faulty parameter, in this order. A violation never echoes a value of the request.'
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), or `limit` is not a whole number from 1 to 100 (`range`): one violation on the first faulty parameter, in this order. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:

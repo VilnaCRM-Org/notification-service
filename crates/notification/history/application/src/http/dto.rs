@@ -43,7 +43,7 @@ const USER_ID_TEXT: &str = "The owner of the notifications: a user id of 1 to 12
 
 /// What the `cursor` parameter says in the document.
 const CURSOR_TEXT: &str = "The cursor of the page to read: the `nextCursor` of the previous page, \
-    ASCII digits of a number up to 9223372036854775807. Without it the first page is read.";
+    ASCII digits of a number up to 9007199254740991. Without it the first page is read.";
 
 /// What the `limit` parameter says in the document.
 const LIMIT_TEXT: &str = "The most notifications of the page, 1 to 100 (default 30).";

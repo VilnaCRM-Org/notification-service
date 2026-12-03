@@ -30,7 +30,7 @@ const UNREADABLE_QUERY: &str = "The query string cannot be read: a parameter is 
 /// The description of the 422 problem of the list route.
 const LIST_INVALID: &str = "`userId` is missing (`required`) or is not a user id of 1 to 128 \
     characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII \
-    digits of a number up to 9223372036854775807 (`format`), or `limit` is not a whole number \
+    digits of a number up to 9007199254740991 (`format`), or `limit` is not a whole number \
     from 1 to 100 (`range`): one violation on the first faulty parameter, in this order. A \
     violation never echoes a value of the request.";
 
