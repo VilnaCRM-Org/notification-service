@@ -3,7 +3,8 @@
 //! Nothing connects before the first call, so a node starts while the cluster is down. The
 //! cluster connection discovers the topology, follows `MOVED` and `ASK` itself and reconnects to a
 //! node that came back; the link only drops its cached handle after a failure so that the next call
-//! starts from a fresh topology. Every call, the connect included, is bounded by one timeout, so a
+//! starts from a fresh topology. Calls that find no handle connect one at a time, and a failure drops
+//! only the handle it was sent on, never a newer one. Every call, the connect included, is bounded by one timeout, so a
 //! call never waits without bound (rule 3 of the port). The text of an error never holds a URL: a
 //! URL may carry a password.
 
@@ -87,10 +88,85 @@ impl fmt::Debug for Request {
     }
 }
 
+/// The cached handle and the number of the connect that made it.
+struct Slot<T> {
+    handle: Option<T>,
+    generation: u64,
+}
+
+/// One cached handle. Every handle that is put in has a generation of its own, so that the failure
+/// of an old handle cannot drop a newer one.
+struct Cache<T> {
+    slot: Mutex<Slot<T>>,
+}
+
+impl<T: Clone> Cache<T> {
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(Slot {
+                handle: None,
+                generation: 0,
+            }),
+        }
+    }
+
+    /// The handle and its generation, when there is one.
+    fn get(&self) -> Option<(T, u64)> {
+        let slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.handle.clone().map(|handle| (handle, slot.generation))
+    }
+
+    /// Keeps `handle` as the newest one and answers its generation.
+    fn put(&self, handle: T) -> u64 {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.generation = slot.generation.saturating_add(1);
+        slot.handle = Some(handle);
+        slot.generation
+    }
+
+    /// Drops the handle when it is still the one of `generation`.
+    fn clear(&self, generation: u64) {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.generation == generation {
+            slot.handle = None;
+        }
+    }
+}
+
+/// The cached handle, or the one that `connect` makes. The calls that find no handle take `gate`
+/// one after the other and look at the cache again once they hold it, so a burst of calls after a
+/// failure makes one connect, not one each.
+async fn connected<T: Clone>(
+    cache: &Cache<T>,
+    gate: &tokio::sync::Mutex<()>,
+    connect: impl Future<Output = Result<T, Failure>>,
+) -> Result<(T, u64), Failure> {
+    if let Some(hit) = cache.get() {
+        return Ok(hit);
+    }
+    let _flight = gate.lock().await;
+    if let Some(hit) = cache.get() {
+        return Ok(hit);
+    }
+    let handle = connect.await?;
+    let generation = cache.put(handle.clone());
+    Ok((handle, generation))
+}
+
 /// The client and its cached connection.
 pub struct ValkeyLink {
     client: ClusterClient,
-    connection: Mutex<Option<ClusterConnection>>,
+    connection: Cache<ClusterConnection>,
+    gate: tokio::sync::Mutex<()>,
     connect_timeout: Duration,
     command_timeout: Duration,
     /// Answers that the tests give in place of the cluster, oldest first; empty means the cluster answers.
@@ -137,7 +213,8 @@ impl ValkeyLink {
             .map_err(|_invalid| LinkError::Url)?;
         Ok(Self {
             client,
-            connection: Mutex::new(None),
+            connection: Cache::new(),
+            gate: tokio::sync::Mutex::new(()),
             connect_timeout,
             command_timeout,
             #[cfg(test)]
@@ -166,33 +243,14 @@ impl ValkeyLink {
             .pop_front()
     }
 
-    fn cached(&self) -> Option<ClusterConnection> {
-        self.connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    fn remember(&self, connection: Option<ClusterConnection>) {
-        *self
-            .connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = connection;
-    }
-
-    async fn connection(&self) -> Result<ClusterConnection, Failure> {
-        if let Some(connection) = self.cached() {
-            return Ok(connection);
-        }
+    async fn open(&self) -> Result<ClusterConnection, Failure> {
         let connecting = self.client.get_async_connection();
         let connected = tokio::time::timeout(self.connect_timeout, connecting).await;
-        let connection = match connected {
-            Ok(Ok(connection)) => connection,
-            Ok(Err(error)) => return Err(Failure::of(&error)),
-            Err(_elapsed) => return Err(Failure::Timeout),
-        };
-        self.remember(Some(connection.clone()));
-        Ok(connection)
+        match connected {
+            Ok(Ok(connection)) => Ok(connection),
+            Ok(Err(error)) => Err(Failure::of(&error)),
+            Err(_elapsed) => Err(Failure::Timeout),
+        }
     }
 
     async fn send(request: &Request, connection: &mut ClusterConnection) -> Result<Value, Failure> {
@@ -203,8 +261,8 @@ impl ValkeyLink {
         sent.map_err(|error| Failure::of(&error))
     }
 
-    /// Sends `request` within the command timeout. After any failure the cached connection is
-    /// dropped, so the next call connects and discovers the topology again.
+    /// Sends `request` within the command timeout. After any failure the connection that the call
+    /// used is dropped from the cache unless a newer one replaced it, so the next call connects and discovers the topology again.
     ///
     /// # Errors
     ///
@@ -218,11 +276,12 @@ impl ValkeyLink {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Value, Failure> {
-        let mut connection = self.connection().await?;
+        let (mut connection, generation) =
+            connected(&self.connection, &self.gate, self.open()).await?;
         let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
         if answer.is_err() {
-            self.remember(None);
+            self.connection.clear(generation);
         }
         answer
     }

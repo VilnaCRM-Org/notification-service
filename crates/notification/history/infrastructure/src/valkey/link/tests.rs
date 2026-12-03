@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use history_domain::OwnerId;
 
-use super::{Failure, LinkError, Request, ValkeyLink};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{Cache, Failure, LinkError, Request, ValkeyLink, connected};
 use crate::valkey::key::OwnerKeys;
 use crate::valkey::script::{self, Window};
 
@@ -137,4 +139,58 @@ fn seeds_that_all_use_the_secure_scheme_are_accepted() {
     let urls = seeds(&["rediss://a:1", "rediss://b:2"]);
 
     assert_eq!(super::check_schemes(&urls), Ok(()));
+}
+
+async fn slow_connect(attempts: &AtomicUsize, handle: u32) -> Result<u32, Failure> {
+    attempts.fetch_add(1, Ordering::SeqCst);
+    tokio::task::yield_now().await;
+    Ok(handle)
+}
+
+#[tokio::test]
+async fn calls_that_find_no_handle_make_one_connect_between_them() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let attempts = AtomicUsize::new(0);
+
+    let (first, second, third) = tokio::join!(
+        connected(&cache, &gate, slow_connect(&attempts, 7)),
+        connected(&cache, &gate, slow_connect(&attempts, 8)),
+        connected(&cache, &gate, slow_connect(&attempts, 9)),
+    );
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(first, Ok((7, 1)));
+    assert_eq!(second, Ok((7, 1)));
+    assert_eq!(third, Ok((7, 1)));
+}
+
+#[tokio::test]
+async fn a_failed_connect_caches_nothing_and_the_next_call_connects_again() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+
+    let failed = connected(&cache, &gate, async { Err::<u32, _>(Failure::Timeout) }).await;
+    let attempts = AtomicUsize::new(0);
+    let again = connected(&cache, &gate, slow_connect(&attempts, 5)).await;
+
+    assert_eq!(failed, Err(Failure::Timeout));
+    assert_eq!(cache.get(), Some((5, 1)));
+    assert_eq!(again, Ok((5, 1)));
+}
+
+#[test]
+fn a_failure_drops_only_the_handle_of_its_own_generation() {
+    let cache = Cache::new();
+    let old = cache.put(10_u32);
+    cache.clear(old);
+    let newer = cache.put(20_u32);
+
+    cache.clear(old);
+    let kept = cache.get();
+    cache.clear(newer);
+
+    assert_eq!((old, newer), (1, 2));
+    assert_eq!(kept, Some((20, 2)));
+    assert_eq!(cache.get(), None);
 }
