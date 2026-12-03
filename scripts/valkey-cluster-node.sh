@@ -12,6 +12,10 @@
 #   VALKEY_PORT               the client port; the bus port is the client port plus 10000 (default 6379)
 #   VALKEY_ANNOUNCE_HOSTNAME  the host name that clients are told to connect to (required)
 #   VALKEY_PEERS              the other two nodes as `name:port` words, resolved by the compose network (required)
+# The nodes run with cluster-require-full-coverage no: a cluster that has no replica of a master stops serving
+# every slot, those of the live masters included, once one master has been down for the node timeout, unless this
+# is switched off. With it off, only the owners whose slots lie on the failed master see errors (ADR 0030).
+# A node that cannot reach a majority of the masters still refuses requests: that is a rule of the cluster.
 # Nothing here is a secret: the cluster is for local development and tests and is not reachable from outside.
 # Exit status: the status of valkey-server; non-zero at once when a variable is missing or invalid.
 set -euo pipefail
@@ -66,6 +70,7 @@ exec valkey-server \
   --cluster-enabled yes \
   --cluster-config-file /data/nodes.conf \
   --cluster-node-timeout 5000 \
+  --cluster-require-full-coverage no \
   --cluster-preferred-endpoint-type hostname \
   --cluster-announce-hostname "${hostname}" \
   --cluster-announce-port "${port}" \
