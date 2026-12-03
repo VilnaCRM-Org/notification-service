@@ -39,8 +39,7 @@ pub enum StoreOutcome {
     /// The event occurred before the oldest time the store keeps; no row was made.
     Expired,
     /// The owner already keeps the cap of newer notifications, so the new one ranks below them, or
-    /// its millisecond is at or below the one that the cap trimmed last, which a replay of a trimmed
-    /// notification is; nothing was stored.
+    /// it is a replay of one that the cap trimmed; nothing was stored.
     OverCap,
 }
 
@@ -52,8 +51,7 @@ pub trait NotificationRepository: Debug + Send + Sync {
     /// else is true of it; one whose owner and id are stored, a tombstone included, is
     /// [`StoreOutcome::Duplicate`]; a pair that occurs twice in the batch is stored once. After
     /// the batch an owner keeps at most the cap of the newest notifications; a new one that ranks
-    /// below them, or whose millisecond is at or below that of the last one the cap removed, is
-    /// [`StoreOutcome::OverCap`]. Notifications of the same millisecond rank in the
+    /// below them, or that replays one that the cap trimmed, is [`StoreOutcome::OverCap`]. Notifications of the same millisecond rank in the
     /// order of the batch.
     ///
     /// # Errors

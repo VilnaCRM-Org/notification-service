@@ -421,6 +421,53 @@ async fn a_replay_never_revives_a_trimmed_tombstone_or_evicts_a_live_notificatio
 }
 
 #[tokio::test]
+async fn a_burst_of_one_millisecond_over_the_cap_keeps_the_newest_and_refuses_only_the_trimmed() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("burst");
+    let owner = owner(&user);
+    let burst: Vec<_> = (1..=12).map(|n| notification(&user, n, NOON)).collect();
+
+    let outcomes = bounded(store.store(&burst, valkey_floor())).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let replay_trimmed = bounded(store.store(&burst[..2], valkey_floor()))
+        .await
+        .unwrap();
+    let replay_kept = bounded(store.store(&burst[2..4], valkey_floor()))
+        .await
+        .unwrap();
+    let newer = bounded(store.store(&[notification(&user, 13, NOON)], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(outcomes[..2], [StoreOutcome::OverCap; 2]);
+    assert!(outcomes[2..].iter().all(|o| *o == StoreOutcome::Stored));
+    assert_eq!(ids(&page), (3..=12).rev().collect::<Vec<u128>>());
+    assert_eq!(replay_trimmed, [StoreOutcome::OverCap; 2]);
+    assert_eq!(replay_kept, [StoreOutcome::Duplicate; 2]);
+    assert_eq!(newer, [StoreOutcome::Stored]);
+}
+
+#[tokio::test]
+async fn a_replay_from_a_millisecond_before_the_watermark_is_over_the_cap_whoever_it_is() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("older");
+    let batch: Vec<_> = (1..=12)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let replay = bounded(store.store(&batch[..2], valkey_floor()))
+        .await
+        .unwrap();
+    let stranger = bounded(store.store(&[notification(&user, 99, &at(100))], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(replay, [StoreOutcome::OverCap; 2]);
+    assert_eq!(stranger, [StoreOutcome::OverCap]);
+}
+
+#[tokio::test]
 async fn a_replay_of_a_live_notification_of_a_trimmed_millisecond_is_still_a_duplicate() {
     let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
     let user = fresh("liveagain");
@@ -447,7 +494,10 @@ async fn the_keys_of_an_owner_and_its_trim_watermark_expire_together() {
     bounded(store.store(&batch, valkey_floor())).await.unwrap();
 
     let mut connection = raw().await;
-    let mark: i64 = connection.get(format!("nh:{{{user}}}:w")).await.unwrap();
+    let mark: i64 = connection
+        .hget(format!("nh:{{{user}}}:w"), "m")
+        .await
+        .unwrap();
     let ttl: i64 = connection.pttl(format!("nh:{{{user}}}:w")).await.unwrap();
 
     let midnight_ms = 1_796_126_400_000_i64 - 43_200_000;
@@ -500,7 +550,10 @@ async fn a_prune_raises_the_watermark_to_the_highest_score_it_removed() {
     bounded(store.list(&owner(&user), None, 10)).await.unwrap();
 
     let mut connection = raw().await;
-    let mark: i64 = connection.get(format!("nh:{{{user}}}:w")).await.unwrap();
+    let mark: i64 = connection
+        .hget(format!("nh:{{{user}}}:w"), "m")
+        .await
+        .unwrap();
     let ttl: i64 = connection.pttl(format!("nh:{{{user}}}:w")).await.unwrap();
     let half_past_one = (1_796_126_400_000_i64 - 37_800_000).saturating_mul(2048);
     assert_eq!(mark, half_past_one);

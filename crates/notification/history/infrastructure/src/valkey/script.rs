@@ -14,16 +14,32 @@ use super::key::OwnerKeys;
 use super::link::Request;
 
 /// The prelude: `KEYS` are the ranking, the bodies, the unread set and the trim watermark; `ARGV[1]`
-/// is now and `ARGV[2]` the time to live, both in milliseconds. The watermark is the highest score
-/// that was ever removed, by the cap or by this prune; it takes the `PEXPIRE` of the other keys.
+/// is now and `ARGV[2]` the time to live, both in milliseconds.
+///
+/// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
+/// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
+/// removed from the millisecond of `m`, so that a replay of one of them is refused (decision D8).
+/// When a removal reaches a later millisecond, the ids of the earlier one are dropped.
 const PRELUDE: &str = "
 local now = tonumber(ARGV[1])
 local floor = (now - tonumber(ARGV[2])) * 2048
 if floor < 0 then floor = 0 end
 local below = '(' .. string.format('%d', floor)
-local function raise(score)
-  local mark = tonumber(redis.call('GET', KEYS[4])) or -1
-  if tonumber(score) > mark then redis.call('SET', KEYS[4], string.format('%d', tonumber(score))) end
+local function raise(removed)
+  local top = tonumber(removed[#removed])
+  local current = tonumber(redis.call('HGET', KEYS[4], 'm'))
+  local current_base = -1
+  if current then current_base = current - current % 2048 end
+  local top_base = top - top % 2048
+  if top_base > current_base then
+    redis.call('DEL', KEYS[4])
+    current_base = top_base
+  end
+  if not current or top > current then redis.call('HSET', KEYS[4], 'm', string.format('%d', top)) end
+  for r = 1, #removed, 2 do
+    local score = tonumber(removed[r + 1])
+    if score - score % 2048 == current_base then redis.call('HSET', KEYS[4], removed[r], '1') end
+  end
   redis.call('PEXPIRE', KEYS[4], ARGV[2])
 end
 local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below, 'WITHSCORES')
@@ -33,17 +49,25 @@ for i = 1, #stale, 2 do
 end
 if #stale > 0 then
   redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below)
-  raise(stale[#stale])
+  raise(stale)
 end
 ";
 
 /// Ingest: `ARGV[3]` is the cap, then quadruples of id, base score, body and read flag. One
-/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired; a stored one that a later notification of the batch trimmed is over the cap. When the tie-break of a
-/// millisecond is used up, the members of that millisecond are renumbered from 0 in their order.
+/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored
+/// is over the cap when its millisecond is before that of the watermark, or is that millisecond and
+/// the id was removed there: it is a replay of a trimmed notification. A stored one that a later
+/// notification of the batch trimmed is over the cap too. When the tie-break of a millisecond is used
+/// up, the members of that millisecond are renumbered from 0 in their order.
 const INGEST_BODY: &str = "
 local cap = tonumber(ARGV[3])
 local outcomes = {}
-local function mark() return tonumber(redis.call('GET', KEYS[4])) or -1 end
+local function refused(id, base)
+  local mark = tonumber(redis.call('HGET', KEYS[4], 'm'))
+  if not mark then return false end
+  local mark_base = mark - mark % 2048
+  return base < mark_base or (base == mark_base and redis.call('HEXISTS', KEYS[4], id) == 1)
+end
 local function renumber(base)
   local same = redis.call('ZRANGEBYSCORE', KEYS[1], string.format('%d', base), string.format('%d', base + 2047))
   for index, member in ipairs(same) do
@@ -58,7 +82,7 @@ for i = 4, #ARGV, 4 do
     outcome = 3
   elseif redis.call('ZSCORE', KEYS[1], id) then
     outcome = 1
-  elseif base <= mark() - mark() % 2048 then
+  elseif refused(id, base) then
     outcome = 2
   else
     local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
@@ -79,7 +103,7 @@ for i = 4, #ARGV, 4 do
         redis.call('HDEL', KEYS[2], trimmed[t])
         redis.call('SREM', KEYS[3], trimmed[t])
       end
-      raise(trimmed[#trimmed])
+      raise(trimmed)
     end
   end
   outcomes[#outcomes + 1] = outcome

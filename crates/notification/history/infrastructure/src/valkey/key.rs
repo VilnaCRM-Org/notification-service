@@ -15,7 +15,8 @@ pub struct OwnerKeys {
     pub bodies: String,
     /// `nh:{<owner>}:u`: the set of the unread ids.
     pub unread: String,
-    /// `nh:{<owner>}:w`: the highest score that the cap or the prune ever removed (decision D8).
+    /// `nh:{<owner>}:w`: the hash of the trim watermark: the highest score that the cap or the prune
+    /// removed, and the ids removed in its millisecond (decision D8).
     pub watermark: String,
 }
 
