@@ -193,7 +193,7 @@ async fn owner_per_master(cluster: &LocalCluster) -> [OwnerId; 3] {
         .get_async_connection()
         .await
         .unwrap();
-    let prefix = fresh("fo");
+    let prefix = fresh("failover");
     let mut found: [Option<OwnerId>; 3] = [None, None, None];
     for n in 0..10_000 {
         let name = format!("{prefix}-{n}");
