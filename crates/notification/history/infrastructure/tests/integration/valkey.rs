@@ -352,8 +352,9 @@ async fn an_owner_keeps_the_newest_cap_and_an_older_arrival_is_over_the_cap() {
         .unwrap();
     let page = bounded(store.list(&owner, None, 100)).await.unwrap();
 
+    assert_eq!(outcomes[..2], [StoreOutcome::OverCap; 2]);
     assert!(
-        outcomes
+        outcomes[2..]
             .iter()
             .all(|outcome| *outcome == StoreOutcome::Stored)
     );
@@ -453,6 +454,35 @@ async fn the_keys_of_an_owner_and_its_trim_watermark_expire_together() {
     let trimmed = (midnight_ms + 40_001 * 1000).saturating_mul(2048);
     assert_eq!(mark, trimmed);
     assert!(ttl > 0 && ttl <= 86_400_000, "{ttl}");
+}
+
+#[tokio::test]
+async fn a_notification_trimmed_later_in_its_own_batch_is_over_the_cap() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("laterbatch");
+    let owner = owner(&user);
+    let kept: Vec<_> = (10..=19)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap() * 10)))
+        .collect();
+    bounded(store.store(&kept, valkey_floor())).await.unwrap();
+    let batch = [
+        notification(&user, 1, &at(40_105)),
+        notification(&user, 2, &at(41_000)),
+        notification(&user, 3, &at(41_001)),
+    ];
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::OverCap,
+            StoreOutcome::Stored,
+            StoreOutcome::Stored
+        ]
+    );
+    assert_eq!(ids(&page), [3, 2, 19, 18, 17, 16, 15, 14, 13, 12]);
 }
 
 #[tokio::test]

@@ -38,7 +38,7 @@ end
 ";
 
 /// Ingest: `ARGV[3]` is the cap, then quadruples of id, base score, body and read flag. One
-/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. When the tie-break of a
+/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired; a stored one that a later notification of the batch trimmed is over the cap. When the tie-break of a
 /// millisecond is used up, the members of that millisecond are renumbered from 0 in their order.
 const INGEST_BODY: &str = "
 local cap = tonumber(ARGV[3])
@@ -78,12 +78,14 @@ for i = 4, #ARGV, 4 do
         redis.call('ZREM', KEYS[1], trimmed[t])
         redis.call('HDEL', KEYS[2], trimmed[t])
         redis.call('SREM', KEYS[3], trimmed[t])
-        if trimmed[t] == id then outcome = 2 end
       end
       raise(trimmed[#trimmed])
     end
   end
   outcomes[#outcomes + 1] = outcome
+end
+for i, outcome in ipairs(outcomes) do
+  if outcome == 0 and not redis.call('ZSCORE', KEYS[1], ARGV[4 * i]) then outcomes[i] = 2 end
 end
 for k = 1, 4 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
 return outcomes
