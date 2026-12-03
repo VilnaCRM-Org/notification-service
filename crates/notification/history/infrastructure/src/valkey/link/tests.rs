@@ -4,7 +4,9 @@ use history_domain::OwnerId;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Cache, Failure, LinkError, Request, ValkeyLink, connected, settled};
+use super::{
+    Cache, Failure, LinkError, Request, ValkeyLink, connected, node_connect_limit, settled,
+};
 use crate::valkey::key::OwnerKeys;
 use crate::valkey::script::{self, Window};
 
@@ -610,4 +612,19 @@ fn the_hash_and_the_body_calls_name_the_same_keys_and_arguments() {
     let text = format!("{eval:?}");
     assert!(text.starts_with("Eval { script: \""), "{text}");
     assert!(!text.contains("nh:{o}"));
+}
+
+#[test]
+fn a_node_connect_takes_half_the_command_timeout_at_most() {
+    let second = Duration::from_secs(1);
+    assert_eq!(
+        node_connect_limit(Duration::from_secs(2), second),
+        Duration::from_millis(500)
+    );
+}
+
+#[test]
+fn a_node_connect_never_takes_longer_than_the_connect_limit() {
+    let short = Duration::from_millis(100);
+    assert_eq!(node_connect_limit(short, Duration::from_secs(1)), short);
 }

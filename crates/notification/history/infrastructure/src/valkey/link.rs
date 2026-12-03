@@ -284,6 +284,18 @@ fn check_schemes(urls: &[String]) -> Result<(), LinkError> {
     }
 }
 
+/// The most that the client waits to connect to one node.
+///
+/// A `MOVED` makes the client refresh its slot map, and while it does, no call is dispatched. The
+/// refresh checks every node it knows (a ping, then a new connection when the ping fails), so a frozen
+/// node (its socket open, nothing answering) holds every call back for the response limit plus this
+/// limit, and a call gives up after one command timeout. The limit is therefore half of the command
+/// timeout, so that the calls for the owners of the healthy nodes wait at most about one command timeout
+/// for it, and never more than the connect limit of the link, which ends a first connect that hangs.
+fn node_connect_limit(connect_timeout: Duration, command_timeout: Duration) -> Duration {
+    connect_timeout.min(command_timeout.div_f64(2.0))
+}
+
 impl ValkeyLink {
     /// The link over the seeds `urls`. It performs no I/O.
     ///
@@ -296,11 +308,10 @@ impl ValkeyLink {
         command_timeout: Duration,
     ) -> Result<Self, LinkError> {
         check_schemes(urls)?;
-        // The client's own limit is twice ours, so that the deadline of `connected` is the one that ends
-        // a connect that hangs; the client's limit stays a safety net behind it.
         let client = ClusterClientBuilder::new(urls.iter().map(String::as_str))
-            .connection_timeout(connect_timeout.saturating_mul(2))
+            .connection_timeout(node_connect_limit(connect_timeout, command_timeout))
             .response_timeout(command_timeout)
+            .overall_response_timeout(Some(command_timeout))
             .build()
             .map_err(|_invalid| LinkError::Url)?;
         Ok(Self {

@@ -135,6 +135,35 @@ impl LocalCluster {
             .collect()
     }
 
+    /// Moves the slot of `owner` from the node `from` to the node `to` the way a reshard does
+    /// (`IMPORTING`, `MIGRATING`, `MIGRATE`, then `SETSLOT NODE`), telling only the nodes in `tell`:
+    /// a frozen node cannot be reached.
+    fn move_slot_of(&self, owner: &OwnerId, from: usize, to: usize, tell: &[usize]) {
+        let slot = self.cli_quiet(
+            from,
+            &[
+                "cluster",
+                "keyslot",
+                &format!("nh:{{{}}}:z", owner.as_str()),
+            ],
+        );
+        let source = self.cli_quiet(from, &["cluster", "myid"]);
+        let target = self.cli_quiet(to, &["cluster", "myid"]);
+        self.cli_quiet(to, &["cluster", "setslot", &slot, "importing", &source]);
+        self.cli_quiet(from, &["cluster", "setslot", &slot, "migrating", &target]);
+        let keys = self.cli_quiet(from, &["cluster", "getkeysinslot", &slot, "100"]);
+        let keys: Vec<&str> = keys.split_whitespace().collect();
+        if !keys.is_empty() {
+            let port = self.port(to).to_string();
+            let mut migrate = vec!["migrate", "localhost", &port, "", "0", "5000", "keys"];
+            migrate.extend(keys);
+            self.cli_quiet(from, &migrate);
+        }
+        for node in tell {
+            self.cli_quiet(*node, &["cluster", "setslot", &slot, "node", &target]);
+        }
+    }
+
     /// The nodes can answer again after `fault`s, so the cluster must be whole before the next test step.
     fn heal(&self) {
         for index in 0..3 {
@@ -186,16 +215,16 @@ impl Fault {
     }
 }
 
-/// An owner of each master, in the order of the masters.
-async fn owner_per_master(cluster: &LocalCluster) -> [OwnerId; 3] {
+/// `count` owners of each master, in the order of the masters.
+async fn owners_per_master(cluster: &LocalCluster, count: usize) -> [Vec<OwnerId>; 3] {
     let mut connection = ClusterClient::new(cluster.urls())
         .unwrap()
         .get_async_connection()
         .await
         .unwrap();
     let prefix = fresh("failover");
-    let mut found: [Option<OwnerId>; 3] = [None, None, None];
-    for n in 0..10_000 {
+    let mut found: [Vec<OwnerId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for n in 0..100_000 {
         let name = format!("{prefix}-{n}");
         let slot: u16 = redis::cmd("CLUSTER")
             .arg("KEYSLOT")
@@ -207,12 +236,21 @@ async fn owner_per_master(cluster: &LocalCluster) -> [OwnerId; 3] {
             .iter()
             .position(|(low, high)| (*low..=*high).contains(&slot))
             .unwrap();
-        found[range].get_or_insert_with(|| owner(&name));
-        if found.iter().all(Option::is_some) {
+        if found[range].len() < count {
+            found[range].push(owner(&name));
+        }
+        if found.iter().all(|owners| owners.len() == count) {
             break;
         }
     }
-    found.map(Option::unwrap)
+    found
+}
+
+/// An owner of each master, in the order of the masters.
+async fn owner_per_master(cluster: &LocalCluster) -> [OwnerId; 3] {
+    owners_per_master(cluster, 1)
+        .await
+        .map(|mut owners| owners.remove(0))
 }
 
 fn store_over(cluster: &LocalCluster) -> Arc<ValkeyNotificationRepository> {
@@ -379,4 +417,86 @@ async fn the_first_call_after_a_script_flush_does_not_wait_for_a_frozen_master()
     assert!(took < HEALTHY_LIMIT, "{took:?}");
     assert!(count.is_ok(), "{count:?}");
     assert!(counting < HEALTHY_LIMIT, "{counting:?}");
+}
+
+/// The longest that calls for healthy owners may fail after a slot move while a master is frozen: the
+/// slot refresh of the client waits on the frozen node for its response limit and its connect limit
+/// (1.5 s with the limits of these tests), of which one command timeout is covered by the calls that
+/// started before; 2 s leaves room for a loaded runner. Before the connect limit was bounded the
+/// calls failed for 3 to 5 s.
+const TOPOLOGY_WINDOW: Duration = Duration::from_secs(2);
+
+/// Starts a call of its own for each of `owners` every 100 ms until 10 s after `began`, so that a slow
+/// call does not delay the next one, and answers when each failed call started, oldest first.
+async fn poll_for(
+    store: Arc<ValkeyNotificationRepository>,
+    owners: [OwnerId; 2],
+    began: tokio::time::Instant,
+) -> Vec<Duration> {
+    let mut calls = tokio::task::JoinSet::new();
+    while began.elapsed() < Duration::from_secs(10) {
+        for owner in &owners {
+            calls.spawn(timed_list(Arc::clone(&store), owner.clone(), began));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut failed = Vec::new();
+    while let Some(call) = calls.join_next().await {
+        if let (started, false) = call.unwrap() {
+            failed.push(started);
+        }
+    }
+    failed.sort();
+    failed
+}
+
+/// When a list call of `owner` started, counted from `began`, and whether it succeeded.
+async fn timed_list(
+    store: Arc<ValkeyNotificationRepository>,
+    owner: OwnerId,
+    began: tokio::time::Instant,
+) -> (Duration, bool) {
+    let started = began.elapsed();
+    let answer = bounded(store.list(&owner, None, 10)).await;
+    (started, answer.is_ok())
+}
+
+/// A slot that moves between two healthy masters while the third is frozen is a change of the topology
+/// that the client learns from `MOVED`; the refresh that follows must not hold up the calls for the
+/// owners that stay where they are for more than [`TOPOLOGY_WINDOW`] during the 10 s of polling.
+#[tokio::test]
+async fn a_slot_move_while_one_master_is_frozen_leaves_the_healthy_owners_available() {
+    let cluster = LocalCluster::start(17500);
+    let owners = owners_per_master(&cluster, 2).await;
+    let store = store_over(&cluster);
+    let healthy = [&owners[0][1], &owners[1][0]];
+    ready(
+        &store,
+        &[&owners[0][0], healthy[0], healthy[1], &owners[2][0]].map(Clone::clone),
+    )
+    .await;
+    Fault::Freeze.apply(&cluster, 2);
+
+    let began = tokio::time::Instant::now();
+    let poller = tokio::spawn(poll_for(
+        Arc::clone(&store),
+        healthy.map(Clone::clone),
+        began,
+    ));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    cluster.move_slot_of(&owners[0][0], 0, 1, &[0, 1]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The first call for the moved owner meets MOVED, which makes the client refresh its slot map.
+    let _trigger = bounded(store.list(&owners[0][0], None, 10)).await;
+    let failures = poller.await.unwrap();
+    let after = bounded(store.list(&owners[0][0], None, 10)).await;
+    Fault::Freeze.lift(&cluster, 2);
+    cluster.heal();
+
+    let window = failures
+        .last()
+        .zip(failures.first())
+        .map_or(Duration::ZERO, |(last, first)| last.saturating_sub(*first));
+    assert!(window <= TOPOLOGY_WINDOW, "{window:?} {failures:?}");
+    assert!(after.is_ok(), "{after:?}");
 }
