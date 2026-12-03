@@ -9,7 +9,10 @@
 //! A poll, the connect of its first call included, ends within the request time-out plus the wait.
 //!
 //! A poll that returns nothing while the broker has not answered a fetch for longer than the
-//! request time-out plus the wait fails, because the client retries a lost broker for ever.
+//! request time-out plus the wait fails, because the client retries a lost broker for ever. A broker
+//! does not answer a fetch of an idle partition with the partition in it, so the age of the last
+//! fetch alone would fail every poll of an idle topic: a partition that looks silent is asked for
+//! its offsets, and only a broker that does not answer that fails the poll.
 //!
 //! A poll that follows a poll with no commit between them seeks back to the first record of the
 //! uncommitted batch and reads it again; this also keeps the membership of the group alive while
@@ -206,7 +209,7 @@ async fn fetch(
     seek(&session.consumer, &settings.topic, rewind).await?;
     session.uncommitted.clear();
     let mut records = session.consumer.poll(settings.fetch_wait).await?;
-    if records.is_empty() && is_silent(&session.consumer).await {
+    if records.is_empty() && is_silent(&session.consumer, settings).await {
         return Err(Failure::Broker);
     }
     let dropped = records.split_off(records.len().min(max_records));
@@ -253,15 +256,27 @@ fn spans(records: &[ConsumerRecord]) -> BTreeMap<PartitionId, Span> {
 }
 
 /// Whether a partition that was fetched before has not been fetched for longer than the request
-/// time-out plus the wait: the client retries a lost broker for ever and hands out nothing, so an
-/// empty poll is not told from an idle topic without this. A partition that was never fetched is
-/// not silent: it may have been assigned a moment ago.
-async fn is_silent(consumer: &Consumer) -> bool {
-    consumer
-        .lag()
-        .await
-        .values()
-        .any(|lag| lag.stale && lag.high_watermark.is_some())
+/// time-out plus the wait and the broker does not answer a request for its offsets either: the
+/// client retries a lost broker for ever and hands out nothing, so an empty poll is not told from
+/// an idle topic without this. An idle partition is not fetched with an answer either, so the age
+/// alone is no proof. A partition that was never fetched is not silent: it may have been assigned
+/// a moment ago.
+async fn is_silent(consumer: &Consumer, settings: &KafkaSettings) -> bool {
+    let lags = consumer.lag().await;
+    let stale = lags
+        .iter()
+        .find(|(_, lag)| lag.stale && lag.high_watermark.is_some())
+        .map(|(partition, _)| partition.partition);
+    match stale {
+        Some(partition) => !answers(consumer, settings, partition).await,
+        None => false,
+    }
+}
+
+/// Whether the broker answers a request for the offsets of `partition` within the request time-out.
+async fn answers(consumer: &Consumer, settings: &KafkaSettings, partition: PartitionId) -> bool {
+    let asked = consumer.fetch_watermarks(&settings.topic, partition);
+    bounded(settings.request_timeout, asked).await.is_ok()
 }
 
 /// The records the consumer is behind the end of the topic, over its partitions; a partition

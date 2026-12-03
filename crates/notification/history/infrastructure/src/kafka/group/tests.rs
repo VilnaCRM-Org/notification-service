@@ -383,6 +383,23 @@ async fn an_idle_topic_is_not_a_silent_broker() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_idle_partition_whose_fetches_bring_no_watermark_is_not_a_silent_broker() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+    assert_eq!(bounded_test(source.poll(10)).await, Ok(Vec::new()));
+    broker.fake.on(ApiKey::Fetch, |_| Control::Silence);
+    let started = Instant::now();
+    let idle_for = REQUEST_TIMEOUT.saturating_add(FETCH_WAIT).saturating_mul(3);
+
+    let mut failed = 0_usize;
+    while started.elapsed() < idle_for {
+        failed += usize::from(bounded_test(source.poll(10)).await.is_err());
+    }
+
+    assert_eq!(failed, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_commit_that_is_never_answered_fails_and_the_batch_comes_again() {
     let (recorder, _guard) = LogRecorder::install();
     let broker = Broker::start();

@@ -231,3 +231,29 @@ async fn a_broker_that_accepts_and_never_answers_fails_the_first_poll_within_the
     drop(source);
     drop(hole);
 }
+
+#[tokio::test]
+async fn an_idle_topic_is_an_empty_round_for_longer_than_twice_the_request_timeout() {
+    let topic = TestTopic::create(Cluster::Plain, "group-idle").await;
+    let settings = KafkaSettings {
+        request_timeout: Duration::from_secs(3),
+        connect_timeout: Duration::from_secs(3),
+        ..topic.settings()
+    };
+    let idle_for = settings.request_timeout.saturating_mul(3);
+    let (recorder, _guard) = LogRecorder::install();
+    let (mut source, _) = source(settings, group_of("group-idle"), 500);
+    let started = Instant::now();
+
+    let mut rounds = Vec::new();
+    while started.elapsed() < idle_for {
+        rounds.push(bounded(source.poll(10)).await);
+    }
+
+    assert!(rounds.len() >= 4, "{}", rounds.len());
+    assert!(rounds.iter().all(|round| *round == Ok(Vec::new())));
+    assert_eq!(failures(&recorder), Vec::new());
+    drop(source);
+    topic.delete().await;
+    drop(topic);
+}
