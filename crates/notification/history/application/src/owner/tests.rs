@@ -7,7 +7,7 @@ use history_domain::{
 };
 use test_support::history::{
     CallLog, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
-    RecordingUnreadPublisher,
+    RecordingUnreadPublisher, ScriptedWarningBound,
 };
 use test_support::log::LogRecorder;
 
@@ -34,6 +34,7 @@ fn fixture() -> Fixture {
         Arc::new(repository.clone()),
         Arc::new(publisher.clone()),
         Arc::new(metrics.clone()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     Fixture {
         repository,

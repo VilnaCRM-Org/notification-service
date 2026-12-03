@@ -6,11 +6,12 @@ use history_domain::{
     HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
     NotificationRepository as _, OccurredAt, OwnerId, ParameterValue, Parameters, PublishOutcome,
     SkipReason, SourceRecord, StoreOutcome, TypeCode, UnreadCount, UnreadPublisher as _,
+    WarningBound as _,
 };
 
 use super::{
     CallLog, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
-    RecordingUnreadPublisher, ScriptedEventSource, StaticHistoryStatus,
+    RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound, StaticHistoryStatus,
 };
 use crate::block_on;
 
@@ -343,4 +344,22 @@ fn a_call_that_was_not_made_to_hang_answers_even_when_another_one_hangs() {
     let store = block_on(repository.store(&[notification("u1", 1, NOW)], long_ago()));
 
     assert_eq!(store, Ok(vec![StoreOutcome::Stored]));
+}
+
+#[test]
+fn the_scripted_bound_gives_its_answers_then_admits_and_records_what_was_asked() {
+    let bound = ScriptedWarningBound::with_answers([None, Some(4)]);
+
+    assert_eq!(bound.admit("unread publish", "unavailable"), None);
+    assert_eq!(bound.admit("unread read", "not found"), Some(4));
+    assert_eq!(bound.admit("unread publish", "unavailable"), Some(0));
+    assert_eq!(
+        bound.asked(),
+        [
+            ("unread publish".to_owned(), "unavailable".to_owned()),
+            ("unread read".to_owned(), "not found".to_owned()),
+            ("unread publish".to_owned(), "unavailable".to_owned()),
+        ]
+    );
+    assert_eq!(ScriptedWarningBound::admitting().admit("a", "b"), Some(0));
 }

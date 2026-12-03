@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use history_application::{ConsumeHistory, StoreNotifications};
+use history_domain::WarningBound as _;
 use history_infrastructure::ValkeyNotificationRepository;
 use history_infrastructure::warning::Bound;
 use tokio::task::{JoinHandle, JoinSet};

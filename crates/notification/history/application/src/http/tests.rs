@@ -4,7 +4,7 @@ use axum::Router;
 use history_domain::{HistoryError, HistoryState, HistoryStatus, NotificationRepository, OwnerId};
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
-    StaticHistoryStatus,
+    ScriptedWarningBound, StaticHistoryStatus,
 };
 
 use super::{HistoryApi, HistoryOperations, router};
@@ -34,6 +34,7 @@ pub(crate) fn fixture(status: HistoryStatus) -> Fixture {
         Arc::clone(&shared),
         Arc::new(publisher.clone()),
         Arc::new(RecordingHistoryMetrics::new()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let api = HistoryApi {
         operations: Some(HistoryOperations::new(&shared, &notifier)),

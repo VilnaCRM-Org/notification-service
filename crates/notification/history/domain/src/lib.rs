@@ -17,6 +17,7 @@ pub use port::metrics::{HistoryMetrics, NoMetrics, PublishOutcome, SkipReason};
 pub use port::notification_repository::{NotificationRepository, StoreOutcome};
 pub use port::status::{HistoryState, HistoryStatus, HistoryStatusSource};
 pub use port::unread_publisher::UnreadPublisher;
+pub use port::warning_bound::WarningBound;
 pub use value_object::history_cursor::HistoryCursor;
 pub use value_object::notification_id::NotificationId;
 pub use value_object::occurred_at::OccurredAt;

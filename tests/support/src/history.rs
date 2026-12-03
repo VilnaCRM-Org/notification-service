@@ -15,6 +15,7 @@ use history_domain::{
     EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryStatus, HistoryStatusSource,
     Notification, NotificationId, NotificationRepository, OwnerId, Parameters, PublishOutcome,
     SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount, UnreadPublisher,
+    WarningBound,
 };
 use shared_domain::Clock;
 
@@ -497,6 +498,47 @@ impl UnreadPublisher for RecordingUnreadPublisher {
             .published
             .push((owner.as_str().to_owned(), unread.value()));
         Ok(())
+    }
+}
+
+/// A [`WarningBound`] with a script: each call takes the next answer, and once the script is used
+/// up every call is admitted with nothing left out. It records `(operation, reason)` pairs.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedWarningBound(Arc<Mutex<BoundState>>);
+
+#[derive(Debug, Default)]
+struct BoundState {
+    answers: VecDeque<Option<u64>>,
+    asked: Vec<(String, String)>,
+}
+
+impl ScriptedWarningBound {
+    /// A bound that admits every failure with nothing left out.
+    #[must_use]
+    pub fn admitting() -> Self {
+        Self::default()
+    }
+
+    /// A bound that gives `answers` to the first calls, then admits.
+    #[must_use]
+    pub fn with_answers(answers: impl IntoIterator<Item = Option<u64>>) -> Self {
+        let bound = Self::default();
+        locked(&bound.0).answers.extend(answers);
+        bound
+    }
+
+    /// The `(operation, reason)` of every call so far.
+    #[must_use]
+    pub fn asked(&self) -> Vec<(String, String)> {
+        locked(&self.0).asked.clone()
+    }
+}
+
+impl WarningBound for ScriptedWarningBound {
+    fn admit(&self, operation: &'static str, reason: &'static str) -> Option<u64> {
+        let mut state = locked(&self.0);
+        state.asked.push((operation.to_owned(), reason.to_owned()));
+        state.answers.pop_front().unwrap_or(Some(0))
     }
 }
 

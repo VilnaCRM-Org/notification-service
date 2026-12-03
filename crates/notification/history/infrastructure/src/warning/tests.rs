@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use history_domain::WarningBound as _;
+
 use super::{Bound, INTERVAL};
 
 #[tokio::test(start_paused = true)]

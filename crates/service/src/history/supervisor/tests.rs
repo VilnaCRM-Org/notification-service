@@ -11,11 +11,12 @@ use history_application::{
 use history_domain::{
     EventSource, HistoryError, HistoryMetrics, HistoryState, HistoryStatusSource as _, SourceRecord,
 };
+use history_infrastructure::warning::{Bound, INTERVAL};
 use history_infrastructure::{ValkeyLink, ValkeyNotificationRepository};
 use test_support::clock::FixedClock;
 use test_support::history::{
     FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
-    RecordingUnreadPublisher, ScriptedEventSource,
+    RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound,
 };
 use test_support::log::LogRecorder;
 use tokio::sync::watch;
@@ -57,6 +58,7 @@ fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
         Arc::new(repository.clone()),
         Arc::new(publisher.clone()),
         Arc::clone(&metrics),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let store = StoreNotifications::new(
         StorePorts {
@@ -482,4 +484,48 @@ async fn a_stop_during_the_pause_of_the_probe_ends_it() {
 
     advance(PROBE_INTERVAL).await;
     assert_eq!(recorder.count(HistoryMetricCall::DatabaseUp(false)), 1);
+}
+
+/// One call per owner at once, as the mark-all calls of 200 owners are.
+async fn mark_all(notifier: &UnreadNotifier, count: usize) {
+    let mut calls = JoinSet::new();
+    for number in 0..count {
+        calls.spawn(notify_owner(notifier.clone(), number));
+    }
+    while calls.join_next().await.is_some() {}
+}
+
+async fn notify_owner(notifier: UnreadNotifier, number: usize) {
+    let owner = history_domain::OwnerId::new(format!("owner-{number}")).unwrap();
+    notifier.notify(&owner).await;
+}
+
+/// BUG-10 of QA 7: with Kafka down, 200 owners fail at once and the unread warning was written 200
+/// times within a second. One line stands for them now, and the next one comes after the interval.
+#[tokio::test(start_paused = true)]
+async fn the_unread_warning_of_a_kafka_outage_is_one_line_per_interval_with_the_count_left_out() {
+    let (logs, _guard) = LogRecorder::install();
+    let publisher = RecordingUnreadPublisher::new();
+    publisher.set_failing(true);
+    let notifier = UnreadNotifier::new(
+        Arc::new(FakeNotificationRepository::new()),
+        Arc::new(publisher),
+        Arc::new(RecordingHistoryMetrics::new()),
+        Arc::new(Bound::default()),
+    );
+    mark_all(&notifier, 200).await;
+
+    let first = logs.lines();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].message, "unread count not published");
+    assert_eq!(first[0].field("suppressed"), Some("0"));
+    assert_eq!(
+        first[0].field("error"),
+        Some("The unread count could not be published to Kafka.")
+    );
+    advance(INTERVAL).await;
+    mark_all(&notifier, 1).await;
+    let second = logs.lines();
+    assert_eq!(second.len(), 2);
+    assert_eq!(second[1].field("suppressed"), Some("199"));
 }

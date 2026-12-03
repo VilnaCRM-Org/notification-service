@@ -26,6 +26,7 @@ use super::link::{Failure, Request, ValkeyLink};
 use super::reply;
 use super::script::{self, Item, Window};
 use crate::warning::Bound;
+use history_domain::WarningBound as _;
 
 /// The most owners of one batch whose ingest runs at the same time (decision D12, NFR-6).
 pub const OWNERS_IN_FLIGHT: usize = 64;

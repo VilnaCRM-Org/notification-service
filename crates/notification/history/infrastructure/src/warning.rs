@@ -1,5 +1,8 @@
-//! The rate bound of the warnings of a failed call: `history database call failed`,
-//! `history kafka call failed` and `history round failed, retrying`.
+//! The rate bound of the warnings of a failed call.
+//!
+//! It serves `history database call failed`, `history kafka call failed` and
+//! `history round failed, retrying`, and, through the [`WarningBound`] port, `unread count not read`
+//! and `unread count not published`.
 //!
 //! While the cluster or the broker is down every call fails, hundreds at a time or twice a second. The first failure of an operation
 //! and reason is logged at once; the next ones are only counted, and the first failure after
@@ -10,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use history_domain::WarningBound;
 use tokio::time::Instant;
 
 /// The least time between two lines of one operation and reason.
@@ -43,10 +47,10 @@ pub struct Bound {
     seen: Mutex<HashMap<(&'static str, &'static str), Seen>>,
 }
 
-impl Bound {
+impl WarningBound for Bound {
     /// Whether this failure is to be logged: `Some(n)` with the `n` failures that were left out since
     /// the last line, or `None` when it is left out and counted.
-    pub fn admit(&self, operation: &'static str, reason: &'static str) -> Option<u64> {
+    fn admit(&self, operation: &'static str, reason: &'static str) -> Option<u64> {
         let now = Instant::now();
         self.seen
             .lock()

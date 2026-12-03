@@ -6,3 +6,4 @@ pub mod metrics;
 pub mod notification_repository;
 pub mod status;
 pub mod unread_publisher;
+pub mod warning_bound;

@@ -7,7 +7,7 @@ use rstest::rstest;
 use test_support::clock::FixedClock;
 use test_support::history::{
     CallLog, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
-    RecordingUnreadPublisher,
+    RecordingUnreadPublisher, ScriptedWarningBound,
 };
 
 use super::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
@@ -59,6 +59,7 @@ fn fixture_at(
         Arc::new(repository.clone()),
         Arc::new(publisher.clone()),
         Arc::new(metrics.clone()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let use_case = StoreNotifications::new(
         StorePorts {
@@ -461,6 +462,7 @@ async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
         Arc::new(repository.clone()),
         Arc::new(RecordingUnreadPublisher::new()),
         Arc::new(RecordingHistoryMetrics::new()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let use_case = StoreNotifications::new(
         StorePorts {

@@ -23,6 +23,7 @@ use krafka::{Kafka, KafkaBuilder, KrafkaError};
 use tokio::time::error::Elapsed;
 
 use crate::warning::Bound;
+use history_domain::WarningBound as _;
 
 pub use group::GroupSource;
 pub use publisher::UnreadProducer;

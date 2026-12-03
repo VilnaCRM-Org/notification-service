@@ -28,7 +28,7 @@ use test_support::bus::FakeQueryBus;
 use test_support::fixture::stored_event;
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
-    StaticHistoryStatus,
+    ScriptedWarningBound, StaticHistoryStatus,
 };
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
@@ -689,6 +689,7 @@ fn history_with_two_unread() -> (
         Arc::clone(&shared),
         Arc::new(publisher.clone()),
         Arc::new(RecordingHistoryMetrics::new()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let api = HistoryApi {
         operations: Some(HistoryOperations::new(&shared, &notifier)),

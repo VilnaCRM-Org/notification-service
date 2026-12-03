@@ -25,6 +25,7 @@ use history_domain::{
     EventSource, HistoryMetrics, HistoryStatusSource as _, NotificationRepository, UnreadPublisher,
 };
 use history_infrastructure::kafka::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
+use history_infrastructure::warning::Bound;
 use history_infrastructure::{
     GroupSource, PrometheusHistoryMetrics, UnreadProducer, ValkeyLink, ValkeyNotificationRepository,
 };
@@ -288,6 +289,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
         Arc::clone(&adapters.repository),
         Arc::clone(&adapters.publisher),
         Arc::clone(&adapters.metrics),
+        Arc::new(Bound::default()),
     );
     let operations = HistoryOperations::new(&adapters.repository, &notifier);
     let store = store_use_case(&adapters, config, clock, notifier);

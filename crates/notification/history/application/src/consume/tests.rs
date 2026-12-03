@@ -5,7 +5,7 @@ use history_domain::{HistoryError, SourceRecord};
 use test_support::clock::FixedClock;
 use test_support::history::{
     CallLog, FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
-    ScriptedEventSource,
+    ScriptedEventSource, ScriptedWarningBound,
 };
 
 use super::ConsumeHistory;
@@ -34,6 +34,7 @@ fn fixture() -> Fixture {
         Arc::new(repository.clone()),
         Arc::new(publisher),
         Arc::new(metrics.clone()),
+        Arc::new(ScriptedWarningBound::admitting()),
     );
     let store = StoreNotifications::new(
         StorePorts {
