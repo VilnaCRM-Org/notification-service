@@ -7,12 +7,13 @@ fn owner(name: &str) -> OwnerId {
 }
 
 #[test]
-fn the_three_keys_of_an_owner_carry_the_owner_as_their_hash_tag() {
+fn the_four_keys_of_an_owner_carry_the_owner_as_their_hash_tag() {
     let keys = OwnerKeys::of(&owner("user-42"));
 
     assert_eq!(keys.ranking, "nh:{user-42}:z");
     assert_eq!(keys.bodies, "nh:{user-42}:b");
     assert_eq!(keys.unread, "nh:{user-42}:u");
+    assert_eq!(keys.watermark, "nh:{user-42}:w");
 }
 
 #[test]
@@ -20,7 +21,7 @@ fn an_owner_of_the_whole_grammar_is_the_whole_tag() {
     let name = "A-z0-9._:-".repeat(12);
     let keys = OwnerKeys::of(&owner(&name));
 
-    for key in [&keys.ranking, &keys.bodies, &keys.unread] {
+    for key in [&keys.ranking, &keys.bodies, &keys.unread, &keys.watermark] {
         let tag = key
             .strip_prefix("nh:{")
             .and_then(|rest| rest.split_once('}'))

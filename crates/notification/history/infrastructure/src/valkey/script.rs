@@ -1,6 +1,6 @@
 //! The Lua scripts of the store (decision D20) and the requests that run them.
 //!
-//! Every script names the three keys of one owner, so it runs on one node and never meets a
+//! Every script names the four keys of one owner, so it runs on one node and never meets a
 //! `CROSSSLOT` error. Every script starts with the same prelude: it removes the entries older than
 //! `now - ttl`, with their bodies and unread marks. There is no sweep; a key that nobody touches
 //! expires through the `PEXPIRE` of the last write. A score is an integer below 2^53, so it is exact
@@ -13,19 +13,28 @@ use redis::Script;
 use super::key::OwnerKeys;
 use super::link::Request;
 
-/// The prelude: `KEYS` are the ranking, the bodies and the unread set; `ARGV[1]` is now and
-/// `ARGV[2]` the time to live, both in milliseconds.
+/// The prelude: `KEYS` are the ranking, the bodies, the unread set and the trim watermark; `ARGV[1]`
+/// is now and `ARGV[2]` the time to live, both in milliseconds. The watermark is the highest score
+/// that was ever removed, by the cap or by this prune; it takes the `PEXPIRE` of the other keys.
 const PRELUDE: &str = "
 local now = tonumber(ARGV[1])
 local floor = (now - tonumber(ARGV[2])) * 2048
 if floor < 0 then floor = 0 end
 local below = '(' .. string.format('%d', floor)
-local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below)
-for _, id in ipairs(stale) do
-  redis.call('HDEL', KEYS[2], id)
-  redis.call('SREM', KEYS[3], id)
+local function raise(score)
+  local mark = tonumber(redis.call('GET', KEYS[4])) or -1
+  if tonumber(score) > mark then redis.call('SET', KEYS[4], string.format('%d', tonumber(score))) end
+  redis.call('PEXPIRE', KEYS[4], ARGV[2])
 end
-if #stale > 0 then redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below) end
+local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below, 'WITHSCORES')
+for i = 1, #stale, 2 do
+  redis.call('HDEL', KEYS[2], stale[i])
+  redis.call('SREM', KEYS[3], stale[i])
+end
+if #stale > 0 then
+  redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below)
+  raise(stale[#stale])
+end
 ";
 
 /// Ingest: `ARGV[3]` is the cap, then quadruples of id, base score, body and read flag. One
@@ -34,6 +43,7 @@ if #stale > 0 then redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below) end
 const INGEST_BODY: &str = "
 local cap = tonumber(ARGV[3])
 local outcomes = {}
+local function mark() return tonumber(redis.call('GET', KEYS[4])) or -1 end
 local function renumber(base)
   local same = redis.call('ZRANGEBYSCORE', KEYS[1], string.format('%d', base), string.format('%d', base + 2047))
   for index, member in ipairs(same) do
@@ -48,6 +58,8 @@ for i = 4, #ARGV, 4 do
     outcome = 3
   elseif redis.call('ZSCORE', KEYS[1], id) then
     outcome = 1
+  elseif base <= mark() - mark() % 2048 then
+    outcome = 2
   else
     local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
       string.format('%d', base), 'WITHSCORES', 'LIMIT', 0, 1)
@@ -61,17 +73,19 @@ for i = 4, #ARGV, 4 do
     if read == '0' then redis.call('SADD', KEYS[3], id) end
     local excess = redis.call('ZCARD', KEYS[1]) - cap
     if excess > 0 then
-      for _, trimmed in ipairs(redis.call('ZRANGE', KEYS[1], 0, excess - 1)) do
-        redis.call('ZREM', KEYS[1], trimmed)
-        redis.call('HDEL', KEYS[2], trimmed)
-        redis.call('SREM', KEYS[3], trimmed)
-        if trimmed == id then outcome = 2 end
+      local trimmed = redis.call('ZRANGE', KEYS[1], 0, excess - 1, 'WITHSCORES')
+      for t = 1, #trimmed, 2 do
+        redis.call('ZREM', KEYS[1], trimmed[t])
+        redis.call('HDEL', KEYS[2], trimmed[t])
+        redis.call('SREM', KEYS[3], trimmed[t])
+        if trimmed[t] == id then outcome = 2 end
       end
+      raise(trimmed[#trimmed])
     end
   end
   outcomes[#outcomes + 1] = outcome
 end
-for k = 1, 3 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
+for k = 1, 4 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
 return outcomes
 ";
 
@@ -165,6 +179,7 @@ fn invocation(
         .key(&keys.ranking)
         .key(&keys.bodies)
         .key(&keys.unread)
+        .key(&keys.watermark)
         .arg(window.now_ms)
         .arg(window.ttl_ms);
     invocation

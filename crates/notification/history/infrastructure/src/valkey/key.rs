@@ -1,12 +1,12 @@
 //! The keys of one owner (decision D18).
 //!
-//! All three keys carry the owner as their hash tag, so they hash to one slot of the cluster and
+//! All four keys carry the owner as their hash tag, so they hash to one slot of the cluster and
 //! one script or command may name them together. The grammar of an owner (ADR 0025) holds no brace,
 //! so the owner is always the whole tag.
 
 use history_domain::OwnerId;
 
-/// The three keys of an owner.
+/// The four keys of an owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerKeys {
     /// `nh:{<owner>}:z`: the sorted set of ids, scored by the rule of D9.
@@ -15,6 +15,8 @@ pub struct OwnerKeys {
     pub bodies: String,
     /// `nh:{<owner>}:u`: the set of the unread ids.
     pub unread: String,
+    /// `nh:{<owner>}:w`: the highest score that the cap or the prune ever removed (decision D8).
+    pub watermark: String,
 }
 
 impl OwnerKeys {
@@ -26,6 +28,7 @@ impl OwnerKeys {
             ranking: format!("nh:{{{tag}}}:z"),
             bodies: format!("nh:{{{tag}}}:b"),
             unread: format!("nh:{{{tag}}}:u"),
+            watermark: format!("nh:{{{tag}}}:w"),
         }
     }
 }

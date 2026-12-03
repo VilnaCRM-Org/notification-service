@@ -84,13 +84,14 @@ A client that opened after an absence lists from the first page until `nextCurso
 
 The store is a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)), reached with the `redis` crate through the seed URLs of `VALKEY_URLS` (comma-separated, all `redis://` or all `rediss://`, user and password in the URL). The client connects on first use and follows `MOVED` and `ASK` itself. Every call is bounded by `VALKEY_COMMAND_TIMEOUT` and the connect by `VALKEY_CONNECT_TIMEOUT`.
 
-**One owner is one hash slot.** For the owner `o` the history keeps three keys, `nh:{o}:z`, `nh:{o}:b` and `nh:{o}:u`. The owner grammar holds no `{` or `}`, so the owner is always the whole hash tag, and the three keys lie on the same slot and so on the same master. Every operation is one Lua script (or a single `DEL`) over the keys of one owner, so no command crosses a slot and the cluster never answers `CROSSSLOT`. A batch of the consumer with several owners runs one script per owner. Nothing in the code scans or lists keys.
+**One owner is one hash slot.** For the owner `o` the history keeps four keys, `nh:{o}:z`, `nh:{o}:b`, `nh:{o}:u` and `nh:{o}:w`. The owner grammar holds no `{` or `}`, so the owner is always the whole hash tag, and the four keys lie on the same slot and so on the same master. Every operation is one Lua script (or a single `DEL`) over the keys of one owner, so no command crosses a slot and the cluster never answers `CROSSSLOT`. A batch of the consumer with several owners runs one script per owner. Nothing in the code scans or lists keys.
 
 | Key | Type | Holds |
 | --- | --- | --- |
 | `nh:{o}:z` | sorted set | the ids of the notifications, scored by `occurredAt` in milliseconds times 2048 plus a tie-break of 0 to 2047, so that the scores of one owner are unique and the list is newest first |
 | `nh:{o}:b` | hash | id to body: `occurredAt`, the type code and the parameters in a versioned text record; the empty string is the tombstone of a deleted notification |
 | `nh:{o}:u` | set | the ids of the unread notifications, so that the count is one `SCARD` and mark all is one `DEL` |
+| `nh:{o}:w` | string | the trim watermark: the highest score that the cap or the prune ever removed; an id that is not stored and ranks at or below it in milliseconds is `over_cap` |
 
 A body that does not decode is left out of the page and counted as `invalid`, never a 500. There is no schema and no migration.
 
@@ -101,13 +102,13 @@ A notification lives `HISTORY_TTL` after its `occurredAt` (default 24 hours, 1 m
 - A record older than the TTL is skipped when it arrives (`expired`), so a replay of an old topic never brings back an expired notification.
 - Every script of an owner removes the entries whose `occurredAt` is older than the TTL before it reads or writes, so a notification is never shown, counted or marked after its `occurredAt` plus the TTL, even when Valkey has not expired the keys yet.
 - A store trims the owner to the cap, lowest scores first, and removes the trimmed ids from the body hash and the unread set. A notification that is older than the newest `HISTORY_CAP` is skipped as `over_cap`.
-- A store sets the Valkey `EXPIRE` of the three keys to the TTL, so an owner that nobody touches again leaves no key behind.
+- A store sets the Valkey `EXPIRE` of the four keys to the TTL, so an owner that nobody touches again leaves no key behind.
 
 A client that was away for longer than the TTL therefore sees nothing older, and an owner with more than `HISTORY_CAP` notifications in the TTL period sees the newest ones. Sizing, at about 100 notifications of at most 4 KiB for an active owner, is in [`operations.md`](operations.md#notification-history).
 
 ## Removal
 
-Deleting a notification keeps a tombstone (its id stays in the sorted set, its body becomes the empty string, and it leaves the unread set) until it expires. The tombstone is what stops a replayed event from bringing the notification back: a replay of an id in the sorted set is a duplicate and changes nothing. Tombstones count toward the cap and expire with the TTL. A replay of an id whose tombstone was trimmed by the cap ranks below the newest notifications and is trimmed at once (`over_cap`), and a replay older than the TTL is `expired`, so no replay revives a deleted notification. A deleted notification is not listed and not counted, and asking for it again gives the 404 problem.
+Deleting a notification keeps a tombstone (its id stays in the sorted set, its body becomes the empty string, and it leaves the unread set) until it expires. The tombstone is what stops a replayed event from bringing the notification back: a replay of an id in the sorted set is a duplicate and changes nothing. Tombstones count toward the cap and expire with the TTL. A replay of an id whose tombstone was trimmed by the cap is `over_cap`, because its millisecond is at or below the trim watermark, and it neither comes back nor evicts a live notification, and a replay older than the TTL is `expired`, so no replay revives a deleted notification. A deleted notification is not listed and not counted, and asking for it again gives the 404 problem.
 
 ## Durability
 

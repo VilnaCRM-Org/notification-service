@@ -1,7 +1,7 @@
 //! The Valkey Cluster adapter of the store of notifications (ADR 0030).
 //!
 //! - [`codec`]: the body of a notification.
-//! - [`key`]: the three keys of an owner, hash-tagged to one slot.
+//! - [`key`]: the four keys of an owner, hash-tagged to one slot.
 //! - [`link`]: the cluster client, its connection and the time limits.
 //! - [`script`]: the Lua scripts and the requests that run them.
 //! - [`reply`]: the answers of the scripts.

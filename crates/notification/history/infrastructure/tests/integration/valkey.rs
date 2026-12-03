@@ -385,6 +385,99 @@ async fn a_replayed_notification_that_was_trimmed_stays_over_the_cap() {
 }
 
 #[tokio::test]
+async fn a_replay_never_revives_a_trimmed_tombstone_or_evicts_a_live_notification() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("revive");
+    let owner = owner(&user);
+    let same_millisecond = [
+        notification(&user, 1, &at(40_000)),
+        notification(&user, 2, &at(40_000)),
+    ];
+    let newer: Vec<_> = (3..=10)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap())))
+        .collect();
+    bounded(store.store(&same_millisecond, valkey_floor()))
+        .await
+        .unwrap();
+    bounded(store.store(&newer, valkey_floor())).await.unwrap();
+    bounded(store.delete(&owner, id(1))).await.unwrap();
+    let eleventh = [notification(&user, 11, &at(41_000))];
+    bounded(store.store(&eleventh, valkey_floor()))
+        .await
+        .unwrap();
+
+    let replay = bounded(store.store(&same_millisecond[..1], valkey_floor()))
+        .await
+        .unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+
+    assert_eq!(replay, [StoreOutcome::OverCap]);
+    assert_eq!(ids(&page), (2..=11).rev().collect::<Vec<u128>>());
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await,
+        Ok(UnreadCount::new(10))
+    );
+}
+
+#[tokio::test]
+async fn a_replay_of_a_live_notification_of_a_trimmed_millisecond_is_still_a_duplicate() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("liveagain");
+    let batch: Vec<_> = (1..=2)
+        .map(|n| notification(&user, n, &at(40_000)))
+        .chain((3..=11).map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap()))))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let replay = bounded(store.store(&batch[1..2], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(replay, [StoreOutcome::Duplicate]);
+}
+
+#[tokio::test]
+async fn the_keys_of_an_owner_and_its_trim_watermark_expire_together() {
+    let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
+    let user = fresh("watermark");
+    let batch: Vec<_> = (1..=11)
+        .map(|n| notification(&user, n, &at(40_000 + u32::try_from(n).unwrap())))
+        .collect();
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let mut connection = raw().await;
+    let mark: i64 = connection.get(format!("nh:{{{user}}}:w")).await.unwrap();
+    let ttl: i64 = connection.pttl(format!("nh:{{{user}}}:w")).await.unwrap();
+
+    let midnight_ms = 1_796_126_400_000_i64 - 43_200_000;
+    let trimmed = (midnight_ms + 40_001 * 1000).saturating_mul(2048);
+    assert_eq!(mark, trimmed);
+    assert!(ttl > 0 && ttl <= 86_400_000, "{ttl}");
+}
+
+#[tokio::test]
+async fn a_prune_raises_the_watermark_to_the_highest_score_it_removed() {
+    let (store, _metrics, clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("pruned");
+    let batch = [
+        notification(&user, 1, "2026-12-01T01:00:00Z"),
+        notification(&user, 2, "2026-12-01T01:30:00Z"),
+        notification(&user, 3, "2026-12-01T11:00:00Z"),
+    ];
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    clock.set(valkey_later(14));
+    bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    let mut connection = raw().await;
+    let mark: i64 = connection.get(format!("nh:{{{user}}}:w")).await.unwrap();
+    let ttl: i64 = connection.pttl(format!("nh:{{{user}}}:w")).await.unwrap();
+    let half_past_one = (1_796_126_400_000_i64 - 37_800_000).saturating_mul(2048);
+    assert_eq!(mark, half_past_one);
+    assert!(ttl > 0 && ttl <= 86_400_000, "{ttl}");
+}
+
+#[tokio::test]
 async fn a_tombstone_counts_toward_the_cap() {
     let (store, _metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 10);
     let user = fresh("tomb");
@@ -547,16 +640,16 @@ async fn owners_across_the_cluster(per_range: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_three_keys_of_an_owner_share_one_slot() {
+async fn the_four_keys_of_an_owner_share_one_slot() {
     let mut connection = raw().await;
     for user in owners_across_the_cluster(4).await {
         let slots = [
             slot_of(&mut connection, &format!("nh:{{{user}}}:z")).await,
             slot_of(&mut connection, &format!("nh:{{{user}}}:b")).await,
             slot_of(&mut connection, &format!("nh:{{{user}}}:u")).await,
+            slot_of(&mut connection, &format!("nh:{{{user}}}:w")).await,
         ];
-        assert_eq!(slots[0], slots[1]);
-        assert_eq!(slots[1], slots[2]);
+        assert!(slots.iter().all(|slot| *slot == slots[0]), "{slots:?}");
     }
 }
 
