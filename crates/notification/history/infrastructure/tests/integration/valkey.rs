@@ -860,6 +860,29 @@ async fn a_cursor_held_across_the_last_tie_break_of_a_millisecond_sees_no_item_t
     assert_eq!(ids(&all), [4, 3, 2, 1]);
 }
 
+#[tokio::test]
+async fn a_page_over_a_history_of_lost_bodies_takes_two_round_trips_at_most() {
+    let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
+    let user = fresh("garbage");
+    let owner = owner(&user);
+    bounded(store.store(&[notification(&user, 1, &at(40_000))], valkey_floor()))
+        .await
+        .unwrap();
+    for seconds in 1..100_i64 {
+        let name = id(u128::try_from(1000 + seconds).unwrap())
+            .as_uuid()
+            .to_string();
+        plant_garbage(&user, 40_000 + seconds, &name).await;
+    }
+    let before = metrics.count(HistoryMetricCall::DatabaseUp(true));
+
+    let page = bounded(store.list(&owner, None, 1)).await.unwrap();
+
+    let trips = metrics.count(HistoryMetricCall::DatabaseUp(true)) - before;
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(trips, 2);
+}
+
 // ---- the cluster ------------------------------------------------------------------------------
 
 /// The slot ranges of the three masters of the test cluster.

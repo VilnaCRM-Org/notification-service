@@ -245,23 +245,28 @@ impl NotificationRepository for ValkeyNotificationRepository {
         before: Option<HistoryCursor>,
         limit: u32,
     ) -> Result<Vec<StoredNotification>, HistoryError> {
+        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut items: Vec<StoredNotification> = Vec::new();
         let mut after = before.map(HistoryCursor::value);
+        let mut asked = limit;
         loop {
-            let wanted = limit.saturating_sub(u32::try_from(items.len()).unwrap_or(u32::MAX));
-            let page = self.core.fetch_page(owner, after, wanted).await?;
+            let page = self.core.fetch_page(owner, after, asked).await?;
             let (raw, last_score) = (page.raw, page.last_score);
             items.extend(page.items);
             // A body that was left out must not hide an older notification: the walk goes on behind
             // the last entry that the script answered until the page is full or the history ends.
-            let ended = raw < usize::try_from(wanted).unwrap_or(usize::MAX);
-            if ended || items.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+            let ended = raw < usize::try_from(asked).unwrap_or(usize::MAX);
+            if ended || items.len() >= wanted {
+                items.truncate(wanted);
                 return Ok(items);
             }
             let Some(last) = last_score else {
                 return Err(self.core.malformed("list"));
             };
             after = Some(last);
+            // A refill reads the whole history that is left (it holds at most `cap` entries), so
+            // a page takes two round trips at most however many bodies were left out.
+            asked = self.core.cap;
         }
     }
 

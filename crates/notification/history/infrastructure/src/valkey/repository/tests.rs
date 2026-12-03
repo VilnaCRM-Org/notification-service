@@ -338,6 +338,30 @@ async fn a_page_that_lost_a_body_goes_on_behind_the_last_entry_until_it_is_full(
 }
 
 #[tokio::test]
+async fn a_refill_that_reads_more_than_the_page_needs_is_cut_to_the_limit() {
+    let good = |n: u128| codec::encode(&notification("o", n, "2026-12-01T12:00:00Z"));
+    let first = [entry_of("30", 1, b"garbage"), entry_of("20", 2, &good(2))].concat();
+    let second = [
+        entry_of("10", 3, &good(3)),
+        entry_of("9", 4, &good(4)),
+        entry_of("8", 5, &good(5)),
+    ]
+    .concat();
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Array(first)),
+        Ok(redis::Value::Array(second)),
+    ]);
+
+    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+
+    let ids: Vec<u128> = listed
+        .iter()
+        .map(|stored| stored.notification.id.as_uuid().as_u128())
+        .collect();
+    assert_eq!(ids, [2, 3]);
+}
+
+#[tokio::test]
 async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
     let first = [entry_of("30", 1, b"garbage"), entry_of("20", 2, b"garbage")].concat();
     let (repository, _metrics) = answering([
