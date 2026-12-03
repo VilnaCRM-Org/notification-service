@@ -263,14 +263,25 @@ fn spans(records: &[ConsumerRecord]) -> BTreeMap<PartitionId, Span> {
 /// a moment ago. Every stale partition is asked, in one batch with one request per leader, so one
 /// lost leader of a cluster is found whatever the other leaders answer.
 async fn is_silent(consumer: &Consumer, settings: &KafkaSettings) -> bool {
-    let stale: Vec<PartitionId> = consumer
-        .lag()
-        .await
-        .iter()
-        .filter(|(_, lag)| lag.stale && lag.high_watermark.is_some())
-        .map(|(partition, _)| partition.partition)
-        .collect();
+    let stale =
+        stale_partitions(consumer.lag().await.iter().map(|(partition, lag)| {
+            (partition.partition, lag.stale, lag.high_watermark.is_some())
+        }));
     !stale.is_empty() && !answers(consumer, settings, &stale).await
+}
+
+/// The partitions to ask for their end offset, from `(partition, stale, has a high watermark)`
+/// of each assigned partition: every stale one with a watermark, in ascending order. A stale
+/// partition without a watermark was never answered by a fetch, so it is not proof of silence,
+/// and one that is not stale was fetched lately.
+fn stale_partitions(lag: impl IntoIterator<Item = (PartitionId, bool, bool)>) -> Vec<PartitionId> {
+    let mut stale: Vec<PartitionId> = lag
+        .into_iter()
+        .filter(|(_, stale, watermark)| *stale && *watermark)
+        .map(|(partition, _, _)| partition)
+        .collect();
+    stale.sort_unstable();
+    stale
 }
 
 /// The timestamp that asks for the end offset of a partition.

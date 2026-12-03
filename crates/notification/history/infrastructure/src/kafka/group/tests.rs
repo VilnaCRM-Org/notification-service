@@ -674,3 +674,27 @@ async fn a_first_poll_whose_steps_each_fit_their_limit_but_not_together_ends_at_
         failures(&recorder)
     );
 }
+
+#[test]
+fn every_stale_partition_with_a_watermark_is_asked_not_only_one() {
+    let lag = [
+        (3, true, true),
+        (0, true, true),
+        (2, true, true),
+        (1, true, false),
+    ];
+
+    assert_eq!(stale_partitions(lag), vec![0, 2, 3]);
+}
+
+#[test]
+fn a_partition_that_is_not_stale_or_has_no_watermark_is_not_asked() {
+    let lag = [(0, false, true), (1, true, false), (2, false, false)];
+
+    assert_eq!(stale_partitions(lag), Vec::<PartitionId>::new());
+}
+
+#[test]
+fn no_assigned_partition_asks_for_no_offset() {
+    assert_eq!(stale_partitions([]), Vec::<PartitionId>::new());
+}

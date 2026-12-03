@@ -395,3 +395,27 @@ async fn concurrent_calls_to_an_unreachable_cluster_share_one_failure() {
     assert_eq!(second, Err(failure));
     assert_eq!(third, Err(failure));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_queued_behind_a_hung_connect_shares_its_timeout_at_the_deadline() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let started = tokio::time::Instant::now();
+    let attempts = AtomicUsize::new(0);
+    let hung = async {
+        attempts.fetch_add(1, Ordering::SeqCst);
+        std::future::pending::<Result<u32, Failure>>().await
+    };
+    let late = async {
+        tokio::time::sleep(LIMIT / 2).await;
+        let answer = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 7)).await;
+        (answer, started.elapsed())
+    };
+
+    let (first, (second, second_at)) = tokio::join!(connected(&cache, &gate, LIMIT, hung), late);
+
+    assert_eq!(first, Err(Failure::Timeout));
+    assert_eq!(second, Err(Failure::Timeout));
+    assert_eq!(second_at, LIMIT);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
