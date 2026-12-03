@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history_domain::{
     HistoryCursor, HistoryError, HistoryMetrics, InvalidValue, Notification,
-    NotificationRepository, OwnerId, ParameterValue, Parameters, SkipReason, SourceRecord,
-    StoreOutcome,
+    NotificationRepository, OccurredAt, OwnerId, ParameterValue, Parameters, SkipReason,
+    SourceRecord, StoreOutcome,
 };
 use serde_json::Value;
 use shared_domain::Clock;
@@ -21,6 +21,12 @@ use crate::unread::UnreadNotifier;
 /// history never stores it, even when a deployment lists it: storing it would make every change
 /// of the store write a record that changes the store (the loop guard of decision D5).
 const UNREAD_COUNT_TYPE: &str = "notification.unread-count";
+
+/// How far ahead of the clock an event may be dated (decision D24).
+///
+/// A later event is invalid: its score would rank it above every real notification and, as a
+/// tombstone, keep it alive longer than the time to live.
+pub const MAX_FUTURE_SKEW: Duration = Duration::from_mins(5);
 
 /// The settings of [`StoreNotifications`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,11 +177,22 @@ impl StoreNotifications {
             .filter(|_members| envelope.type_code.as_str() != UNREAD_COUNT_TYPE)
             .ok_or(SkipReason::TypeNotStored)?;
         let parameters = parameters_of(members.iter().map(String::as_str), &envelope.data)?;
+        if is_future(&envelope.occurred_at, self.ports.clock.now()) {
+            return Err(SkipReason::Invalid);
+        }
         // An event from 2109 on has no score (decision D9), so it is no valid record.
         HistoryCursor::from_score(envelope.occurred_at.unix_millis(), 0)
             .map_err(|_unscorable| SkipReason::Invalid)?;
         Ok(notification(envelope, parameters))
     }
+}
+
+/// Whether `occurred_at` is later than `now` plus [`MAX_FUTURE_SKEW`]. A clock before the epoch
+/// counts as the epoch.
+fn is_future(occurred_at: &OccurredAt, now: SystemTime) -> bool {
+    let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let occurred = Duration::new(occurred_at.unix_seconds(), occurred_at.nanos());
+    occurred > since_epoch.saturating_add(MAX_FUTURE_SKEW)
 }
 
 fn count_new(outcomes: &[StoreOutcome]) -> usize {

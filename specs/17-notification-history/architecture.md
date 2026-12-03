@@ -89,6 +89,8 @@ DB rule: parallel agents run only the DB-free targets `make.format` (make format
 
 **D23. Local, test and deployed topology.** Development and tests run a real cluster of three masters, `valkey/valkey:9.2.1` pinned with its digest (tag and digest, rule (b) of `scripts/check-invariants.sh`). Each node bootstraps itself (`--cluster-enabled yes`, `CLUSTER ADDSLOTSRANGE` of its third, `CLUSTER MEET` of its peers by resolved address) and is healthy when `cluster_state:ok` with three masters, so there is no one-shot service and `compose up --wait` of the protected load-test script works unchanged. `docker-compose.yml` holds `valkey-1` to `valkey-3`, announced by service name (`cluster-preferred-endpoint-type hostname`) for the app, the dev container and the load-test stack, with no host port. `docker-compose.valkey-host.yml` holds a separate cluster `valkey-host-1` to `valkey-host-3` that listens on, publishes and announces `localhost:7001` to `7003` for the tests on the host, started by `make ensure-valkey` (a prerequisite of `ensure-deps`) unless the shell is the development container. The Helm chart deploys no Valkey: it takes the seed URLs from a Secret and allows egress to the Valkey port.
 
+**D24. Future-dated events.** An event whose `occurredAt` is later than the clock of the service plus 5 minutes (`MAX_FUTURE_SKEW` in the store use case) is `invalid` and is never stored. Without the bound, an event dated far ahead would outlive the TTL as a tombstone, because the TTL and the prune count from `occurredAt`, and would rank above every real notification. The 5 minutes tolerate the skew between the clock of a producer and the clock of the service.
+
 ## Component Placement
 
 | Component | Place |

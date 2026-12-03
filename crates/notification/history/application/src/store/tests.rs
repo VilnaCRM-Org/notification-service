@@ -42,6 +42,15 @@ fn fixture_on(
     types: &str,
     max_record_bytes: usize,
 ) -> Fixture {
+    fixture_at(repository, types, max_record_bytes, NOW_SECONDS)
+}
+
+fn fixture_at(
+    repository: FakeNotificationRepository,
+    types: &str,
+    max_record_bytes: usize,
+    now_seconds: u64,
+) -> Fixture {
     let log = CallLog::new();
     let repository = repository.with_log(log.clone());
     let publisher = RecordingUnreadPublisher::new().with_log(log.clone());
@@ -56,7 +65,7 @@ fn fixture_on(
             repository: Arc::new(repository.clone()),
             notifier,
             metrics: Arc::new(metrics.clone()),
-            clock: Arc::new(FixedClock::at(at(NOW_SECONDS))),
+            clock: Arc::new(FixedClock::at(at(now_seconds))),
         },
         HistoryTypes::parse(types).unwrap(),
         StoreSettings {
@@ -446,6 +455,7 @@ async fn a_record_older_than_the_ttl_is_skipped_as_expired() {
 
 #[tokio::test]
 async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
+    let epoch_event = event(1, "order.paid", "1970-01-01T00:00:00Z", Some("u1"), "{}");
     let repository = FakeNotificationRepository::new();
     let notifier = UnreadNotifier::new(
         Arc::new(repository.clone()),
@@ -471,7 +481,7 @@ async fn a_clock_at_the_edge_of_time_falls_back_to_the_epoch() {
         },
     );
 
-    tokio::time::timeout(Duration::from_secs(5), use_case.handle(&[paid(1, "u1")]))
+    tokio::time::timeout(Duration::from_secs(5), use_case.handle(&[epoch_event]))
         .await
         .unwrap()
         .unwrap();
@@ -760,9 +770,17 @@ async fn a_notification_over_the_cap_is_skipped_as_over_cap_and_its_owner_is_not
 
 #[tokio::test]
 async fn an_event_without_a_score_from_2109_on_is_skipped_as_invalid() {
-    let fixture = fixture();
-    let last_good = event(1, "order.paid", "2109-01-01T00:00:00Z", Some("u1"), "{}");
-    let too_late = event(2, "order.paid", "2109-12-31T00:00:00Z", Some("u1"), "{}");
+    // A clock of 2109-05-16, after the last score of D9 (2109-05-15T07:35:11Z): of the events, only
+    // the third is future-dated.
+    let after_the_last_score = 4_398_105_600;
+    let fixture = fixture_at(
+        FakeNotificationRepository::new(),
+        "order.paid",
+        MAX_BYTES,
+        after_the_last_score,
+    );
+    let last_good = event(1, "order.paid", "2109-05-15T07:00:00Z", Some("u1"), "{}");
+    let too_late = event(2, "order.paid", "2109-05-15T08:00:00Z", Some("u1"), "{}");
     let far_future = event(3, "order.paid", "9999-12-31T23:59:59Z", Some("u1"), "{}");
 
     let report = handle(&fixture, &[last_good, too_late, far_future])
@@ -781,6 +799,32 @@ async fn an_event_without_a_score_from_2109_on_is_skipped_as_invalid() {
             .metrics
             .count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
         2
+    );
+}
+
+#[rstest]
+#[case::now("2026-11-14T12:00:00Z", 1, 0)]
+#[case::at_the_skew("2026-11-14T12:05:00Z", 1, 0)]
+#[case::a_millisecond_beyond_the_skew("2026-11-14T12:05:00.001Z", 0, 1)]
+#[case::a_year_ahead("2027-11-14T12:00:00Z", 0, 1)]
+#[tokio::test]
+async fn an_event_dated_beyond_the_skew_of_the_clock_is_skipped_as_invalid(
+    #[case] occurred_at: &str,
+    #[case] stored: usize,
+    #[case] skipped: usize,
+) {
+    let fixture = fixture();
+    let record = event(1, "order.paid", occurred_at, Some("u1"), "{}");
+
+    let report = handle(&fixture, &[record]).await.unwrap();
+
+    assert_eq!(report.stored, stored);
+    assert_eq!(report.skipped, skipped);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
+        skipped
     );
 }
 

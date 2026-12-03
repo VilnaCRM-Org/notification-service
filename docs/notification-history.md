@@ -99,6 +99,8 @@ A body that does not decode is left out of the page and counted as `invalid`, ne
 
 A notification lives `HISTORY_TTL` after its `occurredAt` (default 24 hours, 1 minute to 7 days), and an owner keeps at most `HISTORY_CAP` notifications (default 100, 10 to 100), the newest. There is no sweep:
 
+An event whose `occurredAt` is more than 5 minutes ahead of the clock of the service is skipped as `invalid`. The TTL counts from `occurredAt`, so a far-future event would otherwise live, and as a tombstone keep its place, for much longer than the TTL; the 5 minutes allow for the skew between a producer clock and the service clock.
+
 - A record older than the TTL is skipped when it arrives (`expired`), so a replay of an old topic never brings back an expired notification.
 - Every script of an owner removes the entries whose `occurredAt` is older than the TTL before it reads or writes, so a notification is never shown, counted or marked after its `occurredAt` plus the TTL, even when Valkey has not expired the keys yet.
 - A store trims the owner to the cap, lowest scores first, and removes the trimmed ids from the body hash and the unread set. A notification that is older than the newest `HISTORY_CAP` is skipped as `over_cap`.
