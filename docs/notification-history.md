@@ -91,7 +91,7 @@ The store is a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-store
 | `nh:{o}:z` | sorted set | the ids of the notifications, scored by `occurredAt` in milliseconds times 2048 plus a tie-break of 0 to 2047, so that the scores of one owner are unique and the list is newest first |
 | `nh:{o}:b` | hash | id to body: `occurredAt`, the type code and the parameters in a versioned text record; the empty string is the tombstone of a deleted notification |
 | `nh:{o}:u` | set | the ids of the unread notifications, so that the count is one `SCARD` and mark all is one `DEL` |
-| `nh:{o}:w` | hash | the trim watermark: the field `m` is the highest score that the cap or the prune ever removed, and the other fields are the ids removed in its millisecond; an id that is not stored is `over_cap` when its millisecond is before `m` or it is one of those ids |
+| `nh:{o}:w` | hash | the trim watermark: the field `m` is the highest score that the cap or the prune ever removed, and the other fields are the ids removed in its millisecond, at most the cap of them; an id that is not stored is `over_cap` when its millisecond is before `m` or it is one of those ids. When one more id would pass the cap, the whole millisecond is closed instead: `m` becomes its last score, the ids are dropped, and every id of that millisecond that is not stored is `over_cap`. A score is never moved, and a newcomer of a millisecond whose 2048 tie-breaks are used up is `over_cap` too |
 
 A body that does not decode is left out of the page and counted as `invalid`, never a 500. There is no schema and no migration.
 

@@ -42,7 +42,7 @@ notification-service keeps a per-user notification history for the CRM bell. A h
 ## Non-Functional Requirements
 
 - **NFR-1.** Live delivery does not depend on Valkey: no history task failure stops the node and `GET /api/health` has no history probe.
-- **NFR-2.** Every history operation is one script or command on one slot (one round trip, no lock); mark all read is constant work per owner. The smoke load scenario `history` keeps its stated budget, a target, not a measurement.
+- **NFR-2.** Every history operation is one script or command on one slot (one round trip, no lock; the one exception is a list page whose bodies were lost: the first trip asks for the limit, the refill trip for the cap, so a page takes two trips at most); mark all read is constant work per owner. The smoke load scenario `history` keeps its stated budget, a target, not a measurement.
 - **NFR-3.** No secret, owner id, key or URL appears in a log entry, metric label, problem or status answer.
 - **NFR-4.** The repository bars hold and are never lowered: 100 % line and function coverage, zero surviving mutants, zero clippy, complexity, architecture and unused-dependency findings.
 - **NFR-5.** Layer and context boundaries hold (`make.architecture`); `redis` is used only in `history-infrastructure` and the composition root.

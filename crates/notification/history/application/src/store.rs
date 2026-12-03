@@ -36,8 +36,9 @@ pub struct StoreSettings {
     /// How long a notification lives; an older event is not stored.
     pub ttl: HistoryTtl,
     /// The longest the store step of a batch may take: the command timeout of Valkey times the
-    /// largest batch (`HISTORY_BATCH_MAX_RECORDS`), since a batch runs one script per owner, one
-    /// after the other. A store that takes longer fails the batch like an unreachable one.
+    /// largest batch (`HISTORY_BATCH_MAX_RECORDS`), an upper bound, since a batch runs one script
+    /// per owner and at most 64 owners at the same time. A store that takes longer fails the batch
+    /// like an unreachable one.
     pub store_timeout: Duration,
 }
 
