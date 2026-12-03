@@ -79,14 +79,12 @@ struct Failure {
 impl Failure {
     /// Writes the warning, which never names the owner.
     fn warn(self, reason: &'static str, suppressed: u64) {
-        tracing::warn!(
-            operation = self.operation,
-            reason,
-            suppressed,
-            error = self.cause,
-            "{}",
-            self.message
-        );
+        let Self {
+            operation,
+            message,
+            cause,
+        } = self;
+        tracing::warn!(operation, reason, suppressed, error = cause, "{message}");
     }
 }
 
