@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use history_domain::{HistoryError, SourceRecord};
 use krafka::error::ErrorCode;
-use krafka::testing::{ApiKey, Control};
+use krafka::testing::{ApiKey, Control, FakeBroker};
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
 use test_support::log::LogRecorder;
 use tokio::time::Instant;
@@ -380,6 +380,59 @@ async fn an_idle_topic_is_not_a_silent_broker() {
         let records = bounded_test(source.poll(10)).await;
         assert_eq!(records, Ok(Vec::new()));
     }
+}
+
+#[test]
+fn a_poll_is_answered_only_when_every_stale_partition_has_an_offset() {
+    let answered = |partition| ((TOPIC.to_owned(), partition), Ok(0));
+    let refused = |partition| {
+        (
+            (TOPIC.to_owned(), partition),
+            Err(KrafkaError::illegal_state("lost")),
+        )
+    };
+    let both: HashMap<_, _> = [answered(0), answered(1)].into();
+    let one_refused: HashMap<_, _> = [answered(0), refused(1)].into();
+    let one_missing: HashMap<_, _> = [answered(0)].into();
+
+    assert!(every_partition_answered(&both, 2));
+    assert!(!every_partition_answered(&one_refused, 2));
+    assert!(!every_partition_answered(&one_missing, 2));
+}
+
+#[test]
+fn the_request_for_offsets_asks_for_the_end_of_the_partitions() {
+    // The protocol names the end of a partition by the timestamp -1, the start by -2.
+    assert_eq!(LATEST, -1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_lost_leader_of_two_ends_the_polls_though_the_other_partition_answers() {
+    let fake = FakeBroker::start_in_memory(2);
+    assert!(fake.create_topic(TOPIC, 2));
+    let broker = Broker {
+        fake: Arc::new(fake),
+    };
+    let (mut source, _) = source(&broker);
+    assert_eq!(bounded_test(source.poll(10)).await, Ok(Vec::new()));
+    broker.fake.crash(1);
+
+    let (result, _) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broker_that_never_answers_the_request_for_offsets_ends_the_polls() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+    assert_eq!(bounded_test(source.poll(10)).await, Ok(Vec::new()));
+    broker.fake.on(ApiKey::Fetch, |_| Control::Silence);
+    broker.fake.on(ApiKey::ListOffsets, |_| Control::Silence);
+
+    let (result, _) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
 }
 
 #[tokio::test(start_paused = true)]

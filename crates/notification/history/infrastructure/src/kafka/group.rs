@@ -21,7 +21,7 @@
 //! A source that is dropped, like one that failed, closes its consumer in the background, which
 //! leaves the group.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ use history_domain::{EventSource, HistoryError, HistoryMetrics, SourceRecord};
 use krafka::consumer::{
     AutoOffsetReset, Consumer, IsolationLevel, OffsetAndMetadata, TopicPartition,
 };
-use krafka::{ConsumerRecord, Offset, PartitionId};
+use krafka::{ConsumerRecord, KrafkaError, Offset, PartitionId};
 
 use super::{BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, bounded, timed_out};
 
@@ -260,23 +260,45 @@ fn spans(records: &[ConsumerRecord]) -> BTreeMap<PartitionId, Span> {
 /// client retries a lost broker for ever and hands out nothing, so an empty poll is not told from
 /// an idle topic without this. An idle partition is not fetched with an answer either, so the age
 /// alone is no proof. A partition that was never fetched is not silent: it may have been assigned
-/// a moment ago.
+/// a moment ago. Every stale partition is asked, in one batch with one request per leader, so one
+/// lost leader of a cluster is found whatever the other leaders answer.
 async fn is_silent(consumer: &Consumer, settings: &KafkaSettings) -> bool {
-    let lags = consumer.lag().await;
-    let stale = lags
+    let stale: Vec<PartitionId> = consumer
+        .lag()
+        .await
         .iter()
-        .find(|(_, lag)| lag.stale && lag.high_watermark.is_some())
-        .map(|(partition, _)| partition.partition);
-    match stale {
-        Some(partition) => !answers(consumer, settings, partition).await,
-        None => false,
-    }
+        .filter(|(_, lag)| lag.stale && lag.high_watermark.is_some())
+        .map(|(partition, _)| partition.partition)
+        .collect();
+    !stale.is_empty() && !answers(consumer, settings, &stale).await
 }
 
-/// Whether the broker answers a request for the offsets of `partition` within the request time-out.
-async fn answers(consumer: &Consumer, settings: &KafkaSettings, partition: PartitionId) -> bool {
-    let asked = consumer.fetch_watermarks(&settings.topic, partition);
-    bounded(settings.request_timeout, asked).await.is_ok()
+/// The timestamp that asks for the end offset of a partition.
+const LATEST: i64 = -1;
+
+/// Whether the brokers answer a request for the end offset of every one of `partitions` within
+/// the request time-out; an error, a missing answer or an elapsed limit is no answer.
+async fn answers(
+    consumer: &Consumer,
+    settings: &KafkaSettings,
+    partitions: &[PartitionId],
+) -> bool {
+    let asked: Vec<(&str, PartitionId)> = partitions
+        .iter()
+        .map(|partition| (settings.topic.as_str(), *partition))
+        .collect();
+    let call = async { Ok::<_, KrafkaError>(consumer.offsets_for_times(&asked, LATEST).await) };
+    let expected = partitions.len();
+    (bounded(settings.request_timeout, call).await)
+        .is_ok_and(|offsets| every_partition_answered(&offsets, expected))
+}
+
+/// Whether `offsets` holds an answer, not an error, for each of `expected` partitions.
+fn every_partition_answered(
+    offsets: &HashMap<(String, PartitionId), Result<Offset, KrafkaError>>,
+    expected: usize,
+) -> bool {
+    offsets.len() == expected && offsets.values().all(Result::is_ok)
 }
 
 /// The records the consumer is behind the end of the topic, over its partitions; a partition
