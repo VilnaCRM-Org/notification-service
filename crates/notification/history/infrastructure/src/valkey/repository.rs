@@ -6,7 +6,7 @@
 //! call, so the gauge never lags behind the last use of the cluster. An error is logged as a fixed
 //! reason word, never as the message of the client, which can hold an address.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -111,6 +111,11 @@ impl ValkeyNotificationRepository {
         Self::failed(operation, Failure::Server.reason())
     }
 
+    /// The integer that a script answered.
+    fn count_of(&self, operation: &'static str, value: &Value) -> Result<i64, HistoryError> {
+        reply::integer(value).ok_or_else(|| self.malformed(operation))
+    }
+
     /// The notifications of the batch that can be stored, by owner in order of first appearance.
     /// An event before `not_before`, or later than a score can hold, is expired and is in no group.
     fn groups<'a>(
@@ -119,28 +124,26 @@ impl ValkeyNotificationRepository {
         results: &mut BTreeMap<usize, StoreOutcome>,
     ) -> Vec<Group<'a>> {
         let mut groups: Vec<Group<'a>> = Vec::new();
-        let mut index: HashMap<&str, usize> = HashMap::new();
         for (place, notification) in batch.iter().enumerate() {
             let Some(base) = Self::base_score(notification, not_before) else {
                 results.insert(place, StoreOutcome::Expired);
                 continue;
             };
-            let next = groups.len();
-            let slot = *index.entry(notification.owner.as_str()).or_insert(next);
-            if slot == next {
-                groups.push(Group {
-                    owner: &notification.owner,
-                    places: Vec::new(),
-                    items: Vec::new(),
-                });
-            }
-            if let Some(group) = groups.get_mut(slot) {
+            let item = Item {
+                id: notification.id.as_uuid().to_string(),
+                base_score: base,
+                body: codec::encode(notification),
+                read: notification.read,
+            };
+            let owner = &notification.owner;
+            if let Some(group) = groups.iter_mut().find(|group| group.owner == owner) {
                 group.places.push(place);
-                group.items.push(Item {
-                    id: notification.id.as_uuid().to_string(),
-                    base_score: base,
-                    body: codec::encode(notification),
-                    read: notification.read,
+                group.items.push(item);
+            } else {
+                groups.push(Group {
+                    owner,
+                    places: vec![place],
+                    items: vec![item],
                 });
             }
         }
@@ -185,11 +188,6 @@ impl ValkeyNotificationRepository {
             self.metrics.skipped(SkipReason::Invalid);
         }
         Ok(page.items)
-    }
-
-    /// The integer that a script answered.
-    fn count_of(&self, operation: &'static str, value: &Value) -> Result<i64, HistoryError> {
-        reply::integer(value).ok_or_else(|| self.malformed(operation))
     }
 }
 

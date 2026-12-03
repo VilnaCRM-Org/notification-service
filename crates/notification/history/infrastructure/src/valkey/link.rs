@@ -7,6 +7,8 @@
 //! call never waits without bound (rule 3 of the port). The text of an error never holds a URL: a
 //! URL may carry a password.
 
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -91,6 +93,9 @@ pub struct ValkeyLink {
     connection: Mutex<Option<ClusterConnection>>,
     connect_timeout: Duration,
     command_timeout: Duration,
+    /// Answers that the tests give in place of the cluster, oldest first; empty means the cluster answers.
+    #[cfg(test)]
+    canned: Mutex<VecDeque<Result<Value, Failure>>>,
 }
 
 impl fmt::Debug for ValkeyLink {
@@ -123,8 +128,10 @@ impl ValkeyLink {
         command_timeout: Duration,
     ) -> Result<Self, LinkError> {
         check_schemes(urls)?;
+        // The client's own limit is twice ours, so that the timeout of `connection` is the one that ends a
+        // connect that hangs; the client's limit stays a safety net behind it.
         let client = ClusterClientBuilder::new(urls.iter().map(String::as_str))
-            .connection_timeout(connect_timeout)
+            .connection_timeout(connect_timeout.saturating_mul(2))
             .response_timeout(command_timeout)
             .build()
             .map_err(|_invalid| LinkError::Url)?;
@@ -133,7 +140,30 @@ impl ValkeyLink {
             connection: Mutex::new(None),
             connect_timeout,
             command_timeout,
+            #[cfg(test)]
+            canned: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// The link that answers with `answers`, oldest first, before it asks the cluster.
+    #[cfg(test)]
+    pub(crate) fn answering(
+        self,
+        answers: impl IntoIterator<Item = Result<Value, Failure>>,
+    ) -> Self {
+        *self
+            .canned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = answers.into_iter().collect();
+        self
+    }
+
+    #[cfg(test)]
+    fn next_canned(&self) -> Option<Result<Value, Failure>> {
+        self.canned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
     }
 
     fn cached(&self) -> Option<ClusterConnection> {
@@ -180,6 +210,14 @@ impl ValkeyLink {
     ///
     /// Returns the [`Failure`] of the call.
     pub async fn call(&self, request: &Request) -> Result<Value, Failure> {
+        #[cfg(test)]
+        if let Some(answer) = self.next_canned() {
+            return answer;
+        }
+        self.exchange(request).await
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Value, Failure> {
         let mut connection = self.connection().await?;
         let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));

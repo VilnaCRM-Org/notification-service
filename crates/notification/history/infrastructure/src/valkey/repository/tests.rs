@@ -11,7 +11,8 @@ use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
 use uuid::Uuid;
 
 use super::{ValkeyNotificationRepository, millis};
-use crate::valkey::link::ValkeyLink;
+use crate::valkey::codec;
+use crate::valkey::link::{Failure, ValkeyLink};
 
 const LIMIT: Duration = Duration::from_millis(300);
 
@@ -169,4 +170,149 @@ fn the_debug_text_shows_nothing_of_the_link() {
         format!("{repository:?}"),
         "ValkeyNotificationRepository { .. }"
     );
+}
+
+fn answering(
+    answers: impl IntoIterator<Item = Result<redis::Value, Failure>>,
+) -> (ValkeyNotificationRepository, RecordingHistoryMetrics) {
+    let link = ValkeyLink::new(&["redis://127.0.0.1:1".to_owned()], LIMIT, LIMIT)
+        .unwrap()
+        .answering(answers);
+    let metrics = RecordingHistoryMetrics::new();
+    let clock = Arc::new(SettableClock::at(
+        UNIX_EPOCH.checked_add(Duration::from_hours(1000)).unwrap(),
+    ));
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        Duration::from_hours(24),
+        100,
+        clock,
+        Arc::new(metrics.clone()),
+    );
+    (repository, metrics)
+}
+
+fn owner(name: &str) -> OwnerId {
+    OwnerId::new(name.to_owned()).unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_array_of_outcomes_fails_the_store_and_sets_the_gauge_down() {
+    let (repository, metrics) = answering([Ok(redis::Value::Okay)]);
+    let batch = [notification("o", 1, "2026-12-01T12:00:00Z")];
+    let not_before = UNIX_EPOCH;
+
+    let outcome = repository.store(&batch, not_before).await;
+
+    assert_eq!(outcome, Err(HistoryError::Unavailable));
+    assert!(
+        metrics
+            .calls()
+            .contains(&HistoryMetricCall::DatabaseUp(false))
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_page_fails_the_list() {
+    let (repository, metrics) = answering([Ok(redis::Value::Okay)]);
+
+    let outcome = repository.list(&owner("o"), None, 10).await;
+
+    assert_eq!(outcome, Err(HistoryError::Unavailable));
+    assert!(
+        metrics
+            .calls()
+            .contains(&HistoryMetricCall::DatabaseUp(false))
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_integer_fails_the_count_the_mark_and_the_delete() {
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Okay),
+        Ok(redis::Value::Okay),
+        Ok(redis::Value::Okay),
+    ]);
+    let id = NotificationId::new(Uuid::from_u128(1));
+
+    assert_eq!(
+        repository.unread_count(&owner("o")).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.mark_read(&owner("o"), id).await,
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        repository.delete(&owner("o"), id).await,
+        Err(HistoryError::Unavailable)
+    );
+}
+
+#[tokio::test]
+async fn the_outcomes_of_the_script_are_returned_in_the_order_of_the_batch() {
+    let (repository, _metrics) = answering([Ok(redis::Value::Array(vec![
+        redis::Value::Int(0),
+        redis::Value::Int(1),
+    ]))]);
+    let batch = [
+        notification("o", 1, "2026-12-01T12:00:00Z"),
+        notification("o", 2, "2026-12-01T12:00:01Z"),
+    ];
+
+    let outcomes = repository.store(&batch, UNIX_EPOCH).await;
+
+    assert_eq!(
+        outcomes,
+        Ok(vec![StoreOutcome::Stored, StoreOutcome::Duplicate])
+    );
+}
+
+#[tokio::test]
+async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let good = codec::encode(&notification("o", 1, "2026-12-01T12:00:00Z"));
+    let id = "00000000-0000-0000-0000-000000000001";
+    let page = redis::Value::Array(vec![
+        bulk("3678452121600001"),
+        bulk(id),
+        redis::Value::BulkString(b"garbage".to_vec()),
+        bulk("1"),
+        bulk("3678452121600000"),
+        bulk(id),
+        redis::Value::BulkString(good),
+        bulk("0"),
+    ]);
+    let (repository, metrics) = answering([Ok(page)]);
+
+    let listed = repository.list(&owner("o"), None, 10).await.unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].notification.read);
+    let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
+    assert_eq!(
+        metrics
+            .calls()
+            .iter()
+            .filter(|call| **call == skipped)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_integer_is_the_count_the_mark_and_the_delete() {
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Int(2)),
+        Ok(redis::Value::Int(1)),
+        Ok(redis::Value::Int(1)),
+    ]);
+    let id = NotificationId::new(Uuid::from_u128(1));
+
+    assert_eq!(
+        repository.unread_count(&owner("o")).await.unwrap().value(),
+        2
+    );
+    assert_eq!(repository.mark_read(&owner("o"), id).await, Ok(1));
+    assert_eq!(repository.delete(&owner("o"), id).await, Ok(1));
 }

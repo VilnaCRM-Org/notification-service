@@ -8,6 +8,7 @@ use history_domain::{
     HistoryCursor, HistoryError, NotificationRepository as _, ParameterKind, StoreOutcome,
     UnreadCount,
 };
+use history_infrastructure::valkey::link::{Failure, Request, ValkeyLink};
 use redis::cluster::ClusterClient;
 use redis::{AsyncCommands as _, Value};
 use test_support::history::HistoryMetricCall;
@@ -656,4 +657,35 @@ async fn the_probe_of_a_working_cluster_succeeds_and_sets_the_gauge_up() {
 
     assert_eq!(bounded(store.probe()).await, Ok(()));
     assert_eq!(metrics.calls(), [HistoryMetricCall::DatabaseUp(true)]);
+}
+
+#[tokio::test]
+async fn a_call_that_fails_after_connecting_is_a_server_failure_and_the_next_call_works() {
+    let link = ValkeyLink::new(&valkey_urls(), TEST_LIMIT, TEST_LIMIT).unwrap();
+    let mut script = redis::cmd("EVAL");
+    script.arg("return redis.call('no-such-command')").arg(0);
+    let broken = Request::Command(script);
+    let ping = Request::Command(redis::cmd("PING"));
+
+    assert!(bounded(link.call(&ping)).await.is_ok());
+    assert_eq!(bounded(link.call(&broken)).await, Err(Failure::Server));
+    assert!(bounded(link.call(&ping)).await.is_ok());
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration tests open the sockets their subject talks to"
+)]
+#[tokio::test]
+async fn a_cluster_that_never_answers_is_a_timeout_of_the_link() {
+    // A socket that accepts and never answers: the client waits for the topology until the link gives up.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let urls = vec![format!("redis://{}", listener.local_addr().unwrap())];
+    let link = ValkeyLink::new(&urls, Duration::from_millis(300), TEST_LIMIT).unwrap();
+    let request = Request::Command(redis::cmd("PING"));
+
+    let failure = bounded(link.call(&request)).await.unwrap_err();
+    drop(listener);
+
+    assert_eq!(failure, Failure::Timeout);
 }
