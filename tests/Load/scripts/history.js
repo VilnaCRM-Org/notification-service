@@ -1,55 +1,316 @@
 import { sleep } from 'k6';
 import http from 'k6/http';
+import { Counter } from 'k6/metrics';
 
 import ScenarioUtils from '../utils/scenarioUtils.js';
 import Utils from '../utils/utils.js';
 
-// Each iteration reads the two operations of the notification history that a client calls when it opens: the unread
-// count and the first page (`limit=30`) of one owner. The publisher of the load-test stack (`load-test-publisher`)
-// writes an event of type `load.test` for `load-user-a` every 100 ms, and the stack lets the history keep that type
-// (`HISTORY_EVENT_TYPES=load.test:owner` in docker-compose.load_test.override.yml), so the owner has notifications
-// to count and to list.
+// Each iteration calls every operation of the notification history over REST and over GraphQL and measures each one
+// under its own `op` tag (see `operations`). The reads use the owner `load-user-a`, which nothing writes to; the
+// mutations use the owner `load-user-b`, so a delete or a mark-all-read never empties the pages that the reads need.
+// The publisher of the load-test stack (`load-test-publisher`) writes an event of type `load.test` every 100 ms for
+// `load-user-a` and for `load-user-b` (a third of the events each), and the stack lets the history keep that type
+// (`HISTORY_EVENT_TYPES=load.test:owner` in docker-compose.load_test.override.yml).
 const scenarioName = 'history';
-const owner = 'load-user-a';
+const readOwner = 'load-user-a';
+const writeOwner = 'load-user-b';
+// The first page holds this many notifications, so a next page exists once the owner holds more than that.
+const pageLimit = 10;
 // setup asks the unread count once a second, within the setup timeout of the kit (60 s).
 const readinessAttempts = 45;
+const jsonHeaders = { headers: { 'Content-Type': 'application/json' } };
+
+// One entry per measured operation: the value of the `op` tag.
+const operations = [
+  'rest_page',
+  'rest_next_page',
+  'rest_unread_count',
+  'rest_mark_read',
+  'rest_mark_all_read',
+  'rest_delete',
+  'rest_status',
+  'gql_page',
+  'gql_next_page',
+  'gql_unread_count',
+  'gql_mark_read',
+  'gql_mark_all_read',
+  'gql_delete',
+];
+const profiles = ['smoke', 'average', 'stress', 'spike'];
+
+// A delete that finds the notification gone (another VU deleted it first) is counted here and is not a failed check.
+const deleteNotFound = new Counter('history_delete_not_found');
+// An operation that has no notification id or no next page to work on in this iteration is counted here.
+const skippedOperations = new Counter('history_operations_skipped');
 
 const utils = new Utils();
 const scenarioUtils = new ScenarioUtils(utils, scenarioName);
 const baseUrl = utils.getBaseHttpUrl();
-const unreadCountUrl = `${baseUrl}/notifications/unread-count?userId=${owner}`;
-const firstPageUrl = `${baseUrl}/notifications?userId=${owner}&limit=30`;
+const graphqlUrl = `${baseUrl}/graphql`;
 
 export const options = scenarioUtils.getOptions();
+addOperationThresholds(options.thresholds);
 
 /**
- * Waits until the history holds at least one unread notification of the owner, so the start of the stack, of the
- * publisher and of the consumer stay out of the measured iterations.
+ * Adds a p99 threshold for every operation and every selected profile, with the budget `threshold` of the profile,
+ * so each `op` tag becomes a sub-metric of `http_req_duration` that the summary can print.
+ */
+function addOperationThresholds(thresholds) {
+  const config = utils.getConfig().endpoints[scenarioName];
+  profiles.forEach(profile => {
+    if (utils.getCLIVariable(`run_${profile}`) === 'false') {
+      return;
+    }
+    operations.forEach(op => {
+      thresholds[`http_req_duration{op:${op},test_type:${profile}}`] = [
+        `p(99)<${config[profile].threshold}`,
+      ];
+    });
+  });
+}
+
+function restUrl(path, owner, extra = '') {
+  return `${baseUrl}/notifications${path}?userId=${owner}${extra}`;
+}
+
+function tagged(op) {
+  return { tags: { op } };
+}
+
+function graphql(op, query, variables) {
+  return http.post(graphqlUrl, JSON.stringify({ query, variables }), {
+    ...jsonHeaders,
+    tags: { op },
+  });
+}
+
+/** The `data` member of a GraphQL answer, or null when the answer is not a JSON object with `data`. */
+function gqlData(res) {
+  try {
+    return res.json().data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function gqlErrorCode(res) {
+  try {
+    return res.json().errors[0].extensions.code;
+  } catch {
+    return undefined;
+  }
+}
+
+const pageFields = 'items { id occurredAt parameters read type } nextCursor';
+const pageQuery = `query($userId: String!, $limit: Int!, $cursor: String) {
+  notifications(userId: $userId, limit: $limit, cursor: $cursor) { ${pageFields} }
+}`;
+const unreadQuery = 'query($userId: String!) { unreadNotificationCount(userId: $userId) }';
+const markReadMutation =
+  'mutation($userId: String!, $id: ID!) { markNotificationRead(userId: $userId, id: $id) }';
+const markAllMutation = 'mutation($userId: String!) { markAllNotificationsRead(userId: $userId) }';
+const deleteMutation =
+  'mutation($userId: String!, $id: ID!) { deleteNotification(userId: $userId, id: $id) }';
+
+/**
+ * Waits until the history holds more than one page of unread notifications for the read owner and some for the
+ * write owner, so the start of the stack, of the publisher and of the consumer stay out of the measured iterations.
  */
 export function setup() {
   for (let attempt = 1; attempt <= readinessAttempts; attempt += 1) {
-    const response = http.get(unreadCountUrl, { timeout: '1s' });
-    if (response.status === 200 && response.json().unread > 0) {
+    const reader = http.get(restUrl('/unread-count', readOwner), { timeout: '1s' });
+    const writer = http.get(restUrl('/unread-count', writeOwner), { timeout: '1s' });
+    if (
+      reader.status === 200 &&
+      writer.status === 200 &&
+      reader.json().unread > pageLimit &&
+      writer.json().unread > 0
+    ) {
       return;
     }
     sleep(1);
   }
   throw new Error(
-    `the history held no notification of ${owner} within ${readinessAttempts} attempts`
+    `the history held no page of ${readOwner} and no notification of ${writeOwner} within ${readinessAttempts} attempts`
   );
 }
 
-export default function history() {
-  const unread = http.get(unreadCountUrl);
-  utils.checkResponse(unread, 'unread count is status 200', res => res.status === 200);
-  utils.checkResponse(unread, 'unread count has a number', res => {
+function readRest() {
+  const page = http.get(restUrl('', readOwner, `&limit=${pageLimit}`), tagged('rest_page'));
+  utils.checkResponse(page, 'rest first page is status 200', res => res.status === 200);
+  utils.checkResponse(page, 'rest first page lists notifications', res => {
+    const items = res.json().items;
+    return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
+  });
+
+  const cursor = page.status === 200 ? page.json().nextCursor : null;
+  if (cursor) {
+    const next = http.get(
+      restUrl('', readOwner, `&limit=${pageLimit}&cursor=${cursor}`),
+      tagged('rest_next_page')
+    );
+    utils.checkResponse(next, 'rest next page is status 200', res => res.status === 200);
+    utils.checkResponse(next, 'rest next page lists notifications', res => {
+      return Array.isArray(res.json().items);
+    });
+  } else {
+    skippedOperations.add(1, { op: 'rest_next_page' });
+  }
+
+  const unread = http.get(restUrl('/unread-count', readOwner), tagged('rest_unread_count'));
+  utils.checkResponse(unread, 'rest unread count is status 200', res => res.status === 200);
+  utils.checkResponse(unread, 'rest unread count has a number', res => {
     return Number.isInteger(res.json().unread);
   });
 
-  const page = http.get(firstPageUrl);
-  utils.checkResponse(page, 'first page is status 200', res => res.status === 200);
-  utils.checkResponse(page, 'first page lists notifications', res => {
-    const items = res.json().items;
-    return Array.isArray(items) && items.length > 0 && items.length <= 30;
+  const status = http.get(`${baseUrl}/notifications/status`, tagged('rest_status'));
+  utils.checkResponse(status, 'rest status is status 200', res => res.status === 200);
+  utils.checkResponse(status, 'rest status is ready', res => res.json().state === 'ready');
+}
+
+function readGraphql() {
+  const variables = { userId: readOwner, limit: pageLimit };
+  const page = graphql('gql_page', pageQuery, variables);
+  utils.checkResponse(page, 'gql first page is status 200', res => res.status === 200);
+  utils.checkResponse(page, 'gql first page lists notifications', res => {
+    const items = gqlData(res)?.notifications?.items;
+    return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
   });
+
+  const cursor = gqlData(page)?.notifications?.nextCursor;
+  if (cursor) {
+    const next = graphql('gql_next_page', pageQuery, { ...variables, cursor });
+    utils.checkResponse(next, 'gql next page is status 200', res => res.status === 200);
+    utils.checkResponse(next, 'gql next page lists notifications', res => {
+      return Array.isArray(gqlData(res)?.notifications?.items);
+    });
+  } else {
+    skippedOperations.add(1, { op: 'gql_next_page' });
+  }
+
+  const unread = graphql('gql_unread_count', unreadQuery, { userId: readOwner });
+  utils.checkResponse(unread, 'gql unread count is status 200', res => res.status === 200);
+  utils.checkResponse(unread, 'gql unread count has a number', res => {
+    return Number.isInteger(gqlData(res)?.unreadNotificationCount);
+  });
+}
+
+/** The ids of a page of the write owner, newest first; the ids that the mutations of this iteration work on. */
+function writeOwnerIds() {
+  const page = http.get(
+    restUrl('', writeOwner, `&limit=${pageLimit}`),
+    tagged('mutation_source_page')
+  );
+  if (page.status !== 200) {
+    return [];
+  }
+  return page.json().items.map(item => item.id);
+}
+
+function markOne(id) {
+  const rest = http.put(restUrl(`/${id}/read`, writeOwner), null, tagged('rest_mark_read'));
+  utils.checkResponse(rest, 'rest mark read is status 204', res => res.status === 204);
+  // The same id is read twice on purpose: marking a notification that is read already succeeds.
+  const gql = graphql('gql_mark_read', markReadMutation, { userId: writeOwner, id });
+  utils.checkResponse(gql, 'gql mark read is status 200', res => res.status === 200);
+  utils.checkResponse(gql, 'gql mark read is true', res => {
+    return gqlData(res)?.markNotificationRead === true;
+  });
+}
+
+function deleteOneRest(id) {
+  const res = http.del(restUrl(`/${id}`, writeOwner), null, tagged('rest_delete'));
+  if (res.status === 404) {
+    deleteNotFound.add(1, { op: 'rest_delete' });
+  }
+  utils.checkResponse(res, 'rest delete is status 204 or 404', r => {
+    return r.status === 204 || r.status === 404;
+  });
+}
+
+function deleteOneGraphql(id) {
+  const res = graphql('gql_delete', deleteMutation, { userId: writeOwner, id });
+  const gone = gqlErrorCode(res) === 'NOT_FOUND';
+  if (gone) {
+    deleteNotFound.add(1, { op: 'gql_delete' });
+  }
+  utils.checkResponse(res, 'gql delete is true or not found', r => {
+    return r.status === 200 && (gqlData(r)?.deleteNotification === true || gone);
+  });
+}
+
+function markAll() {
+  const rest = http.post(restUrl('/mark-all-read', writeOwner), null, tagged('rest_mark_all_read'));
+  utils.checkResponse(rest, 'rest mark all read is status 204', res => res.status === 204);
+  const gql = graphql('gql_mark_all_read', markAllMutation, { userId: writeOwner });
+  utils.checkResponse(gql, 'gql mark all read is status 200', res => res.status === 200);
+  utils.checkResponse(gql, 'gql mark all read is true', res => {
+    return gqlData(res)?.markAllNotificationsRead === true;
+  });
+}
+
+function mutate() {
+  const ids = writeOwnerIds();
+  if (ids.length === 0) {
+    // Deletes of other VUs emptied the write owner's history faster than the publisher refills it.
+    skippedOperations.add(4, { op: 'mutation' });
+  } else {
+    markOne(ids[ids.length - 1]);
+    deleteOneRest(ids[0]);
+    if (ids.length > 1) {
+      deleteOneGraphql(ids[1]);
+    } else {
+      skippedOperations.add(1, { op: 'gql_delete' });
+    }
+  }
+  markAll();
+}
+
+export default function history() {
+  readRest();
+  readGraphql();
+  mutate();
+}
+
+function formatMs(value) {
+  return typeof value === 'number' ? value.toFixed(2).padStart(9) : '        -';
+}
+
+/**
+ * Prints a table of p50, p95 and p99 per operation and profile, then the failed thresholds and checks, instead of
+ * the default end-of-test summary. The exit code of k6 does not depend on it.
+ */
+export function handleSummary(data) {
+  const lines = [
+    'history: request duration per operation (milliseconds)',
+    `${'operation'.padEnd(20)}${'profile'.padEnd(9)}${'p50'.padStart(9)}${'p95'.padStart(9)}${'p99'.padStart(9)}${'budget'.padStart(8)}`,
+  ];
+  const config = utils.getConfig().endpoints[scenarioName];
+  profiles.forEach(profile => {
+    operations.forEach(op => {
+      const trend = data.metrics[`http_req_duration{op:${op},test_type:${profile}}`];
+      if (!trend) {
+        return;
+      }
+      const values = trend.values;
+      lines.push(
+        `${op.padEnd(20)}${profile.padEnd(9)}${formatMs(values.med)}${formatMs(values['p(95)'])}${formatMs(values['p(99)'])}${String(config[profile].threshold).padStart(8)}`
+      );
+    });
+  });
+
+  const failed = Object.entries(data.metrics)
+    .filter(([, metric]) => metric.thresholds && Object.values(metric.thresholds).some(t => !t.ok))
+    .map(([name]) => name);
+  lines.push('', `thresholds crossed: ${failed.length === 0 ? 'none' : failed.join(', ')}`);
+
+  const checks = data.metrics.checks?.values;
+  if (checks) {
+    lines.push(`checks: ${checks.passes} passed, ${checks.fails} failed`);
+  }
+  ['history_delete_not_found', 'history_operations_skipped'].forEach(name => {
+    lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
+  });
+
+  return { stdout: `${lines.join('\n')}\n` };
 }
