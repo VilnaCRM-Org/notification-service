@@ -372,7 +372,7 @@ After a restore of the cluster from a snapshot or after a failover that lost mor
 
 ### Valkey outage
 
-While the cluster is unreachable the node keeps delivering events and answering `GET /api/health`. A history operation that cannot reach it within `VALKEY_COMMAND_TIMEOUT` answers 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0 and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0, so no notification is lost unless the outage lasted longer than the retention of the topic. A failover inside the cluster is followed by the client on its own (`MOVED`, `ASK` and a new topology); the calls that fail in the meantime answer 503 and are safe to retry.
+While the cluster is unreachable the node keeps delivering events and answering `GET /api/health`. A history operation that cannot reach it within `VALKEY_COMMAND_TIMEOUT` answers 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0, `notification_history_consumer_lag` rises with the records that are written meanwhile (the consumer reads the same batch again and commits nothing) and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them, so no notification is lost unless the outage lasted longer than the retention of the topic. A failover inside the cluster is followed by the client on its own (`MOVED`, `ASK` and a new topology); the calls that fail in the meantime answer 503 and are safe to retry.
 
 ## Observability
 
@@ -408,7 +408,7 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
 | `notification_history_database_up` | gauge | none | 1 while the last call to the Valkey Cluster succeeded; 0 until the first success |
 | `notification_history_consumer_running` | gauge | none | 1 once a consumer round has succeeded, 0 at the start, after a failed round and after a restart; a consumer that fails every round stays at 0 |
-| `notification_history_consumer_lag` | gauge | none | records the history consumer is behind the end of the topic |
+| `notification_history_consumer_lag` | gauge | none | records between the committed offset of the history consumer and the high watermark, summed over its partitions: a batch that was read and not yet stored is still behind. It keeps its last value while the broker does not answer, and is updated after every poll and every commit |
 | `notification_history_restarts_total` | counter | none | restarts of the history consumer after a failure |
 
 Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
@@ -491,8 +491,8 @@ The notification history of a node cannot reach its Valkey Cluster, or its consu
 
 1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is Valkey, `consumerRunning` false with a reachable cluster is the consumer.
 2. Valkey: check the Valkey pods or the managed service, `CLUSTER INFO` (`cluster_state:ok`), the Secret behind `VALKEY_URLS`, the `NetworkPolicy` towards the Valkey port of every node and `VALKEY_COMMAND_TIMEOUT`; the log lines of the history carry the error class and never a URL.
-3. Consumer: `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running, because its empty polls succeed. A consumer that has not yet completed a round, or fails every round, reports `consumerRunning` false and holds the gauge at 0, so the alert counts its whole outage.
-4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
+3. Consumer: `notification_history_consumer_lag` that keeps rising while `notification_history_database_up` is 0 is the backlog of the outage; `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running, because its empty polls succeed. A consumer that has not yet completed a round, or fails every round, reports `consumerRunning` false and holds the gauge at 0, so the alert counts its whole outage.
+4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
 
 The alert clears when both Valkey and the consumer have been up for one evaluation.
 
