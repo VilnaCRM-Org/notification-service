@@ -85,10 +85,13 @@ impl fmt::Debug for Request {
     }
 }
 
-/// The cached handle and the number of the connect that made it.
+/// The cached handle, the number of the connect that made it, the number of the connects that failed
+/// and the last of those failures with its number.
 struct Slot<T> {
     handle: Option<T>,
     generation: u64,
+    failures: u64,
+    last_failure: Option<(u64, Failure)>,
 }
 
 /// One cached handle. Every handle that is put in has a generation of its own, so that the failure
@@ -103,6 +106,8 @@ impl<T: Clone> Cache<T> {
             slot: Mutex::new(Slot {
                 handle: None,
                 generation: 0,
+                failures: 0,
+                last_failure: None,
             }),
         }
     }
@@ -127,6 +132,35 @@ impl<T: Clone> Cache<T> {
         slot.generation
     }
 
+    /// The number of the failures so far: a call takes it when it arrives.
+    fn arrival(&self) -> u64 {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+    }
+
+    /// Keeps `failure` as the outcome that every call which arrived before it shares.
+    fn fail(&self, failure: Failure) {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.failures = slot.failures.saturating_add(1);
+        slot.last_failure = Some((slot.failures, failure));
+    }
+
+    /// The failure of a connect that ended after the call with `arrival` arrived.
+    fn failed_since(&self, arrival: u64) -> Option<Failure> {
+        let slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.last_failure
+            .filter(|(number, _)| *number > arrival)
+            .map(|(_, failure)| failure)
+    }
+
     /// Drops the handle when it is still the one of `generation`.
     fn clear(&self, generation: u64) {
         let mut slot = self
@@ -141,22 +175,42 @@ impl<T: Clone> Cache<T> {
 
 /// The cached handle, or the one that `connect` makes. The calls that find no handle take `gate`
 /// one after the other and look at the cache again once they hold it, so a burst of calls after a
-/// failure makes one connect, not one each.
+/// failure makes one connect, not one each. A call that queued while a connect failed shares that
+/// failure and returns at once instead of connecting again. The wait for the gate and the connect
+/// together end within `limit`.
 async fn connected<T: Clone>(
     cache: &Cache<T>,
     gate: &tokio::sync::Mutex<()>,
+    limit: Duration,
     connect: impl Future<Output = Result<T, Failure>>,
 ) -> Result<(T, u64), Failure> {
     if let Some(hit) = cache.get() {
         return Ok(hit);
     }
-    let _flight = gate.lock().await;
+    let arrival = cache.arrival();
+    let started = tokio::time::Instant::now();
+    let Ok(_flight) = tokio::time::timeout(limit, gate.lock()).await else {
+        return Err(Failure::Timeout);
+    };
     if let Some(hit) = cache.get() {
         return Ok(hit);
     }
-    let handle = connect.await?;
-    let generation = cache.put(handle.clone());
-    Ok((handle, generation))
+    if let Some(failure) = cache.failed_since(arrival) {
+        return Err(failure);
+    }
+    let made = tokio::time::timeout(limit.saturating_sub(started.elapsed()), connect)
+        .await
+        .unwrap_or(Err(Failure::Timeout));
+    match made {
+        Ok(handle) => {
+            let generation = cache.put(handle.clone());
+            Ok((handle, generation))
+        }
+        Err(failure) => {
+            cache.fail(failure);
+            Err(failure)
+        }
+    }
 }
 
 /// The client and its cached connection.
@@ -201,8 +255,8 @@ impl ValkeyLink {
         command_timeout: Duration,
     ) -> Result<Self, LinkError> {
         check_schemes(urls)?;
-        // The client's own limit is twice ours, so that the timeout of `connection` is the one that ends a
-        // connect that hangs; the client's limit stays a safety net behind it.
+        // The client's own limit is twice ours, so that the deadline of `connected` is the one that ends
+        // a connect that hangs; the client's limit stays a safety net behind it.
         let client = ClusterClientBuilder::new(urls.iter().map(String::as_str))
             .connection_timeout(connect_timeout.saturating_mul(2))
             .response_timeout(command_timeout)
@@ -241,13 +295,10 @@ impl ValkeyLink {
     }
 
     async fn open(&self) -> Result<ClusterConnection, Failure> {
-        let connecting = self.client.get_async_connection();
-        let connected = tokio::time::timeout(self.connect_timeout, connecting).await;
-        match connected {
-            Ok(Ok(connection)) => Ok(connection),
-            Ok(Err(error)) => Err(Failure::of(&error)),
-            Err(_elapsed) => Err(Failure::Timeout),
-        }
+        self.client
+            .get_async_connection()
+            .await
+            .map_err(|error| Failure::of(&error))
     }
 
     async fn send(request: &Request, connection: &mut ClusterConnection) -> Result<Value, Failure> {
@@ -273,8 +324,13 @@ impl ValkeyLink {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Value, Failure> {
-        let (mut connection, generation) =
-            connected(&self.connection, &self.gate, self.open()).await?;
+        let (mut connection, generation) = connected(
+            &self.connection,
+            &self.gate,
+            self.connect_timeout,
+            self.open(),
+        )
+        .await?;
         let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
         if answer.is_err() {

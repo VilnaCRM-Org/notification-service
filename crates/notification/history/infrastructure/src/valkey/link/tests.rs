@@ -182,9 +182,9 @@ async fn calls_that_find_no_handle_make_one_connect_between_them() {
     let attempts = AtomicUsize::new(0);
 
     let (first, second, third) = tokio::join!(
-        connected(&cache, &gate, slow_connect(&attempts, 7)),
-        connected(&cache, &gate, slow_connect(&attempts, 8)),
-        connected(&cache, &gate, slow_connect(&attempts, 9)),
+        connected(&cache, &gate, LIMIT, slow_connect(&attempts, 7)),
+        connected(&cache, &gate, LIMIT, slow_connect(&attempts, 8)),
+        connected(&cache, &gate, LIMIT, slow_connect(&attempts, 9)),
     );
 
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -198,9 +198,12 @@ async fn a_failed_connect_caches_nothing_and_the_next_call_connects_again() {
     let cache = Cache::new();
     let gate = tokio::sync::Mutex::new(());
 
-    let failed = connected(&cache, &gate, async { Err::<u32, _>(Failure::Timeout) }).await;
+    let failed = connected(&cache, &gate, LIMIT, async {
+        Err::<u32, _>(Failure::Timeout)
+    })
+    .await;
     let attempts = AtomicUsize::new(0);
-    let again = connected(&cache, &gate, slow_connect(&attempts, 5)).await;
+    let again = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 5)).await;
 
     assert_eq!(failed, Err(Failure::Timeout));
     assert_eq!(cache.get(), Some((5, 1)));
@@ -229,8 +232,8 @@ async fn a_cached_handle_is_reused_without_another_connect() {
     let gate = tokio::sync::Mutex::new(());
     let attempts = AtomicUsize::new(0);
 
-    let first = connected(&cache, &gate, slow_connect(&attempts, 3)).await;
-    let second = connected(&cache, &gate, slow_connect(&attempts, 4)).await;
+    let first = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 3)).await;
+    let second = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 4)).await;
 
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(first, Ok((3, 1)));
@@ -242,13 +245,134 @@ async fn after_a_clear_the_next_call_connects_again_with_a_new_generation() {
     let cache = Cache::new();
     let gate = tokio::sync::Mutex::new(());
     let attempts = AtomicUsize::new(0);
-    let (_, generation) = connected(&cache, &gate, slow_connect(&attempts, 3))
+    let (_, generation) = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 3))
         .await
         .unwrap();
 
     cache.clear(generation);
-    let again = connected(&cache, &gate, slow_connect(&attempts, 4)).await;
+    let again = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 4)).await;
 
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(again, Ok((4, 2)));
+}
+
+const SLOW: Duration = Duration::from_millis(200);
+
+async fn failing_connect(attempts: &AtomicUsize) -> Result<u32, Failure> {
+    attempts.fetch_add(1, Ordering::SeqCst);
+    tokio::time::sleep(SLOW).await;
+    Err(Failure::Connection)
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_that_queued_behind_a_failing_connect_share_its_failure_at_once() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let attempts = AtomicUsize::new(0);
+    let limit = Duration::from_millis(300);
+    let started = tokio::time::Instant::now();
+
+    let answers = tokio::join!(
+        connected(&cache, &gate, limit, failing_connect(&attempts)),
+        connected(&cache, &gate, limit, failing_connect(&attempts)),
+        connected(&cache, &gate, limit, failing_connect(&attempts)),
+        connected(&cache, &gate, limit, failing_connect(&attempts)),
+        connected(&cache, &gate, limit, failing_connect(&attempts)),
+    );
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(started.elapsed(), SLOW);
+    assert_eq!(answers.0, Err(Failure::Connection));
+    assert_eq!(answers.1, Err(Failure::Connection));
+    assert_eq!(answers.2, Err(Failure::Connection));
+    assert_eq!(answers.3, Err(Failure::Connection));
+    assert_eq!(answers.4, Err(Failure::Connection));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_arrives_after_a_failure_connects_again() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let attempts = AtomicUsize::new(0);
+
+    let first = connected(&cache, &gate, LIMIT, failing_connect(&attempts)).await;
+    let second = connected(&cache, &gate, LIMIT, failing_connect(&attempts)).await;
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(first, Err(Failure::Connection));
+    assert_eq!(second, Err(Failure::Connection));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_that_hangs_ends_every_waiting_call_within_the_limit() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let started = tokio::time::Instant::now();
+
+    let (first, second, third) = tokio::join!(
+        connected(
+            &cache,
+            &gate,
+            LIMIT,
+            std::future::pending::<Result<u32, Failure>>()
+        ),
+        connected(
+            &cache,
+            &gate,
+            LIMIT,
+            std::future::pending::<Result<u32, Failure>>()
+        ),
+        connected(
+            &cache,
+            &gate,
+            LIMIT,
+            std::future::pending::<Result<u32, Failure>>()
+        ),
+    );
+
+    assert_eq!(started.elapsed(), LIMIT);
+    assert_eq!(first, Err(Failure::Timeout));
+    assert_eq!(second, Err(Failure::Timeout));
+    assert_eq!(third, Err(Failure::Timeout));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_the_gate_is_bounded_by_the_limit() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let attempts = AtomicUsize::new(0);
+    let started = tokio::time::Instant::now();
+
+    let answer = connected(&cache, &gate, LIMIT, slow_connect(&attempts, 1)).await;
+
+    assert_eq!(answer, Err(Failure::Timeout));
+    assert_eq!(started.elapsed(), LIMIT);
+    assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_gate_wait_counts_against_the_time_the_connect_may_take() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let started = tokio::time::Instant::now();
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(held);
+    };
+
+    let (answer, ()) = tokio::join!(
+        connected(
+            &cache,
+            &gate,
+            LIMIT,
+            std::future::pending::<Result<u32, Failure>>()
+        ),
+        release,
+    );
+
+    assert_eq!(answer, Err(Failure::Timeout));
+    assert_eq!(started.elapsed(), LIMIT);
 }
