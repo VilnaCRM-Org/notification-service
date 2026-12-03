@@ -60,3 +60,23 @@ fn the_kafka_client_writes_errors_only_whatever_the_level() {
         "{captured}"
     );
 }
+
+#[test]
+fn the_valkey_client_writes_errors_only_whatever_the_level() {
+    let output = Captured::default();
+    let sink = output.clone();
+    init("debug", move || sink.clone()).unwrap();
+
+    tracing::warn!(target: "redis::cluster_async", "Failed to connect to node: localhost:7102");
+    tracing::info!(target: "redis", "client information");
+    tracing::error!(target: "redis::cluster_async", "client error");
+    tracing::debug!(target: "service::background", "own debug entry");
+
+    let captured = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let messages: Vec<String> = captured
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|line| line["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, ["client error", "own debug entry"], "{captured}");
+}

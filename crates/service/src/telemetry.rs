@@ -16,6 +16,17 @@ use crate::otel::{self, Tracing};
 /// own entries report every state of the event tail (NFR-15).
 const KAFKA_CLIENT_DIRECTIVE: &str = "krafka=error";
 
+/// The directive added to every level filter: the Valkey client writes errors only, because its
+/// warnings name the host and port of a node that is down; the history logs a fixed reason word.
+const REDIS_CLIENT_DIRECTIVE: &str = "redis=error";
+
+/// The level filter of `directives` with the directives of the two clients added.
+fn level_filter(directives: &str) -> Result<EnvFilter, BoxError> {
+    Ok(EnvFilter::try_new(directives)?
+        .add_directive(KAFKA_CLIENT_DIRECTIVE.parse()?)
+        .add_directive(REDIS_CLIENT_DIRECTIVE.parse()?))
+}
+
 /// Writes the `panic` entry. The hook runs on the panicking thread, so the entry is written
 /// inside the request span and carries the request id.
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
@@ -33,7 +44,7 @@ fn install<W>(directives: &str, writer: W, tracer: Option<SdkTracer>) -> Result<
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
-    let filter = EnvFilter::try_new(directives)?.add_directive(KAFKA_CLIENT_DIRECTIVE.parse()?);
+    let filter = level_filter(directives)?;
     let log = tracing_subscriber::fmt::layer()
         .json()
         .flatten_event(true)
@@ -60,8 +71,8 @@ where
 /// outermost first, as `spans`: an entry of a nested span inside a request still carries the
 /// request span and its request id.
 ///
-/// The level filter takes `tracing_subscriber::EnvFilter` directives; the directive
-/// `krafka=error` is added to them.
+/// The level filter takes `tracing_subscriber::EnvFilter` directives; the directives
+/// `krafka=error` and `redis=error` are added to them.
 ///
 /// # Errors
 ///
