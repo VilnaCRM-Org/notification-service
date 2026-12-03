@@ -22,6 +22,8 @@ use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::{Kafka, KafkaBuilder, KrafkaError};
 use tokio::time::error::Elapsed;
 
+use crate::warning::Bound;
+
 pub use group::GroupSource;
 pub use publisher::UnreadProducer;
 
@@ -290,11 +292,19 @@ impl Failure {
         }
     }
 
-    /// Logs the failure of `operation` and answers the port's error.
-    pub(crate) fn log(self, operation: &'static str) -> HistoryError {
-        tracing::warn!(operation, reason = self.word(), "history kafka call failed");
+    /// Logs the failure of `operation`, at most one line per operation and reason in
+    /// [`INTERVAL`](crate::warning::INTERVAL) with the number of the failures that the line stands for
+    /// beyond itself, and answers the port's error.
+    pub(crate) fn log(self, warnings: &Bound, operation: &'static str) -> HistoryError {
+        if let Some(suppressed) = warnings.admit(operation, self.word()) {
+            log_failure(operation, self.word(), suppressed);
+        }
         HistoryError::Unavailable
     }
+}
+
+fn log_failure(operation: &'static str, reason: &'static str, suppressed: u64) {
+    tracing::warn!(operation, reason, suppressed, "history kafka call failed");
 }
 
 /// Runs a client call within `limit`; an elapsed limit is [`Failure::Timeout`].
@@ -324,6 +334,8 @@ impl From<KrafkaError> for Failure {
 pub(crate) struct Connector {
     pub(crate) settings: Arc<KafkaSettings>,
     handles: Handles,
+    /// The rate bound of the warning of a failed call, shared by the adapters on this connector.
+    warnings: Arc<Bound>,
 }
 
 impl fmt::Debug for Connector {
@@ -351,7 +363,13 @@ impl Connector {
         Self {
             settings: Arc::new(settings),
             handles: Arc::new(builder),
+            warnings: Arc::new(Bound::default()),
         }
+    }
+
+    /// Logs the failure of `operation` within the rate bound and answers the port's error.
+    pub(crate) fn failed(&self, failure: Failure, operation: &'static str) -> HistoryError {
+        failure.log(&self.warnings, operation)
     }
 
     /// A new handle with the client id, the security and the time-outs of the settings.

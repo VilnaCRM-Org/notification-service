@@ -25,7 +25,7 @@ use super::key::OwnerKeys;
 use super::link::{Failure, Request, ValkeyLink};
 use super::reply;
 use super::script::{self, Item, Window};
-use super::warning::Bound;
+use crate::warning::Bound;
 
 /// The most owners of one batch whose ingest runs at the same time (decision D12, NFR-6).
 pub const OWNERS_IN_FLIGHT: usize = 64;
@@ -161,7 +161,7 @@ impl Core {
         }
     }
 
-    /// Logs the failure, at most one line per operation and reason in [`INTERVAL`](super::warning::INTERVAL),
+    /// Logs the failure, at most one line per operation and reason in [`INTERVAL`](crate::warning::INTERVAL),
     /// with the number of the failures that the line stands for beyond itself.
     fn failed(&self, operation: &'static str, reason: &'static str) -> HistoryError {
         if let Some(suppressed) = self.warnings.admit(operation, reason) {

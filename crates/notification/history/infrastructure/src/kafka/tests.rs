@@ -289,7 +289,7 @@ fn a_failed_connect_is_a_tls_failure_when_the_ca_file_cannot_be_used(
 fn a_failure_is_logged_with_the_operation_and_the_reason_and_is_unavailable() {
     let (recorder, _guard) = LogRecorder::install();
 
-    let error = Failure::Credentials.log("poll");
+    let error = Failure::Credentials.log(&Bound::default(), "poll");
 
     assert_eq!(error, HistoryError::Unavailable);
     let lines = recorder.lines();
@@ -298,6 +298,31 @@ fn a_failure_is_logged_with_the_operation_and_the_reason_and_is_unavailable() {
     assert_eq!(lines[0].message, "history kafka call failed");
     assert_eq!(lines[0].field("operation"), Some("poll"));
     assert_eq!(lines[0].field("reason"), Some("credentials"));
+    assert_eq!(lines[0].field("suppressed"), Some("0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_repeats_is_logged_once_per_interval_with_the_count_left_out() {
+    let (recorder, _guard) = LogRecorder::install();
+    let warnings = Bound::default();
+
+    for _ in 0..4 {
+        assert_eq!(
+            Failure::Broker.log(&warnings, "poll"),
+            HistoryError::Unavailable
+        );
+    }
+    assert_eq!(recorder.lines().len(), 1);
+    tokio::time::advance(crate::warning::INTERVAL).await;
+    Failure::Broker.log(&warnings, "poll");
+    Failure::Broker.log(&warnings, "commit");
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1].field("operation"), Some("poll"));
+    assert_eq!(lines[1].field("suppressed"), Some("3"));
+    assert_eq!(lines[2].field("operation"), Some("commit"));
+    assert_eq!(lines[2].field("suppressed"), Some("0"));
 }
 
 #[rstest]

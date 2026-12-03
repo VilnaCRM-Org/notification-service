@@ -523,7 +523,7 @@ impl EventSource for GroupSource {
         let result = self.read(max_records).await;
         result.map_err(|failure| {
             self.discard();
-            failure.log("poll")
+            self.connector.failed(failure, "poll")
         })
     }
 
@@ -531,7 +531,7 @@ impl EventSource for GroupSource {
         let result = self.write_commit().await;
         result.map_err(|failure| {
             self.discard();
-            failure.log("commit")
+            self.connector.failed(failure, "commit")
         })
     }
 }

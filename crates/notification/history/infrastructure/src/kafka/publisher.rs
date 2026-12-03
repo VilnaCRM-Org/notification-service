@@ -145,7 +145,7 @@ fn record_value(id: &str, occurred_at: &str, owner: &OwnerId, unread: UnreadCoun
 impl UnreadPublisher for UnreadProducer {
     async fn publish(&self, owner: &OwnerId, unread: UnreadCount) -> Result<(), HistoryError> {
         let written = self.write(owner, unread).await;
-        written.map_err(|failure| failure.log("publish"))
+        written.map_err(|failure| self.connector.failed(failure, "publish"))
     }
 }
 

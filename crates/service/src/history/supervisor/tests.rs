@@ -393,6 +393,37 @@ async fn a_store_that_never_answers_fails_the_round_and_the_consumer_is_not_runn
     stop(&stopper, tasks).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_consumer_that_fails_every_round_logs_one_line_per_interval_with_the_count_left_out() {
+    let (logs, _guard) = LogRecorder::install();
+    let source = ScriptedEventSource::new();
+    for _ in 0..40 {
+        source.push_poll(Err(HistoryError::Unavailable));
+    }
+    let (_fixture, background) = background(scripted(&source));
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    for _ in 0..9 {
+        advance(RETRY).await;
+    }
+    let failed = || -> Vec<_> {
+        logs.lines()
+            .into_iter()
+            .filter(|line| line.message == "history round failed, retrying")
+            .collect()
+    };
+    assert_eq!(failed().len(), 1, "ten rounds failed, one line");
+    assert_eq!(failed()[0].field("suppressed"), Some("0"));
+    advance(RETRY).await;
+
+    let lines = failed();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].field("task"), Some("history-consumer"));
+    assert_eq!(lines[1].field("suppressed"), Some("9"));
+    stop(&stopper, tasks).await;
+}
+
 /// A store over a cluster that nothing listens on, whose gauge feeds `health` and `recorder`.
 fn dead_store(
     health: &Arc<HistoryHealth>,

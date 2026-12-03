@@ -1,6 +1,7 @@
-//! The rate bound of the warning `history database call failed`.
+//! The rate bound of the warnings of a failed call: `history database call failed`,
+//! `history kafka call failed` and `history round failed, retrying`.
 //!
-//! While the cluster is down every call fails, hundreds at a time. The first failure of an operation
+//! While the cluster or the broker is down every call fails, hundreds at a time or twice a second. The first failure of an operation
 //! and reason is logged at once; the next ones are only counted, and the first failure after
 //! [`INTERVAL`] is logged with the number that were left out. The clock is tokio's, so the tests
 //! drive it with paused time.

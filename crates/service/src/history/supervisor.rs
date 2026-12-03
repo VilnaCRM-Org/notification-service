@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use history_application::{ConsumeHistory, StoreNotifications};
 use history_infrastructure::ValkeyNotificationRepository;
+use history_infrastructure::warning::Bound;
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::{HistoryHealth, SourceFactory};
@@ -45,6 +46,8 @@ pub struct HistoryBackground {
 struct Restart {
     health: Arc<HistoryHealth>,
     retry_delay: Duration,
+    /// The rate bound of the warning of a failed round, kept across the restarts of the loop.
+    warnings: Arc<Bound>,
 }
 
 impl HistoryBackground {
@@ -54,6 +57,7 @@ impl HistoryBackground {
         let restart = Restart {
             health: Arc::clone(&self.health),
             retry_delay: self.retry_delay,
+            warnings: Arc::new(Bound::default()),
         };
         let mut tasks = JoinSet::new();
         if let Some(store) = self.probe {
@@ -134,7 +138,7 @@ async fn consume(parts: Arc<ConsumerParts>, mut stop: Stop) {
         }
         health.consumer_running(false);
         health.restarted();
-        log_round_failed(CONSUMER);
+        log_round_failed(&parts.restart.warnings, CONSUMER);
         if until_stopped(&mut stop, tokio::time::sleep(parts.restart.retry_delay))
             .await
             .is_none()
@@ -150,8 +154,17 @@ fn log_died(task: &str) {
     tracing::error!(task, "history task died, restarting");
 }
 
-fn log_round_failed(task: &str) {
-    tracing::warn!(task, "history round failed, retrying");
+/// Logs a failed round of `task`: the first line at once, then at most one per
+/// [`INTERVAL`](history_infrastructure::warning::INTERVAL) with the number of the rounds left out,
+/// because a broker that is down fails a round every retry delay.
+fn log_round_failed(warnings: &Bound, task: &'static str) {
+    if let Some(suppressed) = warnings.admit(task, "round") {
+        warn_round_failed(task, suppressed);
+    }
+}
+
+fn warn_round_failed(task: &str, suppressed: u64) {
+    tracing::warn!(task, suppressed, "history round failed, retrying");
 }
 
 #[cfg(test)]

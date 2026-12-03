@@ -213,7 +213,7 @@ async fn a_burst_of_failed_calls_writes_one_warning_per_operation_and_reason_and
         repository.unread_count(&owner).await,
         Err(HistoryError::Unavailable)
     );
-    tokio::time::advance(super::super::warning::INTERVAL).await;
+    tokio::time::advance(crate::warning::INTERVAL).await;
     assert_eq!(
         repository.list(&owner, None, 10).await,
         Err(HistoryError::Unavailable)

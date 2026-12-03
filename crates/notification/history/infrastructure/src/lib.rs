@@ -7,11 +7,13 @@
 //! - [`kafka`]: [`GroupSource`], the consumer group that feeds the store, and [`UnreadProducer`],
 //!   the writer of the unread count.
 //! - [`metrics`]: [`PrometheusHistoryMetrics`], the registry that the metrics route renders.
+//! - [`warning`]: the rate bound of the warnings of a failed call, shared by the adapters.
 //! - [`valkey`]: [`ValkeyNotificationRepository`], the store of the notifications.
 
 pub mod kafka;
 pub mod metrics;
 pub mod valkey;
+pub mod warning;
 
 pub use kafka::{GroupSource, UnreadProducer};
 pub use metrics::PrometheusHistoryMetrics;
