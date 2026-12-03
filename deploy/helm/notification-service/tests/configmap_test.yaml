@@ -130,16 +130,18 @@ tests:
       - failedTemplate:
           errorPattern: replicas
 
-  - it: leaves every history and database setting out of a delivery-only deployment
+  - it: leaves every history and Valkey setting out of a delivery-only deployment
     asserts:
       - notExists:
-          path: data.DATABASE_URL
+          path: data.VALKEY_URLS
+      - notExists:
+          path: data.VALKEY_COMMAND_TIMEOUT
       - notExists:
           path: data.HISTORY_EVENT_TYPES
       - notExists:
-          path: data.HISTORY_RETENTION_DAYS
+          path: data.HISTORY_TTL
 
-  - it: carries the history settings that are set and never the database URL
+  - it: carries the history settings that are set and never the Valkey URLs
     values:
       - ../ci/history-values.yaml
     asserts:
@@ -153,49 +155,68 @@ tests:
           path: data.HISTORY_EVENT_TYPES
           value: user.registered,order.paid:orderId+amount
       - equal:
-          path: data.HISTORY_RETENTION_DAYS
-          value: '30'
+          path: data.HISTORY_TTL
+          value: 12h
       - equal:
-          path: data.HISTORY_SWEEP_INTERVAL
-          value: 30m
+          path: data.HISTORY_CAP
+          value: '50'
       - equal:
-          path: data.HISTORY_SWEEP_BATCH
-          value: '500'
+          path: data.VALKEY_CONNECT_TIMEOUT
+          value: 3s
       - equal:
-          path: data.DATABASE_MAX_CONNECTIONS
-          value: '5'
+          path: data.VALKEY_COMMAND_TIMEOUT
+          value: 500ms
       - notExists:
-          path: data.DATABASE_URL
+          path: data.VALKEY_URLS
 
   - it: leaves a history setting unset when its value is empty, so that the default of the service applies
     values:
       - ../ci/history-values.yaml
     set:
       history.consumerGroup: ''
-      history.retentionDays: ''
+      history.ttl: ''
+      valkey.commandTimeout: ''
     asserts:
       - notExists:
           path: data.HISTORY_CONSUMER_GROUP
       - notExists:
-          path: data.HISTORY_RETENTION_DAYS
+          path: data.HISTORY_TTL
+      - notExists:
+          path: data.VALKEY_COMMAND_TIMEOUT
 
-  - it: refuses the history without the Secret of DATABASE_URL, with a message that names the value
+  - it: refuses the history without the Secret of VALKEY_URLS, with a message that names the value
     set:
       history.enabled: true
     asserts:
       - failedTemplate:
-          errorPattern: history.enabled needs databaseUrlSecret.name
+          errorPattern: history.enabled needs valkeyUrlsSecret.name
+
+  - it: refuses a Secret name without a key
+    set:
+      history.enabled: true
+      valkeyUrlsSecret.name: urls
+      valkeyUrlsSecret.key: ''
+    asserts:
+      - failedTemplate:
+          errorPattern: valkeyUrlsSecret.key is required
 
   - it: refuses a config entry that the chart sets for the history
     set:
-      config.HISTORY_RETENTION_DAYS: '10'
+      config.HISTORY_TTL: 1h
     asserts:
       - failedTemplate:
-          errorPattern: config.HISTORY_RETENTION_DAYS is set by the chart
+          errorPattern: config.HISTORY_TTL is set by the chart
 
-  - it: refuses DATABASE_URL in config, because the URL carries a password
+  - it: refuses VALKEY_URLS in config, because the URLs may carry a password
     set:
-      config.DATABASE_URL: postgres://u:p@h/d
+      config.VALKEY_URLS: redis://u:p@h:6379
     asserts:
       - failedTemplate:
-          errorPattern: config.DATABASE_URL is set by the chart
+          errorPattern: config.VALKEY_URLS is set by the chart
+
+  - it: refuses a history cap outside 10 to 100 through the values schema
+    set:
+      history.cap: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: cap

@@ -37,24 +37,6 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{/*
-The labels of the migrate hook pod. They carry no selector label of the release: the Service, the PodDisruptionBudget,
-the ServiceMonitor and the NetworkPolicy of the release select pods by `selectorLabels`, and none of them may match a hook
-pod (it would be routed traffic, counted as an app pod and bound by the egress rules of the app).
-*/}}
-{{- define "notification-service.migrateSelectorLabels" -}}
-app.kubernetes.io/name: {{ printf "%s-migrate" (include "notification-service.name" .) | trunc 63 | trimSuffix "-" }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/component: migrate
-{{- end -}}
-
-{{- define "notification-service.migrateLabels" -}}
-helm.sh/chart: {{ include "notification-service.chart" . }}
-{{ include "notification-service.migrateSelectorLabels" . }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-{{- end -}}
-
 {{- define "notification-service.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "notification-service.fullname" .) .Values.serviceAccount.name -}}
@@ -140,29 +122,29 @@ The Kafka settings are checked together: a protocol with SASL needs the credenti
 Variables that the chart sets itself: a config entry of the same name would be a second, conflicting source.
 */}}
 {{- define "notification-service.reservedEnv" -}}
-APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE DATABASE_URL HISTORY_CONSUMER_GROUP HISTORY_BATCH_MAX_RECORDS HISTORY_EVENT_TYPES HISTORY_RETENTION_DAYS HISTORY_SWEEP_INTERVAL HISTORY_SWEEP_BATCH
+APP_PORT KAFKA_BOOTSTRAP_SERVERS KAFKA_TOPIC KAFKA_SECURITY_PROTOCOL KAFKA_SASL_MECHANISM KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD KAFKA_TLS_CA_FILE SHUTDOWN_GRACE_PERIOD STREAM_KEEP_ALIVE VALKEY_URLS VALKEY_CONNECT_TIMEOUT VALKEY_COMMAND_TIMEOUT HISTORY_CONSUMER_GROUP HISTORY_BATCH_MAX_RECORDS HISTORY_EVENT_TYPES HISTORY_TTL HISTORY_CAP
 {{- end -}}
 
 {{/*
-The history needs its database: enabled without the Secret that holds DATABASE_URL is refused. Without history.enabled the
-chart renders a delivery-only deployment: DATABASE_URL is unset, there is no migrate Job and no database egress.
+The history needs its Valkey Cluster: enabled without the Secret that holds VALKEY_URLS is refused. Without history.enabled the
+chart renders a delivery-only deployment: VALKEY_URLS is unset and there is no Valkey egress.
 */}}
 {{- define "notification-service.historyChecks" -}}
-{{- if and .Values.history.enabled (not .Values.databaseUrlSecret.name) -}}
-{{- fail "history.enabled needs databaseUrlSecret.name (and key): the Secret that holds DATABASE_URL; leave history.enabled false for a delivery-only deployment with no database" -}}
+{{- if and .Values.history.enabled (not .Values.valkeyUrlsSecret.name) -}}
+{{- fail "history.enabled needs valkeyUrlsSecret.name (and key): the Secret that holds VALKEY_URLS; leave history.enabled false for a delivery-only deployment with no Valkey" -}}
 {{- end -}}
-{{- if and .Values.history.enabled .Values.databaseUrlSecret.name (not .Values.databaseUrlSecret.key) -}}
-{{- fail "databaseUrlSecret.key is required with databaseUrlSecret.name: the key of the Secret that holds DATABASE_URL" -}}
+{{- if and .Values.history.enabled .Values.valkeyUrlsSecret.name (not .Values.valkeyUrlsSecret.key) -}}
+{{- fail "valkeyUrlsSecret.key is required with valkeyUrlsSecret.name: the key of the Secret that holds VALKEY_URLS" -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-DATABASE_URL from the Secret, as one env entry.
+VALKEY_URLS from the Secret, as one env entry.
 */}}
-{{- define "notification-service.databaseUrlEnv" -}}
-- name: DATABASE_URL
+{{- define "notification-service.valkeyUrlsEnv" -}}
+- name: VALKEY_URLS
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.databaseUrlSecret.name }}
-      key: {{ .Values.databaseUrlSecret.key }}
+      name: {{ .Values.valkeyUrlsSecret.name }}
+      key: {{ .Values.valkeyUrlsSecret.key }}
 {{- end -}}

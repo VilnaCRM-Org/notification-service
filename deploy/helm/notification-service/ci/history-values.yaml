@@ -1,5 +1,5 @@
-# The notification history on: the Secret of DATABASE_URL, the settings that the history reads and the pre-upgrade
-# migrate Job. The required values of minimal-values.yaml are repeated because a values file is used alone.
+# The notification history on: the Secret of VALKEY_URLS and the settings that the history reads.
+# The required values of minimal-values.yaml are repeated because a values file is used alone.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 kafka:
@@ -9,16 +9,17 @@ kafka:
     existingSecret: notification-service
   tls:
     caSecret: kafka-cluster-ca-cert
-databaseUrlSecret:
-  name: notification-history-database
-  key: url
+valkeyUrlsSecret:
+  name: notification-history-valkey
+  key: urls
+valkey:
+  port: 6379
+  connectTimeout: 3s
+  commandTimeout: 500ms
 history:
   enabled: true
   consumerGroup: notification-history
   batchMaxRecords: 200
   eventTypes: user.registered,order.paid:orderId+amount
-  retentionDays: 30
-  sweepInterval: 30m
-  sweepBatch: 500
-config:
-  DATABASE_MAX_CONNECTIONS: '5'
+  ttl: 12h
+  cap: 50

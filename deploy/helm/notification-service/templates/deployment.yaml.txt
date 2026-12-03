@@ -72,7 +72,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.history.enabled }}
-            {{- include "notification-service.databaseUrlEnv" . | nindent 12 }}
+            {{- include "notification-service.valkeyUrlsEnv" . | nindent 12 }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

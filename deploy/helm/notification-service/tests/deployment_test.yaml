@@ -287,19 +287,19 @@ tests:
           path: spec.template.metadata.annotations["checksum/config"]
           pattern: ^[0-9a-f]{64}$
 
-  - it: sets no DATABASE_URL for a delivery-only deployment
+  - it: sets no VALKEY_URLS for a delivery-only deployment
     template: templates/deployment.yaml.txt
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
-            name: DATABASE_URL
+            name: VALKEY_URLS
             valueFrom:
               secretKeyRef:
-                name: notification-history-database
-                key: url
+                name: notification-history-valkey
+                key: urls
 
-  - it: reads DATABASE_URL from the Secret when the history is on
+  - it: reads VALKEY_URLS from the Secret when the history is on
     template: templates/deployment.yaml.txt
     values:
       - ../ci/history-values.yaml
@@ -307,8 +307,8 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: DATABASE_URL
+            name: VALKEY_URLS
             valueFrom:
               secretKeyRef:
-                name: notification-history-database
-                key: url
+                name: notification-history-valkey
+                key: urls

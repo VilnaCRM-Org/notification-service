@@ -201,9 +201,9 @@ tests:
               namespace: notifications
               pod: notification-0
             exp_annotations:
-              summary: The notification history cannot reach its database or is not consuming.
+              summary: The notification history cannot reach its Valkey Cluster or is not consuming.
               description: >-
-                notification-0 has had the history database unreachable or its history consumer
+                notification-0 has had the history Valkey Cluster unreachable or its history consumer
                 stopped for 5 minutes: new notifications are not stored and the history routes answer
                 503. Event delivery is not affected.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
@@ -215,9 +215,9 @@ tests:
               namespace: notifications
               pod: notification-0
             exp_annotations:
-              summary: The notification history cannot reach its database or is not consuming.
+              summary: The notification history cannot reach its Valkey Cluster or is not consuming.
               description: >-
-                notification-0 has had the history database unreachable or its history consumer
+                notification-0 has had the history Valkey Cluster unreachable or its history consumer
                 stopped for 5 minutes: new notifications are not stored and the history routes answer
                 503. Event delivery is not affected.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
@@ -226,9 +226,9 @@ tests:
               namespace: notifications
               pod: notification-1
             exp_annotations:
-              summary: The notification history cannot reach its database or is not consuming.
+              summary: The notification history cannot reach its Valkey Cluster or is not consuming.
               description: >-
-                notification-1 has had the history database unreachable or its history consumer
+                notification-1 has had the history Valkey Cluster unreachable or its history consumer
                 stopped for 5 minutes: new notifications are not stored and the history routes answer
                 503. Event delivery is not affected.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
@@ -260,9 +260,9 @@ tests:
               namespace: notifications
               pod: notification-0
             exp_annotations:
-              summary: The notification history cannot reach its database or is not consuming.
+              summary: The notification history cannot reach its Valkey Cluster or is not consuming.
               description: >-
-                notification-0 has had the history database unreachable or its history consumer
+                notification-0 has had the history Valkey Cluster unreachable or its history consumer
                 stopped for 5 minutes: new notifications are not stored and the history routes answer
                 503. Event delivery is not affected.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
@@ -271,9 +271,9 @@ tests:
               namespace: notifications
               pod: notification-1
             exp_annotations:
-              summary: The notification history cannot reach its database or is not consuming.
+              summary: The notification history cannot reach its Valkey Cluster or is not consuming.
               description: >-
-                notification-1 has had the history database unreachable or its history consumer
+                notification-1 has had the history Valkey Cluster unreachable or its history consumer
                 stopped for 5 minutes: new notifications are not stored and the history routes answer
                 503. Event delivery is not affected.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown

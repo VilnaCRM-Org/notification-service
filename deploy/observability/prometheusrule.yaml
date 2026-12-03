@@ -93,9 +93,9 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: The notification history cannot reach its database or is not consuming.
+            summary: The notification history cannot reach its Valkey Cluster or is not consuming.
             description: >-
-              {{ $labels.pod }} has had the history database unreachable or its history consumer
+              {{ $labels.pod }} has had the history Valkey Cluster unreachable or its history consumer
               stopped for 5 minutes: new notifications are not stored and the history routes answer
               503. Event delivery is not affected.
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown

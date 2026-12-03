@@ -28,9 +28,10 @@
 {{- with $h.consumerGroup }}{{ $_ := set $env "HISTORY_CONSUMER_GROUP" (toString .) }}{{ end -}}
 {{- with $h.batchMaxRecords }}{{ $_ := set $env "HISTORY_BATCH_MAX_RECORDS" (toString .) }}{{ end -}}
 {{- with $h.eventTypes }}{{ $_ := set $env "HISTORY_EVENT_TYPES" (toString .) }}{{ end -}}
-{{- with $h.retentionDays }}{{ $_ := set $env "HISTORY_RETENTION_DAYS" (toString .) }}{{ end -}}
-{{- with $h.sweepInterval }}{{ $_ := set $env "HISTORY_SWEEP_INTERVAL" (toString .) }}{{ end -}}
-{{- with $h.sweepBatch }}{{ $_ := set $env "HISTORY_SWEEP_BATCH" (toString .) }}{{ end -}}
+{{- with $h.ttl }}{{ $_ := set $env "HISTORY_TTL" (toString .) }}{{ end -}}
+{{- with $h.cap }}{{ $_ := set $env "HISTORY_CAP" (toString .) }}{{ end -}}
+{{- with .Values.valkey.connectTimeout }}{{ $_ := set $env "VALKEY_CONNECT_TIMEOUT" (toString .) }}{{ end -}}
+{{- with .Values.valkey.commandTimeout }}{{ $_ := set $env "VALKEY_COMMAND_TIMEOUT" (toString .) }}{{ end -}}
 {{- end -}}
 {{- range $name, $value := .Values.config -}}
 {{- $_ := set $env $name (toString $value) -}}

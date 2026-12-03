@@ -65,48 +65,41 @@ kafka:
     caKey: ca.crt
     mountPath: /etc/kafka-ca
 
-# The notification history (ADR 0030) keeps user-scoped notifications in PostgreSQL. It is off by default: the
-# service then runs as a delivery-only node with no database. Turn it on with history.enabled and the Secret that
-# holds DATABASE_URL; `helm template` fails when it is enabled without that Secret. Nothing here is required for a
-# delivery-only deployment.
-databaseUrlSecret:
-  # The Secret that holds the URL (postgres://user:password@host:5432/name). The URL carries the password, so it is
-  # injected with secretKeyRef and is never a value of this chart and never lands in the ConfigMap.
+# The notification history (ADR 0030) keeps user-scoped notifications in a Valkey Cluster that this chart does not
+# deploy. It is off by default: the service then runs as a delivery-only node with no Valkey. Turn it on with
+# history.enabled and the Secret that holds VALKEY_URLS; `helm template` fails when it is enabled without that
+# Secret. Nothing here is required for a delivery-only deployment.
+valkeyUrlsSecret:
+  # The Secret that holds the seed URLs of the cluster, comma-separated (redis://host:6379,redis://host2:6379 or
+  # rediss://). The URLs may carry a password, so they are injected with secretKeyRef and are never a value of this
+  # chart and never land in the ConfigMap.
   name: ''
-  key: database-url
+  key: valkey-urls
+
+valkey:
+  # The port of the egress rule of the NetworkPolicy (networkPolicy.egress.valkey); the seeds in the Secret name
+  # their own ports.
+  port: 6379
+  # VALKEY_CONNECT_TIMEOUT and VALKEY_COMMAND_TIMEOUT of docs/environment.md. An empty value leaves the variable
+  # unset, so the default of the service applies (2s and 1s).
+  connectTimeout: ''
+  commandTimeout: ''
 
 history:
   enabled: false
   # The HISTORY_* settings of docs/environment.md. An empty value leaves the variable unset, so the default of the
-  # service applies (consumer group notification-history, 500 records a batch, 90 days, a sweep every hour, 1000 rows
-  # a statement). eventTypes unset stores nothing: set it to the types the history keeps, with their parameters.
+  # service applies (consumer group notification-history, 500 records a batch, 24h, the 100 newest notifications of
+  # an owner). eventTypes unset stores nothing: set it to the types the history keeps, with their parameters.
   consumerGroup: ''
   batchMaxRecords: ''
   eventTypes: ''
-  retentionDays: ''
-  sweepInterval: ''
-  sweepBatch: ''
-
-# The pre-install and pre-upgrade Job that runs `service migrate` before the pods of a new release start, so that a
-# rollout never serves a schema older than its code. It runs only with history.enabled. The migrations are reversible
-# pairs (docs/operations.md, section "Notification history"). DATABASE_* entries of `config` apply to the Job too.
-migrate:
-  enabled: true
-  # The wait for the database, one attempt a second (the --wait-timeout of `service migrate`).
-  waitTimeout: 30s
-  backoffLimit: 2
-  activeDeadlineSeconds: 300
-  resources:
-    requests:
-      cpu: 50m
-      memory: 32Mi
-    limits:
-      cpu: 500m
-      memory: 128Mi
+  # How long a notification is kept after its occurredAt (1m to 168h) and how many an owner keeps (10 to 100).
+  ttl: ''
+  cap: ''
 
 # Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are
-# strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE, DATABASE_URL
-# and HISTORY_*) are refused here; the other DATABASE_* settings go here.
+# strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE, VALKEY_* and
+# HISTORY_*) are refused here.
 config:
   LOG_LEVEL: info
   MAX_SUBSCRIBERS: '5000'
@@ -240,15 +233,14 @@ networkPolicy:
       ports:
         - 9092
         - 9093
-    # PostgreSQL of the history, rendered only with history.enabled. An empty namespaceSelector is the namespace of the
-    # release. Clear both selectors and use additionalTo for a database outside the cluster.
-    database:
+    # The Valkey Cluster of the history on valkey.port, rendered only with history.enabled. An empty
+    # namespaceSelector is the namespace of the release. Clear both selectors and use additionalTo for a cluster
+    # outside the Kubernetes cluster.
+    valkey:
       podSelector:
         matchLabels:
-          app.kubernetes.io/name: postgresql
+          app.kubernetes.io/name: valkey
       namespaceSelector:
-      ports:
-        - 5432
     dns:
       podSelector:
         matchLabels:
