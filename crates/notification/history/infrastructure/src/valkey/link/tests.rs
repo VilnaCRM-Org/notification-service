@@ -466,3 +466,146 @@ async fn a_call_that_queued_behind_a_hung_connect_shares_its_timeout_at_the_dead
     assert_eq!(second_at, LIMIT);
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }
+
+/// A connection that answers the commands it gets from a queue and keeps their names.
+struct Scripted {
+    answers: std::collections::VecDeque<Result<redis::Value, redis::RedisError>>,
+    sent: Vec<String>,
+}
+
+impl Scripted {
+    fn new(answers: impl IntoIterator<Item = Result<redis::Value, redis::RedisError>>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+            sent: Vec::new(),
+        }
+    }
+}
+
+impl redis::aio::ConnectionLike for Scripted {
+    fn req_packed_command<'a>(
+        &'a mut self,
+        cmd: &'a redis::Cmd,
+    ) -> redis::RedisFuture<'a, redis::Value> {
+        // The packed form is `*<count>\r\n$<length>\r\n<name>\r\n...`.
+        let name = packed(cmd)
+            .split("\r\n")
+            .nth(2)
+            .unwrap_or_default()
+            .to_owned();
+        self.sent.push(name);
+        let answer = self.answers.pop_front().expect("an answer is queued");
+        Box::pin(async move { answer })
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        _pipeline: &'a redis::Pipeline,
+        _offset: usize,
+        _count: usize,
+    ) -> redis::RedisFuture<'a, Vec<redis::Value>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn get_db(&self) -> i64 {
+        0
+    }
+}
+
+fn no_script() -> redis::RedisError {
+    redis::RedisError::from((
+        redis::ErrorKind::Server(redis::ServerErrorKind::NoScript),
+        "NOSCRIPT",
+    ))
+}
+
+fn count_request() -> Request {
+    let keys = OwnerKeys::of(&OwnerId::new("o".to_owned()).unwrap());
+    let window = Window {
+        now_ms: 5,
+        ttl_ms: 7,
+        cap: 9,
+    };
+    script::count(&keys, window)
+}
+
+fn packed(command: &redis::Cmd) -> String {
+    String::from_utf8_lossy(&command.get_packed_command()).into_owned()
+}
+
+#[tokio::test]
+async fn a_script_the_node_knows_is_sent_once_by_its_hash() {
+    let mut connection = Scripted::new([Ok(redis::Value::Int(3))]);
+
+    let answer = ValkeyLink::send(&count_request(), &mut connection).await;
+
+    assert_eq!(answer, Ok(redis::Value::Int(3)));
+    assert_eq!(connection.sent.len(), 1);
+    assert_eq!(connection.sent[0], "EVALSHA");
+}
+
+#[tokio::test]
+async fn a_noscript_answer_is_followed_by_one_eval_with_the_same_keys_and_no_script_load() {
+    let mut connection = Scripted::new([Err(no_script()), Ok(redis::Value::Int(4))]);
+
+    let answer = ValkeyLink::send(&count_request(), &mut connection).await;
+
+    assert_eq!(answer, Ok(redis::Value::Int(4)));
+    assert_eq!(connection.sent.len(), 2);
+    assert_eq!(connection.sent, ["EVALSHA", "EVAL"]);
+    assert!(connection.answers.is_empty());
+}
+
+#[tokio::test]
+async fn a_second_noscript_answer_is_a_server_failure_and_nothing_is_retried() {
+    let mut connection = Scripted::new([Err(no_script()), Err(no_script())]);
+
+    let answer = ValkeyLink::send(&count_request(), &mut connection).await;
+
+    assert_eq!(answer, Err(Failure::Server));
+    assert_eq!(connection.sent.len(), 2);
+}
+
+#[tokio::test]
+async fn another_error_of_the_hash_call_is_not_followed_by_an_eval() {
+    let busy = redis::RedisError::from((
+        redis::ErrorKind::Server(redis::ServerErrorKind::BusyLoading),
+        "BUSY",
+    ));
+    let mut connection = Scripted::new([Err(busy)]);
+
+    let answer = ValkeyLink::send(&count_request(), &mut connection).await;
+
+    assert_eq!(answer, Err(Failure::Server));
+    assert_eq!(connection.sent.len(), 1);
+}
+
+#[tokio::test]
+async fn a_plain_command_goes_out_once() {
+    let mut connection = Scripted::new([Ok(redis::Value::Okay)]);
+
+    let answer = ValkeyLink::send(&Request::Command(redis::cmd("PING")), &mut connection).await;
+
+    assert_eq!(answer, Ok(redis::Value::Okay));
+    assert_eq!(connection.sent.len(), 1);
+}
+
+#[test]
+fn the_hash_and_the_body_calls_name_the_same_keys_and_arguments() {
+    let Request::Eval(eval) = count_request() else {
+        panic!("a script request");
+    };
+
+    let by_hash = packed(&eval.by_hash());
+    let by_body = packed(&eval.by_body());
+
+    assert!(by_hash.contains("\r\nEVALSHA\r\n") && by_body.contains("\r\nEVAL\r\n"));
+    // After the script come the number of keys, the four keys and the three arguments.
+    let tail = |text: &str| {
+        text.split_once("\r\n$1\r\n4\r\n")
+            .map(|(_, rest)| rest.to_owned())
+    };
+    assert!(tail(&by_hash).is_some_and(|rest| rest.starts_with("$8\r\nnh:{o}:z\r\n")));
+    assert_eq!(tail(&by_hash), tail(&by_body));
+    assert!(!format!("{eval:?}").contains("nh:{o}"));
+}

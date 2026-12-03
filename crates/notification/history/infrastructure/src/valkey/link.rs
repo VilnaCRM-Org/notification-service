@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use redis::cluster::{ClusterClient, ClusterClientBuilder};
 use redis::cluster_async::ClusterConnection;
-use redis::{Cmd, RedisError, ScriptInvocation, Value};
+use redis::{Cmd, RedisError, Value};
+
+use super::script::Eval;
 
 /// The seeds that the link cannot use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -82,7 +84,7 @@ impl Failure {
 /// What a call asks of the cluster. `Debug` names the variant only: arguments hold owner ids.
 pub enum Request {
     /// A script, loaded by its hash and sent whole when the node does not know it.
-    Eval(ScriptInvocation<'static>),
+    Eval(Eval),
     /// A single command.
     Command(Cmd),
 }
@@ -340,12 +342,31 @@ impl ValkeyLink {
             .map_err(|error| Failure::of(&error))
     }
 
-    async fn send(request: &Request, connection: &mut ClusterConnection) -> Result<Value, Failure> {
+    async fn send(
+        request: &Request,
+        connection: &mut (impl redis::aio::ConnectionLike + Send),
+    ) -> Result<Value, Failure> {
         let sent = match request {
-            Request::Eval(invocation) => invocation.invoke_async::<Value>(connection).await,
+            Request::Eval(eval) => Self::evaluate(eval, connection).await,
             Request::Command(command) => command.query_async::<Value>(connection).await,
         };
         sent.map_err(|error| Failure::of(&error))
+    }
+
+    /// `EVALSHA` first; when the node answers `NOSCRIPT`, `EVAL` with the same keys, which caches the
+    /// script on that node alone. Nothing else is retried.
+    async fn evaluate(
+        eval: &Eval,
+        connection: &mut (impl redis::aio::ConnectionLike + Send),
+    ) -> Result<Value, RedisError> {
+        match eval.by_hash().query_async::<Value>(connection).await {
+            Err(error)
+                if error.kind() == redis::ErrorKind::Server(redis::ServerErrorKind::NoScript) =>
+            {
+                eval.by_body().query_async::<Value>(connection).await
+            }
+            answer => answer,
+        }
     }
 
     /// Sends `request` within the command timeout. After a [`Failure::Connection`] the connection that

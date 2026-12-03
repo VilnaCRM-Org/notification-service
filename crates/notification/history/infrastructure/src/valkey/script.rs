@@ -176,15 +176,90 @@ redis.call('SREM', KEYS[3], ARGV[4])
 return 1
 ";
 
-fn script(body: &str) -> Script {
-    Script::new(&format!("{PRELUDE}{body}"))
+/// A script: its text and the hash of its text.
+struct Program {
+    body: String,
+    hash: Script,
 }
 
-static INGEST: LazyLock<Script> = LazyLock::new(|| script(INGEST_BODY));
-static PAGE: LazyLock<Script> = LazyLock::new(|| script(PAGE_BODY));
-static COUNT: LazyLock<Script> = LazyLock::new(|| script(COUNT_BODY));
-static MARK: LazyLock<Script> = LazyLock::new(|| script(MARK_BODY));
-static DELETE: LazyLock<Script> = LazyLock::new(|| script(DELETE_BODY));
+impl Program {
+    fn new(body: &str) -> Self {
+        let body = format!("{PRELUDE}{body}");
+        Self {
+            hash: Script::new(&body),
+            body,
+        }
+    }
+}
+
+static INGEST: LazyLock<Program> = LazyLock::new(|| Program::new(INGEST_BODY));
+static PAGE: LazyLock<Program> = LazyLock::new(|| Program::new(PAGE_BODY));
+static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
+static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
+static DELETE: LazyLock<Program> = LazyLock::new(|| Program::new(DELETE_BODY));
+
+/// A call of a script, sent as `EVALSHA`, and as `EVAL` when the node does not know the script.
+///
+/// Both commands name the keys, so the cluster connection routes them to the node of the owner and to
+/// that node only; the `SCRIPT LOAD` of the library would go to every master, and one paused master
+/// would then hold up the first call of every script after a restart or a `SCRIPT FLUSH`.
+pub struct Eval {
+    program: &'static Program,
+    keys: Vec<Vec<u8>>,
+    args: Vec<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Eval {
+    /// Names the script only: the keys and the arguments hold owner ids.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Eval")
+            .field("script", &self.program.hash.get_hash())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Eval {
+    const fn new(program: &'static Program) -> Self {
+        Self {
+            program,
+            keys: Vec::new(),
+            args: Vec::new(),
+        }
+    }
+
+    fn key(&mut self, key: impl redis::ToRedisArgs) -> &mut Self {
+        key.write_redis_args(&mut self.keys);
+        self
+    }
+
+    fn arg(&mut self, arg: impl redis::ToRedisArgs) -> &mut Self {
+        arg.write_redis_args(&mut self.args);
+        self
+    }
+
+    fn command(&self, name: &str, script: &[u8]) -> redis::Cmd {
+        let mut command = redis::cmd(name);
+        command
+            .arg(script)
+            .arg(self.keys.len())
+            .arg(self.keys.as_slice())
+            .arg(self.args.as_slice());
+        command
+    }
+
+    /// The call by the hash of the script.
+    #[must_use]
+    pub fn by_hash(&self) -> redis::Cmd {
+        self.command("EVALSHA", self.program.hash.get_hash().as_bytes())
+    }
+
+    /// The call with the whole script, which also caches it on the node that runs it.
+    #[must_use]
+    pub fn by_body(&self) -> redis::Cmd {
+        self.command("EVAL", self.program.body.as_bytes())
+    }
+}
 
 /// One notification of an ingest: its id, base score, body and read flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,12 +285,8 @@ pub struct Window {
     pub cap: u32,
 }
 
-fn invocation(
-    script: &'static Script,
-    keys: &OwnerKeys,
-    window: Window,
-) -> redis::ScriptInvocation<'static> {
-    let mut invocation = script.prepare_invoke();
+fn invocation(program: &'static Program, keys: &OwnerKeys, window: Window) -> Eval {
+    let mut invocation = Eval::new(program);
     invocation
         .key(&keys.ranking)
         .key(&keys.bodies)

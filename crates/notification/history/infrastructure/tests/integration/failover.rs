@@ -352,3 +352,31 @@ async fn two_frozen_masters_make_every_call_fail_fast_and_the_cluster_recovers()
     assert!(slowest < Duration::from_secs(3), "{slowest:?}");
     assert!(recovered.is_ok(), "{recovered:?}");
 }
+
+/// A master that lost its scripts (a restart, `SCRIPT FLUSH`) answers `NOSCRIPT` to the first call of
+/// each script. The link then sends the script to that master alone: it must not wait for the other
+/// masters, so the very first call for its owners succeeds within the healthy limit while another
+/// master is frozen.
+#[tokio::test]
+async fn the_first_call_after_a_script_flush_does_not_wait_for_a_frozen_master() {
+    let cluster = LocalCluster::start(17400);
+    let owners = owner_per_master(&cluster).await;
+    let store = store_over(&cluster);
+    ready(&store, &owners).await;
+    assert_eq!(cluster.cli_quiet(0, &["script", "flush"]), "OK");
+    Fault::Freeze.apply(&cluster, 2);
+
+    let started = tokio::time::Instant::now();
+    let first = bounded(store.list(&owners[0], None, 10)).await;
+    let took = started.elapsed();
+    let counted = tokio::time::Instant::now();
+    let count = bounded(store.unread_count(&owners[0])).await;
+    let counting = counted.elapsed();
+    Fault::Freeze.lift(&cluster, 2);
+    cluster.heal();
+
+    assert!(first.is_ok(), "{first:?}");
+    assert!(took < HEALTHY_LIMIT, "{took:?}");
+    assert!(count.is_ok(), "{count:?}");
+    assert!(counting < HEALTHY_LIMIT, "{counting:?}");
+}
