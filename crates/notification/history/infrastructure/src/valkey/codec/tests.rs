@@ -180,6 +180,14 @@ fn a_length_that_is_no_number_is_refused() {
 }
 
 #[test]
+fn a_length_with_a_sign_is_refused_even_when_it_parses() {
+    let mut bytes = b"+".to_vec();
+    bytes.extend(encode(&mixed()));
+
+    assert_eq!(decode(&bytes), Err(CodecError::Shape));
+}
+
+#[test]
 fn a_length_beyond_the_body_or_the_digits_is_refused() {
     assert_eq!(decode(b"9:1"), Err(CodecError::Shape));
     assert_eq!(decode(b"123456789:1"), Err(CodecError::Shape));

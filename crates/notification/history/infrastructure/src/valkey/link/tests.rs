@@ -93,6 +93,34 @@ fn an_io_error_is_a_connection_failure_and_a_response_error_a_server_failure() {
 }
 
 #[test]
+fn an_io_error_of_any_kind_is_a_connection_failure() {
+    for kind in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::BrokenPipe,
+        std::io::ErrorKind::ConnectionRefused,
+    ] {
+        let error = redis::RedisError::from(std::io::Error::from(kind));
+
+        assert_eq!(Failure::of(&error), Failure::Connection, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_cluster_error_that_is_no_io_error_is_a_connection_failure() {
+    for kind in [
+        redis::ServerErrorKind::Moved,
+        redis::ServerErrorKind::Ask,
+        redis::ServerErrorKind::TryAgain,
+        redis::ServerErrorKind::ClusterDown,
+    ] {
+        let error = redis::RedisError::from((redis::ErrorKind::Server(kind), "x"));
+
+        assert!(!error.is_io_error());
+        assert_eq!(Failure::of(&error), Failure::Connection, "{kind:?}");
+    }
+}
+
+#[test]
 fn a_timeout_of_the_client_is_a_timeout_failure() {
     let timeout = redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::TimedOut));
 
@@ -193,4 +221,34 @@ fn a_failure_drops_only_the_handle_of_its_own_generation() {
     assert_eq!((old, newer), (1, 2));
     assert_eq!(kept, Some((20, 2)));
     assert_eq!(cache.get(), None);
+}
+
+#[tokio::test]
+async fn a_cached_handle_is_reused_without_another_connect() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let attempts = AtomicUsize::new(0);
+
+    let first = connected(&cache, &gate, slow_connect(&attempts, 3)).await;
+    let second = connected(&cache, &gate, slow_connect(&attempts, 4)).await;
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(first, Ok((3, 1)));
+    assert_eq!(second, Ok((3, 1)));
+}
+
+#[tokio::test]
+async fn after_a_clear_the_next_call_connects_again_with_a_new_generation() {
+    let cache = Cache::new();
+    let gate = tokio::sync::Mutex::new(());
+    let attempts = AtomicUsize::new(0);
+    let (_, generation) = connected(&cache, &gate, slow_connect(&attempts, 3))
+        .await
+        .unwrap();
+
+    cache.clear(generation);
+    let again = connected(&cache, &gate, slow_connect(&attempts, 4)).await;
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(again, Ok((4, 2)));
 }

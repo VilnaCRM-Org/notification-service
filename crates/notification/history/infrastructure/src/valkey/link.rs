@@ -59,11 +59,8 @@ impl Failure {
     pub fn of(error: &RedisError) -> Self {
         if error.is_timeout() {
             Self::Timeout
-        } else if error.is_io_error()
-            || error.is_connection_dropped()
-            || error.is_connection_refusal()
-            || error.is_cluster_error()
-        {
+        } else if error.is_io_error() || error.is_cluster_error() {
+            // A dropped connection and a refusal are kinds of I/O error, so `is_io_error` holds them.
             Self::Connection
         } else {
             Self::Server
