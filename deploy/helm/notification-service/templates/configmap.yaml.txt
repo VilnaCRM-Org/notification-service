@@ -30,6 +30,7 @@
 {{- with $h.eventTypes }}{{ $_ := set $env "HISTORY_EVENT_TYPES" (toString .) }}{{ end -}}
 {{- with $h.ttl }}{{ $_ := set $env "HISTORY_TTL" (toString .) }}{{ end -}}
 {{- with $h.cap }}{{ $_ := set $env "HISTORY_CAP" (toString .) }}{{ end -}}
+{{- with $h.sessionTimeout }}{{ $_ := set $env "HISTORY_SESSION_TIMEOUT" (toString .) }}{{ end -}}
 {{- with .Values.valkey.connectTimeout }}{{ $_ := set $env "VALKEY_CONNECT_TIMEOUT" (toString .) }}{{ end -}}
 {{- with .Values.valkey.commandTimeout }}{{ $_ := set $env "VALKEY_COMMAND_TIMEOUT" (toString .) }}{{ end -}}
 {{- end -}}

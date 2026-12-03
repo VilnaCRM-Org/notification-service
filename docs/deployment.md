@@ -100,7 +100,7 @@ The container binds `0.0.0.0` (the image default). On an IPv6-only or dual-stack
 
 ## The notification history
 
-The history needs a Valkey Cluster (Valkey 8 or later, cluster mode, AOF with `appendfsync everysec`) that the chart does not deploy, and is off by default. Nothing about it is required: a chart without these values renders a delivery-only deployment that runs without Valkey.
+The history needs a Valkey Cluster (Valkey 8 or later, cluster mode, three masters or more, AOF with `appendfsync everysec`) that the chart does not deploy, and is off by default. The cluster must set `cluster-require-full-coverage no` on every node and give every master at least one replica; without the first, one failed master takes the whole cluster down, and the owners of the healthy masters get 503 as well. Both are explained in [the cluster](operations.md#the-cluster). Nothing about it is required: a chart without these values renders a delivery-only deployment that runs without Valkey.
 
 ```yaml
 valkeyUrlsSecret:

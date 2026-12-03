@@ -76,6 +76,10 @@ valkeyUrlsSecret:
   name: ''
   key: valkey-urls
 
+# The Valkey Cluster itself is yours (docs/operations.md#the-cluster): Valkey 8 or later in cluster mode with AOF
+# (appendfsync everysec), three masters or more, `cluster-require-full-coverage no` on every node (with the default
+# `yes` one failed master fails the whole cluster, and the owners of the healthy masters get 503 as well) and at
+# least one replica per master, so that a failover restores the slots of a failed master.
 valkey:
   # The port of the egress rule of the NetworkPolicy (networkPolicy.egress.valkey); the seeds in the Secret name
   # their own ports.
