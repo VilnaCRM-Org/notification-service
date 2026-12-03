@@ -25,6 +25,7 @@ use super::key::OwnerKeys;
 use super::link::{Failure, Request, ValkeyLink};
 use super::reply;
 use super::script::{self, Item, Window};
+use super::warning::Bound;
 
 /// The most owners of one batch whose ingest runs at the same time (decision D12, NFR-6).
 pub const OWNERS_IN_FLIGHT: usize = 64;
@@ -41,6 +42,7 @@ struct Core {
     cap: u32,
     clock: Arc<dyn Clock>,
     metrics: Arc<dyn HistoryMetrics>,
+    warnings: Bound,
 }
 
 impl fmt::Debug for ValkeyNotificationRepository {
@@ -81,6 +83,7 @@ impl ValkeyNotificationRepository {
                 cap,
                 clock,
                 metrics,
+                warnings: Bound::default(),
             }),
         }
     }
@@ -154,19 +157,23 @@ impl Core {
         self.metrics.database_up(answer.is_ok());
         match answer {
             Ok(value) => Ok(value),
-            Err(failure) => Err(Self::failed(operation, failure.reason())),
+            Err(failure) => Err(self.failed(operation, failure.reason())),
         }
     }
 
-    fn failed(operation: &'static str, reason: &'static str) -> HistoryError {
-        tracing::warn!(operation, reason, "history database call failed");
+    /// Logs the failure, at most one line per operation and reason in [`INTERVAL`](super::warning::INTERVAL),
+    /// with the number of the failures that the line stands for beyond itself.
+    fn failed(&self, operation: &'static str, reason: &'static str) -> HistoryError {
+        if let Some(suppressed) = self.warnings.admit(operation, reason) {
+            log_failure(operation, reason, suppressed);
+        }
         HistoryError::Unavailable
     }
 
     /// An answer that is not shaped as the script writes it.
     fn malformed(&self, operation: &'static str) -> HistoryError {
         self.metrics.database_up(false);
-        Self::failed(operation, Failure::Server.reason())
+        self.failed(operation, Failure::Server.reason())
     }
 
     /// The integer that a script answered.
@@ -202,6 +209,15 @@ impl Core {
         }
         Ok(page)
     }
+}
+
+fn log_failure(operation: &'static str, reason: &'static str, suppressed: u64) {
+    tracing::warn!(
+        operation,
+        reason,
+        suppressed,
+        "history database call failed"
+    );
 }
 
 /// The ingest of one owner as a task of its own: the places of the notifications and their outcomes.

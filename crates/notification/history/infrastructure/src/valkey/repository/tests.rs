@@ -8,6 +8,7 @@ use history_domain::{
 };
 use test_support::clock::SettableClock;
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
+use test_support::log::LogRecorder;
 use uuid::Uuid;
 
 use super::{ValkeyNotificationRepository, millis};
@@ -194,6 +195,49 @@ fn answering(
 
 fn owner(name: &str) -> OwnerId {
     OwnerId::new(name.to_owned()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_failed_calls_writes_one_warning_per_operation_and_reason_and_counts_the_rest() {
+    let (recorder, _guard) = LogRecorder::install();
+    let (repository, metrics) = answering((0..8).map(|_| Err(Failure::Timeout)));
+    let owner = owner("a");
+
+    for _ in 0..5 {
+        assert_eq!(
+            repository.list(&owner, None, 10).await,
+            Err(HistoryError::Unavailable)
+        );
+    }
+    assert_eq!(
+        repository.unread_count(&owner).await,
+        Err(HistoryError::Unavailable)
+    );
+    tokio::time::advance(super::super::warning::INTERVAL).await;
+    assert_eq!(
+        repository.list(&owner, None, 10).await,
+        Err(HistoryError::Unavailable)
+    );
+
+    let lines = recorder.lines();
+    let shown: Vec<_> = lines
+        .iter()
+        .map(|line| (line.field("operation"), line.field("suppressed")))
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.message == "history database call failed")
+    );
+    assert_eq!(
+        shown,
+        [
+            (Some("list"), Some("0")),
+            (Some("unread_count"), Some("0")),
+            (Some("list"), Some("4")),
+        ]
+    );
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 7);
 }
 
 #[tokio::test]
