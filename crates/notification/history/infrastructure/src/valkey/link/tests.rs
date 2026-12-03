@@ -81,6 +81,13 @@ fn every_failure_has_a_fixed_word() {
 }
 
 #[test]
+fn only_a_lost_connection_drops_the_cached_connection() {
+    assert!(Failure::Connection.breaks_connection());
+    assert!(!Failure::Timeout.breaks_connection());
+    assert!(!Failure::Server.breaks_connection());
+}
+
+#[test]
 fn an_io_error_is_a_connection_failure_and_a_response_error_a_server_failure() {
     let io = redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
     let server = redis::RedisError::from((

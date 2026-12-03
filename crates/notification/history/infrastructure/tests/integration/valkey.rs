@@ -1147,3 +1147,88 @@ async fn a_cluster_that_never_answers_is_a_timeout_of_the_link() {
 
     assert_eq!(failure, Failure::Timeout);
 }
+
+/// Freezes the master that listens on `port` (`docker pause`: its socket stays open and nothing answers,
+/// unlike a stopped node that refuses) until the guard drops, which unpauses it even when the test fails.
+struct Frozen {
+    container: String,
+}
+
+fn docker(arguments: &[&str]) -> String {
+    let output = std::process::Command::new("docker")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "docker {arguments:?} failed");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+impl Frozen {
+    fn master(port: u16) -> Self {
+        let filter = format!("publish={port}");
+        let container = docker(&["ps", "--filter", &filter, "--format", "{{.Names}}"]);
+        assert!(!container.is_empty(), "no container publishes port {port}");
+        docker(&["pause", &container]);
+        Self { container }
+    }
+
+    fn thaw(&self) {
+        docker(&["unpause", &self.container]);
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _unpaused = std::process::Command::new("docker")
+            .args(["unpause", &self.container])
+            .output();
+    }
+}
+
+async fn zcard(link: &ValkeyLink, owner: &str) -> Result<Value, Failure> {
+    let mut command = redis::cmd("ZCARD");
+    command.arg(format!("nh:{{{owner}}}:z"));
+    bounded(link.call(&Request::Command(command))).await
+}
+
+#[tokio::test]
+async fn one_frozen_master_leaves_the_owners_of_the_other_masters_available() {
+    let owners = owners_across_the_cluster(1).await;
+    let (healthy, frozen_owner, other) = (&owners[0], &owners[1], &owners[2]);
+    let link = ValkeyLink::new(
+        &["redis://localhost:7001".to_owned()],
+        Duration::from_secs(2),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(zcard(&link, healthy).await.is_ok());
+    assert!(zcard(&link, frozen_owner).await.is_ok());
+    let master = Frozen::master(7002);
+
+    let first = tokio::time::Instant::now();
+    let frozen_answer = zcard(&link, frozen_owner).await;
+    let frozen_took = first.elapsed();
+    let mut slowest = Duration::ZERO;
+    for owner in [healthy, other, healthy, other, healthy, other] {
+        let started = tokio::time::Instant::now();
+        let answer = zcard(&link, owner).await;
+        slowest = slowest.max(started.elapsed());
+        assert!(answer.is_ok(), "{owner}: {answer:?}");
+    }
+    let again = zcard(&link, frozen_owner).await;
+    master.thaw();
+    let mut recovered = zcard(&link, frozen_owner).await;
+    for _ in 0..60 {
+        if recovered.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        recovered = zcard(&link, frozen_owner).await;
+    }
+
+    assert_eq!(frozen_answer, Err(Failure::Timeout));
+    assert!(frozen_took < Duration::from_millis(2500), "{frozen_took:?}");
+    assert!(slowest < Duration::from_millis(500), "{slowest:?}");
+    assert!(again.is_err());
+    assert!(recovered.is_ok(), "{recovered:?}");
+}

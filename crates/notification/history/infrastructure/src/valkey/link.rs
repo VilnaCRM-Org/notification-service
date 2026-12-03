@@ -2,8 +2,9 @@
 //!
 //! Nothing connects before the first call, so a node starts while the cluster is down. The
 //! cluster connection discovers the topology, follows `MOVED` and `ASK` itself and reconnects to a
-//! node that came back; the link only drops its cached handle after a failure so that the next call
-//! starts from a fresh topology. Calls that find no handle connect one at a time, and a failure drops
+//! node that came back; the link only drops its cached handle after a lost connection so that the next
+//! call starts from a fresh topology; a timeout or a server error keeps it, because one slow node must
+//! not take the others down with it. Calls that find no handle connect one at a time, and a failure drops
 //! only the handle it was sent on, never a newer one. Every call, the connect included, is bounded by one timeout, so a
 //! call never waits without bound (rule 3 of the port). The text of an error never holds a URL: a
 //! URL may carry a password.
@@ -52,6 +53,16 @@ impl Failure {
             Self::Connection => "connection",
             Self::Server => "server",
         }
+    }
+
+    /// Whether the cached cluster connection can no longer be used after this failure. Only a lost or
+    /// refused connection breaks it, and the next call then connects again from the seeds. A timeout
+    /// means that one node is slow and an error that a node answered: the cluster client recovers
+    /// either per node, while a dropped handle would send every owner through a connect that blocks
+    /// on the slow node.
+    #[must_use]
+    pub const fn breaks_connection(self) -> bool {
+        matches!(self, Self::Connection)
     }
 
     /// The failure that `error` is.
@@ -321,8 +332,10 @@ impl ValkeyLink {
         sent.map_err(|error| Failure::of(&error))
     }
 
-    /// Sends `request` within the command timeout. After any failure the connection that the call
-    /// used is dropped from the cache unless a newer one replaced it, so the next call connects and discovers the topology again.
+    /// Sends `request` within the command timeout. After a [`Failure::Connection`] the connection that
+    /// the call used is dropped from the cache unless a newer one replaced it, so the next call connects
+    /// and discovers the topology again. After a timeout or a server error it stays: one slow node
+    /// must not make the owners of the other nodes wait for a new connect.
     ///
     /// # Errors
     ///
@@ -345,7 +358,10 @@ impl ValkeyLink {
         .await?;
         let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
-        if answer.is_err() {
+        if answer
+            .as_ref()
+            .is_err_and(|failure| failure.breaks_connection())
+        {
             self.connection.clear(generation);
         }
         answer
