@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use history_application::{HistoryCap, HistoryTtl, HistoryTypes};
-use history_infrastructure::kafka::{BatchMax, ConsumerGroup};
+use history_infrastructure::kafka::{BatchMax, ConsumerGroup, SessionTimeout};
 
 use super::{Collector, Parsed, parse_duration, parsed};
 use crate::cli::HistoryArgs;
@@ -17,6 +17,8 @@ pub struct HistoryConfig {
     pub consumer_group: ConsumerGroup,
     /// The most records one round reads (`HISTORY_BATCH_MAX_RECORDS`).
     pub batch_max: BatchMax,
+    /// The session time-out of the consumer (`HISTORY_SESSION_TIMEOUT`).
+    pub session_timeout: SessionTimeout,
     /// The stored types and their parameters (`HISTORY_EVENT_TYPES`).
     pub types: HistoryTypes,
     /// How long a notification lives (`HISTORY_TTL`).
@@ -38,12 +40,17 @@ pub(super) fn history_settings(
         BatchMax::VARIABLE,
         batch_max(args.batch_max_records.as_deref()),
     );
+    let session_timeout = collector.collect(
+        SessionTimeout::VARIABLE,
+        session_timeout(args.session_timeout.as_deref()),
+    );
     let types = collector.collect("HISTORY_EVENT_TYPES", types(args.types.as_deref()));
     let ttl = collector.collect(HistoryTtl::VARIABLE, ttl(args.ttl.as_deref()));
     let cap = collector.collect(HistoryCap::VARIABLE, cap(args.cap.as_deref()));
     Some(HistoryConfig {
         consumer_group: consumer_group?,
         batch_max: batch_max?,
+        session_timeout: session_timeout?,
         types: types?,
         ttl: ttl?,
         cap: cap?,
@@ -62,6 +69,13 @@ fn batch_max(raw: Option<&str>) -> Parsed<BatchMax> {
     let reason = "must be an integer from 1 to 10000";
     let records = parsed(raw, BatchMax::DEFAULT.get(), reason)?;
     BatchMax::new(records).map_err(|_invalid| reason.to_owned())
+}
+
+/// `HISTORY_SESSION_TIMEOUT`: a duration from 6 seconds to 5 minutes.
+fn session_timeout(raw: Option<&str>) -> Parsed<SessionTimeout> {
+    let reason = || "must be a duration from 6s to 5m".to_owned();
+    let period: Option<Duration> = raw.map_or(Some(SessionTimeout::DEFAULT.get()), parse_duration);
+    SessionTimeout::new(period.ok_or_else(reason)?).map_err(|_invalid| reason())
 }
 
 /// `HISTORY_EVENT_TYPES`: unset or empty stores nothing; the reason never holds an entry.

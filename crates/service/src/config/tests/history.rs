@@ -12,6 +12,7 @@ type Field = fn(&mut HistoryArgs, &str);
 
 const GROUP: Field = |a, v| a.consumer_group = some(v);
 const BATCH: Field = |a, v| a.batch_max_records = some(v);
+const SESSION: Field = |a, v| a.session_timeout = some(v);
 const TYPES: Field = |a, v| a.types = some(v);
 const TTL: Field = |a, v| a.ttl = some(v);
 const CAP: Field = |a, v| a.cap = some(v);
@@ -28,6 +29,7 @@ fn the_defaults_are_the_documented_ones() {
 
     assert_eq!(history.consumer_group.as_str(), "notification-history");
     assert_eq!(history.batch_max.get(), 500);
+    assert_eq!(history.session_timeout.get(), Duration::from_secs(10));
     assert!(history.types.is_empty());
     assert_eq!(history.ttl.get(), Duration::from_hours(24));
     assert_eq!(history.cap.get(), 100);
@@ -61,6 +63,16 @@ fn the_ttl_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
 }
 
 #[rstest]
+#[case::low("6s", Duration::from_secs(6))]
+#[case::default("10s", Duration::from_secs(10))]
+#[case::high("5m", Duration::from_mins(5))]
+fn the_session_timeout_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
+    let config = Config::from_args(with_history(SESSION, raw)).unwrap();
+
+    assert_eq!(config.history.session_timeout.get(), expected);
+}
+
+#[rstest]
 #[case::low("10", 10)]
 #[case::high("100", 100)]
 fn the_cap_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
@@ -87,6 +99,24 @@ fn the_cap_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
     "many",
     "HISTORY_BATCH_MAX_RECORDS",
     "must be an integer from 1 to 10000"
+)]
+#[case::session_below(
+    SESSION,
+    "5s",
+    "HISTORY_SESSION_TIMEOUT",
+    "must be a duration from 6s to 5m"
+)]
+#[case::session_above(
+    SESSION,
+    "301s",
+    "HISTORY_SESSION_TIMEOUT",
+    "must be a duration from 6s to 5m"
+)]
+#[case::session_text(
+    SESSION,
+    "soon",
+    "HISTORY_SESSION_TIMEOUT",
+    "must be a duration from 6s to 5m"
 )]
 #[case::ttl_below(TTL, "59s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
 #[case::ttl_above(TTL, "168h1s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
@@ -178,6 +208,7 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
     args.history = HistoryArgs {
         consumer_group: some(""),
         batch_max_records: some("0"),
+        session_timeout: some("1s"),
         types: some("Bad"),
         ttl: some("0"),
         cap: some("0"),
@@ -188,6 +219,7 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
         [
             "HISTORY_CONSUMER_GROUP",
             "HISTORY_BATCH_MAX_RECORDS",
+            "HISTORY_SESSION_TIMEOUT",
             "HISTORY_EVENT_TYPES",
             "HISTORY_TTL",
             "HISTORY_CAP",

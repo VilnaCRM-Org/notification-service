@@ -122,6 +122,53 @@ impl Default for BatchMax {
     }
 }
 
+/// `HISTORY_SESSION_TIMEOUT`: the session time-out of the consumer, 6 seconds to 5 minutes, 10 by default.
+///
+/// It is how long the broker waits for a heartbeat of the consumer before it
+/// takes the partitions away. It is also how long
+/// a consumer waits to be assigned a partition again after the broker restarted, so a short value
+/// shortens the gap in which no record is stored. The broker refuses a value below its
+/// `group.min.session.timeout.ms` (6 seconds by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTimeout(Duration);
+
+impl SessionTimeout {
+    /// The name of the environment variable.
+    pub const VARIABLE: &'static str = "HISTORY_SESSION_TIMEOUT";
+    /// The shortest timeout.
+    pub const MIN: Duration = Duration::from_secs(6);
+    /// The longest timeout.
+    pub const MAX: Duration = Duration::from_mins(5);
+    /// The default timeout.
+    pub const DEFAULT: Self = Self(Duration::from_secs(10));
+
+    /// Validates the timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidSetting`] outside 6 seconds to 5 minutes.
+    pub fn new(timeout: Duration) -> Result<Self, InvalidSetting> {
+        if !(Self::MIN..=Self::MAX).contains(&timeout) {
+            return Err(InvalidSetting {
+                variable: Self::VARIABLE,
+            });
+        }
+        Ok(Self(timeout))
+    }
+
+    /// The timeout.
+    #[must_use]
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
+
+impl Default for SessionTimeout {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The SASL mechanism of `KAFKA_SASL_MECHANISM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaslMechanism {

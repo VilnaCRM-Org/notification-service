@@ -162,9 +162,10 @@ pub fn connect(
         Arc::new(SystemClock),
         Arc::new(UuidV7Generator),
     );
-    let (group, batch_max) = (
+    let (group, batch_max, session_timeout) = (
         config.history.consumer_group.clone(),
         config.history.batch_max,
+        config.history.session_timeout,
     );
     let source_metrics = Arc::clone(&metrics);
     let repository = Arc::new(ValkeyNotificationRepository::new(
@@ -178,12 +179,15 @@ pub fn connect(
         repository: Arc::<ValkeyNotificationRepository>::clone(&repository),
         publisher: Arc::new(publisher),
         source: SourceFactory::new(move || {
-            Box::new(GroupSource::new(
-                kafka.clone(),
-                group.clone(),
-                batch_max,
-                Arc::clone(&source_metrics),
-            ))
+            Box::new(
+                GroupSource::new(
+                    kafka.clone(),
+                    group.clone(),
+                    batch_max,
+                    Arc::clone(&source_metrics),
+                )
+                .with_session_timeout(session_timeout),
+            )
         }),
         metrics,
         registry,

@@ -381,6 +381,14 @@ pub struct HistoryArgs {
         hide_env_values = true
     )]
     pub batch_max_records: Option<String>,
+    /// How long the broker waits for a heartbeat of the history consumer before it takes the
+    /// partitions away, `6s` to `5m` (default 10s). It bounds the rejoin after a broker restart.
+    #[arg(
+        long = "history-session-timeout",
+        env = "HISTORY_SESSION_TIMEOUT",
+        hide_env_values = true
+    )]
+    pub session_timeout: Option<String>,
     /// Comma-separated `<type>` or `<type>:<member>+<member>` entries: the event types the history
     /// stores and the members of `data` that become parameters (default: none).
     #[arg(

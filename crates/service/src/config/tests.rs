@@ -175,6 +175,7 @@ fn every_variable_accepts_a_valid_value() {
         history: HistoryArgs {
             consumer_group: some("history-b"),
             batch_max_records: some("50"),
+            session_timeout: some("20s"),
             types: some("order.paid:amount+orderNumber,user.registered"),
             ttl: some("10m"),
             cap: some("20"),
@@ -212,6 +213,10 @@ fn every_variable_accepts_a_valid_value() {
     );
     assert_eq!(config.history.consumer_group.as_str(), "history-b");
     assert_eq!(config.history.batch_max.get(), 50);
+    assert_eq!(
+        config.history.session_timeout.get(),
+        Duration::from_secs(20)
+    );
     assert_eq!(config.history.types.len(), 2);
     assert_eq!(config.history.ttl.get(), Duration::from_mins(10));
     assert_eq!(config.history.cap.get(), 20);
@@ -807,7 +812,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 42] = [
+const FIELDS: [(&str, Mutator, &str); 43] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -959,6 +964,11 @@ const FIELDS: [(&str, Mutator, &str); 42] = [
         "HISTORY_BATCH_MAX_RECORDS",
         |a| a.history.batch_max_records = some("x"),
         "HISTORY_BATCH_MAX_RECORDS",
+    ),
+    (
+        "HISTORY_SESSION_TIMEOUT",
+        |a| a.history.session_timeout = some("x"),
+        "HISTORY_SESSION_TIMEOUT",
     ),
     (
         "HISTORY_EVENT_TYPES",

@@ -161,6 +161,31 @@ fn a_batch_maximum_outside_the_bounds_is_refused_naming_the_variable(#[case] rec
     assert_eq!(error.variable, "HISTORY_BATCH_MAX_RECORDS");
 }
 
+#[rstest]
+#[case::low(6)]
+#[case::default(10)]
+#[case::high(300)]
+fn a_session_timeout_from_6_seconds_to_5_minutes_is_accepted(#[case] seconds: u64) {
+    let timeout = SessionTimeout::new(Duration::from_secs(seconds)).unwrap();
+
+    assert_eq!(timeout.get(), Duration::from_secs(seconds));
+}
+
+#[rstest]
+#[case::below(Duration::from_millis(5999))]
+#[case::above(Duration::from_millis(300_001))]
+fn a_session_timeout_outside_the_bounds_is_refused_naming_the_variable(#[case] timeout: Duration) {
+    let error = SessionTimeout::new(timeout).unwrap_err();
+
+    assert_eq!(error.variable, "HISTORY_SESSION_TIMEOUT");
+}
+
+#[test]
+fn the_default_session_timeout_is_10_seconds() {
+    assert_eq!(SessionTimeout::default(), SessionTimeout::DEFAULT);
+    assert_eq!(SessionTimeout::DEFAULT.get(), Duration::from_secs(10));
+}
+
 #[test]
 fn the_default_batch_maximum_is_500() {
     assert_eq!(BatchMax::default().get(), 500);

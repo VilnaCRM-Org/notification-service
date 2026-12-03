@@ -32,7 +32,9 @@ use krafka::consumer::{
 };
 use krafka::{ConsumerRecord, KrafkaError, Offset, PartitionId};
 
-use super::{BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, bounded, timed_out};
+use super::{
+    BatchMax, Connector, ConsumerGroup, Failure, KafkaSettings, SessionTimeout, bounded, timed_out,
+};
 
 /// The offsets of the uncommitted records of one partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,17 @@ impl Progress {
         self.committed.extend(offsets);
     }
 
+    /// The partitions that this session has seen, assigned or not.
+    fn known(&self) -> Vec<PartitionId> {
+        let seen: BTreeSet<PartitionId> = self
+            .ends
+            .keys()
+            .chain(self.committed.keys())
+            .copied()
+            .collect();
+        seen.into_iter().collect()
+    }
+
     /// The records between the committed offset and the high watermark over the assigned
     /// partitions. It is `None` while the end or the commit of an assigned partition is unknown, so
     /// that the gauge keeps its last known value and never falls to 0 for want of an answer.
@@ -111,8 +124,12 @@ pub struct GroupSource {
     connector: Connector,
     group: ConsumerGroup,
     batch_max: BatchMax,
+    session_timeout: SessionTimeout,
     metrics: Arc<dyn HistoryMetrics>,
     session: Option<Session>,
+    /// The partitions that a session of this source has seen, kept across sessions so that the lag is
+    /// known while a new session has no partition yet.
+    known: Vec<PartitionId>,
 }
 
 impl fmt::Debug for GroupSource {
@@ -121,6 +138,7 @@ impl fmt::Debug for GroupSource {
             .debug_struct("GroupSource")
             .field("group", &self.group)
             .field("batch_max", &self.batch_max)
+            .field("session_timeout", &self.session_timeout)
             .field("connected", &self.session.is_some())
             .finish_non_exhaustive()
     }
@@ -150,9 +168,20 @@ impl GroupSource {
             connector,
             group,
             batch_max,
+            session_timeout: SessionTimeout::DEFAULT,
             metrics,
             session: None,
+            known: Vec::new(),
         }
+    }
+
+    /// The source with `timeout` as the session time-out of its consumer: how long the group waits for
+    /// a heartbeat before it takes the partitions away, and so how long a rejoin after a restart of
+    /// the broker can take.
+    #[must_use]
+    pub const fn with_session_timeout(mut self, timeout: SessionTimeout) -> Self {
+        self.session_timeout = timeout;
+        self
     }
 
     /// Connects a consumer, joins the group and subscribes to the topic.
@@ -166,6 +195,13 @@ impl GroupSource {
             .isolation_level(IsolationLevel::ReadCommitted)
             .metrics_push(false)
             .fetch_max_wait(settings.fetch_wait)
+            .session_timeout(self.session_timeout.get())
+            .heartbeat_interval(
+                self.session_timeout
+                    .get()
+                    .checked_div(3)
+                    .unwrap_or_default(),
+            )
             .lag_staleness_threshold(settings.request_timeout.saturating_add(settings.fetch_wait))
             .max_poll_records(i32::try_from(self.batch_max.get()).unwrap_or(i32::MAX))
             .build();
@@ -228,7 +264,16 @@ impl GroupSource {
         settings: &KafkaSettings,
         max_records: usize,
     ) -> Result<(Vec<ConsumerRecord>, Option<u64>), Failure> {
-        fetch(self.session().await?, settings, max_records).await
+        let known = self.known.clone();
+        let fetched = fetch(self.session().await?, settings, max_records, &known).await?;
+        let seen = self
+            .session
+            .as_ref()
+            .map(|session| session.progress.known());
+        if let Some(seen) = seen.filter(|seen| !seen.is_empty()) {
+            self.known = seen;
+        }
+        Ok(fetched)
     }
 
     /// One commit of the offsets after the records of the last poll.
@@ -271,6 +316,7 @@ async fn fetch(
     session: &mut Session,
     settings: &KafkaSettings,
     max_records: usize,
+    known: &[PartitionId],
 ) -> Result<(Vec<ConsumerRecord>, Option<u64>), Failure> {
     let rewind = (session.uncommitted.iter())
         .map(|(partition, span)| (*partition, span.first))
@@ -291,7 +337,42 @@ async fn fetch(
             .map(|(partition, lag)| (partition.partition, lag.high_watermark, lag.position)),
         &session.uncommitted,
     );
-    Ok((records, session.progress.behind()))
+    let behind = if session.progress.assigned.is_empty() {
+        rejoining_lag(&session.consumer, settings, known).await
+    } else {
+        session.progress.behind()
+    };
+    Ok((records, behind))
+}
+
+/// The lag of a member that holds no partition, which is the case while it rejoins the group after
+/// a broker restart (up to the session time-out): the committed offsets that the coordinator holds
+/// against the end offsets that the brokers report, over the `partitions` that the source has seen.
+/// A partition that the group never committed counts from its log start. It is `None` when no
+/// partition has been seen or a broker does not answer, so that the gauge keeps its last value.
+async fn rejoining_lag(
+    consumer: &Consumer,
+    settings: &KafkaSettings,
+    partitions: &[PartitionId],
+) -> Option<u64> {
+    if partitions.is_empty() {
+        return None;
+    }
+    let topic = settings.topic.as_str();
+    let asked: Vec<(&str, PartitionId)> = partitions.iter().map(|p| (topic, *p)).collect();
+    let committed = bounded(settings.request_timeout, consumer.committed(&asked))
+        .await
+        .ok()?;
+    let mut total = 0_u64;
+    for partition in partitions {
+        let marks = consumer.fetch_watermarks(topic, *partition);
+        let (low, high) = bounded(settings.request_timeout, marks).await.ok()?;
+        let from = committed
+            .get(&(topic.to_owned(), *partition))
+            .map_or(low, |position| position.offset);
+        total = total.saturating_add(u64::try_from(high.saturating_sub(from)).unwrap_or(0));
+    }
+    Some(total)
 }
 
 /// Moves the consumer to `offsets`, `(partition, offset)` pairs. It is local state, with no request.

@@ -244,6 +244,134 @@ async fn a_batch_that_is_handed_out_again_without_a_commit_keeps_the_lag_up() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_member_without_a_partition_reports_the_lag_from_the_committed_and_the_end_offsets() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    bounded_test(source.commit()).await.unwrap();
+    assert_eq!(lags(&metrics).last(), Some(&0));
+    broker.produce(&["r3", "r4", "r5"]).await;
+    // The member holds no partition, as while it rejoins the group after a restart of the broker.
+    drop_assignment(&source).await;
+
+    let _polled = bounded_test(source.poll(10)).await;
+
+    assert!(
+        source
+            .session
+            .as_ref()
+            .is_none_or(|s| s.progress.assigned.is_empty())
+    );
+    assert_eq!(lags(&metrics).last(), Some(&3), "{:?}", lags(&metrics));
+}
+
+/// Takes every partition from the member of `source`, as a rejoin after a restart of the broker does.
+async fn drop_assignment(source: &GroupSource) {
+    let session = source.session.as_ref().unwrap();
+    bounded_test(session.consumer.unsubscribe()).await.unwrap();
+}
+
+/// A source that has read `records` records without a commit and whose member then holds no partition.
+async fn idle_member(broker: &Broker) -> GroupSource {
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, _metrics) = source(broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    drop_assignment(&source).await;
+    source
+}
+
+async fn rejoining(source: &GroupSource) -> Option<u64> {
+    let settings = Arc::clone(&source.connector.settings);
+    let session = source.session.as_ref().unwrap();
+    rejoining_lag(&session.consumer, &settings, &session.progress.known()).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_that_the_group_never_committed_counts_from_the_log_start() {
+    let broker = Broker::start();
+    let source = idle_member(&broker).await;
+
+    assert_eq!(rejoining(&source).await, Some(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_has_seen_no_partition_has_no_lag_to_report() {
+    let broker = Broker::start();
+    let (mut source, _metrics) = source(&broker);
+    source.session().await.unwrap();
+
+    assert_eq!(rejoining(&source).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_coordinator_that_does_not_answer_leaves_the_lag_unknown() {
+    let broker = Broker::start();
+    let source = idle_member(&broker).await;
+    broker.fake.on(ApiKey::OffsetFetch, |_| Control::Silence);
+
+    assert_eq!(rejoining(&source).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broker_that_does_not_report_the_end_offsets_leaves_the_lag_unknown() {
+    let broker = Broker::start();
+    let source = idle_member(&broker).await;
+    broker.fake.on(ApiKey::ListOffsets, |_| Control::Silence);
+
+    assert_eq!(rejoining(&source).await, None);
+}
+
+#[test]
+fn the_known_partitions_are_the_ends_and_the_commits_once_each_in_order() {
+    let known = progress(&[(2, 5), (0, 5)], &[(0, 1), (1, 1)], &[]);
+
+    assert_eq!(known.known(), [0, 1, 2]);
+    assert_eq!(Progress::default().known(), Vec::<PartitionId>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_timeout_of_the_source_is_the_one_it_is_given() {
+    let broker = Broker::start();
+    let timeout = SessionTimeout::new(Duration::from_secs(7)).unwrap();
+    let (source, _metrics) = source(&broker);
+
+    let source = source.with_session_timeout(timeout);
+
+    assert_eq!(source.session_timeout, timeout);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_poll_while_the_group_is_rejoined_reports_the_lag_of_the_partitions_seen_before() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    source.known = vec![0];
+    broker.fake.on(ApiKey::JoinGroup, |_| {
+        Control::Error(ErrorCode::RebalanceInProgress)
+    });
+
+    let polled = bounded_test(source.poll(10)).await;
+
+    assert_eq!(polled, Ok(Vec::new()));
+    assert_eq!(lags(&metrics), [3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_partitions_that_a_session_saw_are_kept_for_the_next_one() {
+    let broker = Broker::start();
+    broker.produce(&["r0"]).await;
+    let (mut source, _metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0"]);
+    assert_eq!(source.known, [0]);
+
+    source.discard();
+    let _empty = bounded_test(source.poll(10)).await.unwrap();
+
+    assert_eq!(source.known, [0]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_round_keeps_the_last_known_lag_and_reports_no_zero() {
     let broker = Broker::start();
     broker.produce(&["r0", "r1", "r2"]).await;
@@ -383,7 +511,7 @@ async fn the_debug_output_names_the_group_and_hides_the_connection() {
     assert_eq!(
         before,
         "GroupSource { group: ConsumerGroup(\"notification-history\"), batch_max: BatchMax(500), \
-         connected: false, .. }"
+         session_timeout: SessionTimeout(10s), connected: false, .. }"
     );
     assert!(after.contains("connected: true"), "{after}");
 }
