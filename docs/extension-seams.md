@@ -9,7 +9,7 @@ Most seams change files that the template sync keeps in step with the template. 
 - [Redis adapter through the `Cache` port](#redis-adapter-through-the-cache-port)
 - [Tracing and metrics at the request span](#tracing-and-metrics-at-the-request-span)
 - [Authentication layer](#authentication-layer)
-- [The database of the notification history](#the-database-of-the-notification-history)
+- [The store of the notification history](#the-store-of-the-notification-history)
 - [Seams and the template sync](#seams-and-the-template-sync)
 
 ## Redis adapter through the `Cache` port
@@ -65,11 +65,11 @@ Synchronised files this seam changes: `crates/service/src/http/router.rs`, and `
 
 Rate limiting, CORS and similar edge concerns belong to the same stack and follow the same pattern: one layer, placed deliberately in the order, with a test.
 
-## The database of the notification history
+## The store of the notification history
 
-This service stores the notification history of issue #17 in PostgreSQL ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)), and the template's database wiring returns in the form the history needs: the lazy pool and the embedded migrations of `shared-infrastructure`, the settings `DATABASE_*` and the command `service migrate [revert]`, the compose services `database` and `migrate`, the Make targets of `make/service.mk` (`migrate`, `migrate-rollback`, `create-migration`, `setup-test-db`, `setup-load-test-db`, `ensure-database`) and the scripts behind them. The queries use `sqlx::query` and `query_as` with bound parameters, so the service has no offline query metadata (`.sqlx/`), no `sqlx prepare` target and no gate for it, and no `sqlx-cli` is needed: `make create-migration` writes the file pair itself and `scripts/setup-test-db.sh` works inside the `database` container.
+This service stores the notification history of issue #17 in a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)). The template's database wiring does not return: there is no pool, no migration, no `service migrate` command and no database service in the compose files. The adapter lives in the `valkey` module of `history-infrastructure`, behind the ports of the history Domain crate, and the cluster is reached through the `redis` crate (cluster client, always, also in tests). Valkey is the one stateful dependency of the service besides Kafka, and it is optional at run time: without `VALKEY_URLS` the history is disabled and the delivery path is unaffected.
 
-Synchronised files that differ from the template for this reason, all on the `.templatesyncignore` list of this service: `Cargo.toml` and `Cargo.lock` (the `sqlx` dependency), `crates/shared/infrastructure/Cargo.toml`, `build.rs`, `src/lib.rs` and `src/persistence.rs` with its tests, `crates/service/Cargo.toml`, `src/cli.rs`, `src/config.rs`, `src/command.rs`, `src/command/migrate.rs` and their tests, `crates/service/tests/integration/migrate.rs`, `check_config.rs`, `serve.rs` and `support.rs`, `docker-compose.yml`, `docker-compose.override.yml`, `docker-compose.prod.yml`, `docker-compose.load_test.override.yml`, `.env`, `.env.test`, the `Makefile` (`EXEC_ENV` and `TEST_ENV`), `scripts/setup-test-db.sh`, `scripts/setup-load-test-db.sh` and `docs/environment.md`.
+Synchronised files that differ from the template for this reason, all on the `.templatesyncignore` list of this service: `Cargo.toml` and `Cargo.lock` (the `redis` dependency), `crates/service/Cargo.toml`, `src/cli.rs`, `src/config.rs`, `src/config/` (the `VALKEY_*` and `HISTORY_*` settings), `src/history.rs` and `src/history/`, `src/background/`, `crates/service/tests/integration/` (`serve.rs`, `support.rs` and the history tests), `docker-compose.yml` (the three Valkey nodes), `docker-compose.override.yml`, `docker-compose.prod.yml`, `docker-compose.load_test.override.yml`, `.env` (`VALKEY_URLS`), `make/service.mk` (`ensure-valkey`), `docker-compose.valkey-host.yml` and `scripts/valkey-cluster-node.sh` (the cluster of the host tests) and `docs/environment.md`. The `Makefile`, `.env.test` and the scripts of the database are back to the state of `main`.
 
 ## Seams and the template sync
 

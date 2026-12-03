@@ -128,8 +128,8 @@ All 68 targets of the PHP template are accounted for. "Kept" means the same name
 | `check-requirements`, `check-security` | kept | `service check-config`; `cargo deny --locked check` |
 | `commands` | dropped | `make help` and `service --help` list everything |
 | `cache-clear`, `cache-warmup` | dropped | no framework cache exists |
-| `doctrine-migrations-migrate`, `doctrine-migrations-generate` | renamed `migrate` and `create-migration` | the notification history has a PostgreSQL database again ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)); the targets are in [`make-targets-service.md`](make-targets-service.md) |
-| `setup-test-db`, `setup-load-test-db` | kept | in [`make-targets-service.md`](make-targets-service.md), for the same reason |
+| `doctrine-migrations-migrate`, `doctrine-migrations-generate` | dropped | the service has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) |
+| `setup-test-db`, `setup-load-test-db` | dropped | the service has no database |
 | `load-fixtures` | dropped | the PHP fixture loaded nothing |
 | `phpcsfixer` | renamed `format` (fix) and `format-check` (gate) | fix-style and check-style targets are separate |
 | `psalm` | renamed `static-analysis` | |
@@ -227,7 +227,6 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `build`: minutes of image build. Its command line is tested with a Make dry run (`-n`) in `make_execution_mode.bats`, together with the `--build` and `--no-build` forms of `start`.
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
 - `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `alerts` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request that changes code.
-- `ensure-database`, `migrate`, `migrate-rollback`, `create-migration`, `setup-test-db` and `setup-load-test-db` (make/service.mk, rows in [`make-targets-service.md`](make-targets-service.md)): they need a running PostgreSQL, which the Bats suite does not start. `ensure-database` starts PostgreSQL, `migrate` applies the pending migrations of the development database, `migrate-rollback` reverts the latest one, `create-migration` writes an empty reversible migration pair for `name=<snake_case_description>`, `setup-test-db` drops, creates and migrates the `_test` database, and `setup-load-test-db` does the same for the database of the isolated load-test environment. The integration, end-to-end, coverage and mutation targets run `setup-test-db` first, so the integration job exercises them.
 - `format`, `format-repo`, `static-analysis-fix` and `unused-dependencies-fix`: fix-style targets that rewrite tracked files.
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
 

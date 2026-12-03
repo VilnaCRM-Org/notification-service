@@ -53,7 +53,6 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | base URL of an OTLP/HTTP collector: `http` or `https`, a host, no credentials, query or fragment, at most 2 048 characters; the node appends `/v1/traces` | unset (no traces are exported and no exporter is built) | no | `service` (the trace export; see [Tracing](operations.md#tracing)) | none |
 | `OTEL_TRACES_SAMPLER_ARG` | number from 0 to 1 | `1` | no | `service` (the share of the traces this node starts that is exported; a trace that a producer or the gateway started follows their decision, as the sampler `parentbased_traceidratio` does; checked also while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset) | none |
 
-
 **No variable for scoped subscriptions.** The `userId` and `projectId` of a subscription and of an event ([ADR 0025](adr/0025-scoped-subscriptions.md)) have no setting: the bounds are fixed (1 to 128 characters of `A-Z a-z 0-9 . _ : -`), and a scoped event adds the bytes of its ids to what it costs in `EVENT_WINDOW_MAX_BYTES`. The service does not check who may subscribe for a scope; the API gateway does, and the pods must be reachable only from it (see [The edge proxy](operations.md#the-edge-proxy)).
 
 Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIMEOUT`. `KAFKA_CONNECT_TIMEOUT` is not longer than `KAFKA_REQUEST_TIMEOUT`; the three `KAFKA_SASL_*` variables are each required when `KAFKA_SECURITY_PROTOCOL` is `sasl_plaintext` or `sasl_ssl` and must be unset otherwise; `KAFKA_TLS_CA_FILE` must be unset unless `KAFKA_SECURITY_PROTOCOL` is `ssl` or `sasl_ssl`, and must name a file the service can read that holds at least one PEM certificate (`check-config` and `serve` check this at start-up and read the file; they open no connection). The rules between variables are reported after the problems of single variables. A configuration problem never prints the value of a variable.
@@ -62,12 +61,6 @@ Cross-field rules checked at start-up: `HTTP_REQUEST_TIMEOUT > HEALTH_PROBE_TIME
 
 | Name | Type | Default | Required | Consumer | PHP name |
 | --- | --- | --- | --- | --- | --- |
-| `DB_VERSION` | string | `16` | no | compose (the tag of the `postgres` image of the `database` service) | none |
-| `DB_HOST` | host name | `localhost` | no | `.env` interpolation of `DATABASE_URL`; compose sets `database` inside containers | none |
-| `DB_PORT` | integer | `5432` | no | compose (the host port of `database`, published by `docker-compose.database-host.yml`, which `make ensure-database` reads and `make start` does not); `.env` interpolation of `DATABASE_URL`; compose sets `5432`, the port inside the compose network, in the `app` and `migrate` containers | none |
-| `DB_NAME` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` (the test URL appends `_test`) | none |
-| `DB_USER` | string | `app` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
-| `DB_PASSWORD` | string | `local-dev-only` | no | compose; `.env` interpolation of `DATABASE_URL` | none |
 | `STRUCTURIZR_PORT` | integer | `8080` | no | compose | `STRUCTURIZR_PORT` |
 | `KAFKA_TLS_TEST_DIR` | directory | `$(CURDIR)/target/kafka-tls` from `make/service.mk` (absolute, so that a test run in a copy of the tree, as cargo-mutants makes, finds it); `/app/target/kafka-tls` in the development container (`docker-compose.override.yml`) | no | the integration tests (not the service): where the TLS test broker's setup service wrote `ca.pem` and `other-ca.pem` | none |
 | `KAFKA_TLS_TEST_PASSWORD` | string | `local-dev-only` from `make/service.mk` | no | the integration tests and the TLS test broker (not the service): the password of the SCRAM-SHA-512 user `notification-service` that the broker's health check in `docker-compose.yml` creates; a local-only value | none |
@@ -148,7 +141,7 @@ Four names that the `Makefile` computes are not rows of the table, because the d
 | --- | --- | --- |
 | `APP_ENV`, `STRUCTURIZR_PORT` | same names | kept |
 
-PHP variables that are not carried over: `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` are carried over for the notification history database ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)), and `DB_URL` is `DATABASE_URL`. The delivery path has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and the service has no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
+PHP variables that are not carried over: `APP_SECRET`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT`, `HTTP3_PORT`, the variables of the SQS client and `LOCALSTACK_PORT`. `DB_URL`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` have no counterpart: the notification history is stored in a Valkey Cluster named by `VALKEY_URLS` ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)). The delivery path has no database ([ADR 0020](adr/0020-postgresql-is-removed.md)) and the service has no message queue ([ADR 0023](adr/0023-sqs-is-removed.md)), and the framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
 
 ## Committed environment files
 

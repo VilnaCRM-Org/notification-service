@@ -36,10 +36,8 @@ EXEC := $(DOCKER_COMPOSE) exec -T --user $(HOST_UID):$(HOST_GID) $(foreach v,$(E
 endif
 endif
 
-# The test targets read .env and then .env.test; a value the caller exports still wins, except DATABASE_URL: one
-# exported in the caller's shell (sqlx-cli users often have one that names the development database) is removed
-# first, so the test targets always use the `_test` database of .env.test.
-TEST_ENV = env -u DATABASE_URL scripts/with-env.sh .env .env.test --
+# The test targets read .env and then .env.test; a value the caller exports still wins.
+TEST_ENV = scripts/with-env.sh .env .env.test --
 
 # Caller-settable variables (a value set by the caller always wins, FR64). `CARGO_BUILD_WARNINGS` is declared in
 # the header above and must stay undefined until then, because of the target-specific line for `ci`.

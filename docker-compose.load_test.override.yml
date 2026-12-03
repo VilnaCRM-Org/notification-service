@@ -12,9 +12,6 @@ services:
   kafka:
     ports: !reset []
     restart: 'no'
-  database:
-    ports: !reset []
-    restart: 'no'
   # The broker that only the tests use stays out of the load-test stack (the inactive profile local).
   kafka-tls:
     profiles: [local]
