@@ -262,6 +262,17 @@ async fn a_failed_round_keeps_the_last_known_lag_and_reports_no_zero() {
     );
 }
 
+#[test]
+fn a_known_lag_is_given_to_the_gauge_and_an_unknown_one_leaves_it_alone() {
+    let metrics = RecordingHistoryMetrics::new();
+
+    report(&metrics, None);
+    report(&metrics, Some(4));
+    report(&metrics, None);
+
+    assert_eq!(metrics.calls(), [HistoryMetricCall::ConsumerLag(4)]);
+}
+
 fn progress(
     ends: &[(PartitionId, Offset)],
     committed: &[(PartitionId, Offset)],

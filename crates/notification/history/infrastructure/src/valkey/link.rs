@@ -236,6 +236,22 @@ async fn queued<T: Clone>(
     }
 }
 
+/// Passes `answer` on. A failure that [breaks the connection](Failure::breaks_connection) drops the
+/// handle of `generation` from `cache` (a newer handle stays); any other answer leaves the cache as it is.
+fn settled<T: Clone, V>(
+    cache: &Cache<T>,
+    answer: Result<V, Failure>,
+    generation: u64,
+) -> Result<V, Failure> {
+    if answer
+        .as_ref()
+        .is_err_and(|failure| failure.breaks_connection())
+    {
+        cache.clear(generation);
+    }
+    answer
+}
+
 /// The client and its cached connection.
 pub struct ValkeyLink {
     client: ClusterClient,
@@ -358,13 +374,7 @@ impl ValkeyLink {
         .await?;
         let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
-        if answer
-            .as_ref()
-            .is_err_and(|failure| failure.breaks_connection())
-        {
-            self.connection.clear(generation);
-        }
-        answer
+        settled(&self.connection, answer, generation)
     }
 }
 

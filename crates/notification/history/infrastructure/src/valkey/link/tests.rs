@@ -4,7 +4,7 @@ use history_domain::OwnerId;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Cache, Failure, LinkError, Request, ValkeyLink, connected};
+use super::{Cache, Failure, LinkError, Request, ValkeyLink, connected, settled};
 use crate::valkey::key::OwnerKeys;
 use crate::valkey::script::{self, Window};
 
@@ -85,6 +85,46 @@ fn only_a_lost_connection_drops_the_cached_connection() {
     assert!(Failure::Connection.breaks_connection());
     assert!(!Failure::Timeout.breaks_connection());
     assert!(!Failure::Server.breaks_connection());
+}
+
+#[test]
+fn each_failure_keeps_or_drops_the_cached_connection_by_its_kind() {
+    for (failure, kept) in [
+        (Failure::Timeout, true),
+        (Failure::Server, true),
+        (Failure::Connection, false),
+    ] {
+        let cache = Cache::new();
+        let generation = cache.put(7_u32);
+
+        let answer = settled(&cache, Err::<(), _>(failure), generation);
+
+        assert_eq!(answer, Err(failure));
+        assert_eq!(cache.get().is_some(), kept, "{failure:?}");
+    }
+}
+
+#[test]
+fn a_good_answer_keeps_the_cached_connection() {
+    let cache = Cache::new();
+    let generation = cache.put(7_u32);
+
+    let answer = settled(&cache, Ok::<_, Failure>(1), generation);
+
+    assert_eq!(answer, Ok(1));
+    assert_eq!(cache.get(), Some((7, generation)));
+}
+
+#[test]
+fn a_lost_connection_of_an_old_generation_leaves_the_newer_one() {
+    let cache = Cache::new();
+    let old = cache.put(1_u32);
+    let new = cache.put(2_u32);
+
+    let answer = settled(&cache, Err::<(), _>(Failure::Connection), old);
+
+    assert_eq!(answer, Err(Failure::Connection));
+    assert_eq!(cache.get(), Some((2, new)));
 }
 
 #[test]

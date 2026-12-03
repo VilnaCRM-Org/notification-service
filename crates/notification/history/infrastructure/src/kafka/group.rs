@@ -213,9 +213,7 @@ impl GroupSource {
             Ok(fetched) => fetched?,
             Err(elapsed) => return Err(timed_out(elapsed)),
         };
-        if let Some(lag) = lag {
-            self.metrics.consumer_lag(lag);
-        }
+        report(self.metrics.as_ref(), lag);
         Ok(records
             .into_iter()
             .map(|record| SourceRecord {
@@ -254,10 +252,15 @@ impl GroupSource {
         let committed = session.uncommitted.iter().map(|(p, span)| (*p, span.next));
         session.progress.commit(committed);
         session.uncommitted.clear();
-        if let Some(lag) = session.progress.behind() {
-            self.metrics.consumer_lag(lag);
-        }
+        report(self.metrics.as_ref(), session.progress.behind());
         Ok(())
+    }
+}
+
+/// Gives `lag` to the gauge when it is known; an unknown lag leaves the last value in place.
+fn report(metrics: &dyn HistoryMetrics, lag: Option<u64>) {
+    if let Some(lag) = lag {
+        metrics.consumer_lag(lag);
     }
 }
 
