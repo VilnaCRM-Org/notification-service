@@ -16,9 +16,10 @@ use crate::otel::{self, Tracing};
 /// own entries report every state of the event tail (NFR-15).
 const KAFKA_CLIENT_DIRECTIVE: &str = "krafka=error";
 
-/// The directive added to every level filter: the Valkey client writes errors only, because its
-/// warnings name the host and port of a node that is down; the history logs a fixed reason word.
-const REDIS_CLIENT_DIRECTIVE: &str = "redis=error";
+/// The directive added to every level filter: the Valkey client writes nothing. Its warnings name the
+/// host and port of a node that is down, and its errors repeat about 280 times a second while the
+/// whole cluster is down; the history logs a fixed reason word, rate bounded.
+const REDIS_CLIENT_DIRECTIVE: &str = "redis=off";
 
 /// The level filter of `directives` with the directives of the two clients added.
 fn level_filter(directives: &str) -> Result<EnvFilter, BoxError> {
@@ -72,7 +73,7 @@ where
 /// request span and its request id.
 ///
 /// The level filter takes `tracing_subscriber::EnvFilter` directives; the directives
-/// `krafka=error` and `redis=error` are added to them.
+/// `krafka=error` and `redis=off` are added to them.
 ///
 /// # Errors
 ///

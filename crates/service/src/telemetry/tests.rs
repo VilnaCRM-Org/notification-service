@@ -62,7 +62,7 @@ fn the_kafka_client_writes_errors_only_whatever_the_level() {
 }
 
 #[test]
-fn the_valkey_client_writes_errors_only_whatever_the_level() {
+fn the_valkey_client_writes_nothing_whatever_the_level() {
     let output = Captured::default();
     let sink = output.clone();
     init("debug", move || sink.clone()).unwrap();
@@ -78,5 +78,5 @@ fn the_valkey_client_writes_errors_only_whatever_the_level() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .map(|line| line["message"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(messages, ["client error", "own debug entry"], "{captured}");
+    assert_eq!(messages, ["own debug entry"], "{captured}");
 }
