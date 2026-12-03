@@ -287,11 +287,14 @@ fn check_schemes(urls: &[String]) -> Result<(), LinkError> {
 /// The most that the client waits to connect to one node.
 ///
 /// A `MOVED` makes the client refresh its slot map, and while it does, no call is dispatched. The
-/// refresh checks every node it knows (a ping, then a new connection when the ping fails), so a frozen
-/// node (its socket open, nothing answering) holds every call back for the response limit plus this
-/// limit, and a call gives up after one command timeout. The limit is therefore half of the command
-/// timeout, so that the calls for the owners of the healthy nodes wait at most about one command timeout
-/// for it, and never more than the connect limit of the link, which ends a first connect that hangs.
+/// refresh pings the existing connection of every node it knows (bounded by the response limit, one
+/// command timeout), reconnects to a node that did not answer (bounded by this limit) and pings the
+/// new connection (one command timeout again). A frozen node (its socket open, nothing answering)
+/// therefore holds every call back for at most 2 × the command timeout + this limit, and the calls
+/// for the owners of the healthy nodes fail meanwhile: 2.5 s with the defaults. The service keeps the
+/// response limit at the command timeout, which is the bound of one call, so only this limit is
+/// chosen: half of the command timeout, and never more than the connect limit of the link, which ends
+/// a first connect that hangs.
 fn node_connect_limit(connect_timeout: Duration, command_timeout: Duration) -> Duration {
     connect_timeout.min(command_timeout.div_f64(2.0))
 }
