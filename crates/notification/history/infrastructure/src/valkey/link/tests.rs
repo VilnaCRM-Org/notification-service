@@ -135,6 +135,7 @@ fn the_debug_text_of_a_request_and_a_link_names_no_argument_and_no_seed() {
     let window = Window {
         now_ms: 0,
         ttl_ms: 1,
+        cap: 10,
     };
     let script = script::count(&keys, window);
     let command = Request::Command(redis::cmd("PING").arg("secret-argument").to_owned());

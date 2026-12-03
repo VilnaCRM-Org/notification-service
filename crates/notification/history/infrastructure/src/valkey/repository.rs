@@ -144,6 +144,7 @@ impl Core {
         Window {
             now_ms: millis(self.clock.now()),
             ttl_ms: u64::try_from(self.ttl.as_millis()).unwrap_or(u64::MAX),
+            cap: self.cap,
         }
     }
 
@@ -176,7 +177,7 @@ impl Core {
     /// The ingest of the notifications of one owner: one outcome per notification.
     async fn ingest(&self, group: &Group) -> Result<Vec<StoreOutcome>, HistoryError> {
         let keys = OwnerKeys::of(&group.owner);
-        let request = script::ingest(&keys, self.window(), self.cap, &group.items);
+        let request = script::ingest(&keys, self.window(), &group.items);
         let value = self.run("store", &request).await?;
         let Some(outcomes) = reply::outcomes(&value, group.places.len()) else {
             return Err(self.malformed("store"));

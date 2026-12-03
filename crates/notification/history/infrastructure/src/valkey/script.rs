@@ -14,17 +14,21 @@ use super::key::OwnerKeys;
 use super::link::Request;
 
 /// The prelude: `KEYS` are the ranking, the bodies, the unread set and the trim watermark; `ARGV[1]`
-/// is now and `ARGV[2]` the time to live, both in milliseconds.
+/// is now and `ARGV[2]` the time to live, both in milliseconds, and `ARGV[3]` the cap.
 ///
 /// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
 /// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
 /// removed from the millisecond of `m`, so that a replay of one of them is refused (decision D8).
-/// When a removal reaches a later millisecond, the ids of the earlier one are dropped.
+/// When a removal reaches a later millisecond, the ids of the earlier one are dropped. The hash never
+/// holds more than the cap of ids: when one more would pass it, the whole millisecond is closed
+/// instead, `m` is set to the last score of that millisecond and the ids are dropped, so that
+/// everything at or below that millisecond is refused.
 const PRELUDE: &str = "
 local now = tonumber(ARGV[1])
 local floor = (now - tonumber(ARGV[2])) * 2048
 if floor < 0 then floor = 0 end
 local below = '(' .. string.format('%d', floor)
+local cap = tonumber(ARGV[3])
 local function raise(removed)
   local top = tonumber(removed[#removed])
   local current = tonumber(redis.call('HGET', KEYS[4], 'm'))
@@ -38,7 +42,14 @@ local function raise(removed)
   if not current or top > current then redis.call('HSET', KEYS[4], 'm', string.format('%d', top)) end
   for r = 1, #removed, 2 do
     local score = tonumber(removed[r + 1])
-    if score - score % 2048 == current_base then redis.call('HSET', KEYS[4], removed[r], '1') end
+    if score - score % 2048 == current_base then
+      if redis.call('HLEN', KEYS[4]) > cap then
+        redis.call('DEL', KEYS[4])
+        redis.call('HSET', KEYS[4], 'm', string.format('%d', current_base + 2047))
+        break
+      end
+      redis.call('HSET', KEYS[4], removed[r], '1')
+    end
   end
   redis.call('PEXPIRE', KEYS[4], ARGV[2])
 end
@@ -53,31 +64,52 @@ if #stale > 0 then
 end
 ";
 
-/// Ingest: `ARGV[3]` is the cap, then quadruples of id, base score, body and read flag. One
-/// outcome per quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored
-/// is over the cap when its millisecond is before that of the watermark, or is that millisecond and
-/// the id was removed there: it is a replay of a trimmed notification. A stored one that a later
-/// notification of the batch trimmed is over the cap too. When the tie-break of a millisecond is used
-/// up, the members of that millisecond are renumbered from 0 in their order.
+/// Ingest: `ARGV[4..]` are quadruples of id, base score, body and read flag. One outcome per
+/// quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored is over the
+/// cap when its millisecond is before that of the watermark, or is that millisecond and the id was
+/// removed there or the millisecond is closed: it is a replay of a trimmed notification. A stored one
+/// that a later notification of the batch trimmed is over the cap too. A score is never moved once
+/// it is given, so a cursor stays valid: when the tie-break of a millisecond is used up, a newcomer
+/// of that millisecond is over the cap (at most 100 are kept, so over 1900 of its members were
+/// trimmed already).
 const INGEST_BODY: &str = "
-local cap = tonumber(ARGV[3])
 local outcomes = {}
 local function refused(id, base)
   local mark = tonumber(redis.call('HGET', KEYS[4], 'm'))
   if not mark then return false end
   local mark_base = mark - mark % 2048
-  return base < mark_base or (base == mark_base and redis.call('HEXISTS', KEYS[4], id) == 1)
+  if base ~= mark_base then return base < mark_base end
+  return mark % 2048 == 2047 or redis.call('HEXISTS', KEYS[4], id) == 1
 end
-local function renumber(base)
-  local same = redis.call('ZRANGEBYSCORE', KEYS[1], string.format('%d', base), string.format('%d', base + 2047))
-  for index, member in ipairs(same) do
-    redis.call('ZADD', KEYS[1], string.format('%d', base + index - 1), member)
+local function place(base)
+  local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
+    string.format('%d', base), 'WITHSCORES', 'LIMIT', 0, 1)
+  if #top == 0 then return base end
+  return tonumber(top[2]) + 1
+end
+local function trim()
+  local excess = redis.call('ZCARD', KEYS[1]) - cap
+  if excess <= 0 then return end
+  local trimmed = redis.call('ZRANGE', KEYS[1], 0, excess - 1, 'WITHSCORES')
+  for t = 1, #trimmed, 2 do
+    redis.call('ZREM', KEYS[1], trimmed[t])
+    redis.call('HDEL', KEYS[2], trimmed[t])
+    redis.call('SREM', KEYS[3], trimmed[t])
   end
-  return math.min(base + #same, base + 2047)
+  raise(trimmed)
+end
+local function store(id, base, body, read)
+  local score = place(base)
+  if score > base + 2047 then return 2 end
+  redis.call('ZADD', KEYS[1], string.format('%d', score), id)
+  redis.call('HSET', KEYS[2], id, body)
+  if read == '0' then redis.call('SADD', KEYS[3], id) end
+  trim()
+  return 0
 end
 for i = 4, #ARGV, 4 do
   local id, base, body, read = ARGV[i], tonumber(ARGV[i + 1]), ARGV[i + 2], ARGV[i + 3]
-  local outcome = 0
+  local outcome
   if base < floor then
     outcome = 3
   elseif redis.call('ZSCORE', KEYS[1], id) then
@@ -85,26 +117,7 @@ for i = 4, #ARGV, 4 do
   elseif refused(id, base) then
     outcome = 2
   else
-    local top = redis.call('ZREVRANGEBYSCORE', KEYS[1], '(' .. string.format('%d', base + 2048),
-      string.format('%d', base), 'WITHSCORES', 'LIMIT', 0, 1)
-    local score = base
-    if #top > 0 then
-      score = tonumber(top[2]) + 1
-      if score > base + 2047 then score = renumber(base) end
-    end
-    redis.call('ZADD', KEYS[1], string.format('%d', score), id)
-    redis.call('HSET', KEYS[2], id, body)
-    if read == '0' then redis.call('SADD', KEYS[3], id) end
-    local excess = redis.call('ZCARD', KEYS[1]) - cap
-    if excess > 0 then
-      local trimmed = redis.call('ZRANGE', KEYS[1], 0, excess - 1, 'WITHSCORES')
-      for t = 1, #trimmed, 2 do
-        redis.call('ZREM', KEYS[1], trimmed[t])
-        redis.call('HDEL', KEYS[2], trimmed[t])
-        redis.call('SREM', KEYS[3], trimmed[t])
-      end
-      raise(trimmed)
-    end
+    outcome = store(id, base, body, read)
   end
   outcomes[#outcomes + 1] = outcome
 end
@@ -115,12 +128,12 @@ for k = 1, 4 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
 return outcomes
 ";
 
-/// Page: `ARGV[3]` is the cursor (empty for none) and `ARGV[4]` the limit. The answer is the
+/// Page: `ARGV[4]` is the cursor (empty for none) and `ARGV[5]` the limit. The answer is the
 /// quadruples score, id, body and unread flag of the live notifications, newest first.
 const PAGE_BODY: &str = "
-local limit = tonumber(ARGV[4])
+local limit = tonumber(ARGV[5])
 local high = '+inf'
-if ARGV[3] ~= '' then high = '(' .. ARGV[3] end
+if ARGV[4] ~= '' then high = '(' .. ARGV[4] end
 local page = {}
 local found = 0
 local offset = 0
@@ -146,20 +159,20 @@ return page
 /// Count: the number of unread live notifications.
 const COUNT_BODY: &str = "return redis.call('SCARD', KEYS[3])";
 
-/// Mark: `ARGV[3]` is the id; 1 when the notification is live, else 0.
+/// Mark: `ARGV[4]` is the id; 1 when the notification is live, else 0.
 const MARK_BODY: &str = "
-local body = redis.call('HGET', KEYS[2], ARGV[3])
+local body = redis.call('HGET', KEYS[2], ARGV[4])
 if not body or body == '' then return 0 end
-redis.call('SREM', KEYS[3], ARGV[3])
+redis.call('SREM', KEYS[3], ARGV[4])
 return 1
 ";
 
-/// Delete: `ARGV[3]` is the id; leaves the tombstone and answers 1, or 0 when it is not live.
+/// Delete: `ARGV[4]` is the id; leaves the tombstone and answers 1, or 0 when it is not live.
 const DELETE_BODY: &str = "
-local body = redis.call('HGET', KEYS[2], ARGV[3])
+local body = redis.call('HGET', KEYS[2], ARGV[4])
 if not body or body == '' then return 0 end
-redis.call('HSET', KEYS[2], ARGV[3], '')
-redis.call('SREM', KEYS[3], ARGV[3])
+redis.call('HSET', KEYS[2], ARGV[4], '')
+redis.call('SREM', KEYS[3], ARGV[4])
 return 1
 ";
 
@@ -193,6 +206,8 @@ pub struct Window {
     pub now_ms: u64,
     /// The time to live in milliseconds.
     pub ttl_ms: u64,
+    /// The most notifications an owner keeps.
+    pub cap: u32,
 }
 
 fn invocation(
@@ -207,15 +222,15 @@ fn invocation(
         .key(&keys.unread)
         .key(&keys.watermark)
         .arg(window.now_ms)
-        .arg(window.ttl_ms);
+        .arg(window.ttl_ms)
+        .arg(window.cap);
     invocation
 }
 
-/// The ingest of `items` into the history of an owner, keeping at most `cap`.
+/// The ingest of `items` into the history of an owner, keeping at most `window.cap`.
 #[must_use]
-pub fn ingest(keys: &OwnerKeys, window: Window, cap: u32, items: &[Item]) -> Request {
+pub fn ingest(keys: &OwnerKeys, window: Window, items: &[Item]) -> Request {
     let mut call = invocation(&INGEST, keys, window);
-    call.arg(cap);
     for item in items {
         call.arg(&item.id)
             .arg(item.base_score)
