@@ -175,7 +175,7 @@ fn owner() -> OwnerId {
 
 fn paid(number: u32) -> SourceRecord {
     let text = format!(
-        r#"{{"id":"00000000-0000-4000-8000-{number:012}","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","data":{{"amount":4}}}}"#
+        r#"{{"id":"00000000-0000-4000-8000-{number:012}","type":"order.paid","occurredAt":"1970-01-01T00:00:00Z","userId":"u1","data":{{"amount":4}}}}"#
     );
     SourceRecord {
         value: Some(text.into_bytes()),
@@ -307,7 +307,7 @@ async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
     let large = SourceRecord {
         value: Some(
             format!(
-                r#"{{"id":"00000000-0000-4000-8000-000000000001","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","data":{{"pad":"{}"}}}}"#,
+                r#"{{"id":"00000000-0000-4000-8000-000000000001","type":"order.paid","occurredAt":"1970-01-01T00:00:00Z","userId":"u1","data":{{"pad":"{}"}}}}"#,
                 "p".repeat(2000)
             )
             .into_bytes(),

@@ -16,7 +16,7 @@ use crate::history::{HistoryAdapters, HistoryHealth, SourceFactory, StatusMetric
 /// A valid record of `order.paid` for the owner `u1`.
 fn paid(number: u32) -> SourceRecord {
     let text = format!(
-        r#"{{"id":"00000000-0000-4000-8000-{number:012}","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","data":{{}}}}"#
+        r#"{{"id":"00000000-0000-4000-8000-{number:012}","type":"order.paid","occurredAt":"1970-01-01T00:00:00Z","userId":"u1","data":{{}}}}"#
     );
     SourceRecord {
         value: Some(text.into_bytes()),
