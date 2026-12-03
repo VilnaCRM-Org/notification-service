@@ -377,3 +377,21 @@ async fn the_gate_wait_counts_against_the_time_the_connect_may_take() {
     assert_eq!(answer, Err(Failure::Timeout));
     assert_eq!(started.elapsed(), LIMIT);
 }
+
+#[tokio::test]
+async fn concurrent_calls_to_an_unreachable_cluster_share_one_failure() {
+    let urls = seeds(&["redis://127.0.0.1:1"]);
+    let link = ValkeyLink::new(&urls, LIMIT, LIMIT).unwrap();
+    let request = Request::Command(redis::cmd("PING"));
+
+    let (first, second, third) = tokio::join!(
+        link.call(&request),
+        link.call(&request),
+        link.call(&request)
+    );
+
+    let failure = first.unwrap_err();
+    assert!(matches!(failure, Failure::Connection | Failure::Timeout));
+    assert_eq!(second, Err(failure));
+    assert_eq!(third, Err(failure));
+}

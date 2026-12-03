@@ -177,7 +177,8 @@ impl<T: Clone> Cache<T> {
 /// one after the other and look at the cache again once they hold it, so a burst of calls after a
 /// failure makes one connect, not one each. A call that queued while a connect failed shares that
 /// failure and returns at once instead of connecting again. The wait for the gate and the connect
-/// together end within `limit`.
+/// together end within `limit`; a call that runs out of it fails the connect for the calls that
+/// queued before, like any other failure.
 async fn connected<T: Clone>(
     cache: &Cache<T>,
     gate: &tokio::sync::Mutex<()>,
@@ -188,19 +189,30 @@ async fn connected<T: Clone>(
         return Ok(hit);
     }
     let arrival = cache.arrival();
-    let started = tokio::time::Instant::now();
-    let Ok(_flight) = tokio::time::timeout(limit, gate.lock()).await else {
-        return Err(Failure::Timeout);
-    };
+    match tokio::time::timeout(limit, queued(cache, gate, arrival, connect)).await {
+        Ok(answer) => answer,
+        Err(_elapsed) => {
+            cache.fail(Failure::Timeout);
+            Err(Failure::Timeout)
+        }
+    }
+}
+
+/// The turn at the gate, then the cached handle, the failure that ended since `arrival`, or a connect.
+async fn queued<T: Clone>(
+    cache: &Cache<T>,
+    gate: &tokio::sync::Mutex<()>,
+    arrival: u64,
+    connect: impl Future<Output = Result<T, Failure>>,
+) -> Result<(T, u64), Failure> {
+    let _flight = gate.lock().await;
     if let Some(hit) = cache.get() {
         return Ok(hit);
     }
     if let Some(failure) = cache.failed_since(arrival) {
         return Err(failure);
     }
-    let made = tokio::time::timeout(limit.saturating_sub(started.elapsed()), connect)
-        .await
-        .unwrap_or(Err(Failure::Timeout));
+    let made = connect.await;
     match made {
         Ok(handle) => {
             let generation = cache.put(handle.clone());

@@ -1093,6 +1093,23 @@ async fn an_unreachable_cluster_is_unavailable_within_the_limit() {
 }
 
 #[tokio::test]
+async fn concurrent_calls_to_an_unreachable_cluster_share_the_failure_of_one_connect() {
+    let urls = ["redis://127.0.0.1:1".to_owned()];
+    let (store, metrics, _clock) = valkey_repository(&urls, DAY, 100);
+
+    let (first, second, third) = tokio::join!(
+        bounded(store.probe()),
+        bounded(store.probe()),
+        bounded(store.probe())
+    );
+
+    assert_eq!(first, Err(HistoryError::Unavailable));
+    assert_eq!(second, Err(HistoryError::Unavailable));
+    assert_eq!(third, Err(HistoryError::Unavailable));
+    assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 3);
+}
+
+#[tokio::test]
 async fn the_probe_of_a_working_cluster_succeeds_and_sets_the_gauge_up() {
     let (store, metrics, _clock) = valkey_repository(&valkey_urls(), DAY, 100);
 
