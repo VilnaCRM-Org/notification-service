@@ -88,7 +88,7 @@ To check what the chart would create, `helm template` with the same values print
 | `valkeyUrlsSecret.name`, `.key` | empty, `valkey-urls` | the Secret that holds `VALKEY_URLS` (comma-separated seed URLs of the Valkey Cluster) of the [notification history](notification-history.md); injected with `secretKeyRef`, never a value of the chart |
 | `valkey.port`, `valkey.connectTimeout`, `valkey.commandTimeout` | `6379`, empty, empty | the port of the egress rule of the NetworkPolicy, and `VALKEY_CONNECT_TIMEOUT` and `VALKEY_COMMAND_TIMEOUT` of [`environment.md`](environment.md) (an empty value leaves the variable unset) |
 | `history.enabled` | `false` | turns the history on; without it the chart renders a delivery-only deployment (no `VALKEY_URLS`, no Valkey egress). With it, rendering fails when `valkeyUrlsSecret.name` is empty |
-| `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `ttl`, `cap` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
+| `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `ttl`, `cap`, `sessionTimeout` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
 | `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`VALKEY_*` and `HISTORY_*` included) are refused here |
 | `lifecycle.*` | 10 s preStop, 30 s grace, 15 s keep-alive, 5 s margin | the shutdown budget, see below |
 | `networkPolicy.*` | enabled | gateway ingress, Kafka and DNS egress |
