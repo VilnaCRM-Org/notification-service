@@ -88,7 +88,7 @@ async fn a_new_group_reads_from_the_earliest_offset_in_batches_and_resumes_after
     assert_eq!(one, numbered("record", 2));
     assert_eq!(
         lag_after_the_first_poll,
-        Some(HistoryMetricCall::ConsumerLag(3))
+        Some(HistoryMetricCall::ConsumerLag(5))
     );
     assert_eq!(two, ["record-2", "record-3"]);
     assert_eq!(again, two, "the uncommitted batch comes again");

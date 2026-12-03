@@ -21,7 +21,7 @@
 //! A source that is dropped, like one that failed, closes its consumer in the background, which
 //! leaves the group.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -47,6 +47,63 @@ struct Span {
 struct Session {
     consumer: Consumer,
     uncommitted: BTreeMap<PartitionId, Span>,
+    progress: Progress,
+}
+
+/// What a session knows of the end of the topic and of its own commits, so that the lag is the
+/// records that are not committed, not the records that are not yet read: a batch that was handed
+/// out and not stored is still behind.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Progress {
+    /// The assigned partitions.
+    assigned: BTreeSet<PartitionId>,
+    /// The last high watermark that a fetch reported, per partition.
+    ends: BTreeMap<PartitionId, Offset>,
+    /// The offset after the last commit, or where the uncommitted batch starts, per partition.
+    committed: BTreeMap<PartitionId, Offset>,
+}
+
+impl Progress {
+    /// Takes what the client knows after a poll: `(partition, high watermark, position)` of every
+    /// assigned partition. A partition with records that were handed out and not committed is
+    /// committed up to where they start; any other one up to its position.
+    fn observe(
+        &mut self,
+        partitions: impl IntoIterator<Item = (PartitionId, Option<Offset>, Option<Offset>)>,
+        uncommitted: &BTreeMap<PartitionId, Span>,
+    ) {
+        self.assigned.clear();
+        for (partition, end, position) in partitions {
+            self.assigned.insert(partition);
+            if let Some(end) = end {
+                self.ends.insert(partition, end);
+            }
+            let start = uncommitted.get(&partition).map(|span| span.first);
+            if let Some(committed) = start.or(position) {
+                self.committed.insert(partition, committed);
+            }
+        }
+    }
+
+    /// Takes the commit of `offsets`, `(partition, next offset)` pairs.
+    fn commit(&mut self, offsets: impl IntoIterator<Item = (PartitionId, Offset)>) {
+        self.committed.extend(offsets);
+    }
+
+    /// The records between the committed offset and the high watermark over the assigned
+    /// partitions. It is `None` while the end or the commit of an assigned partition is unknown, so
+    /// that the gauge keeps its last known value and never falls to 0 for want of an answer.
+    fn behind(&self) -> Option<u64> {
+        if self.assigned.is_empty() {
+            return None;
+        }
+        self.assigned.iter().try_fold(0_u64, |total, partition| {
+            let end = self.ends.get(partition)?;
+            let committed = self.committed.get(partition)?;
+            let behind = u64::try_from(end.saturating_sub(*committed)).unwrap_or(0);
+            Some(total.saturating_add(behind))
+        })
+    }
 }
 
 /// The reader of the topic in the consumer group of the history.
@@ -71,7 +128,7 @@ impl fmt::Debug for GroupSource {
 
 impl GroupSource {
     /// The source of the topic of `settings` for `group`. It builds no connection: the first poll
-    /// connects. `metrics` receives the consumer lag after every poll.
+    /// connects. `metrics` receives the consumer lag after every poll and every commit.
     #[must_use]
     pub fn new(
         settings: KafkaSettings,
@@ -118,6 +175,7 @@ impl GroupSource {
         Ok(Session {
             consumer,
             uncommitted: BTreeMap::new(),
+            progress: Progress::default(),
         })
     }
 
@@ -155,7 +213,9 @@ impl GroupSource {
             Ok(fetched) => fetched?,
             Err(elapsed) => return Err(timed_out(elapsed)),
         };
-        self.metrics.consumer_lag(lag);
+        if let Some(lag) = lag {
+            self.metrics.consumer_lag(lag);
+        }
         Ok(records
             .into_iter()
             .map(|record| SourceRecord {
@@ -169,7 +229,7 @@ impl GroupSource {
         &mut self,
         settings: &KafkaSettings,
         max_records: usize,
-    ) -> Result<(Vec<ConsumerRecord>, u64), Failure> {
+    ) -> Result<(Vec<ConsumerRecord>, Option<u64>), Failure> {
         fetch(self.session().await?, settings, max_records).await
     }
 
@@ -191,18 +251,24 @@ impl GroupSource {
             .collect();
         let limit = self.connector.settings.request_timeout;
         bounded(limit, session.consumer.commit_offsets(offsets)).await?;
+        let committed = session.uncommitted.iter().map(|(p, span)| (*p, span.next));
+        session.progress.commit(committed);
         session.uncommitted.clear();
+        if let Some(lag) = session.progress.behind() {
+            self.metrics.consumer_lag(lag);
+        }
         Ok(())
     }
 }
 
 /// Rewinds the session to its uncommitted batch, polls, keeps `max_records` of what came and
-/// answers them with the lag of the consumer; the dropped tail is read again by the next poll.
+/// answers them with the lag of the consumer, when it is known; the dropped tail is read again by the
+/// next poll.
 async fn fetch(
     session: &mut Session,
     settings: &KafkaSettings,
     max_records: usize,
-) -> Result<(Vec<ConsumerRecord>, u64), Failure> {
+) -> Result<(Vec<ConsumerRecord>, Option<u64>), Failure> {
     let rewind = (session.uncommitted.iter())
         .map(|(partition, span)| (*partition, span.first))
         .collect();
@@ -215,7 +281,14 @@ async fn fetch(
     let dropped = records.split_off(records.len().min(max_records));
     seek(&session.consumer, &settings.topic, first_offsets(&dropped)).await?;
     session.uncommitted = spans(&records);
-    Ok((records, total_lag(&session.consumer).await))
+    let partitions = session.consumer.lag().await;
+    session.progress.observe(
+        partitions
+            .iter()
+            .map(|(partition, lag)| (partition.partition, lag.high_watermark, lag.position)),
+        &session.uncommitted,
+    );
+    Ok((records, session.progress.behind()))
 }
 
 /// Moves the consumer to `offsets`, `(partition, offset)` pairs. It is local state, with no request.
@@ -310,17 +383,6 @@ fn every_partition_answered(
     expected: usize,
 ) -> bool {
     offsets.len() == expected && offsets.values().all(Result::is_ok)
-}
-
-/// The records the consumer is behind the end of the topic, over its partitions; a partition
-/// whose end the client has not seen yet counts 0.
-async fn total_lag(consumer: &Consumer) -> u64 {
-    consumer
-        .lag()
-        .await
-        .values()
-        .map(|lag| lag.lag.unwrap_or(0))
-        .fold(0_u64, u64::saturating_add)
 }
 
 impl Drop for GroupSource {

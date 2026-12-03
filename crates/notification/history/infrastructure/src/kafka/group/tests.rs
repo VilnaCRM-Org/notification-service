@@ -190,25 +190,159 @@ async fn a_record_without_a_value_is_handed_out_without_one() {
     assert_eq!(seen, [SourceRecord { value: None }]);
 }
 
+fn lags(metrics: &RecordingHistoryMetrics) -> Vec<u64> {
+    metrics
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            HistoryMetricCall::ConsumerLag(lag) => Some(lag),
+            HistoryMetricCall::Stored(_)
+            | HistoryMetricCall::Skipped(_)
+            | HistoryMetricCall::UnreadPublished(_)
+            | HistoryMetricCall::DatabaseUp(_) => None,
+        })
+        .collect()
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_lag_is_reported_after_every_poll() {
+async fn the_lag_is_the_records_that_are_not_committed_after_every_poll_and_commit() {
     let broker = Broker::start();
     broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
     let (mut source, metrics) = source(&broker);
 
     assert_eq!(poll_some(&mut source, 2).await, ["r0", "r1"]);
-    let behind = metrics.calls();
+    let handed_out = lags(&metrics).last().copied();
     bounded_test(source.commit()).await.unwrap();
+    let committed = lags(&metrics).last().copied();
     assert_eq!(poll_some(&mut source, 10).await, ["r2", "r3", "r4"]);
+    let second = lags(&metrics).last().copied();
     bounded_test(source.commit()).await.unwrap();
+    let all_committed = lags(&metrics).last().copied();
     let empty = bounded_test(source.poll(10)).await.unwrap();
 
-    assert_eq!(behind.last(), Some(&HistoryMetricCall::ConsumerLag(3)));
+    assert_eq!(handed_out, Some(5), "read is not committed");
+    assert_eq!(committed, Some(3));
+    assert_eq!(second, Some(3));
+    assert_eq!(all_committed, Some(0));
     assert_eq!(empty, Vec::new());
-    assert_eq!(
-        metrics.calls().last(),
-        Some(&HistoryMetricCall::ConsumerLag(0))
+    assert_eq!(lags(&metrics).last(), Some(&0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_is_handed_out_again_without_a_commit_keeps_the_lag_up() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    broker.produce(&["r3", "r4"]).await;
+
+    let again = poll_some(&mut source, 10).await;
+
+    assert_eq!(again, ["r0", "r1", "r2", "r3", "r4"]);
+    assert_eq!(lags(&metrics).last(), Some(&5));
+    assert!(lags(&metrics).iter().all(|lag| *lag > 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_round_keeps_the_last_known_lag_and_reports_no_zero() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, metrics) = source(&broker);
+    assert_eq!(poll_some(&mut source, 10).await, ["r0", "r1", "r2"]);
+    broker.fake.on(ApiKey::Fetch, |_| Control::Silence);
+    broker.fake.on(ApiKey::ListOffsets, |_| Control::Silence);
+
+    let (result, _) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(result, Err(HistoryError::Unavailable));
+    assert!(
+        lags(&metrics).iter().all(|lag| *lag == 3),
+        "{:?}",
+        lags(&metrics)
     );
+}
+
+fn progress(
+    ends: &[(PartitionId, Offset)],
+    committed: &[(PartitionId, Offset)],
+    assigned: &[PartitionId],
+) -> Progress {
+    Progress {
+        assigned: assigned.iter().copied().collect(),
+        ends: ends.iter().copied().collect(),
+        committed: committed.iter().copied().collect(),
+    }
+}
+
+#[test]
+fn the_lag_of_the_progress_is_the_sum_over_the_assigned_partitions() {
+    let known = progress(&[(0, 10), (1, 7)], &[(0, 4), (1, 7)], &[0, 1]);
+
+    assert_eq!(known.behind(), Some(6));
+}
+
+#[test]
+fn the_lag_of_the_progress_is_unknown_while_anything_assigned_is_unknown() {
+    let none = Progress::default();
+    let no_end = progress(&[(0, 10)], &[(0, 4), (1, 4)], &[0, 1]);
+    let no_commit = progress(&[(0, 10), (1, 9)], &[(0, 4)], &[0, 1]);
+
+    assert_eq!(none.behind(), None);
+    assert_eq!(no_end.behind(), None);
+    assert_eq!(no_commit.behind(), None);
+}
+
+#[test]
+fn a_partition_that_is_no_longer_assigned_does_not_count() {
+    let revoked = progress(&[(0, 10), (1, 50)], &[(0, 4), (1, 1)], &[0]);
+
+    assert_eq!(revoked.behind(), Some(6));
+}
+
+#[test]
+fn a_committed_offset_past_the_end_is_no_negative_lag() {
+    let past = progress(&[(0, 3)], &[(0, 9)], &[0]);
+
+    assert_eq!(past.behind(), Some(0));
+}
+
+#[test]
+fn observing_takes_the_start_of_the_uncommitted_batch_before_the_position() {
+    let mut progress = Progress::default();
+    let uncommitted = BTreeMap::from([(0, Span { first: 2, next: 5 })]);
+
+    progress.observe(
+        [
+            (0, Some(9), Some(5)),
+            (1, Some(4), Some(4)),
+            (2, None, None),
+        ],
+        &uncommitted,
+    );
+
+    assert_eq!(progress.assigned, BTreeSet::from([0, 1, 2]));
+    assert_eq!(progress.ends, BTreeMap::from([(0, 9), (1, 4)]));
+    assert_eq!(progress.committed, BTreeMap::from([(0, 2), (1, 4)]));
+    assert_eq!(progress.behind(), None, "partition 2 is unknown");
+}
+
+#[test]
+fn observing_keeps_the_last_end_when_a_fetch_brings_none() {
+    let mut progress = Progress::default();
+    progress.observe([(0, Some(9), Some(0))], &BTreeMap::new());
+
+    progress.observe([(0, None, Some(3))], &BTreeMap::new());
+
+    assert_eq!(progress.behind(), Some(6));
+}
+
+#[test]
+fn a_commit_moves_the_committed_offsets() {
+    let mut progress = progress(&[(0, 10)], &[(0, 4)], &[0]);
+
+    progress.commit([(0, 8)]);
+
+    assert_eq!(progress.behind(), Some(2));
 }
 
 #[tokio::test(start_paused = true)]
