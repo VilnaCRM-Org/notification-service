@@ -959,7 +959,7 @@ paths:
                   message: A limit must be between 1 and 100.
                   propertyPath: limit
         '503':
-          description: The history is disabled (`DATABASE_URL` is unset) or its database cannot be reached in time. Delivery of events is not affected; safe to retry.
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
           content:
             application/problem+json:
               schema:
@@ -1027,7 +1027,7 @@ paths:
                   message: A user id is required.
                   propertyPath: userId
         '503':
-          description: The history is disabled (`DATABASE_URL` is unset) or its database cannot be reached in time. Delivery of events is not affected; safe to retry.
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
           content:
             application/problem+json:
               schema:
@@ -1129,7 +1129,7 @@ paths:
                   message: A user id is required.
                   propertyPath: userId
         '503':
-          description: The history is disabled (`DATABASE_URL` is unset) or its database cannot be reached in time. Delivery of events is not affected; safe to retry.
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
           content:
             application/problem+json:
               schema:
@@ -1216,7 +1216,7 @@ paths:
                   message: A notification id must be a UUID in the hyphenated form.
                   propertyPath: id
         '503':
-          description: The history is disabled (`DATABASE_URL` is unset) or its database cannot be reached in time. Delivery of events is not affected; safe to retry.
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
           content:
             application/problem+json:
               schema:
@@ -1303,7 +1303,7 @@ paths:
                   message: A notification id must be a UUID in the hyphenated form.
                   propertyPath: id
         '503':
-          description: The history is disabled (`DATABASE_URL` is unset) or its database cannot be reached in time. Delivery of events is not affected; safe to retry.
+          description: The history is disabled (`VALKEY_URLS` is unset) or its Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.
           content:
             application/problem+json:
               schema:

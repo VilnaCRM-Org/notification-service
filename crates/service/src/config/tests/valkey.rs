@@ -36,7 +36,7 @@ fn an_unset_or_blank_value_disables_the_history(#[case] raw: Option<&str>) {
 
 #[rstest]
 #[case::mixed("redis://a:6379,rediss://b:6379")]
-#[case::other_scheme("postgres://app:hunter2@db/app")]
+#[case::other_scheme("http://app:hunter2@db/app")]
 #[case::no_scheme("hunter2")]
 #[case::empty_entry("redis://a:6379,,redis://b:6379")]
 #[case::trailing_comma("redis://hunter2@a:6379,")]

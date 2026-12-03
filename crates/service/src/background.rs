@@ -38,7 +38,7 @@ pub struct Background {
     pub hub: Arc<Hub>,
     /// The pause after a failed round (`KAFKA_RETRY_DELAY`).
     pub retry_delay: Duration,
-    /// The consumer and the sweep of the notification history, supervised apart from the tail;
+    /// The consumer of the notification history, supervised apart from the tail;
     /// `None` while the history is disabled.
     pub history: Option<HistoryBackground>,
 }

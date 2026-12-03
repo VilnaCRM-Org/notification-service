@@ -6,7 +6,7 @@ import Utils from '../utils/utils.js';
 
 // Each iteration reads the two operations of the notification history that a client calls when it opens: the unread
 // count and the first page (`limit=30`) of one owner. The publisher of the load-test stack (`load-test-publisher`)
-// writes an event of type `load.test` for `load-user-a` every 300 ms, and the stack lets the history keep that type
+// writes an event of type `load.test` for `load-user-a` every 100 ms, and the stack lets the history keep that type
 // (`HISTORY_EVENT_TYPES=load.test:owner` in docker-compose.load_test.override.yml), so the owner has notifications
 // to count and to list.
 const scenarioName = 'history';

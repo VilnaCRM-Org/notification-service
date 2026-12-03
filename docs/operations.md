@@ -346,33 +346,33 @@ A resume within the memory window reads nothing from Kafka. The window starts at
 
 ## Notification history
 
-The history ([`notification-history.md`](notification-history.md)) is the one part of the service with a database. Everything here concerns a deployment that sets `DATABASE_URL`; a delivery-only deployment needs none of it.
+The history ([`notification-history.md`](notification-history.md)) is the one part of the service that keeps data, in a Valkey Cluster. Everything here concerns a deployment that sets `VALKEY_URLS`; a delivery-only deployment needs none of it.
 
-### Migrations
+### The cluster
 
-The table `notifications` and its indexes come from the files of `migrations/`, embedded in the binary. Every migration is a pair, `<timestamp>_<name>.up.sql` and `.down.sql`, and a change of the schema only adds: the old binary runs against the migrated schema, so a rolling update has no window in which a node meets a schema it does not know.
+The service needs a Valkey Cluster (Valkey 8 or later, cluster mode, three masters or more) that it reaches through the seed URLs of `VALKEY_URLS`. Locally, `make ensure-valkey` runs a cluster of three masters on `localhost:7001` to `7003` for the host tests, and the compose stack runs `valkey-1` to `valkey-3` inside its network ([`make-targets-service.md`](make-targets-service.md)). The Helm chart deploys no Valkey: it takes the URLs from the Secret `valkeyUrlsSecret` and allows egress on `valkey.port` ([deployment.md](deployment.md#the-notification-history)). The history has no schema and no migration, so there is nothing to apply before a new version starts, and a rollback of the service needs no step on the cluster.
 
-| Where | How |
-| --- | --- |
-| Development | `make migrate` applies the pending migrations to the development database, `make migrate-rollback` reverts the latest one, `make create-migration name=<description>` creates a pair |
-| Tests | `make setup-test-db` drops, creates and migrates the test database; the targets that need it call it |
-| Compose | the service `migrate` runs `service migrate` and the `app` service starts after it completes |
-| Kubernetes | with `history.enabled` and `migrate.enabled`, the Job `<release>-migrate` runs `service migrate --wait-timeout <waitTimeout>` as a `pre-install,pre-upgrade` hook, so the schema is current before the pods of the new release start ([deployment.md](deployment.md#values)) |
+### Durability
 
-`service migrate` waits for the database, one attempt a second, up to `--wait-timeout` (default 30 seconds), and exits non-zero when the wait ends or a migration fails. A failed hook Job stays in the cluster (`kubectl logs job/<release>-migrate`) and stops the upgrade before any pod is replaced. To go back, deploy the previous chart version: its binary runs against the newer schema. To remove the schema as well, run `service migrate revert` once for each migration to revert, from a pod or a one-off Job with the same `DATABASE_URL`; this deletes every stored notification.
+Run the managed cluster with AOF and `appendfsync everysec`. A crash of a master can then lose about one second of acknowledged writes:
 
-### Retention
+- User actions in that second (a mark or a delete) are undone: the notification comes back as it was before the action, and the client repeats the action.
+- Notifications are not lost for good: the consumer replays them from Kafka. Its offsets are committed only after the scripts of a batch are acknowledged and a replay is idempotent, so a notification that the cluster lost is stored again when the group reads the record again.
 
-`HISTORY_RETENTION_DAYS` (default 90) decides how long a notification is kept, and the sweep removes the older ones: once at start-up and then every `HISTORY_SWEEP_INTERVAL`, at most `HISTORY_SWEEP_BATCH` rows a statement. `notification_history_swept_total` counts the removed rows and `reason="expired"` of `notification_history_skipped_total` counts the records that were too old to store.
+After a restore of the cluster from a snapshot or after a failover that lost more than a second, reset the offsets of `HISTORY_CONSUMER_GROUP` to the time of the snapshot, so that the notifications since then are read again; the ids make this safe, and a notification that expired or was deleted stays so (a tombstone absorbs the replay). A rebuild reaches only as far back as the topic retains records ([How far back a replay reaches](#how-far-back-a-replay-reaches)) and, for the history, as far back as `HISTORY_TTL`.
 
-- **Shorten the period.** The next sweep of every node deletes what is now older than the period; a large backlog goes in batches of `HISTORY_SWEEP_BATCH` with a pause of 100 ms, so it does not block the database. The rows are gone for good.
-- **Lengthen the period.** Only notifications that are still stored are kept longer; those the sweep removed do not come back. A consumer group that is new (a changed `HISTORY_CONSUMER_GROUP`) starts at the earliest offset the topic still retains and stores what is within the new period.
-- **The topic bounds a rebuild.** The history can be rebuilt from the topic only as far back as the topic retains records ([How far back a replay reaches](#how-far-back-a-replay-reaches)).
-- **Size.** One row is the owner id, the type code and at most 4096 bytes of parameters. Plan the volume as the stored events a day times the period; the indexes add about the same again.
+### Retention and sizing
 
-### Database outage
+`HISTORY_TTL` (default 24 hours) and `HISTORY_CAP` (default 100) decide what is kept: a notification expires one TTL after its `occurredAt`, and an owner keeps the newest `HISTORY_CAP` ([`notification-history.md`](notification-history.md#the-ttl-and-the-cap)). There is no sweep and no job: scripts prune an owner before every read and write, and Valkey expires the keys. `reason="expired"` and `reason="over_cap"` of `notification_history_skipped_total` count the records that were too old or too far down to store.
 
-While PostgreSQL is unreachable the node keeps delivering events and answering `GET /api/health`. The history routes answer 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0 and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the database returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0, so no notification is lost unless the outage lasted longer than the retention of the topic. Plan a database failover or restore with that bound in mind: the offsets are committed to Kafka, not to the database, so a database restored from a backup misses the notifications stored since the backup, and the consumer does not read them again; reset the offsets of `HISTORY_CONSUMER_GROUP` to the time of the backup if they must be rebuilt, which the unique key makes safe.
+- **Shorten the TTL or lower the cap.** The next read or write of an owner prunes what is now outside; an owner that nobody touches again expires by the `EXPIRE` of its keys within the old TTL. The notifications are gone for good.
+- **Lengthen the TTL or raise the cap.** Only notifications that are still stored are kept longer. A consumer group that is new (a changed `HISTORY_CONSUMER_GROUP`) starts at the earliest offset the topic still retains and stores what is within the new TTL and cap.
+- **The topic bounds a rebuild.** The history can be rebuilt from the topic only as far back as the topic retains records.
+- **Sizing.** One notification is at most 4 KiB (its parameters, plus a few bytes of the type code, the time and the id), and an active owner holds up to `HISTORY_CAP` of them, so about 100 notifications of at most 4 KiB: up to roughly 400 KiB for one active owner, much less for typical parameters. Plan the memory of the cluster as the owners active within one TTL times that figure, plus the same again for the replicas and the headroom for the AOF rewrite. Tombstones count toward the cap and are as small as an id and a score.
+
+### Valkey outage
+
+While the cluster is unreachable the node keeps delivering events and answering `GET /api/health`. A history operation that cannot reach it within `VALKEY_COMMAND_TIMEOUT` answers 503 (`The notification history is unavailable.`), the consumer pauses without committing and retries after `KAFKA_RETRY_DELAY`, `notification_history_database_up` is 0 and `GET /api/notifications/status` shows `databaseReachable` false. After 5 minutes `NotificationHistoryDown` fires as a warning ([runbook](#notificationhistorydown)). When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0, so no notification is lost unless the outage lasted longer than the retention of the topic. A failover inside the cluster is followed by the client on its own (`MOVED`, `ASK` and a new topology); the calls that fail in the meantime answer 503 and are safe to retry.
 
 ## Observability
 
@@ -403,14 +403,13 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
 | `notification_broker_reachable` | gauge | none | 1 while the last watermark read succeeded |
 | `notification_build_info` | gauge | `version` | always 1 |
-| `notification_history_stored_total` | counter | none | notifications the history consumer stored (only while `DATABASE_URL` is set; the history series are absent while the history is disabled) |
-| `notification_history_skipped_total` | counter | `reason` (`not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`) | records the history consumer did not store |
-| `notification_history_swept_total` | counter | none | expired notifications the retention sweep removed |
+| `notification_history_stored_total` | counter | none | notifications the history consumer stored (only while `VALKEY_URLS` is set; the history series are absent while the history is disabled) |
+| `notification_history_skipped_total` | counter | `reason` (`not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`, `over_cap`) | records the history consumer did not store |
 | `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
-| `notification_history_database_up` | gauge | none | 1 while the last use of the history database succeeded; 0 until the first success |
+| `notification_history_database_up` | gauge | none | 1 while the last call to the Valkey Cluster succeeded; 0 until the first success |
 | `notification_history_consumer_running` | gauge | none | 1 once a consumer round has succeeded, 0 at the start, after a failed round and after a restart; a consumer that fails every round stays at 0 |
 | `notification_history_consumer_lag` | gauge | none | records the history consumer is behind the end of the topic |
-| `notification_history_restarts_total` | counter | none | restarts of the history consumer or sweep after a failure |
+| `notification_history_restarts_total` | counter | none | restarts of the history consumer after a failure |
 
 Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
 
@@ -426,7 +425,7 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationKafkaReadErrors` | warning | reads of the topic fail, for 5 minutes | [below](#notificationkafkareaderrors) |
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
-| `NotificationHistoryDown` | warning | the history database is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
+| `NotificationHistoryDown` | warning | the history Valkey Cluster is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
 
 The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
 
@@ -488,14 +487,14 @@ A node holds more than 80% of `MAX_SUBSCRIBERS` connections; at the limit it ans
 
 #### NotificationHistoryDown
 
-The notification history of a node cannot reach PostgreSQL, or its consumer has stopped, for 5 minutes. New notifications are not stored (the consumer pauses without committing its offsets and retries after `KAFKA_RETRY_DELAY`, so nothing is lost while Kafka retains the records), and the history routes answer the 503 problem `The notification history is unavailable.`. Event delivery and `GET /api/health` are not affected: the alert is a warning and does not page for delivery. A node whose `DATABASE_URL` is unset exports no history series, so it never fires this alert.
+The notification history of a node cannot reach its Valkey Cluster, or its consumer has stopped, for 5 minutes. New notifications are not stored (the consumer pauses without committing its offsets and retries after `KAFKA_RETRY_DELAY`, so nothing is lost while Kafka retains the records), and the history routes answer the 503 problem `The notification history is unavailable.`. Event delivery and `GET /api/health` are not affected: the alert is a warning and does not page for delivery. A node whose `VALKEY_URLS` is unset exports no history series, so it never fires this alert.
 
-1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is the database, `consumerRunning` false with a reachable database is the consumer.
-2. Database: check the PostgreSQL pods or service, the Secret behind `DATABASE_URL`, the `NetworkPolicy` towards the database port and `DATABASE_ACQUIRE_TIMEOUT`; the log lines of the history carry the error class and never a connection string.
+1. `GET /api/notifications/status` on the pod tells the cause: `databaseReachable` false is Valkey, `consumerRunning` false with a reachable cluster is the consumer.
+2. Valkey: check the Valkey pods or the managed service, `CLUSTER INFO` (`cluster_state:ok`), the Secret behind `VALKEY_URLS`, the `NetworkPolicy` towards the Valkey port of every node and `VALKEY_COMMAND_TIMEOUT`; the log lines of the history carry the error class and never a URL.
 3. Consumer: `notification_history_restarts_total` rising means a loop keeps failing; read the log of the pod for the cause. A consumer that stands by (one partition has one active member) still counts as running, because its empty polls succeed. A consumer that has not yet completed a round, or fails every round, reports `consumerRunning` false and holds the gauge at 0, so the alert counts its whole outage.
-4. When the database returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
+4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
 
-The alert clears when both the database and the consumer have been up for one evaluation.
+The alert clears when both Valkey and the consumer have been up for one evaluation.
 
 ### Tracing
 

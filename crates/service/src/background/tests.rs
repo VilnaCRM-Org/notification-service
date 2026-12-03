@@ -489,8 +489,7 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
     assert_eq!(node.hub.subscriber_count(), 0);
 }
 
-/// The background of a history whose consumer dies at every start, and whose sweep runs on the
-/// fake store.
+/// The background of a history whose consumer dies at every start, on the fake store.
 fn dying_history() -> HistoryBackground {
     let config = Config::from_args(ServeArgs {
         kafka: KafkaArgs {

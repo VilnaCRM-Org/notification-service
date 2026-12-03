@@ -20,7 +20,7 @@ GET {{baseUrl}}/api/event-types?page=1&itemsPerPage=30
 ### Event stream status of the answering instance: 200 in every life stage (state, reason, reader position, window, subscribers; 64-bit values as strings)
 GET {{baseUrl}}/api/events/status
 
-### List the notifications of a user, newest first: 200 with items and nextCursor (null on the last page); limit is 1 to 100 (default 30); 400 for a repeated parameter, 422 for a missing or malformed userId, cursor or limit (one violation, never the value), 503 while the history is disabled (DATABASE_URL unset) or its database is down
+### List the notifications of a user, newest first: 200 with items and nextCursor (null on the last page); limit is 1 to 100 (default 30); 400 for a repeated parameter, 422 for a missing or malformed userId, cursor or limit (one violation, never the value), 503 while the history is disabled (VALKEY_URLS unset) or its Valkey Cluster is down
 # userId is authorized by the API gateway; the service reads no token. A notification is a stable type code plus allow-listed parameters, never a sentence.
 GET {{baseUrl}}/api/notifications?userId=user-42&limit=30
 

@@ -46,7 +46,7 @@ impl HistoryOperations {
 }
 
 /// What the handlers of the history need: the owner operations, absent while the history is
-/// disabled (`DATABASE_URL` unset), and the status source.
+/// disabled (`VALKEY_URLS` unset), and the status source.
 #[derive(Debug, Clone)]
 pub struct HistoryApi {
     /// The owner operations; `None` while the history is disabled.

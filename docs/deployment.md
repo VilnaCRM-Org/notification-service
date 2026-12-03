@@ -85,11 +85,11 @@ To check what the chart would create, `helm template` with the same values print
 | `kafka.securityProtocol` | `sasl_ssl` | `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` |
 | `kafka.sasl.*` | SCRAM-SHA-512, password key `password` | the username (or `usernameKey`) and the secret of the `KafkaUser`; the password is a `secretKeyRef`, never a value |
 | `kafka.tls.caSecret` | empty | the secret with the cluster CA; empty trusts the public roots only |
-| `databaseUrlSecret.name`, `.key` | empty, `database-url` | the Secret that holds `DATABASE_URL` of the [notification history](notification-history.md); injected with `secretKeyRef`, never a value of the chart |
-| `history.enabled` | `false` | turns the history on; without it the chart renders a delivery-only deployment (no `DATABASE_URL`, no migrate Job, no database egress). With it, rendering fails when `databaseUrlSecret.name` is empty |
-| `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `retentionDays`, `sweepInterval`, `sweepBatch` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
-| `migrate.*` | enabled, wait 30 s, 2 retries, 300 s | the `pre-install,pre-upgrade` Job that runs `service migrate`; it renders only with `history.enabled` |
-| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`DATABASE_URL` and `HISTORY_*` included) are refused here; the other `DATABASE_*` settings go here |
+| `valkeyUrlsSecret.name`, `.key` | empty, `valkey-urls` | the Secret that holds `VALKEY_URLS` (comma-separated seed URLs of the Valkey Cluster) of the [notification history](notification-history.md); injected with `secretKeyRef`, never a value of the chart |
+| `valkey.port`, `valkey.connectTimeout`, `valkey.commandTimeout` | `6379`, empty, empty | the port of the egress rule of the NetworkPolicy, and `VALKEY_CONNECT_TIMEOUT` and `VALKEY_COMMAND_TIMEOUT` of [`environment.md`](environment.md) (an empty value leaves the variable unset) |
+| `history.enabled` | `false` | turns the history on; without it the chart renders a delivery-only deployment (no `VALKEY_URLS`, no Valkey egress). With it, rendering fails when `valkeyUrlsSecret.name` is empty |
+| `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `ttl`, `cap` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
+| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`VALKEY_*` and `HISTORY_*` included) are refused here |
 | `lifecycle.*` | 10 s preStop, 30 s grace, 15 s keep-alive, 5 s margin | the shutdown budget, see below |
 | `networkPolicy.*` | enabled | gateway ingress, Kafka and DNS egress |
 | `podDisruptionBudget`, `topologySpread`, `autoscaling` | on, on, off | availability and placement |
@@ -100,23 +100,25 @@ The container binds `0.0.0.0` (the image default). On an IPv6-only or dual-stack
 
 ## The notification history
 
-The history needs PostgreSQL 16 or later and is off by default. Nothing about it is required: a chart without these values renders a delivery-only deployment that runs without any database.
+The history needs a Valkey Cluster (Valkey 8 or later, cluster mode, AOF with `appendfsync everysec`) that the chart does not deploy, and is off by default. Nothing about it is required: a chart without these values renders a delivery-only deployment that runs without Valkey.
 
 ```yaml
-databaseUrlSecret:
-  name: notification-history-database # holds postgres://user:password@host:5432/name under the key below
-  key: url
+valkeyUrlsSecret:
+  name: notification-history-valkey # holds redis://user:password@host:6379,... (or rediss://) under the key below
+  key: urls
 history:
   enabled: true
   eventTypes: order.paid:orderId+amount,user.created
+  ttl: 24h
+  cap: 100
 config:
   EVENT_TYPES: order.paid,user.created,notification.unread-count
 ```
 
-- **The Secret.** `DATABASE_URL` carries the password, so it comes from `databaseUrlSecret` with `secretKeyRef` into the pods and the Job, and never lands in the ConfigMap. `history.enabled` without the Secret fails at `helm template` with a message that names the value.
-- **The migration.** The Job `<release>-migrate` runs `service migrate` as a `pre-install,pre-upgrade` hook with the same image, the Secret and the `DATABASE_*` entries of `config`, before the pods of the new release start. It has a deadline of `migrate.activeDeadlineSeconds`, no service account token and the container security context of the pods. A Job that succeeds is removed; one that fails stays for `kubectl logs` and stops the upgrade. The Job pod carries its own labels (`app.kubernetes.io/name: <name>-migrate`, `component: migrate`) and none of the selector labels of the release, so the Service, the PodDisruptionBudget, the ServiceMonitor and the `NetworkPolicy` of the release never select it. With `networkPolicy.enabled` the chart adds a hook `NetworkPolicy` `<release>-migrate` (weight `-10`, replaced at the next run) that allows egress to DNS and the database port only and no ingress; it is not rendered when `networkPolicy.egress.database` has no selector (a database outside the cluster), and then no policy selects the Job pod. The Job takes `nodeSelector`, `tolerations`, `affinity` and `priorityClassName` from the values of the Deployment. `helm install` and `helm upgrade` must run with `--timeout` above `migrate.activeDeadlineSeconds` (default 300 s, and Helm's own default is 5 m): a shorter `--timeout` ends the release while the Job still runs. Set `migrate.enabled: false` when the schema is migrated by another process. The migrations only add, so the old pods run against the migrated schema ([operations.md](operations.md#migrations)).
+- **The Secret.** `VALKEY_URLS` may carry a password, so it comes from `valkeyUrlsSecret` with `secretKeyRef` into the pods and never lands in the ConfigMap. `history.enabled` without the Secret fails at `helm template` with a message that names the value.
+- **No migration.** There is no schema, so the chart has no migrate Job and no hook policy. The keys of the history carry the TTL, and an upgrade needs no step before the new pods start.
 - **The settings.** `history.eventTypes` should list the same types as the registry ([producer contract](producer-contract.md#the-registry)), with `notification.unread-count` in `config.EVENT_TYPES` so that the live count reaches the streams.
-- **The network.** With the history on, the NetworkPolicy also allows egress to the database on `networkPolicy.egress.database.ports` (5432), to the pods that match its `podSelector` (default `app.kubernetes.io/name: postgresql`) in the namespace of the release or in the one its `namespaceSelector` names. For a database outside the cluster, clear both selectors and add the address with `networkPolicy.egress.additionalTo`.
+- **The network.** With the history on, the NetworkPolicy also allows egress to Valkey on `valkey.port` (6379, TCP), to the pods that match `networkPolicy.egress.valkey.podSelector` (default `app.kubernetes.io/name: valkey`) in the namespace of the release or in the one its `namespaceSelector` names. A cluster client talks to every node of the cluster, so the selector must match all of them. For a cluster outside Kubernetes, clear both selectors and add the addresses with `networkPolicy.egress.additionalTo`.
 - **The alert.** `NotificationHistoryDown` is defined in `deploy/observability/prometheusrule.yaml` with the other alerts of the service, not in the `PrometheusRule` of the chart, which holds the alerts on the Deployment ([runbook](operations.md#notificationhistorydown)). A node with the history off exports no history series, so the alert never fires for it.
 
 ## Probes and shutdown
@@ -145,7 +147,7 @@ The service trusts the scope that the API gateway authorised, so only the gatewa
 
 - admits TCP to the service port from the peer in `networkPolicy.ingress.gateway`, a `podSelector`, a `namespaceSelector` or both (a pod must then match both). A gateway without any selector is an error: the chart never renders a policy that admits every pod;
 - admits Prometheus too when `networkPolicy.ingress.prometheus.enabled` is set, and further peers through `additionalFrom`;
-- allows egress to the Strimzi broker pods on ports 9092 and 9093 (`networkPolicy.egress.kafka`, with a `namespaceSelector` when the cluster is in another namespace), with `history.enabled` to PostgreSQL on port 5432 (`networkPolicy.egress.database`), and to the cluster DNS on port 53, and to nothing else; `additionalTo` adds rules, for example for a broker outside the cluster or for a node-local DNS cache at its link-local address.
+- allows egress to the Strimzi broker pods on ports 9092 and 9093 (`networkPolicy.egress.kafka`, with a `namespaceSelector` when the cluster is in another namespace), with `history.enabled` to Valkey on `valkey.port`, 6379 by default (`networkPolicy.egress.valkey`), and to the cluster DNS on port 53, and to nothing else; `additionalTo` adds rules, for example for a broker outside the cluster or for a node-local DNS cache at its link-local address.
 
 The kubelet probes the pod from its node, which NetworkPolicy implementations admit. The kind smoke test checks that a pod with the label of the gateway reaches the service and that a pod without it does not.
 

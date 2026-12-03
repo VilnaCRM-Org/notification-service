@@ -49,8 +49,8 @@ const NOT_FOUND_TEXT: &str = "The notification does not exist, belongs to anothe
     deleted: the three cases give the same problem, byte for byte.";
 
 /// The description of the 503 problem of the owner operations.
-const HISTORY_UNAVAILABLE: &str = "The history is disabled (`DATABASE_URL` is unset) or its \
-    database cannot be reached in time. Delivery of events is not affected; safe to retry.";
+const HISTORY_UNAVAILABLE: &str = "The history is disabled (`VALKEY_URLS` is unset) or its \
+    Valkey Cluster cannot be reached in time. Delivery of events is not affected; safe to retry.";
 
 /// The page of the notifications of the owner of `params`.
 pub(crate) async fn list(

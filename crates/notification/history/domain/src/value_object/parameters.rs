@@ -39,8 +39,8 @@ impl ParameterValue {
     ///
     /// Returns [`InvalidValue::ParameterText`] for a text of more than
     /// [`Self::MAX_TEXT_CHARS`] characters, and [`InvalidValue::ParameterChars`] for a text with a
-    /// control character other than a tab, a line feed or a carriage return (a NUL would make
-    /// PostgreSQL refuse the `jsonb` cast of the whole batch); the length is checked first.
+    /// control character other than a tab, a line feed or a carriage return (a stored
+    /// parameter stays printable text); the length is checked first.
     pub fn text(value: String) -> Result<Self, InvalidValue> {
         if value.chars().count() > Self::MAX_TEXT_CHARS {
             return Err(InvalidValue::ParameterText);

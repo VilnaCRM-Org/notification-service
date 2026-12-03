@@ -8,7 +8,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic." {
             tags "External"
         }
-        database = softwareSystem "PostgreSQL" "The store of the notification history; optional, the delivery of events does not need it." {
+        valkeyCluster = softwareSystem "Valkey Cluster" "The store of the notification history (one day, the newest 100 notifications of a user); optional, the delivery of events does not need it." {
             tags "External"
         }
         prometheus = softwareSystem "Prometheus" "The monitoring system that scrapes the metrics of the node and evaluates the alert rules of deploy/observability." {
@@ -97,9 +97,9 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 compositionRoot -> eventStreamApplication "Builds the catalog, window, hub, tail use case, subscriptions and status; mounts the event-types, status, SSE and WebSocket routes and the GraphQL queries and subscription; supervises the tail loop and reads its state for readiness"
                 compositionRoot -> eventStreamDomain "Parses EVENT_TYPES into event types and holds the topic readers behind the TopicProbe, TopicTail and TopicReplay ports"
                 compositionRoot -> eventStreamInfrastructure "Parses the Kafka settings and builds the probe, tail and replay readers of the Kafka topic that feed the supervised tail and the replays"
-                compositionRoot -> historyApplication "Builds the use cases of the notification history and the state of its routes (the status route and the owner operations, which answer the 503 problem while DATABASE_URL is unset); supervises the history consumer and the retention sweep apart from the tail, so that a database fault never stops delivery"
+                compositionRoot -> historyApplication "Builds the use cases of the notification history and the state of its routes (the status route and the owner operations, which answer the 503 problem while VALKEY_URLS is unset); supervises the history consumer apart from the tail, so that a Valkey fault never stops delivery"
                 compositionRoot -> historyDomain "Holds the history ports (the store, the event source, the unread-count publisher and the metrics) and reports the readiness of the history through the status port"
-                compositionRoot -> historyInfrastructure "Parses the history settings and builds the lazy PostgreSQL store, the consumer-group source and the producer of the unread count"
+                compositionRoot -> historyInfrastructure "Parses the history settings and builds the lazily connecting Valkey store, the consumer-group source and the producer of the unread count"
                 sharedApplication -> sharedDomain "Uses bus errors"
                 sharedInfrastructure -> sharedDomain "Implements bus, cache, clock and UUID ports"
                 healthCheckDomain -> sharedDomain "Uses the shared error type"
@@ -125,7 +125,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Reads the notifications topic in a consumer group and commits its offsets after the notifications are stored" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Writes the unread count of an owner to the notifications topic as a notification.unread-count record, after every change of the history" "Kafka protocol, krafka"
-        system.service.historyInfrastructure -> database "Stores and reads the notifications in" "PostgreSQL protocol, sqlx"
+        system.service.historyInfrastructure -> valkeyCluster "Stores and reads the notifications in, one hash slot for each owner, through Lua scripts, and probes with PING" "RESP over TCP, optionally TLS, redis crate cluster client"
         prometheus -> system.service "Scrapes the metrics of every node from" "HTTP, Prometheus text exposition format"
         system.service.compositionRoot -> traceCollector "Exports the spans of the node to" "OTLP/HTTP, protobuf, rustls"
     }
