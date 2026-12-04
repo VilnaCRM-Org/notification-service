@@ -40,6 +40,8 @@ const profiles = ['smoke', 'average', 'stress', 'spike'];
 
 // A delete that finds the notification gone (another VU deleted it first) is counted here and is not a failed check.
 const deleteNotFound = new Counter('history_delete_not_found');
+// A mark-read that finds the notification gone (another VU deleted it after the page was read) is counted here too.
+const markReadNotFound = new Counter('history_mark_read_not_found');
 // An operation that has no notification id or no next page to work on in this iteration is counted here.
 const skippedOperations = new Counter('history_operations_skipped');
 
@@ -211,12 +213,20 @@ function writeOwnerIds() {
 
 function markOne(id) {
   const rest = http.put(restUrl(`/${id}/read`, writeOwner), null, tagged('rest_mark_read'));
-  utils.checkResponse(rest, 'rest mark read is status 204', res => res.status === 204);
+  if (rest.status === 404) {
+    markReadNotFound.add(1, { op: 'rest_mark_read' });
+  }
+  utils.checkResponse(rest, 'rest mark read is status 204 or 404', res => {
+    return res.status === 204 || res.status === 404;
+  });
   // The same id is read twice on purpose: marking a notification that is read already succeeds.
   const gql = graphql('gql_mark_read', markReadMutation, { userId: writeOwner, id });
-  utils.checkResponse(gql, 'gql mark read is status 200', res => res.status === 200);
-  utils.checkResponse(gql, 'gql mark read is true', res => {
-    return gqlData(res)?.markNotificationRead === true;
+  const gone = gqlErrorCode(gql) === 'NOT_FOUND';
+  if (gone) {
+    markReadNotFound.add(1, { op: 'gql_mark_read' });
+  }
+  utils.checkResponse(gql, 'gql mark read is true or not found', res => {
+    return res.status === 200 && (gqlData(res)?.markNotificationRead === true || gone);
   });
 }
 
@@ -258,11 +268,16 @@ function mutate() {
     skippedOperations.add(4, { op: 'mutation' });
   } else {
     markOne(ids[ids.length - 1]);
-    deleteOneRest(ids[0]);
     if (ids.length > 1) {
+      deleteOneRest(ids[0]);
       deleteOneGraphql(ids[1]);
-    } else {
+    } else if (__ITER % 2 === 0) {
+      // Only one id: REST and GraphQL take turns (by iteration number) so both deletes get comparable samples.
+      deleteOneRest(ids[0]);
       skippedOperations.add(1, { op: 'gql_delete' });
+    } else {
+      deleteOneGraphql(ids[0]);
+      skippedOperations.add(1, { op: 'rest_delete' });
     }
   }
   markAll();
@@ -309,9 +324,11 @@ export function handleSummary(data) {
   if (checks) {
     lines.push(`checks: ${checks.passes} passed, ${checks.fails} failed`);
   }
-  ['history_delete_not_found', 'history_operations_skipped'].forEach(name => {
-    lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
-  });
+  ['history_delete_not_found', 'history_mark_read_not_found', 'history_operations_skipped'].forEach(
+    name => {
+      lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
+    }
+  );
 
   return { stdout: `${lines.join('\n')}\n` };
 }
