@@ -48,6 +48,9 @@ const scenarioUtils = new ScenarioUtils(utils, scenarioName);
 const baseUrl = utils.getBaseHttpUrl();
 const graphqlUrl = `${baseUrl}/graphql`;
 
+// Read once in the init stage: `open()`, which reads the config file, is not allowed inside `handleSummary`.
+const scenarioConfig = utils.getConfig().endpoints[scenarioName];
+
 export const options = scenarioUtils.getOptions();
 addOperationThresholds(options.thresholds);
 
@@ -56,14 +59,13 @@ addOperationThresholds(options.thresholds);
  * so each `op` tag becomes a sub-metric of `http_req_duration` that the summary can print.
  */
 function addOperationThresholds(thresholds) {
-  const config = utils.getConfig().endpoints[scenarioName];
   profiles.forEach(profile => {
     if (utils.getCLIVariable(`run_${profile}`) === 'false') {
       return;
     }
     operations.forEach(op => {
       thresholds[`http_req_duration{op:${op},test_type:${profile}}`] = [
-        `p(99)<${config[profile].threshold}`,
+        `p(99)<${scenarioConfig[profile].threshold}`,
       ];
     });
   });
@@ -285,7 +287,6 @@ export function handleSummary(data) {
     'history: request duration per operation (milliseconds)',
     `${'operation'.padEnd(20)}${'profile'.padEnd(9)}${'p50'.padStart(9)}${'p95'.padStart(9)}${'p99'.padStart(9)}${'budget'.padStart(8)}`,
   ];
-  const config = utils.getConfig().endpoints[scenarioName];
   profiles.forEach(profile => {
     operations.forEach(op => {
       const trend = data.metrics[`http_req_duration{op:${op},test_type:${profile}}`];
@@ -294,7 +295,7 @@ export function handleSummary(data) {
       }
       const values = trend.values;
       lines.push(
-        `${op.padEnd(20)}${profile.padEnd(9)}${formatMs(values.med)}${formatMs(values['p(95)'])}${formatMs(values['p(99)'])}${String(config[profile].threshold).padStart(8)}`
+        `${op.padEnd(20)}${profile.padEnd(9)}${formatMs(values.med)}${formatMs(values['p(95)'])}${formatMs(values['p(99)'])}${String(scenarioConfig[profile].threshold).padStart(8)}`
       );
     });
   });
