@@ -1,4 +1,4 @@
-import { sleep } from 'k6';
+import { check, sleep } from 'k6';
 import http from 'k6/http';
 import { Counter } from 'k6/metrics';
 
@@ -37,6 +37,9 @@ const operations = [
   'gql_mark_all_read',
   'gql_delete',
 ];
+// The page of the write owner that the mutations take their ids from; it has no latency threshold of its own (the
+// budget of the profile covers it) but its checks are tagged and have a threshold like those of the operations.
+const mutationSourceOp = 'mutation_source_page';
 const profiles = ['smoke', 'average', 'stress', 'spike'];
 
 // A delete that finds the notification gone (another VU deleted it first) is counted here and is not a failed check.
@@ -58,8 +61,11 @@ export const options = scenarioUtils.getOptions();
 addOperationThresholds(options.thresholds);
 
 /**
- * Adds a p99 threshold for every operation and every selected profile, with the budget `threshold` of the profile,
- * so each `op` tag becomes a sub-metric of `http_req_duration` that the summary can print.
+ * Adds, for every selected profile, a p99 threshold for every operation with the budget `threshold` of the profile,
+ * so each `op` tag becomes a sub-metric of `http_req_duration` that the summary can print, and a correctness
+ * threshold (`checks` rate above 0.99, the bar of the aggregate) for every operation and for the mutation source
+ * page, so that an operation whose checks all fail cannot hide in the aggregate. k6 2.3.0 evaluates the rate of an
+ * operation without any check as passing, so an operation that was skipped in the whole run does not fail.
  */
 function addOperationThresholds(thresholds) {
   profiles.forEach(profile => {
@@ -71,7 +77,15 @@ function addOperationThresholds(thresholds) {
         `p(99)<${scenarioConfig[profile].threshold}`,
       ];
     });
+    [...operations, mutationSourceOp].forEach(op => {
+      thresholds[`checks{op:${op},test_type:${profile}}`] = ['rate>0.99'];
+    });
   });
+}
+
+/** A check of the response, tagged with the `op` of the request so that its threshold is per operation. */
+function verify(res, op, name, test) {
+  return check(res, { [name]: test }, { op });
 }
 
 function restUrl(path, owner, extra = '') {
@@ -142,8 +156,8 @@ export function setup() {
 
 function readRest() {
   const page = http.get(restUrl('', readOwner, `&limit=${pageLimit}`), tagged('rest_page'));
-  utils.checkResponse(page, 'rest first page is status 200', res => res.status === 200);
-  utils.checkResponse(page, 'rest first page lists notifications', res => {
+  verify(page, 'rest_page', 'rest first page is status 200', res => res.status === 200);
+  verify(page, 'rest_page', 'rest first page lists notifications', res => {
     const items = res.json().items;
     return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
   });
@@ -154,8 +168,8 @@ function readRest() {
       restUrl('', readOwner, `&limit=${pageLimit}&cursor=${encodeURIComponent(cursor)}`),
       tagged('rest_next_page')
     );
-    utils.checkResponse(next, 'rest next page is status 200', res => res.status === 200);
-    utils.checkResponse(next, 'rest next page lists notifications', res => {
+    verify(next, 'rest_next_page', 'rest next page is status 200', res => res.status === 200);
+    verify(next, 'rest_next_page', 'rest next page lists notifications', res => {
       return Array.isArray(res.json().items);
     });
   } else {
@@ -163,21 +177,21 @@ function readRest() {
   }
 
   const unread = http.get(restUrl('/unread-count', readOwner), tagged('rest_unread_count'));
-  utils.checkResponse(unread, 'rest unread count is status 200', res => res.status === 200);
-  utils.checkResponse(unread, 'rest unread count has a number', res => {
+  verify(unread, 'rest_unread_count', 'rest unread count is status 200', res => res.status === 200);
+  verify(unread, 'rest_unread_count', 'rest unread count has a number', res => {
     return Number.isInteger(res.json().unread);
   });
 
   const status = http.get(`${baseUrl}/notifications/status`, tagged('rest_status'));
-  utils.checkResponse(status, 'rest status is status 200', res => res.status === 200);
-  utils.checkResponse(status, 'rest status is ready', res => res.json().state === 'ready');
+  verify(status, 'rest_status', 'rest status is status 200', res => res.status === 200);
+  verify(status, 'rest_status', 'rest status is ready', res => res.json().state === 'ready');
 }
 
 function readGraphql() {
   const variables = { userId: readOwner, limit: pageLimit };
   const page = graphql('gql_page', pageQuery, variables);
-  utils.checkResponse(page, 'gql first page is status 200', res => res.status === 200);
-  utils.checkResponse(page, 'gql first page lists notifications', res => {
+  verify(page, 'gql_page', 'gql first page is status 200', res => res.status === 200);
+  verify(page, 'gql_page', 'gql first page lists notifications', res => {
     const items = gqlData(res)?.notifications?.items;
     return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
   });
@@ -185,8 +199,8 @@ function readGraphql() {
   const cursor = gqlData(page)?.notifications?.nextCursor;
   if (cursor) {
     const next = graphql('gql_next_page', pageQuery, { ...variables, cursor });
-    utils.checkResponse(next, 'gql next page is status 200', res => res.status === 200);
-    utils.checkResponse(next, 'gql next page lists notifications', res => {
+    verify(next, 'gql_next_page', 'gql next page is status 200', res => res.status === 200);
+    verify(next, 'gql_next_page', 'gql next page lists notifications', res => {
       return Array.isArray(gqlData(res)?.notifications?.items);
     });
   } else {
@@ -194,19 +208,20 @@ function readGraphql() {
   }
 
   const unread = graphql('gql_unread_count', unreadQuery, { userId: readOwner });
-  utils.checkResponse(unread, 'gql unread count is status 200', res => res.status === 200);
-  utils.checkResponse(unread, 'gql unread count has a number', res => {
+  verify(unread, 'gql_unread_count', 'gql unread count is status 200', res => res.status === 200);
+  verify(unread, 'gql_unread_count', 'gql unread count has a number', res => {
     return Number.isInteger(gqlData(res)?.unreadNotificationCount);
   });
 }
 
 /** The ids of a page of the write owner, newest first; the ids that the mutations of this iteration work on. */
 function writeOwnerIds() {
-  const page = http.get(
-    restUrl('', writeOwner, `&limit=${pageLimit}`),
-    tagged('mutation_source_page')
-  );
-  if (page.status !== 200) {
+  const page = http.get(restUrl('', writeOwner, `&limit=${pageLimit}`), tagged(mutationSourceOp));
+  // A page that is not a 200 is a failed check, which the threshold of the op reports; a 200 page without items is
+  // an empty history and skips the mutations silently.
+  if (
+    !verify(page, mutationSourceOp, 'mutation source page is status 200', res => res.status === 200)
+  ) {
     return [];
   }
   return page.json().items.map(item => item.id);
@@ -217,7 +232,7 @@ function markOne(id) {
   if (rest.status === 404) {
     markReadNotFound.add(1, { op: 'rest_mark_read' });
   }
-  utils.checkResponse(rest, 'rest mark read is status 204 or 404', res => {
+  verify(rest, 'rest_mark_read', 'rest mark read is status 204 or 404', res => {
     return res.status === 204 || res.status === 404;
   });
   // The same id is read twice on purpose: marking a notification that is read already succeeds.
@@ -226,7 +241,7 @@ function markOne(id) {
   if (gone) {
     markReadNotFound.add(1, { op: 'gql_mark_read' });
   }
-  utils.checkResponse(gql, 'gql mark read is true or not found', res => {
+  verify(gql, 'gql_mark_read', 'gql mark read is true or not found', res => {
     return res.status === 200 && (gqlData(res)?.markNotificationRead === true || gone);
   });
 }
@@ -236,7 +251,7 @@ function deleteOneRest(id) {
   if (res.status === 404) {
     deleteNotFound.add(1, { op: 'rest_delete' });
   }
-  utils.checkResponse(res, 'rest delete is status 204 or 404', r => {
+  verify(res, 'rest_delete', 'rest delete is status 204 or 404', r => {
     return r.status === 204 || r.status === 404;
   });
 }
@@ -247,17 +262,17 @@ function deleteOneGraphql(id) {
   if (gone) {
     deleteNotFound.add(1, { op: 'gql_delete' });
   }
-  utils.checkResponse(res, 'gql delete is true or not found', r => {
+  verify(res, 'gql_delete', 'gql delete is true or not found', r => {
     return r.status === 200 && (gqlData(r)?.deleteNotification === true || gone);
   });
 }
 
 function markAll() {
   const rest = http.post(restUrl('/mark-all-read', writeOwner), null, tagged('rest_mark_all_read'));
-  utils.checkResponse(rest, 'rest mark all read is status 204', res => res.status === 204);
+  verify(rest, 'rest_mark_all_read', 'rest mark all read is status 204', res => res.status === 204);
   const gql = graphql('gql_mark_all_read', markAllMutation, { userId: writeOwner });
-  utils.checkResponse(gql, 'gql mark all read is status 200', res => res.status === 200);
-  utils.checkResponse(gql, 'gql mark all read is true', res => {
+  verify(gql, 'gql_mark_all_read', 'gql mark all read is status 200', res => res.status === 200);
+  verify(gql, 'gql_mark_all_read', 'gql mark all read is true', res => {
     return gqlData(res)?.markAllNotificationsRead === true;
   });
 }
@@ -330,6 +345,7 @@ export function handleSummary(data) {
       lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
     }
   );
+  lines.push(`dropped_iterations: ${data.metrics.dropped_iterations?.values.count ?? 0}`);
 
   return { stdout: `${lines.join('\n')}\n` };
 }
