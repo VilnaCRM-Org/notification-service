@@ -6,8 +6,9 @@ import ScenarioUtils from '../utils/scenarioUtils.js';
 import Utils from '../utils/utils.js';
 
 // Each iteration calls every operation of the notification history over REST and over GraphQL and measures each one
-// under its own `op` tag (see `operations`). The reads use the owner `load-user-a`, which nothing writes to; the
-// mutations use the owner `load-user-b`, so a delete or a mark-all-read never empties the pages that the reads need.
+// under its own `op` tag (see `operations`). The reads use the owner `load-user-a`, which no mutation of the scenario
+// touches; the mutations use the owner `load-user-b`, so a delete or a mark-all-read never empties the pages that the
+// reads need.
 // The publisher of the load-test stack (`load-test-publisher`) writes an event of type `load.test` every 100 ms for
 // `load-user-a` and for `load-user-b` (a third of the events each), and the stack lets the history keep that type
 // (`HISTORY_EVENT_TYPES=load.test:owner` in docker-compose.load_test.override.yml).
@@ -150,7 +151,7 @@ function readRest() {
   const cursor = page.status === 200 ? page.json().nextCursor : null;
   if (cursor) {
     const next = http.get(
-      restUrl('', readOwner, `&limit=${pageLimit}&cursor=${cursor}`),
+      restUrl('', readOwner, `&limit=${pageLimit}&cursor=${encodeURIComponent(cursor)}`),
       tagged('rest_next_page')
     );
     utils.checkResponse(next, 'rest next page is status 200', res => res.status === 200);
