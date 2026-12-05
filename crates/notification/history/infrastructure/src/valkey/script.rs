@@ -128,10 +128,13 @@ bump(lost)
 local function reconcile()
   local members = redis.call('ZRANGE', KEYS[1], 0, -1)
   local indexed = redis.call('ZRANGE', KEYS[5], 0, -1, 'WITHSCORES')
+  local stored, known = {}, {}
+  for _, id in ipairs(members) do stored[id] = true end
+  for i = 1, #indexed, 2 do known[indexed[i]] = true end
   local changed = 0
   local top = 0
   for i = 1, #indexed, 2 do
-    if not redis.call('ZSCORE', KEYS[1], indexed[i]) then
+    if not stored[indexed[i]] then
       redis.call('ZREM', KEYS[5], indexed[i])
       redis.call('HDEL', KEYS[6], indexed[i])
       top = math.max(top, tonumber(indexed[i + 1]))
@@ -139,7 +142,7 @@ local function reconcile()
     end
   end
   for _, id in ipairs(members) do
-    if not redis.call('ZSCORE', KEYS[5], id) then
+    if not known[id] then
       redis.call('ZADD', KEYS[5], 'NX', 0, id)
       changed = changed + 1
     end
