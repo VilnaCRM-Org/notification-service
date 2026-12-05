@@ -460,13 +460,19 @@ async fn a_replay_that_cannot_read_kafka_ends_a_catch_up_stream_and_logs_replay_
     }
     let mut chunks = 0_usize;
 
-    let mut state = Some(feed);
-    while let Some(feed) = state.take() {
-        if let Some((_bytes, next)) = super::super::next_feed_chunk(feed).await {
-            chunks += 1;
-            state = Some(next);
+    // The clock is paused: the deadline is virtual and fires once every task is idle, so a stream
+    // that never ends fails the test instead of hanging it.
+    timeout(Duration::from_secs(600), async {
+        let mut state = Some(feed);
+        while let Some(feed) = state.take() {
+            if let Some((_bytes, next)) = super::super::next_feed_chunk(feed).await {
+                chunks += 1;
+                state = Some(next);
+            }
         }
-    }
+    })
+    .await
+    .expect("the stream must end");
 
     assert!(chunks > 0);
     assert_eq!(lines_of(&recorder, "replay failed").len(), 1);

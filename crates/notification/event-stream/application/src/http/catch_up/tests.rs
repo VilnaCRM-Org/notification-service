@@ -138,10 +138,13 @@ fn describe(item: &FeedItem) -> String {
     }
 }
 
+/// How long a test waits for the feed before it fails: a feed that went wrong must fail a test, not hang it.
+const FEED_DEADLINE: Duration = Duration::from_secs(10);
+
 async fn take(feed: &mut CatchUpFeed, count: usize) -> Vec<String> {
     let mut items = Vec::new();
     while items.len() < count {
-        let item = tokio::time::timeout(Duration::from_secs(60), feed.next())
+        let item = tokio::time::timeout(FEED_DEADLINE, feed.next())
             .await
             .expect("the feed must answer")
             .expect("the feed must not end");
@@ -154,7 +157,7 @@ async fn take(feed: &mut CatchUpFeed, count: usize) -> Vec<String> {
 async fn until_signal(feed: &mut CatchUpFeed) -> Vec<String> {
     let mut items = Vec::new();
     loop {
-        let item = tokio::time::timeout(Duration::from_secs(60), feed.next())
+        let item = tokio::time::timeout(FEED_DEADLINE, feed.next())
             .await
             .expect("the feed must answer")
             .expect("the feed must not end");
@@ -666,7 +669,7 @@ async fn disabled_cursors_leave_the_live_frames_shared() {
 async fn typed_until_signal(feed: &mut CatchUpFeed) -> Vec<(String, bool)> {
     let mut items = Vec::new();
     loop {
-        match tokio::time::timeout(Duration::from_secs(60), feed.next())
+        match tokio::time::timeout(FEED_DEADLINE, feed.next())
             .await
             .expect("the feed must answer")
             .expect("the feed must not end")
@@ -1023,7 +1026,7 @@ fn kafka_record(id: u64) -> TopicRecord {
 async fn typed_frames_until(feed: &mut CatchUpFeed, last: u64) -> Vec<(String, bool)> {
     let mut written = Vec::new();
     loop {
-        let item = tokio::time::timeout(Duration::from_secs(60), feed.next())
+        let item = tokio::time::timeout(FEED_DEADLINE, feed.next())
             .await
             .expect("the feed must answer")
             .expect("the feed must not end");
@@ -1357,13 +1360,19 @@ async fn a_feed_reads_the_store_until_it_is_live_and_the_subscription_after_it()
     assert!(!feed.replaying());
     assert!(matches!(feed.live_step().await, FeedStep::Idle));
     h.live(231);
-    let frame = loop {
-        match feed.live_step().await {
-            FeedStep::Item(FeedItem::Frame(frame)) => break frame,
-            FeedStep::Idle => {}
-            step @ (FeedStep::Item(_) | FeedStep::End(_)) => panic!("unexpected step {step:?}"),
+    let frame = tokio::time::timeout(FEED_DEADLINE, async {
+        loop {
+            match feed.live_step().await {
+                FeedStep::Item(FeedItem::Frame(frame)) => break frame,
+                FeedStep::Idle => {}
+                step @ (FeedStep::Item(_) | FeedStep::End(_)) => {
+                    panic!("unexpected step {step:?}")
+                }
+            }
         }
-    };
+    })
+    .await
+    .expect("the live frame must arrive");
     assert_eq!(frame.id(), "231");
     assert!(frame.json().as_str().contains(r#""cursor":"#));
 }
