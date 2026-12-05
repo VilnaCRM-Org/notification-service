@@ -23,7 +23,7 @@ The cursor, the boundary `P` of the stream and the progress mark `W` are positio
 
 ## Consequences
 
-The history gains three keys per owner and one progress key, a reconcile on every script call, and a rolling deploy stays safe because the body and the four old keys keep their meaning. Clients must store `resumeCursor`, tolerate `retentionGap` and re-list on `410`. The documentation states the order, the late-event rule and that a cursor is complete only for the view that produced it.
+The history gains three keys per owner and one progress key, a reconcile on every script call, and a rolling deploy stays safe because the body and the four old keys keep their meaning (an owner has seven keys now: the four of [ADR 0030](0030-notification-history-is-stored-in-valkey-cluster.md), which names this count in its amendments, and `s`, `k` and `n`). Clients must store `resumeCursor`, tolerate `retentionGap` and re-list on `410`. The documentation states the order, the late-event rule and that a cursor is complete only for the view that produced it.
 
 ## Alternatives rejected
 

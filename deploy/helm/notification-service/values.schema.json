@@ -223,6 +223,14 @@
         "sessionTimeout": {
           "type": "string",
           "pattern": "^([0-9]+(ms|s|m|h))?$"
+        },
+        "progressRefresh": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
+        },
+        "catchUpStoreWait": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))?$"
         }
       }
     },

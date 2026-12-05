@@ -27,6 +27,23 @@ GET {{baseUrl}}/api/notifications?userId=user-42&limit=30
 ### The next page of the list: cursor is the nextCursor of the previous page, ASCII digits only
 GET {{baseUrl}}/api/notifications?userId=user-42&limit=30&cursor=1043
 
+### Catch up after a cursor: 200 with the notifications that arrived after it, oldest first (resumeCursor to store, retentionGap, nextCursor for the next page); the cursor is 0, or a resumeCursor, nextCursor or syncCursor of an earlier answer or a stream, valid for the view (types, projectId, withoutProject) that produced it; 410 for a cursor that is not this user's, forged or expired (one body for the three); 422 for a malformed after, since, types, projectId or withoutProject or a conflict with cursor
+GET {{baseUrl}}/api/notifications?userId=user-42&after=n1.00000000000000ff.1043&limit=30
+
+### Catch up since a time: the notifications whose event occurred at or after it, in arrival order; retentionGap is true for a time older than HISTORY_TTL
+GET {{baseUrl}}/api/notifications?userId=user-42&since=2026-12-01T10:00:00Z&types=order.paid&projectId=p1
+
+### Catch up in the view of a stream that was opened without projectId: withoutProject=true and the same types
+GET {{baseUrl}}/api/notifications?userId=user-42&after=n1.00000000000000ff.1043&types=order.paid&withoutProject=true
+
+### State of a user: 200 with etag, newestCursor and unread, and the ETag header; 304 with no body when If-None-Match holds the current tag (a list of tags, a weak tag and * match)
+GET {{baseUrl}}/api/notifications/state?userId=user-42
+If-None-Match: "d1.00000000000000ff.1043.0.7.2"
+
+### Event stream (SSE) that resumes the notifications after a cursor: the missed notifications with their cursor, the CatchUp signal, then live events; needs userId; an unknown cursor writes the CatchUp status reset and ends the stream; 422 for a malformed cursor or a missing userId, 503 while the history is disabled
+GET {{baseUrl}}/api/events/stream?types=order.paid&userId=user-42&notificationCursor=n1.00000000000000ff.1043
+Accept: text/event-stream
+
 ### Unread count of a user: 200 with the exact number of unread, not deleted notifications; 422, 503 as above
 GET {{baseUrl}}/api/notifications/unread-count?userId=user-42
 
@@ -82,6 +99,24 @@ Content-Type: application/json
 {
   "query": "query ($userId: String!, $limit: Int!) { notifications(userId: $userId, limit: $limit) { items { id type occurredAt read parameters } nextCursor } }",
   "variables": { "userId": "user-42", "limit": 30 }
+}
+
+### GraphQL query: catch up after a cursor, or since a time (after and since are nullable; types, projectId and withoutProject select the view); an unknown cursor is the error code CURSOR_UNKNOWN
+POST {{baseUrl}}/api/graphql
+Content-Type: application/json
+
+{
+  "query": "query ($userId: String!, $after: String) { notifications(userId: $userId, after: $after) { items { id type syncCursor } nextCursor resumeCursor retentionGap } }",
+  "variables": { "userId": "user-42", "after": "n1.00000000000000ff.1043" }
+}
+
+### GraphQL query: the state of a user, with unchanged true when ifNoneMatch holds the current tag
+POST {{baseUrl}}/api/graphql
+Content-Type: application/json
+
+{
+  "query": "query ($userId: String!, $ifNoneMatch: String) { notificationState(userId: $userId, ifNoneMatch: $ifNoneMatch) { etag newestCursor unread unchanged } }",
+  "variables": { "userId": "user-42", "ifNoneMatch": "\"d1.00000000000000ff.1043.0.7.2\"" }
 }
 
 ### GraphQL query: the unread count of a user, the same number as GET /api/notifications/unread-count

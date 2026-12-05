@@ -1,6 +1,6 @@
 # Notification history
 
-The service keeps a per-user history of notifications, so that a client that was away still sees what it missed. A notification is made from an event that other services write to the Kafka topic: the service reads the topic in a consumer group, stores the events of the configured types that are scoped to one user, and serves them back over REST and GraphQL, newest first, with an exact unread count. After every change it writes the new unread count to the topic as an event, so that the open streams of the owner update without polling. The decisions are in [ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md); the delivery path of events does not depend on any of this.
+The service keeps a per-user history of notifications, so that a client that was away still sees what it missed. A notification is made from an event that other services write to the Kafka topic: the service reads the topic in a consumer group, stores the events of the configured types that are scoped to one user, and serves them back over REST and GraphQL, newest first, with an exact unread count. After every change it writes the new unread count to the topic as an event, so that the open streams of the owner update without polling. A client that was away also reads exactly what it missed since a cursor, over REST, GraphQL or a stream that resumes ([Catching up](#catching-up)). The decisions are in [ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md) and [ADR 0031](adr/0031-notification-catch-up-uses-an-arrival-cursor.md); the delivery path of events does not depend on any of this.
 
 ## Contents
 
@@ -9,8 +9,11 @@ The service keeps a per-user history of notifications, so that a client that was
 - [The operations](#the-operations)
 - [The owner parameter and its trust model](#the-owner-parameter-and-its-trust-model)
 - [Pages and the cursor](#pages-and-the-cursor)
+- [Catching up](#catching-up)
 - [The store](#the-store)
 - [The TTL and the cap](#the-ttl-and-the-cap)
+- [The progress mark of the consumer](#the-progress-mark-of-the-consumer)
+- [A rolling deploy](#a-rolling-deploy)
 - [Removal](#removal)
 - [Durability](#durability)
 - [The live unread count](#the-live-unread-count)
@@ -19,7 +22,7 @@ The service keeps a per-user history of notifications, so that a client that was
 
 ## The notification
 
-One notification has five members:
+One notification has five members, and a sixth when it has an arrival key:
 
 | Member | Meaning |
 | --- | --- |
@@ -28,11 +31,12 @@ One notification has five members:
 | `occurredAt` | when the event occurred, RFC 3339 in UTC |
 | `read` | whether the owner marked it read |
 | `parameters` | a JSON object with the allow-listed members of the event `data` |
+| `syncCursor` | the arrival cursor of the notification, valid as `after` for the view it was read in; `null` for a notification stored without a key ([a rolling deploy](#a-rolling-deploy)) |
 
 The service renders no sentence. The CRM turns `type` and `parameters` into text in the language of the user, so the history is the same for every language.
 
 ```json
-{"id": "0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10", "type": "order.paid", "occurredAt": "2026-12-01T10:00:00Z", "read": false, "parameters": {"orderId": "A-1043", "amount": 25}}
+{"id": "0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10", "type": "order.paid", "occurredAt": "2026-12-01T10:00:00Z", "read": false, "parameters": {"orderId": "A-1043", "amount": 25}, "syncCursor": "n1.00000000000000ff.1043"}
 ```
 
 ## What is stored
@@ -45,7 +49,7 @@ The history stores nothing until `HISTORY_EVENT_TYPES` names a type. A record be
 4. it is not older than `HISTORY_TTL`;
 5. the notification is not stored already (a replayed or duplicate event changes nothing), and, when the owner already holds `HISTORY_CAP` newer notifications, it is not among the newest ones.
 
-The `projectId` is not stored. The type `notification.unread-count`, which the service writes itself, is never stored, so the service cannot feed itself.
+The `projectId` is stored beside the notification, never in its body, so that a catch-up can apply the view of a request ([Catching up](#catching-up)). The type `notification.unread-count`, which the service writes itself, is never stored, so the service cannot feed itself.
 
 Only the members of `data` that the entry of the type lists are copied into `parameters`, and only when the value is a string of at most 256 characters, a number or a boolean. Everything else of `data` is dropped. An entry is `<type>` (no parameters) or `<type>:<member>+<member>`, for example `HISTORY_EVENT_TYPES=order.paid:orderId+amount,user.created`. A record is skipped and counted, never stored, when its parameters exceed 4096 bytes, when a copied string holds a control character other than tab, line feed and carriage return. The reasons are the label `reason` of `notification_history_skipped_total` ([operations.md](operations.md#metrics)): `not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate` and `over_cap`.
 
@@ -57,7 +61,9 @@ Every operation takes the required parameter `userId` and acts on the notificati
 
 | Operation | REST | GraphQL | Answer |
 | --- | --- | --- | --- |
-| List a page | `GET /api/notifications?userId=&cursor=&limit=` | `notifications(userId, cursor, limit)` | `{"items": [..], "nextCursor": "1043"}` |
+| List a page | `GET /api/notifications?userId=&cursor=&limit=` | `notifications(userId, cursor, limit)` | `{"items": [..], "nextCursor": "1043", "resumeCursor": "n1.00000000000000ff.1043", "retentionGap": false}` |
+| Catch up | `GET /api/notifications?userId=&after=&since=&types=&projectId=&withoutProject=&limit=` | `notifications(userId, after, since, types, projectId, withoutProject, limit)` | the same page, oldest arrival first ([Catching up](#catching-up)) |
+| Read the state | `GET /api/notifications/state?userId=` with `If-None-Match` | `notificationState(userId, ifNoneMatch)` | `{"etag": "\"d1....\"", "newestCursor": "n1.00000000000000ff.1043", "unread": 2}`, or 304 with no body |
 | Count the unread | `GET /api/notifications/unread-count?userId=` | `unreadNotificationCount(userId)` | `{"unread": 2}` |
 | Mark one read | `PUT /api/notifications/{id}/read?userId=` | `markNotificationRead(id, userId)` | 204 |
 | Mark all read | `POST /api/notifications/mark-all-read?userId=` | `markAllNotificationsRead(userId)` | 204 |
@@ -78,13 +84,41 @@ The owner of a notification is the `userId` of its event: 1 to 128 characters of
 
 A page holds `items`, newest first, and `nextCursor`, which is `null` on the last page. `limit` is 1 to 100 and defaults to 30. The cursor is opaque to a client: pass the `nextCursor` of the last page as `cursor` to read the next one. It is the score of the last item of the page, a position in the order of the list and not an offset, so a notification that arrives between two requests does not shift the pages and no notification is listed twice. The order is newest first by `occurredAt` (kept with millisecond precision); notifications of the same millisecond keep the order in which they arrived. The pages together hold every stored, not deleted notification of the owner exactly once, at most `HISTORY_CAP` of them.
 
-A client that opened after an absence lists from the first page until `nextCursor` is `null`; it sees each missed notification of a stored type once, from the last `HISTORY_TTL`, and at most the newest `HISTORY_CAP`. This is the list operation of the history, not the catch-up of the event stream: a stream resumes from the topic with `Last-Event-ID` ([streaming protocol](streaming-protocol.md)) and is bounded by the retention of the topic.
+A client that opened after an absence lists from the first page until `nextCursor` is `null`; it sees each missed notification of a stored type once, from the last `HISTORY_TTL`, and at most the newest `HISTORY_CAP`. This is the list operation of the history. To read exactly what a client missed since it last looked, use the catch-up below: a stream resumes events from the topic with `Last-Event-ID` ([streaming protocol](streaming-protocol.md)) and is bounded by the retention of the topic, and resumes notifications from the history with `notificationCursor`.
+
+## Catching up
+
+The list is browsing: newest first, by `occurredAt`. A client that was away needs another thing, every notification it has not seen, once, and the list cannot give it: a late event, whose `occurredAt` is older than a notification the client holds, sorts below the client's position, so a page walk from that position would never return it. The catch-up therefore has an order of its own.
+
+**Two orders.** The list stays as it was, newest first by `occurredAt`, with its `cursor`. The catch-up is oldest first by **arrival**, the order of the Kafka ids of the notifications of the owner: the key of a notification is the id of its record, `offset + 1`, the same number a stream uses as event id. A late event has a higher id than anything the client holds, so the next `after` returns it. A client that wants time order sorts by `occurredAt` itself. The history rules still decide what is stored: a late event older than `HISTORY_TTL`, or at or below the trim watermark, is skipped as `expired` or `over_cap`, and what is not stored is not caught up. A mark or a delete of a notification the client holds does not move its key, so the client learns read state from [the state route](#catching-up) and lists again.
+
+**The cursor.** `after` takes `0` (every kept notification, oldest first) or a cursor from an earlier answer: `n1.<epoch>.<key>`, with the epoch as 16 lower-case hexadecimal digits and the key in decimal. Treat it as opaque. The epoch is a random number that the owner's keys hold, so a cursor works only against the keys of its owner: another user's cursor, a forged one and one whose keys expired give the same answer, the 410 problem `The cursor is unknown.` with the detail `The cursor does not belong to this user or is no longer valid; list the notifications from scratch.`, byte for byte, and a cursor that does not match the grammar is a 422 violation `format` on `after`. A client stores `resumeCursor`: that of the first page of a list (the newest cursor of the owner, `null` for an owner with no notification yet), and that of the last page of a catch-up (the cursor of the last item, or the cursor it sent when the page is empty). It also stores the `cursor` of a stream frame and of the `CatchUp` signal ([streaming protocol](streaming-protocol.md#catching-up-a-notification-client)). A cursor is complete only for the view that produced it: the same `types` and `projectId` (or `withoutProject`) on REST and on the stream, so a client that changes its view lists from scratch.
+
+**`after` and `since`.** `after` returns the notifications that arrived after the cursor. `since` is an RFC 3339 time in UTC and returns the notifications whose event occurred at or after it, in arrival order; a client that has no cursor uses it, or lists once and takes the `resumeCursor` of the first page. Given together, the catch-up starts after the cursor and keeps only the notifications from the time on. A page holds at most `limit` notifications (1 to 100, default 30); `nextCursor` is the `after` of the next call (with the same `since`) when another page exists, otherwise `null`. A page that is filtered to nothing still has a `resumeCursor`: that of the last notification the walk examined. The walk touches at most `HISTORY_CAP` entries. The `cursor` of the list with `after` or `since` is the 422 violation `conflict`.
+
+**The view.** A catch-up can name `types` (comma-separated, 1 to 100 names; absent means every stored type), `projectId` and `withoutProject`, and returns what a stream of that view would deliver: a notification stored with a `projectId` reaches only a request with the same `projectId`; one stored without reaches every request of the owner. Without `projectId` and `withoutProject` the view is `all` projects. `withoutProject=true` is the user-only view, the view of a stream opened without `projectId`: to reuse the cursor of such a stream the client sends `withoutProject=true` and the same `types`; `withoutProject=false` is the same as absent. `projectId` with `withoutProject=true` is the 422 violation `conflict` on `withoutProject`, and `types`, `projectId` or `withoutProject=true` without `after` or `since` is `conflict` on the first of them.
+
+**The retention signal.** `retentionGap` says that a notification the client has not seen may be gone: the cap, the trim or the TTL removed a live notification whose key is above the cursor. The answer still lists what remains after the cursor, so a client shows it and lists from scratch only when it needs completeness. A `since` older than `now - HISTORY_TTL` normally reports a gap. The flag is also true while the owner holds a notification without a key ([a rolling deploy](#a-rolling-deploy)), and a conservative gap can come from an old pod that trims a tombstone. A list never has a gap: `retentionGap` is `false` for it.
+
+**The state route.** `GET /api/notifications/state?userId=` is the one route with a digest: it returns `{"etag", "newestCursor", "unread"}`, the header `ETag` (a strong tag over the epoch, the highest key, the retention floor, a revision and the unread count) and `Cache-Control: private, no-cache`. A request whose `If-None-Match` holds the current tag, in a list of tags, as a weak tag or as `*`, is answered 304 with no body, so a client that polls costs one script call and no body. The revision rises whenever something a client can see changes: a stored notification, a mark that flipped a notification to read, a mark all that cleared an unread, a delete, and every removal by the TTL, the cap or the reconcile; a replayed duplicate, a repeated mark and an empty mark all change nothing. The list carries no `ETag` and answers no 304, because its page depends on `cursor`, `limit`, `after` and `since`, which the digest does not cover. GraphQL has `notificationState(userId, ifNoneMatch)` with the members `etag`, `newestCursor`, `unread` and `unchanged`. No log entry holds a tag. The browser can send `If-None-Match` and read `ETag` when the origin is allowed ([browser access](streaming-protocol.md#browser-access)).
+
+**A worked example.** An owner `user-42` has five notifications and the client stored `resumeCursor` of the first page of the list, say `n1.5c1d0e2f9a4b7c31.5`. Four more arrive while the client is away (keys 6 to 9). Back online, the client asks for what it missed on any node:
+
+```http
+GET /api/notifications?userId=user-42&after=n1.5c1d0e2f9a4b7c31.5
+```
+
+```json
+{"items": [{"id": "..6", "syncCursor": "n1.5c1d0e2f9a4b7c31.6"}, {"id": "..7"}, {"id": "..8"}, {"id": "..9", "syncCursor": "n1.5c1d0e2f9a4b7c31.9"}], "nextCursor": null, "resumeCursor": "n1.5c1d0e2f9a4b7c31.9", "retentionGap": false}
+```
+
+Exactly the notifications 6 to 9 come, once, oldest first (the items are shortened here to their ids and ends), and the client stores the new `resumeCursor`. The same call over GraphQL, `notifications(userId: "user-42", after: "n1.5c1d0e2f9a4b7c31.5") { items { id } resumeCursor retentionGap }`, returns the same page. A stream opened with `notificationCursor=n1.5c1d0e2f9a4b7c31.5` writes the four notifications with their cursors, the `CatchUp` signal, and then live events, and a notification that arrives during the replay is written once. The scenarios of `features/notification_catch_up.feature` run this and the other cases against the real cluster and brokers, with a second node.
 
 ## The store
 
 The store is a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md)), reached with the `redis` crate through the seed URLs of `VALKEY_URLS` (comma-separated, all `redis://` or all `rediss://`, user and password in the URL). The client connects on first use and follows `MOVED` and `ASK` itself. Every call is bounded by `VALKEY_COMMAND_TIMEOUT` and the connect by `VALKEY_CONNECT_TIMEOUT`. A slot move while one master is frozen (unresponsive with its connections open, or with its packets dropped) is a known, bounded transient of the cluster client: it stops dispatching during the slot refresh after `MOVED`, which pings the existing connection (`VALKEY_COMMAND_TIMEOUT`), reconnects (the connect limit of the node) and pings again, so calls for the owners of the healthy masters can answer 503 for at most 2 × `VALKEY_COMMAND_TIMEOUT` + min(`VALKEY_CONNECT_TIMEOUT`, `VALKEY_COMMAND_TIMEOUT`/2), which is 2.5 s with the defaults; lowering `VALKEY_COMMAND_TIMEOUT` shrinks it, and a stopped master, which refuses the connection, causes none (see [operations](operations.md#valkey-outage)).
 
-**One owner is one hash slot.** For the owner `o` the history keeps four keys, `nh:{o}:z`, `nh:{o}:b`, `nh:{o}:u` and `nh:{o}:w`. The owner grammar holds no `{` or `}`, so the owner is always the whole hash tag, and the four keys lie on the same slot and so on the same master. Every operation is one Lua script (or a single `DEL`) over the keys of one owner, so no command crosses a slot and the cluster never answers `CROSSSLOT`. A batch of the consumer with several owners runs one script per owner. Nothing in the code scans or lists keys.
+**One owner is one hash slot.** For the owner `o` the history keeps seven keys, `nh:{o}:z`, `nh:{o}:b`, `nh:{o}:u`, `nh:{o}:w` (the four of the list) and `nh:{o}:s`, `nh:{o}:k` and `nh:{o}:n` (the arrival index of the catch-up). The owner grammar holds no `{` or `}`, so the owner is always the whole hash tag, and the seven keys lie on the same slot and so on the same master. Every operation is one Lua script (or a single `DEL`) over the keys of one owner, which it names in `KEYS`, so no command crosses a slot and the cluster never answers `CROSSSLOT`. The one other key, `nh:{progress:<group>}`, is read and written by commands that touch it alone ([the progress mark](#the-progress-mark-of-the-consumer)). A batch of the consumer with several owners runs one script per owner. Nothing in the code scans or lists keys.
 
 | Key | Type | Holds |
 | --- | --- | --- |
@@ -92,6 +126,12 @@ The store is a Valkey Cluster ([ADR 0030](adr/0030-notification-history-is-store
 | `nh:{o}:b` | hash | id to body: `occurredAt`, the type code and the parameters in a versioned text record; the empty string is the tombstone of a deleted notification |
 | `nh:{o}:u` | set | the ids of the unread notifications, so that the count is one `SCARD` and mark all is one `DEL` |
 | `nh:{o}:w` | hash | the trim watermark: the field `m` is the highest score that the cap or the prune ever removed, and the other fields are the ids removed in its millisecond, at most the cap of them; an id that is not stored is `over_cap` when its millisecond is before `m` or it is one of those ids. When one more id would pass the cap, the whole millisecond is closed instead: `m` becomes its last score, the ids are dropped, and every id of that millisecond that is not stored is `over_cap`. A score is never moved, and a newcomer of a millisecond whose 2048 tie-breaks are used up is `over_cap` too |
+
+| `nh:{o}:s` | sorted set | the ids of the notifications, scored by their arrival key (the Kafka id, `offset + 1`); a notification stored without a key has the score 0 and is never returned by a cursor |
+| `nh:{o}:k` | hash | id to the `projectId` of the event, only for events that have one |
+| `nh:{o}:n` | hash | `e` the epoch of the cursors of the owner, `h` the highest key stored, `f` the retention floor (the highest key of a live notification that the cap, the trim, the TTL prune or the reconcile removed) and `r` the revision of the state digest |
+
+Every script reconciles `s` with `z` on every call, after the prune: a member of `z` that `s` lacks was stored by a pod without the index and enters `s` with the score 0, and a member of `s` that `z` lacks was trimmed or pruned by an older script and raises `f`. The key `n` expires after the larger of 7 days and `HISTORY_TTL` plus one day, refreshed by every script that writes, so the epoch outlives the other keys of an idle owner and an open stream keeps a valid epoch. When `n` expires while `s` lives, the next call creates a new epoch and every cursor of the old one is unknown; when `s` is gone while `h` is not, everything that was stored counts as removed. The key of a notification is the Kafka id, never a counter or a clock, so it survives a failover of Valkey that loses writes. The topic has one partition ([ADR 0015](adr/0015-one-topic-one-partition.md)), which is what makes the key increasing; more partitions would need the producer keyed by `userId` and the partition in the cursor ([ADR 0031](adr/0031-notification-catch-up-uses-an-arrival-cursor.md)). A consumer that overlaps with another member of its group could store an older key after a newer one: the ingest script sees a key below `h`, raises the floor to `h + 1` and the revision, and every client with a cursor lists from scratch.
 
 A body that does not decode is left out of the page and counted as `invalid`, never a 500. There is no schema and no migration.
 
@@ -104,9 +144,22 @@ An event whose `occurredAt` is more than 5 minutes ahead of the clock of the ser
 - A record older than the TTL is skipped when it arrives (`expired`), so a replay of an old topic never brings back an expired notification.
 - Every script of an owner removes the entries whose `occurredAt` is older than the TTL before it reads or writes, so a notification is never shown, counted or marked after its `occurredAt` plus the TTL, even when Valkey has not expired the keys yet.
 - A store trims the owner to the cap, lowest scores first, and removes the trimmed ids from the body hash and the unread set. A notification that is older than the newest `HISTORY_CAP` is skipped as `over_cap`.
-- A store sets the Valkey `EXPIRE` of the four keys to the TTL, so an owner that nobody touches again leaves no key behind.
+- A store sets the Valkey `EXPIRE` of the keys to the TTL (the hash `n` lives longer, as above), so an owner that nobody touches again leaves no key behind.
 
 A client that was away for longer than the TTL therefore sees nothing older, and an owner with more than `HISTORY_CAP` notifications in the TTL period sees the newest ones. Sizing, at about 100 notifications of at most 4 KiB for an active owner, is in [`operations.md`](operations.md#notification-history).
+
+## The progress mark of the consumer
+
+A stream that resumes from a cursor replays the history up to the position that the history consumer has stored, and then goes on from the topic. To know that position the consumer records its progress in `nh:{progress:<group>}` after every round, an idle one included: the committed offset while a polled batch is not committed yet, and the position of the consumer after an empty poll, which passes transaction markers and aborted records. The write is coalesced to one per 100 ms, keeps the maximum, and an unchanged value is rewritten every `HISTORY_PROGRESS_REFRESH` (default 1 second); the key expires after three times that period, so a stopped consumer reads as a missing mark. The group is in the name, so two groups never share a mark. A stream waits for the mark to reach the position of its node for at most `CATCH_UP_STORE_WAIT` (default 3 seconds, longer than the refresh) and then replays up to the mark it read; a missing mark, or one below the memory window, makes the stream `behind` and it goes on live ([streaming protocol](streaming-protocol.md#catching-up-a-notification-client)). **After an operator resets the offsets of the group, delete the key** `nh:{progress:<group>}`: the mark keeps the maximum while writers refresh it, so it would otherwise stay above the reset position ([operations](operations.md#the-catch-up)).
+
+## A rolling deploy
+
+Old pods run the scripts of [ADR 0030](adr/0030-notification-history-is-stored-in-valkey-cluster.md): four keys and the body of codec version 1. New pods keep that body and those four keys as they were, so an old pod reads everything a new pod writes, and a new pod finds what an old pod stored or removed through the reconcile on every call. Two effects remain until the old pods are gone:
+
+- A notification that an old pod stored has **no key**. It is listed, counted and found by `since` without `after`, but it is never returned by `after` (the origin `0` included) or by a stream replay, and `retentionGap` is true while it lives, so the client is told to list from scratch. It ages out within `HISTORY_TTL`, so for up to that long after the rollout every client that reconnects lists again.
+- An old pod that trims a tombstone makes the reconcile raise the floor for a key that nobody lost: a spurious but conservative gap.
+
+No owner needs a migration: an owner that never had an index gets its epoch and `h` 0 on first contact.
 
 ## Removal
 

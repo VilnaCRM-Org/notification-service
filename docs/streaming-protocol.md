@@ -12,6 +12,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 - [Clients that accept no data](#clients-that-accept-no-data)
 - [Delivery guarantee](#delivery-guarantee)
 - [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)
+- [Catching up a notification client](#catching-up-a-notification-client)
 - [Scoped subscriptions](#scoped-subscriptions)
 - [No subscriber authorization](#no-subscriber-authorization)
 - [Browser access](#browser-access)
@@ -61,13 +62,15 @@ The members appear in this order. The envelope has two more members, the optiona
 
 | Route | Transport | `types` |
 | --- | --- | --- |
-| `GET /api/events/stream?types=<a,b,...>[&userId=<id>][&projectId=<id>]` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
-| `GET /api/events/ws[?types=<a,b,...>&userId=<id>&projectId=<id>]` (every parameter optional; the first one present follows the `?`, for example `/api/events/ws?userId=u1`) | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
+| `GET /api/events/stream?types=<a,b,...>[&userId=<id>][&projectId=<id>][&notificationCursor=<cursor>]` | Server-Sent Events, `text/event-stream` | required: 1 to 100 names |
+| `GET /api/events/ws[?types=<a,b,...>&userId=<id>&projectId=<id>&notificationCursor=<cursor>]` (every parameter optional; the first one present follows the `?`, for example `/api/events/ws?userId=u1`) | WebSocket, upgrade to 101 | optional: 0 to 100 names; the client adds and removes types at run time |
 
 Parameters, on both routes:
 
 - `types`: comma-separated event type names. A repeated name counts once; the limit of 100 counts distinct names. The stream delivers every event of a listed type and no event of another type.
 - The cursor, in the request header `Last-Event-ID` or the query parameter `lastEventId`. Each carrier that is present must hold a cursor, also when the other one does: a malformed `lastEventId` beside a valid header is refused (see [Answers before a stream opens](#answers-before-a-stream-opens)). When both hold a cursor the header wins: the stream resumes after the cursor of the header. A browser `EventSource` sends the header by itself when it reconnects after a stream ended, beside the `lastEventId` of its URL; a browser `WebSocket` cannot set headers and uses the parameter.
+
+- `notificationCursor`, optional, needs `userId`: the arrival cursor of the notification history, `0` for the origin or a `resumeCursor`, `nextCursor`, `syncCursor`, stream `cursor` or `CatchUp` cursor that the client stored. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its `cursor`, then the `CatchUp` signal, then live events. The GraphQL subscription has the argument of the same name. It is separate from the event cursor above and the two combine (see [Catching up a notification client](#catching-up-a-notification-client)).
 
 A request without a cursor receives live events only: those with an id above the position the node had read when it registered the subscription. A request with a cursor receives every retained event of its types above the cursor, in id order, then live events, with no gap and no duplicate between the phases. The replay runs inside the stream after it opened: no answer before the stream opens depends on a read from Kafka (see [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)).
 
@@ -87,6 +90,8 @@ Every refusal is a problem document (RFC 9457, `application/problem+json`) and o
 | 4 | SSE, WebSocket, GraphQL GET | 400 | type `about:blank`, `detail` the parser text, which names the parameter | the query string cannot be read: `types` is missing on the SSE route, or a parameter is given twice on the SSE or the WebSocket route; on the GraphQL path, the percent-encoding or the UTF-8 is invalid, `query` is missing, or one of `query`, `operationName`, `variables` and `extensions` is given twice (an unknown parameter is ignored, also when repeated) |
 | 5 | SSE, WebSocket, GraphQL GET | 422 | type `/problems/validation-failed`, one entry in `violations` | on the SSE and the WebSocket route, with `propertyPath` `types`: `types` is empty or holds an empty name (`code` `required`), a name that is not an event type name (`code` `length` or `pattern`), or more than 100 distinct names (`code` `max_items`); a name of the request is never echoed; or with `propertyPath` `userId` or `projectId`: the id is empty or longer than 128 characters (`code` `length`) or holds a character outside `A-Z a-z 0-9 . _ : -` (`code` `pattern`), one entry for each faulty parameter, which never holds the value (the types are checked before the scope, the scope before the cursor; a parameter given twice is the 400 of row 4). On the GraphQL path, with `propertyPath` `variables` or `extensions` and `code` `format`: the parameter is present and is not a JSON-encoded object; then, one entry per parameter, with `propertyPath` `query` or `operationName` and `code` `length`: `query` is longer than 4 096 characters or `operationName` longer than 128 |
 | 6 | SSE, WebSocket | 400 | type `about:blank`, `detail` `Last-Event-ID must be a decimal unsigned 64-bit integer` or `lastEventId must be a decimal unsigned 64-bit integer` | a carrier of the cursor that is present does not hold a decimal unsigned 64-bit integer (empty, text, a sign, blank, overflow); the detail names that carrier. The header is checked before the parameter, and a malformed parameter is refused also beside a valid header |
+| 6a | SSE, WebSocket | 422 | type `/problems/validation-failed`, one entry in `violations` | `notificationCursor` is not `0` or `n1.`, 16 hexadecimal digits and a key (`propertyPath` `notificationCursor`, `code` `format`), or `userId` is missing beside it (`propertyPath` `userId`, `code` `required`); a value of the request is never echoed. On the GraphQL path the same faults are validation error results inside the stream, like the other arguments |
+| 6b | SSE, WebSocket | 503 | type `about:blank`, `detail` `the notification catch-up is unavailable` | the request names `notificationCursor` while the notification history is disabled (`VALKEY_URLS` unset); a GraphQL subscription answers it as an error result with the code `SERVICE_UNAVAILABLE` inside the stream |
 | 7 | SSE, WebSocket, GraphQL subscription | 503 | type `about:blank`, `detail` `the node is shutting down` | the node is stopping |
 | 8 | SSE, WebSocket, GraphQL subscription | 503 | type `about:blank`, `detail` `the node is starting` | the node has not yet read to the end of the topic once since it started, or cannot reach its broker or its topic at start |
 | 9 | SSE, WebSocket, GraphQL subscription | 503 | type `about:blank`, `detail` `the node is at its subscriber capacity` | the node already holds `MAX_SUBSCRIBERS` streams, of every transport together |
@@ -96,7 +101,7 @@ Before every row, the HTTP server answers some requests itself with a bare statu
 
 The 65 534-byte limit is that of HTTP/1.1. On a cleartext HTTP/2 connection to the service, the HTTP/2 layer applies its own header limit instead, by default 16 KiB for the whole header list, the path included, and answers a larger one with its own 431 before the service sees it (read from the sources of the HTTP server, not measured on a node). A document at its bounds does not always fit there, so a GET with a long document reaches the service over HTTP/1.1, as the edge proxy's connections to the service can (see [`operations.md`](operations.md)), or the document goes in the POST form.
 
-On the GraphQL path, the checks that the table leaves out run inside the event stream, between the transport problems and the 503: a document error, a breach of the one-root-field rule, invalid `types` and a malformed cursor are answered as an error result (see [Error results inside a GraphQL stream](#error-results-inside-a-graphql-stream)). A GraphQL query is never answered with a 503 of rows 7 to 9. A GraphQL request whose head is not decided within `HTTP_REQUEST_TIMEOUT` gets the 503 problem `The request exceeded its time budget.` (see [The head and the blocks](#the-head-and-the-blocks)).
+On the GraphQL path, the checks that the table leaves out run inside the event stream, between the transport problems and the 503: a document error, a breach of the one-root-field rule, invalid `types` and a malformed cursor are answered as an error result (see [Error results inside a GraphQL stream](#error-results-inside-a-graphql-stream)). A GraphQL query is never answered with a 503 of rows 6b to 9. A GraphQL request whose head is not decided within `HTTP_REQUEST_TIMEOUT` gets the 503 problem `The request exceeded its time budget.` (see [The head and the blocks](#the-head-and-the-blocks)).
 
 A 503 is safe to retry on any node. A 400, 403, 413, 414, 415 or 422 is a fault of the request and is not retried (see [Reconnecting](#reconnecting)).
 
@@ -133,6 +138,8 @@ data: {"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"user.created","occurr
 ```
 
 The frame is valid JSON for every event, also for strings with quotes, backslashes, control characters and characters outside the Basic Multilingual Plane. The ids of one connection strictly increase.
+
+**Catch-up frames.** With `notificationCursor` the frames of the missed notifications come first, then the text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}` (or the status `behind` with the cursor to keep, or `{"catchUp":{"status":"reset"}}` followed by the close code 1000 for an unknown cursor); a store that cannot be read closes the connection with 1011. The event object of a frame of a kept type for the user then carries `"cursor"` as its last member. The `cursor` member stops after the first subscribe or unsubscribe command on the connection, because the view of the connection then changes, and a type added by a command never replays. See [Catching up a notification client](#catching-up-a-notification-client).
 
 **Client commands.** The client changes the set of types of its connection with text frames:
 
@@ -212,6 +219,35 @@ Replays from Kafka are limited per node: at most `EVENT_REPLAY_PERMITS` replays 
 
 **A recreated topic.** Cursors belong to one topic. When the topic is deleted and created again under the same name, its offsets start again from zero, and the cursors clients hold no longer name the same events. A cursor above the end of the new topic is clamped to that end, so such a client receives every later event of the new topic and none of the events it missed. Operators restart every node after they recreate the topic (see [`operations.md`](operations.md)); clients reload their state through the owning service.
 
+## Catching up a notification client
+
+A client that shows the notifications of a user ([notification history](notification-history.md)) has to learn what it missed while it was away, exactly once, and then follow live events. The history gives it a cursor in the arrival order of the notifications, `n1.<epoch>.<key>`, opaque to the client, and three ways to use it: REST and GraphQL `after`, and the stream parameter `notificationCursor`.
+
+**The algorithm.**
+
+1. Store the last `resumeCursor` (of a catch-up page or of the first page of a list) or `cursor` (of a replayed or live frame, or of the `CatchUp` signal) that the client has shown.
+2. On reconnect, call `GET /api/notifications?userId=..&after=<cursor>` (or the GraphQL query) until `nextCursor` is `null`, or open the stream with `notificationCursor=<cursor>`. The stream writes the missed notifications in arrival order, each with its `cursor`, then the `CatchUp` signal, then live events, and writes nothing twice.
+3. With no cursor, use `since=<time>`, or list once and take the `resumeCursor` of the first page.
+4. On the signal `behind` (on GraphQL an `Event` of type `CatchUp`, whose `id` must not be used as `lastEventId` unless a frame with that id was written before it), the history of the node is behind its topic: the stream goes on live without cursors. Keep the cursor, remove repeats by the envelope `id` and retry the catch-up with back-off.
+5. On `410` (or the signal `reset`) or on `retentionGap` true, list from scratch: the cursor is unknown, or a notification the client has not seen may be gone. `retentionGap` is also true while notifications stored by an old pod without a key live, until `HISTORY_TTL` has passed, and a `since` older than the TTL cutoff normally reports a gap.
+6. Before a list, check the state route with `If-None-Match`: a 304 says nothing a client can see changed.
+
+**One view.** A cursor is complete only for the view that produced it, `types` and `projectId`, the same on REST and on the stream, so a client that changes its view lists from scratch. On REST an absent `projectId` means every project: to reuse the cursor of a stream opened without `projectId`, the client sends `withoutProject=true` and the same `types`. On WebSocket the `cursor` member of the frames stops after the first subscribe or unsubscribe command on the connection.
+
+**The phases of a stream.** The stream waits until the progress mark of the history consumer reaches the position of its node, at most `CATCH_UP_STORE_WAIT`; replays the stored notifications of the user after the cursor, up to the position it waited for, that match the view; writes the `CatchUp` signal; and resumes the subscription above that position through the window, Kafka and live path. Every event at or below the boundary is in the store and every event above it comes from the subscription, so a notification that arrives during the replay is written once, whichever side it falls on. `Last-Event-ID` and `lastEventId` stay validated and are the starting floor of the connection: no frame with an id at or below it is written. A browser `EventSource` that reconnects by itself with the same URL, and so with the stale `notificationCursor`, is safe because `Last-Event-ID` is the floor and nothing is repeated.
+
+**The frames.**
+
+| What | SSE | WebSocket |
+| --- | --- | --- |
+| a replayed notification | `id:` the arrival key, `event:` the type, `data:` `{"id":"<envelope id>","type":"..","occurredAt":"..","data":{<stored parameters>},"cursor":"n1.."}` | the same object as `data` of the usual frame |
+| a live notification of a kept type for the user | the usual frame, with `"cursor":"n1.."` as the last member of the event object | the same |
+| `live` | `event: CatchUp`, `data: {"status":"live","retentionGap":false,"cursor":"n1.."}`, no `id` line | `{"catchUp":{"status":"live","retentionGap":false,"cursor":"n1.."}}` |
+| `behind` | `event: CatchUp`, `data: {"status":"behind","cursor":"n1.."}` | `{"catchUp":{"status":"behind","cursor":"n1.."}}` |
+| `reset` | `event: CatchUp`, `data: {"status":"reset"}`, then the stream ends | `{"catchUp":{"status":"reset"}}`, then close 1000 |
+
+A replayed frame holds the stored parameters of the notification only, the members that `HISTORY_EVENT_TYPES` allow-lists, not the whole `data` of the event; a live frame holds the whole `data`. The `cursor` of the signal after a replay is that of the last notification replayed, or the one given when nothing was replayed, never the newest of the owner, so a client stores it and misses nothing. A store that cannot be reached ends the stream without a frame (SSE and GraphQL: the response ends; WebSocket: close 1011), and the client reconnects with its cursor. The metrics are `notification_catch_up_streams_total` and `notification_catch_up_frames_total` ([operations](operations.md#the-catch-up)).
+
 ## Scoped subscriptions
 
 A subscription can ask for the events of one user and of one project. Services that publish decide which events go to the topic; a frontend subscribes for the types it wants, for a user id and a project id. The API gateway authorizes that subscription; the service only filters.
@@ -257,7 +293,7 @@ Every event written to the topic can therefore reach every subscriber of its typ
 
 The responses without these headers are those that the HTTP server answers itself, before the service sees the request: on an HTTP/1.1 connection, the bare 414 of a request-target longer than 65 534 bytes (maintainer decision M6), and the bare 400 and 431 of its parser for a malformed request head or a head of more than 100 header fields (see [Answers before a stream opens](#answers-before-a-stream-opens)).
 
-With a list or `*` the service answers every preflight `OPTIONS` request itself with 200, the methods `GET` and `POST`, the request headers `Content-Type` and `Last-Event-ID` and a maximum age of 600 seconds. No credentials are allowed and no response header is exposed, so a page creates its `EventSource` without `withCredentials`. An entry is compared byte for byte with the `Origin` header, which a browser sends in lower case, with the scheme, the host and a port other than the default one.
+With a list or `*` the service answers every preflight `OPTIONS` request itself with 200, the methods `GET` and `POST`, the request headers `Content-Type`, `Last-Event-ID` and `If-None-Match` and a maximum age of 600 seconds. No credentials are allowed and the only response header exposed is `ETag`, which the state route of the [notification history](notification-history.md#catching-up) answers with, so a page can read it and send it back in `If-None-Match`; it creates its `EventSource` without `withCredentials`. An entry is compared byte for byte with the `Origin` header, which a browser sends in lower case, with the scheme, the host and a port other than the default one.
 
 A request without an `Origin` header is never restricted, on any route. The list is a rule for browsers, not an authorization: any client that does not run in a browser can subscribe to every type (see [No subscriber authorization](#no-subscriber-authorization)).
 
@@ -524,6 +560,8 @@ The schema has a mutation root since [ADR 0030](adr/0030-notification-history-is
 The cursor has two carriers: the `Last-Event-ID` request header, which both forms read, and the `lastEventId` argument, written in the document or passed through a variable. A `lastEventId` that is `null` or a variable that is left out is no carrier. Every carrier that is present must hold a cursor: a malformed `lastEventId` is refused also beside a valid header. When both hold a cursor, the header wins, as on the REST streaming routes: a browser `EventSource` reconnects with its original URL, whose document may still hold an old argument, and with a newer header.
 
 A subscription with the cursor `c` receives every retained event of its types with an id above `c`, in id order, then live events, with no gap and no duplicate between the phases, exactly as on the REST streaming routes: from the window, from Kafka, or after the wait of a cursor ahead of the node, with the replay floor and the clamp to the end of the topic (see [Opening a stream](#opening-a-stream) and [Resume, the window and the replay floor](#resume-the-window-and-the-replay-floor)). A subscription without a cursor receives live events only, and the cursor `0` replays every retained event. All the types of a GraphQL subscription are named in its request, so its cursor replays every type it holds. On one connection the ids of the results strictly increase, also after the subscriber fell behind and caught up: no id is written twice, and no id at or below the cursor is written. A query ignores the header.
+
+**`notificationCursor`.** The subscription `events(types, userId, projectId, lastEventId, notificationCursor)` takes the argument `notificationCursor` (it needs `userId`; a malformed value or a missing `userId` is the validation error result `format` or `required` on that argument). The results of the missed notifications come first, each an `Event` whose `data` is the event object with its `cursor`, then the live results. A store that is behind is one `Event` result whose `type` is `CatchUp` (the name has an upper-case letter, so it is never an event type) and whose `data` is `{"status":"behind","cursor":"<the cursor given>"}`; its `id` is the id of the last event written on the connection, the decimal of the floor of the connection, or `"0"` when nothing was written, so a client must not use the `id` of a `CatchUp` event as `lastEventId` unless a frame with that id was written before it. An unknown cursor is one error result with the code `CURSOR_UNKNOWN` and the text of the 410 problem of the history, followed by `complete`. A GraphQL client takes `retentionGap` from the queries `notifications` and `notificationState` of the history. See [Catching up a notification client](#catching-up-a-notification-client).
 
 ### Keep-alive and the end of a GraphQL stream
 
