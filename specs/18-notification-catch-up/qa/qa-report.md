@@ -255,3 +255,130 @@ QA-R1: defects=1 (blockers=0 majors=0 minors=1)
 ## QA-1 resolution
 
 Fixed in commit 4796392 (`fix(#18): publish the 2^53-1 limit of the cursor key`). The limit of 9007199254740991 stays; the REST and GraphQL descriptions, both violation messages (`after` and `notificationCursor`), the contract snapshots, `docs/notification-history.md` and `docs/streaming-protocol.md` (row 6a) now state it. Tests refuse 9007199254740992 with the new message and accept 9007199254740991 on REST, SSE and WebSocket. TC-REST-18 and TC-SSE-07b pass against the new text.
+
+## Round 2 (QA-R2)
+
+Item: branch `feat/18-notification-catch-up` at `3b3d65f` (QA-1 fix `4796392`). Date: 2026-12-05. The service binary was rebuilt at `3b3d65f` in the existing `target/` (`cargo build --bin service`, incremental). Nodes A (`localhost:8191`) and B (`localhost:8192`) ran against the f17 stack, as in round 1. Raw evidence: `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/r2/` — `results.tsv` (one line per check, 232 checks), `t_qa1.py` and `t_x1.py` to `t_x6.py` (the round-2 scripts), `t_*.out` (the round-1 script re-runs), `unit.log`, `int.log`, `e2e.log`, `g-snap.log`, `g-docs.log`.
+
+### Summary of round 2
+
+| | Count |
+| --- | --- |
+| checks recorded | 232 |
+| passed | 227 |
+| failed | 4 (two defects: QA-2 ×2, QA-3 ×2) |
+| failed by a known race, re-run decisively and passed | 1 (TC-WS-07 in `t_ws2.py`, see below) |
+| QA-1 re-test checks | 16, all pass |
+| round-1 script checks re-run (`t_rest.py`, `t_sse.py`, `t_ws2.py`, `t_ws3.py`, `t_state.py`) | 123: 122 pass, 1 the TC-WS-07 race |
+| exploratory checks (new cases X1 to X6) | 93: 89 pass, 4 fail |
+
+| Automated suite (through make, against the running f17 stack) | Result |
+| --- | --- |
+| `make -o ensure-deps unit-tests` | 4 638 tests run, 4 638 passed, 0 skipped (2 more than round 1: the boundary tests of `4796392`); documentation tests passed; `EXIT 0` |
+| `make -o ensure-deps integration-tests` | 365 tests run, 365 passed, 0 skipped; `EXIT 0` |
+| `make -o ensure-deps e2e-tests` | 12 features, 90 scenarios (90 passed), 748 steps (748 passed); `EXIT 0` |
+| `make -o ensure-deps validate-contract-snapshots` | exit 0; the exported snapshots equal the committed ones (`git status` clean afterwards) |
+| `make -o ensure-deps docs-check` | exit 0 |
+
+### QA-1 re-test
+
+Owner `qa18-r-b8617703`, epoch `b38f7e261aa74a64` (script `t_qa1.py`). New messages: `An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991.` and `A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991.`
+
+| Surface | Key 9007199254740991 | Keys 9007199254740992 and 9999999999999999 | Verdict |
+| --- | --- | --- | --- |
+| REST `GET /api/notifications?after=` | 200, `items` `[]`, `resumeCursor` `n1.b38f7e261aa74a64.9007199254740991`, `retentionGap` false | 422, `propertyPath` `after`, `code` `format`, the new message | pass |
+| SSE `GET /api/events/stream?notificationCursor=` | 200, `event: CatchUp` `{"status":"live","retentionGap":false,"cursor":"n1.b38f7e261aa74a64.9007199254740991"}` | 422, `propertyPath` `notificationCursor`, `code` `format`, the new message | pass |
+| WebSocket `GET /api/events/ws?notificationCursor=` | 101, `{"catchUp":{"status":"live","retentionGap":false,"cursor":"n1.b38f7e261aa74a64.9007199254740991"}}` | 422 before the upgrade, same violation and message | pass |
+| GraphQL `notifications(after:)` | `resumeCursor` `n1.b38f7e261aa74a64.9007199254740991` | `VALIDATION_FAILED`, violation `after`/`format`, the new message | pass |
+| GraphQL `events(notificationCursor:)` over graphql-sse GET | stream held open, keep-alive `:` only, no error (no `live` result on GraphQL, as documented in `docs/streaming-protocol.md` 566) | `event: next` with `VALIDATION_FAILED`, `notificationCursor`, `format`, the new message, then `event: complete` | pass |
+
+Contract and docs: the bound 9007199254740991 is stated in the OpenAPI descriptions of `notificationCursor` (both stream routes, `spec.yaml` 311, 447), of `after` (938) and in the 422 description of the list (1029); in the GraphQL descriptions of `notifications` and `events` (`spec` 106, 114); in `docs/notification-history.md` 95 ("The cursor") and `docs/streaming-protocol.md` row 6a (93). The wording differs slightly between places ("a key of at most", "the key at most") but the number and its meaning agree everywhere. The response-side patterns of `syncCursor`, `nextCursor` and `resumeCursor` (`spec.yaml` 1825, 1876, 1886) still say `[0-9]{1,16}` without the bound; they describe values the service emits, so this is acceptable. ADR 0031 (line 13) gives the grammar without the bound; FR-23 does not ask for it. **QA-1: closed.**
+
+### Regression re-runs of the round-1 scripts
+
+| Script | Checks | Result |
+| --- | --- | --- |
+| `t_rest.py` (TC-REST-01 to 17, TC-PAR-01 to 03: cursor grammar, conflicts, views, REST = GraphQL) | 62 | all pass; TC-REST-09 with key 9007199254740991 → 200 |
+| `t_sse.py` (TC-SSE-01 to 09) | 24 | all pass |
+| `t_ws2.py` (TC-WS-01, 06, 07) | 4 | 3 pass; TC-WS-07 got the four replayed frames before the `unsubscribe` arrived: the replay was already written (O-4 of round 1, the command applies only to frames not yet written) |
+| `t_ws3.py` (TC-WS-07 with the store wait held: lag 605 at open) | 1 | pass: `OPEN`, `SEND unsubscribe` at 61 ms, only `{"catchUp":{"status":"live","retentionGap":false,"cursor":"0"}}` |
+| `t_state.py` (TC-ST-01 to 11) | 32 | all pass, node B digest = node A |
+
+### Exploratory cases (new in round 2)
+
+| Id | Case | Verdict | Evidence |
+| --- | --- | --- | --- |
+| X1-01 | `after`+`since`+`types=order.paid,task.assigned`+`withoutProject=true` together (12 entries, 3 types, 2 projects) | pass | the 2 expected ids; GraphQL with the same arguments returns the identical page (X1-01b) |
+| X1-02 | `since`+`types`+`projectId=p1`, walked with `limit=1` via `nextCursor` and the same `since` | pass | 3 pages, the 3 expected ids, once each |
+| X1-03 | `limit` 1, 100 (200), 101, 0, -1, `1.0`, `%201` (422 `range`) in `since` mode | pass | `01` and `+1` are accepted as 1 (O-8) |
+| X1-04 | `since` `9999-12-31T23:59:59.999Z` → 200 empty; `1970-01-01T00:00:00Z` → 12; `1969-12-31T23:59:59.999Z` and `0000-...` → 422; nine fraction digits, ten fraction digits, `+00:00`, `23:59:60Z` → 200; `-00:00`, `... Z` → 422 | pass except one | **fail (QA-2):** `2026-12-05t22:33:35.621z` → 422 `since`/`format` |
+| X1-05 | `types` encodings: `%2C` = literal comma (identical page); duplicates count once; empty, lone, leading, trailing and double comma → 422 `required`; upper case, trailing space → 422 `pattern`; `crm.broadcast` (not a history type) and an unknown well-formed type → 200 empty | pass | GraphQL `types: []` → `VALIDATION_FAILED` `required`; duplicates → same 4 items |
+| X1-06 | cursor key 0, `0000000000000001`, zero-padded middle key | pass | 200 with 12, 12 and 6 items; `resumeCursor` canonical |
+| X2-00 | GraphQL `since: "2026-12-05t00:00:00z"` | **fail (QA-2)** | `VALIDATION_FAILED`, `since`, `format` (parity with REST holds) |
+| X2-01 | 30 entries walked with `limit=4`; after each page the next two unseen entries are deleted and the third marked read, and one already-seen entry is deleted | pass | the 20 survivors once, in arrival order, none of the 10 deleted; `after=0` afterwards: survivors minus the deleted-behind one, the 4 marked ones `read: true`, order unchanged |
+| X2-02 | 5 new arrivals produced between page 2 and 3 of a `limit=3` walk | pass | the 10 originals, then the 5 new, once |
+| X2-03 | `If-None-Match` lists on `/state`: `"x", T`, `T, "x"`, `"x",T`, `W/"x", W/T`, `W/T`, `"x", *`, ` T `, `T,`, `,T`, `"x",,T` → 304; `"a","b"`, lower-case `w/T`, unterminated tag, `"D1..."`, `T T` (no comma) → 200 | pass | 15 checks |
+| X2-04 | GraphQL `ifNoneMatch` `"x", T`, `W/T`, `*` → `unchanged: true`; `"x"` → false | pass | parity with REST |
+| X2-05 | two `If-None-Match` header lines, `"x"` then the current tag | **fail (QA-3)** | 200 with the body; the reverse order → 304 |
+| X3-01..07 | the owner's hash `nh:{o}:n` deleted while a catch-up SSE stream is open, then a live event | pass | the ingest creates a new epoch (`90a1fd0a80f04ad5` → `c199f61b23f745ad`); the open stream's live frame still carries the old epoch (`n1.90a1fd0a80f04ad5.108905`, O-7); the old cursor → 410; `after=0` → all 3 entries with new-epoch cursors, old keys kept; a new-epoch cursor of the first entry → the other two; `newestCursor` of `/state` = `resumeCursor` of `after=0`; the ETag changed. A second `DEL` followed only by a read: the read creates a third epoch, the previous one → 410, the stream with the fresh `resumeCursor` → `live` |
+| X4-01..03 | reconnect storm: 60 concurrent SSE reconnects, half with `Last-Event-ID` below the cursor, half above it, one live event during the storm | pass | all 200; one distinct frame sequence per variant; no frame at or below the floor; the live event written once per stream after `CatchUp live` |
+| X4-04..08 | live frames on a catch-up stream: `crm.broadcast` for the user, a broadcast without `userId`, `load.test` (none a history type) → no `cursor`; a stored `order.paid` → cursor | pass | an `order.paid` older than `HISTORY_TTL` (not stored) carries a cursor (O-6); `after` with it returns the later stored one |
+| X5-01..03 | GraphQL subscription `events(notificationCursor)` over graphql-sse POST (JSON body) and GET (`EventSource` form) | pass | replay of the user-only view, then the live event, every result with `cursor` `n1.<epoch>.<id>`; unknown cursor → `CURSOR_UNKNOWN` then `complete`; `lastEventId` above the cursor is the floor |
+| X5-04 | `graphql-transport-ws` and `graphql-ws` upgrade on `/api/graphql` | pass | 400 problem (`missing field query`); no WebSocket transport is offered for GraphQL (documented: graphql-sse only), no 101, no 5xx |
+| X6-01/02 | `Last-Event-ID` / `lastEventId` 9007199254740991, 9007199254740992, 18446744073709551615 beside a valid `notificationCursor` (SSE header, SSE parameter, WebSocket) | pass | the `CatchUp` cursor is always reusable: the floor itself when it is at most 2^53-1 (`n1.<e>.9007199254740991`), the given cursor when the floor is above the bound; REST `after` with it → 200, the stream → 200 |
+
+### Defects found in round 2
+
+| Id | Severity | Req | Title |
+| --- | --- | --- | --- |
+| QA-2 | minor | FR-4, FR-8, NFR-7 | `since` refuses an RFC 3339 time with lower-case `t` and `z`, which the published `format: date-time` admits |
+| QA-3 | minor | FR-10, FR-24 | `If-None-Match` sent as several header lines: only the first line is compared |
+
+#### QA-2 (minor): lower-case `t` / `z` in `since` is refused
+
+- **Requirement:** FR-4 says `since` is "an RFC 3339 time in UTC"; the OpenAPI parameter is `type: string, format: date-time` (`spec.yaml` 944-950). RFC 3339 §5.6 (note under the ABNF) allows `t` and `z` in lower case; a specification may restrict them to upper case, but neither the contract, the docs (`docs/notification-history.md` 97) nor the violation message does so. NFR-7 asks the contract to describe the API.
+- **Reproduction** (node at `3b3d65f`, any owner `o` with notifications):
+  ```sh
+  curl -s "localhost:8191/api/notifications?userId=$o&since=2026-12-05T22:33:35.621Z"   # 200, 12 items
+  curl -s "localhost:8191/api/notifications?userId=$o&since=2026-12-05t22:33:35.621z"   # 422
+  ```
+  GraphQL `notifications(userId: $o, since: "2026-12-05t00:00:00z")` → `VALIDATION_FAILED` with the same violation.
+- **Expected:** the lower-case form is accepted like the upper-case one, or the contract says that `T` and `Z` must be upper case.
+- **Actual:** 422 `{"propertyPath":"since","message":"A since time must be an RFC 3339 time in UTC.","code":"format"}` — the message names a grammar the value satisfies (the same pattern as QA-1).
+- **Impact:** low. Clients normally emit upper case (`toISOString()`), but a generated client or a validator that trusts `format: date-time` may send lower case and gets a 422 whose text it satisfies.
+- **Suspected location:** `since_of` at `crates/notification/history/application/src/http/dto.rs:305` reuses `OccurredAt::parse` (`crates/notification/history/domain/src/value_object/occurred_at.rs:48-52`, `strip_suffix('Z')`, and the separator table at :14, `(10, b'T')`), which is deliberately strict for the envelope's `occurredAt` (#17); message at `crates/notification/history/domain/src/error.rs:57`.
+- **Suggested fix:** keep `OccurredAt::parse` strict for the envelope; in `since_of`, accept the RFC 3339 lower-case letters by upper-casing the character at index 10 and a trailing `z` before parsing (only those two positions), with unit tests for `t`/`z`; or keep the refusal and state it: "an RFC 3339 time in UTC with upper-case `T` and `Z`" in the `since` description (REST and GraphQL), the violation message and `docs/notification-history.md`, then regenerate the snapshots through make.
+
+#### QA-3 (minor): only the first `If-None-Match` header line is used
+
+- **Requirement:** FR-10 (304 when `If-None-Match` holds the current digest); the parameter text says "one tag, a list of tags, a weak tag or `*`" (`crates/notification/history/application/src/http/dto.rs:39`). RFC 9110 §5.3: a list-based field sent as several field lines is equivalent to one line with the values joined by commas, and intermediaries may split or join them.
+- **Reproduction** (node at `3b3d65f`, owner `o` with current tag `T`, e.g. `"d1.bcf5e26b5dcf43da.108783.0.1.12"`):
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}' -H 'If-None-Match: "x"' -H "If-None-Match: $T" "localhost:8191/api/notifications/state?userId=$o"   # 200
+  curl -s -o /dev/null -w '%{http_code}' -H "If-None-Match: \"x\", $T"              "localhost:8191/api/notifications/state?userId=$o"   # 304
+  curl -s -o /dev/null -w '%{http_code}' -H "If-None-Match: $T" -H 'If-None-Match: "x"' "localhost:8191/api/notifications/state?userId=$o"   # 304
+  ```
+- **Expected:** 304 in all three cases.
+- **Actual:** 200 with the full body when the matching tag is on a second header line.
+- **Impact:** low. Browsers send one line; a proxy or gateway that splits the list makes the client miss the cheap 304 (a full answer instead, so no wrong data, only lost savings).
+- **Suspected location:** `crates/notification/history/application/src/http/handler.rs:274-276`: `headers.get(IF_NONE_MATCH)` returns the first value only.
+- **Suggested fix:** read every line, e.g. `headers.get_all(IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",")`, and pass that to `matches_tag` (or test each line with `any`); add a handler test with two header lines.
+
+### Observations (round 2, not defects)
+
+- **O-6:** on a catch-up stream, a live frame of a history type whose event is not stored (here `occurredAt` older than `HISTORY_TTL`) still carries a cursor. The cursor is a position in arrival order, so `after` with it is correct (it returned the later stored notification); FR-14 builds the live cursor from the frame id.
+- **O-7:** when the owner's hash `n` disappears while a catch-up stream is open, the stream keeps writing cursors of the old epoch; the client's next `after` gets 410 and lists from scratch. Safe (no silent loss) and consistent with `docs/notification-history.md` 134; in normal operation every write refreshes `n`.
+- **O-8 (pre-existing, #17 list parsing):** `limit=01` and `limit=+1` are accepted as 1.
+- **O-9:** a floor (`Last-Event-ID`) above the cursor key bound leaves the `CatchUp` cursor at the given cursor, while a floor at most 2^53-1 moves it to the floor; both cursors are accepted again by REST and the stream.
+- **O-10:** GraphQL subscriptions are served over graphql-sse only (POST and GET); a graphql-ws or graphql-transport-ws upgrade is a 400, as documented. "Both transports" was therefore tested as graphql-sse POST and GET.
+
+### Not executed in round 2, and why
+
+- `make smoke-load-tests`, coverage and mutation gates, `graphql-diff`, `kubeconform`: as in round 1 (a second compose stack, owned by the verification story, npm and schema downloads failing TLS through the proxy). `validate-contract-snapshots` was run instead for the snapshots.
+- Helm, configuration, failure-injection, retention and rolling-deploy cases of round 1: not re-run; `4796392` changes only descriptions, messages, docs, snapshots and tests, and the automated suites cover them.
+
+### Clean-up of round 2
+
+Nodes A and B (started for this round) were stopped before the integration and e2e suites; no service process of this round is left. No `docker pause` or Valkey loop was used; the keys deleted on purpose belong to the test owners `qa18-ep-*` only. The f17 stack is up. This section is left uncommitted.
+
+QA-R2: defects=2 (blockers=0 majors=0 minors=2)
