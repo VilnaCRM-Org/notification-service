@@ -5,7 +5,7 @@ inputDocuments:
   - specs/18-notification-catch-up/research.md
   - specs/18-notification-catch-up/product-brief.md
 date: 2026-12-05
-author: bmad-autonomous-planning (create-prd stage, plan iteration 3)
+author: bmad-autonomous-planning (create-prd stage, plan iteration 4)
 ---
 
 # PRD: per-user notification catch-up (issue #18)
@@ -20,8 +20,8 @@ notification-service gives every owner of the #17 history a second cursor, in ar
 
 - **FR-1 (T1, AC1, U3).** Every notification the ingest script stores gets an arrival key, the Kafka id of its record, kept in the owner's index; for one owner the keys are strictly increasing in the order of storing across all nodes (D1, D2); a duplicate keeps its key; a notification stored by a pod that knows nothing of the index has none (D3).
 - **FR-2 (T1, AC4, U2).** The cursor of the catch-up is the text `n1.<epoch>.<key>` (a random 64-bit epoch of the owner in 16 lower-case hexadecimal digits and the key in decimal), or the origin `0`; it is opaque to clients and checked against the owner's keys, never against a secret (D4).
-- **FR-3 (T2, AC1, U4).** `GET /api/notifications` and the GraphQL query `notifications` accept `after`, and in catch-up mode the optional `types` and `projectId` (the view, matched as live delivery does, D11): they return the owner's live notifications with a key above the cursor that match the view, oldest first, never one without a key, with `limit` (1 to 100, default 30), each once across pages; `nextCursor` is set when another page exists (D5, D6).
-- **FR-4 (T2, AC3).** The same operations accept `since`, an RFC 3339 time in UTC: they return the owner's notifications whose `occurredAt` is at or after it, in the same order and pages, also those older than the memory window of the stream; `since` with `after` applies both filters (D5).
+- **FR-3 (T2, AC1, U4).** `GET /api/notifications` and the GraphQL query `notifications` accept `after`, and in catch-up mode the optional `types`, `projectId` and `withoutProject` (the view, matched as live delivery does, D11; absent `projectId` means every project, `withoutProject=true` the user-only view of a stream, both together the 422 `conflict`): they return the owner's live notifications with a key above the cursor that match the view, oldest first, never one without a key, with `limit` (1 to 100, default 30), each once across pages; `nextCursor` is set when another page exists (D5, D6).
+- **FR-4 (T2, AC3).** The same operations accept `since`, an RFC 3339 time in UTC: they return the owner's notifications whose `occurredAt` is at or after it, in the same order and pages, also those older than the memory window of the stream; `since` with `after` applies both filters (D5). Without `after`, `since` with no view parameter returns project-scoped notifications too, and `withoutProject=true` reproduces the view of a stream without `projectId` (D6).
 - **FR-5 (U4, AC1).** The catch-up order is arrival order, not `occurredAt` order: a notification that arrives late, with an `occurredAt` older than one the client holds, is delivered by the next `after` call; the #17 rules decide first whether it is stored (D1).
 - **FR-6 (AC4, U2).** A cursor that is another owner's, forged or from expired keys is refused with the 410 problem `/problems/cursor-unknown` (GraphQL code `CURSOR_UNKNOWN`) with one fixed text, byte for byte equal in every case, and the answer holds no data of any owner (D4).
 - **FR-7 (AC6).** A page holds at most `limit` notifications; an owner holds at most `HISTORY_CAP`, so a catch-up never reads more than the cap in total; when the retention removed a notification the client has not seen, or the owner holds a live notification without a key, the answer has `retentionGap` true and still lists what remains after the cursor (D7).

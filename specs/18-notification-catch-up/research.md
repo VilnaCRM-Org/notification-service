@@ -62,7 +62,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 410 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
 
-> Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor is valid for one view (`types`, `projectId`); REST and GraphQL catch-up accept the same optional `types` and `projectId` and the same matcher, so a stream cursor works for REST `after` with the same view; a client that changes the view lists from scratch.
+> Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor is valid for one view (`types`, `projectId`); REST and GraphQL catch-up accept the same optional `types`, `projectId` and `withoutProject` (absent `projectId` means every project; `withoutProject=true` is the stream's user-only view) and the same matcher, so a stream cursor works for REST `after` with the same view; a client that changes the view lists from scratch.
 
 > Assumption: on a catch-up stream `Last-Event-ID` or `lastEventId` is the starting floor of the connection: no frame with a wire id at or below it is written, replayed or live.
 

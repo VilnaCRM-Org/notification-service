@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-implementation-readiness, autonomous-revise-readiness-review, autonomous-revise-readiness-review-2]
+stepsCompleted: [autonomous-implementation-readiness, autonomous-revise-readiness-review, autonomous-revise-readiness-review-2, autonomous-revise-readiness-review-3]
 inputDocuments:
   - specs/18-notification-catch-up/research.md
   - specs/18-notification-catch-up/product-brief.md
@@ -7,7 +7,7 @@ inputDocuments:
   - specs/18-notification-catch-up/architecture.md
   - specs/18-notification-catch-up/epics.md
 date: 2026-12-05
-author: bmad-autonomous-planning (implementation-readiness stage, plan iteration 3)
+author: bmad-autonomous-planning (implementation-readiness stage, plan iteration 4)
 ---
 
 # Implementation Readiness: per-user notification catch-up (issue #18)
@@ -29,7 +29,7 @@ All findings are closed. Each names the artifact it implicated.
 9. **Review items** (`epics.md`). B1 to B8 of review one as before (matching 2.10 and 4.3; signal cursor 4.3; revision 2.4; no 304 on the list 3.1 and 3.2; body v1 and reconcile 2.3 and 2.5; progress 2.8 and 2.9; min(W,P) 4.3; Last-Event-ID 4.3 and 4.5). Review two: N1 project matching is the table of story 2.10, used by 3.1, 4.3 and 4.5; N2 notifications without a key are never returned by `after` or a replay and set the gap, in 2.5, 2.6 and 4.4; N3 a missing mark or a `W` below the window floor is `behind` and the stream stays open, `reset` for an unknown cursor only, in 4.3, 4.5 and 4.6; N4 `types` and `projectId` on REST and GraphQL with the same matcher and the stream-cursor-on-REST test, in 2.10, 3.1 and 5.1; N5 the definition of `position()` and its tests, in 2.2 and 2.9. Closed.
 10. **Late events and the boundary** (`architecture.md`, `epics.md`). D1 states the arrival order; 2.5, 3.1 and 5.1 carry a late-event criterion; 4.2 and 4.4 prove the boundary on fakes, and the real-broker tests assert exactly-once only. The single-partition dependency is recorded in ADR 0031 (1.1). Closed.
 11. **Authorization and platform** (`architecture.md`). No token check, no rate limiter, no AWS; the cursor is owner-bound by a random epoch checked against the owner's keys with one refusal text. Closed.
-12. **Contract impact** (`epics.md`). Every new parameter is optional, every argument nullable, every response member additive; contract-changing stories regenerate snapshots and run both diff gates. Closed.
+12. **Contract impact** (`epics.md`). Every new parameter is optional, every argument nullable, every response member additive; contract-changing stories regenerate snapshots and run both diff gates. Review three: X1 the view `all` and `withoutProject` in 2.10, 3.1 and 5.3; X2 the GraphQL `behind` as an `Event` of type `CatchUp` in 4.6. Closed.
 
 ## Risks accepted
 
