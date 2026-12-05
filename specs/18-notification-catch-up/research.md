@@ -40,15 +40,15 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 1. **Order mismatch.** Resuming "after a cursor" in `occurredAt` order loses a late event for ever. Resolved by a separate arrival order, the Kafka id of the record (D1, D2).
 2. **Single partition.** The Kafka id is a per-owner arrival key only while the topic has one partition (ADR 0015, enforced by its partition guard). ADR 0031 states the dependency and what ADR 0029 would need (D2).
 3. **Overlapping consumers.** A zombie member of the consumer group could store an older offset after a newer one. Guarded by raising the retention floor when an out-of-order offset is stored (D2); a two-member group test proves it (story 4.3).
-4. **Gap between the store and the node position.** An event the node read but the consumer has not stored is neither in the replay nor live. Closed by the progress mark `W` (D8, D9): the stream replays up to `min(W, P)` and resumes the live subscription from there through the existing window path, which delivers `(W, P]`; it sends `reset` only when that point lies below the window floor.
-5. **Progress mark versus transaction markers.** The consumer position must pass markers so that `W` reaches `P` on an idle topic. The consumer records `max(committed, position())` after every round and a test with a transactional producer against the real brokers proves the marker case (story 2.8).
+4. **Gap between the store and the node position.** An event the node read but the consumer has not stored is neither in the replay nor live. Closed by the progress mark `W` (D8, D9): the stream replays up to `min(W, P)` and resumes the live subscription from there through the existing window path, which delivers `(W, P]`; when that point lies below the window floor, or the mark is missing, the stream is behind: it writes `CatchUp` status `behind` and continues live without cursors; `reset` is for an unknown cursor only.
+5. **Progress mark versus transaction markers.** The consumer position must pass markers so that `W` reaches `P` on an idle topic. The consumer records `position()` (committed offset while a batch is pending, consumer position after an empty poll) after every round and a test with a transactional producer against the real brokers proves the marker case (story 2.9).
 6. **Replay must match like live.** A replay applies the opening request's types and the scope table; the store keeps the event's `projectId` outside the body (D3, D11).
 7. **Rolling deploy.** Old pods run the #17 scripts against keys that new pods extend. The body stays at codec version 1, the extra data lives in same-tag keys, and every script reconciles the index with the sorted set on every call (D3, D19).
 8. **Replay frames carry the stored parameters** (D11).
 9. **Browser `EventSource` reconnects with a stale URL.** A catch-up stream takes `Last-Event-ID` as its starting floor, so the stale `notificationCursor` causes no repeat (D10).
 10. **Cursor scope leak.** Mitigated by an unguessable per-owner epoch validated against the owner's own keys, one answer for every refusal (D4).
 11. **Contract snapshots.** New members, parameters, a route and a GraphQL query must stay additive; `make.openapi_diff` and `make.graphql_diff` decide.
-12. **Notifications of old pods.** Notifications written without an offset are reachable by list, `since` and `after=0` only, and age out within `HISTORY_TTL` (D3).
+12. **Notifications of old pods.** Notifications written without an offset are reachable by list and `since` without `after` only, never by `after` (the origin included) or a stream, set the retention gap while they live, and age out within `HISTORY_TTL` (D3, D5, D7).
 
 ## Open questions and their resolutions
 
@@ -62,7 +62,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 410 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
 
-> Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor covers the types and the scope of the stream that produced it; a client that changes them lists from scratch.
+> Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor is valid for one view (`types`, `projectId`); REST and GraphQL catch-up accept the same optional `types` and `projectId` and the same matcher, so a stream cursor works for REST `after` with the same view; a client that changes the view lists from scratch.
 
 > Assumption: on a catch-up stream `Last-Event-ID` or `lastEventId` is the starting floor of the connection: no frame with a wire id at or below it is written, replayed or live.
 
