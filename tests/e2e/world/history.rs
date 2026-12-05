@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use super::{AppWorld, STATUS_POLL, STREAM_TIMEOUT, percent_encoded};
+use super::{AppWorld, Route, STATUS_POLL, STREAM_TIMEOUT, percent_encoded};
 
 /// Counter that makes the users and the consumer groups of the scenarios of one process unique.
 static SCENARIOS: AtomicUsize = AtomicUsize::new(0);
@@ -68,12 +68,12 @@ fn master_of(slot: u16) -> usize {
 }
 
 /// The id of the notification numbered `number` in a record that a scenario writes.
-fn notification_id(number: u64) -> String {
+pub(super) fn notification_id(number: u64) -> String {
     format!("00000000-0000-4000-8000-{number:012x}")
 }
 
 /// `path` with its `<id:N>` token replaced by the id of the notification numbered `N`.
-fn resolve_ids(path: &str) -> String {
+pub(super) fn resolve_ids(path: &str) -> String {
     let Some((head, rest)) = path.split_once("<id:") else {
         return path.to_owned();
     };
@@ -83,7 +83,7 @@ fn resolve_ids(path: &str) -> String {
 }
 
 /// `time` as the `occurredAt` of a record.
-fn occurred_at(time: Timestamp) -> String {
+pub(super) fn occurred_at(time: Timestamp) -> String {
     time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -176,15 +176,32 @@ impl AppWorld {
         .await;
     }
 
-    /// Sends `method` `path` as the user `user`: the `userId` parameter is added, and the token
-    /// `<id:N>` stands for the id of the notification numbered `N`.
+    /// Sends `method` `path` as the user `user`: the `userId` parameter is added, and the tokens
+    /// `<id:N>`, `{cursor:name}` and `{since:seconds}` are resolved.
     pub(crate) async fn send_as(&mut self, user: &str, method: &str, path: &str) {
+        self.send_as_with(user, method, path, Route::default())
+            .await;
+    }
+
+    /// [`Self::send_as`] with the extra `headers`, to the second node when `second` is set.
+    pub(crate) async fn send_as_with(
+        &mut self,
+        user: &str,
+        method: &str,
+        path: &str,
+        route: Route<'_>,
+    ) {
         let user = self.history_user(user);
-        let path = resolve_ids(path);
+        let path = self.resolve_tokens(path, &user);
         let separator = if path.contains('?') { '&' } else { '?' };
         self.history.previous = self.reply.as_ref().map(|reply| reply.body.clone());
-        self.send(method, &format!("{path}{separator}userId={user}"), None, "")
-            .await;
+        self.send_with(
+            method,
+            &format!("{path}{separator}userId={user}"),
+            route,
+            "",
+        )
+        .await;
     }
 
     /// Reads the page that the cursor of the last answer names, `limit` notifications at most.
