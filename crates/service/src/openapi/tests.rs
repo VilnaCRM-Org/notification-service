@@ -987,7 +987,9 @@ fn defines_exactly_the_schemas_of_the_table() {
             "NotificationPage",
             "NotificationState",
             "Problem",
+            "SseCatchUpFrame",
             "SseFrame",
+            "SseStreamFrame",
             "UnreadCount",
             "Violation"
         ]
@@ -1051,7 +1053,7 @@ fn the_streaming_operations_answer_the_frame_schema_and_the_upgrade() {
     let stream = &json["paths"]["/api/events/stream"]["get"]["responses"]["200"]["content"];
     assert_eq!(
         stream["text/event-stream"]["schema"],
-        json!({"$ref": "#/components/schemas/SseFrame"})
+        json!({"$ref": "#/components/schemas/SseStreamFrame"})
     );
     let upgraded = &json["paths"]["/api/events/ws"]["get"]["responses"]["101"];
     assert!(upgraded.get("content").is_none());

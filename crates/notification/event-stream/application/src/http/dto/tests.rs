@@ -1150,6 +1150,11 @@ fn event_object() -> Value {
                 "description": "The time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged.",
             },
             "data": {"description": "The producer's data, any JSON value."},
+            "cursor": {
+                "type": "string",
+                "description": super::EVENT_CURSOR_TEXT,
+                "pattern": NOTIFICATION_CURSOR_PATTERN,
+            },
         },
         "additionalProperties": false,
     })
@@ -1235,6 +1240,79 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
             "contentSchema": event_object(),
             "examples": [EXAMPLE_EVENT],
         })
+    );
+}
+
+#[test]
+fn the_catch_up_frame_schema_is_the_event_name_and_a_signal_as_json_without_an_id() {
+    let schema = serde_json::to_value(super::SseCatchUpFrame::schema()).unwrap();
+
+    assert_eq!(super::SseCatchUpFrame::name(), "SseCatchUpFrame");
+    assert_eq!(schema["required"], json!(["event", "data"]));
+    let properties = &schema["properties"];
+    assert_eq!(
+        properties.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["data", "event"]
+    );
+    assert_eq!(properties["event"]["enum"], json!(["CatchUp"]));
+    assert_eq!(properties["event"]["examples"], json!(["CatchUp"]));
+    assert!(
+        EventType::new("CatchUp".to_owned()).is_err(),
+        "an event type name is lower case, so no event frame can be mistaken for a signal"
+    );
+    let data = &properties["data"];
+    assert_eq!(data["contentMediaType"], "application/json");
+    assert_eq!(data["examples"], json!([super::EXAMPLE_SIGNAL]));
+    let signals = data["contentSchema"]["oneOf"].as_array().unwrap();
+    let shapes: Vec<(&Value, Vec<&str>)> = signals
+        .iter()
+        .map(|signal| {
+            (
+                &signal["properties"]["status"]["enum"][0],
+                signal["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| name.as_str().unwrap())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (&json!("live"), vec!["status", "retentionGap", "cursor"]),
+            (&json!("behind"), vec!["status", "cursor"]),
+            (&json!("reset"), vec!["status"]),
+        ]
+    );
+    for signal in signals {
+        assert_eq!(signal["additionalProperties"], false);
+    }
+    assert_eq!(
+        signals[0]["properties"]["cursor"]["pattern"],
+        NOTIFICATION_CURSOR_PATTERN
+    );
+    assert_eq!(signals[0]["properties"]["retentionGap"]["type"], "boolean");
+}
+
+#[test]
+fn the_stream_frame_is_an_event_frame_or_a_catch_up_frame() {
+    let schema = serde_json::to_value(super::SseStreamFrame::schema()).unwrap();
+
+    assert_eq!(super::SseStreamFrame::name(), "SseStreamFrame");
+    let alternatives: Vec<&Value> = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alternative| &alternative["$ref"])
+        .collect();
+    assert_eq!(
+        alternatives,
+        [
+            "#/components/schemas/SseFrame",
+            "#/components/schemas/SseCatchUpFrame"
+        ]
     );
 }
 

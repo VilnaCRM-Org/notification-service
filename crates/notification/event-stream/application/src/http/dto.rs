@@ -17,8 +17,8 @@ use shared_domain::PageRequest;
 use utoipa::openapi::Required;
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
-    AdditionalProperties, ArrayBuilder, KnownFormat, Object, ObjectBuilder, Schema, SchemaFormat,
-    SchemaType, Type,
+    AdditionalProperties, ArrayBuilder, KnownFormat, Object, ObjectBuilder, OneOfBuilder, Schema,
+    SchemaFormat, SchemaType, Type,
 };
 use utoipa::{IntoParams, ToSchema};
 use validator::Validate;
@@ -288,7 +288,7 @@ impl IntoParams for HandshakeHeaders {
 /// The frame is the lines `id: <id>`, `event: <type>` and `data: <event object>`, then an empty
 /// line; a comment line `:` followed by an empty line is the keep-alive and carries no event. A
 /// documentation type: the route writes the frame itself.
-#[derive(Debug, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SseFrame {
     /// The event type, an event type name.
     #[schema(schema_with = frame_event)]
@@ -299,6 +299,35 @@ pub struct SseFrame {
     /// The event object as one line of compact JSON.
     #[schema(schema_with = frame_data)]
     pub data: String,
+}
+
+/// The `CatchUp` frame of the SSE route: `event: CatchUp` and the signal as `data`.
+///
+/// It has no `id` line, so that a client's last event id stays the id of an event. A documentation
+/// type: the route writes the frame itself.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SseCatchUpFrame {
+    /// The event name of every signal, `CatchUp`.
+    #[schema(schema_with = catch_up_event)]
+    pub event: String,
+    /// The signal as one line of compact JSON.
+    #[schema(schema_with = catch_up_data)]
+    pub data: String,
+}
+
+/// A frame of the `text/event-stream` answer of the SSE route: an event or a signal.
+///
+/// The signal is the `CatchUp` frame that follows the replay of `notificationCursor`. A
+/// documentation type.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = SseStreamFrame)]
+#[serde(untagged)]
+pub enum SseStreamFrame {
+    /// The frame of an event.
+    Event(SseFrame),
+    /// The signal of a catch-up.
+    CatchUp(SseCatchUpFrame),
 }
 
 /// The grammar of an event type name, the `pattern` of every schema of a name.
@@ -338,6 +367,27 @@ const FRAME_ID_DIGITS: usize = 20;
 /// The description of the `event` field of [`SseFrame`].
 const FRAME_EVENT_TEXT: &str = "The event type; a browser `EventSource` hands the frame to the \
     listener registered for this name, and its `onmessage` handler receives nothing.";
+
+/// The description of the optional `cursor` member of the event object.
+const EVENT_CURSOR_TEXT: &str = "The notification cursor after this event, the last member, on a \
+    frame of a stream opened with `notificationCursor` whose view is complete: a replayed frame, \
+    and a live frame of a kept type until the view changes or events were skipped.";
+
+/// The name of the event of every `CatchUp` frame.
+const CATCH_UP_EVENT: &str = "CatchUp";
+
+/// The description of the `event` field of [`SseCatchUpFrame`].
+const CATCH_UP_EVENT_TEXT: &str = "Always `CatchUp`; a frame of this name is a signal, never an \
+    event, and has no `id` line.";
+
+/// The description of the `data` field of [`SseCatchUpFrame`] and of its signal.
+const CATCH_UP_DATA_TEXT: &str = "The signal as one line of compact JSON: `status` `live` with \
+    `retentionGap` and `cursor` when the replay is complete, `behind` with the `cursor` to keep \
+    when the history is behind, or `reset` alone when the cursor is unknown, which ends the stream.";
+
+/// A signal of the examples.
+pub(crate) const EXAMPLE_SIGNAL: &str =
+    r#"{"status":"live","retentionGap":false,"cursor":"n1.0123456789abcdef.1043"}"#;
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
@@ -559,6 +609,64 @@ fn frame_event() -> Object {
         .build()
 }
 
+/// The `event` field of [`SseCatchUpFrame`]: the name `CatchUp`, which no event type name equals
+/// because a type name is lower case.
+fn catch_up_event() -> Object {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .description(Some(CATCH_UP_EVENT_TEXT))
+        .enum_values(Some([CATCH_UP_EVENT]))
+        .examples([CATCH_UP_EVENT])
+        .build()
+}
+
+/// The `data` field of [`SseCatchUpFrame`]: a string of JSON whose content is a signal.
+fn catch_up_data() -> Object {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .description(Some(CATCH_UP_DATA_TEXT))
+        .content_media_type("application/json")
+        .content_schema(Some(signal_object()))
+        .examples([EXAMPLE_SIGNAL])
+        .build()
+}
+
+/// The signal of a catch-up, the same on every transport: `live` with `retentionGap` and the
+/// cursor, `behind` with the cursor to keep, or `reset` alone.
+fn signal_object() -> OneOfBuilder {
+    let cursor = || text_schema(Some(NOTIFICATION_CURSOR_PATTERN));
+    let signal = |status: &str| {
+        ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .property(
+                "status",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some([status.to_owned()])),
+            )
+            .required("status")
+            .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
+    };
+    OneOfBuilder::new()
+        .description(Some(CATCH_UP_DATA_TEXT))
+        .item(
+            signal("live")
+                .property(
+                    "retentionGap",
+                    ObjectBuilder::new().schema_type(Type::Boolean),
+                )
+                .required("retentionGap")
+                .property("cursor", cursor())
+                .required("cursor"),
+        )
+        .item(
+            signal("behind")
+                .property("cursor", cursor())
+                .required("cursor"),
+        )
+        .item(signal("reset"))
+}
+
 /// The `id` field of [`SseFrame`]: the decimal id of the event, which a cursor names.
 fn frame_id() -> Object {
     ObjectBuilder::new()
@@ -627,6 +735,13 @@ fn event_object() -> Object {
                 .description(Some("The producer's data, any JSON value.")),
         )
         .required("data")
+        .property(
+            "cursor",
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .pattern(Some(NOTIFICATION_CURSOR_PATTERN))
+                .description(Some(EVENT_CURSOR_TEXT)),
+        )
         .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
         .build()
 }

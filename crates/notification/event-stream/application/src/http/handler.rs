@@ -27,9 +27,9 @@ use super::EventStreamState;
 use super::catch_up::{CatchUpFeed, CatchUpRequest, FeedItem};
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
-    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams, SseFrame,
-    StreamParams, TypesError, WsParams, parse_cursor, parse_notification_cursor, parse_scope,
-    parse_types, types_problem,
+    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams,
+    SseStreamFrame, StreamParams, TypesError, WsParams, parse_cursor, parse_notification_cursor,
+    parse_scope, parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
@@ -75,7 +75,7 @@ pub(crate) const MAX_CHUNK_BYTES: usize = 32_768;
 /// The description of the event stream of the SSE route.
 const STREAM_OPENED: &str = "The event stream: one frame per event of the listed types, in \
     strictly increasing id order with gaps, and the comment line `:` followed by an empty line \
-    when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one event. The \
+    when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The \
     response stays open; it ends without a final frame when the node shuts down or a replay \
     below the memory window cannot read Kafka, and the client then reconnects with its last id.";
 
@@ -220,7 +220,7 @@ pub async fn event_stream_status(
     description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
     params(StreamParams, CursorHeader),
     responses(
-        (status = 200, description = STREAM_OPENED, body = SseFrame, content_type = "text/event-stream",
+        (status = 200, description = STREAM_OPENED, body = SseStreamFrame, content_type = "text/event-stream",
             headers(
                 ("cache-control" = String, description = "Always `no-cache`."),
                 ("x-accel-buffering" = String, description = "Always `no`, so that a proxy does not hold frames and keep-alives back."),

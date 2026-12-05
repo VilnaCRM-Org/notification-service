@@ -324,7 +324,7 @@ paths:
         example: '1043'
       responses:
         '200':
-          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one event. The response stays open; it ends without a final frame when the node shuts down or a replay below the memory window cannot read Kafka, and the client then reconnects with its last id.'
+          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down or a replay below the memory window cannot read Kafka, and the client then reconnects with its last id.'
           headers:
             cache-control:
               schema:
@@ -337,7 +337,7 @@ paths:
           content:
             text/event-stream:
               schema:
-                $ref: '#/components/schemas/SseFrame'
+                $ref: '#/components/schemas/SseStreamFrame'
               example:
                 data: '{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}'
                 event: load.test
@@ -1951,6 +1951,72 @@ components:
           items:
             $ref: '#/components/schemas/Violation'
           description: Violated constraints, for `/problems/validation-failed`.
+    SseCatchUpFrame:
+      type: object
+      description: |-
+        The `CatchUp` frame of the SSE route: `event: CatchUp` and the signal as `data`.
+
+        It has no `id` line, so that a client's last event id stays the id of an event. A documentation
+        type: the route writes the frame itself.
+      required:
+      - event
+      - data
+      properties:
+        data:
+          type: string
+          description: 'The signal as one line of compact JSON: `status` `live` with `retentionGap` and `cursor` when the replay is complete, `behind` with the `cursor` to keep when the history is behind, or `reset` alone when the cursor is unknown, which ends the stream.'
+          examples:
+          - '{"status":"live","retentionGap":false,"cursor":"n1.0123456789abcdef.1043"}'
+          contentMediaType: application/json
+          contentSchema:
+            oneOf:
+            - type: object
+              required:
+              - status
+              - retentionGap
+              - cursor
+              properties:
+                cursor:
+                  type: string
+                  pattern: ^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$
+                retentionGap:
+                  type: boolean
+                status:
+                  type: string
+                  enum:
+                  - live
+              additionalProperties: false
+            - type: object
+              required:
+              - status
+              - cursor
+              properties:
+                cursor:
+                  type: string
+                  pattern: ^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$
+                status:
+                  type: string
+                  enum:
+                  - behind
+              additionalProperties: false
+            - type: object
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - reset
+              additionalProperties: false
+            description: 'The signal as one line of compact JSON: `status` `live` with `retentionGap` and `cursor` when the replay is complete, `behind` with the `cursor` to keep when the history is behind, or `reset` alone when the cursor is unknown, which ends the stream.'
+        event:
+          type: string
+          description: Always `CatchUp`; a frame of this name is a signal, never an event, and has no `id` line.
+          enum:
+          - CatchUp
+          examples:
+          - CatchUp
+      additionalProperties: false
     SseFrame:
       type: object
       description: |-
@@ -1979,6 +2045,10 @@ components:
             - occurredAt
             - data
             properties:
+              cursor:
+                type: string
+                description: 'The notification cursor after this event, the last member, on a frame of a stream opened with `notificationCursor` whose view is complete: a replayed frame, and a live frame of a kept type until the view changes or events were skipped.'
+                pattern: ^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$
               data:
                 description: The producer's data, any JSON value.
               id:
@@ -2012,6 +2082,17 @@ components:
           maxLength: 20
           minLength: 1
           pattern: ^[1-9][0-9]*$
+    SseStreamFrame:
+      oneOf:
+      - $ref: '#/components/schemas/SseFrame'
+        description: The frame of an event.
+      - $ref: '#/components/schemas/SseCatchUpFrame'
+        description: The signal of a catch-up.
+      description: |-
+        A frame of the `text/event-stream` answer of the SSE route: an event or a signal.
+
+        The signal is the `CatchUp` frame that follows the replay of `notificationCursor`. A
+        documentation type.
     UnreadCount:
       type: object
       description: The number of unread notifications of an owner.
