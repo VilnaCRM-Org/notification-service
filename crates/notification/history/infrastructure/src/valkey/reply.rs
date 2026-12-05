@@ -57,6 +57,28 @@ pub fn outcomes(value: &Value, expected: usize) -> Option<Vec<StoreOutcome>> {
         .collect()
 }
 
+/// The progress mark as `GET` answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// The key does not exist.
+    Missing,
+    /// The key holds this position.
+    At(u64),
+}
+
+/// The progress mark that `GET` answered, or `None` for anything else: a text that is no unsigned
+/// integer and any other kind of answer.
+#[must_use]
+pub fn mark(value: &Value) -> Option<Mark> {
+    if matches!(value, Value::Nil) {
+        return Some(Mark::Missing);
+    }
+    let Value::BulkString(text) = value else {
+        return None;
+    };
+    std::str::from_utf8(text).ok()?.parse().ok().map(Mark::At)
+}
+
 const fn bytes(value: &Value) -> Option<&[u8]> {
     if let Value::BulkString(bytes) = value {
         Some(bytes.as_slice())

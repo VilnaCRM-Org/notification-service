@@ -176,6 +176,20 @@ redis.call('SREM', KEYS[3], ARGV[4])
 return 1
 ";
 
+/// Progress record: `KEYS[1]` is the mark, `ARGV[1]` the position and `ARGV[2]` the time to live in
+/// milliseconds. It keeps the maximum and renews the expiry; it touches no other key and has no
+/// prelude. A position is an integer below 2^53, so it is exact in a double. The answer is the mark.
+const PROGRESS_BODY: &str = "
+local current = tonumber(redis.call('GET', KEYS[1]))
+local position = tonumber(ARGV[1])
+if not current or position > current then
+  redis.call('SET', KEYS[1], string.format('%d', position), 'PX', ARGV[2])
+  return string.format('%d', position)
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return string.format('%d', current)
+";
+
 /// A script: its text and the hash of its text.
 struct Program {
     body: String,
@@ -184,10 +198,14 @@ struct Program {
 
 impl Program {
     fn new(body: &str) -> Self {
-        let body = format!("{PRELUDE}{body}");
+        Self::bare(&format!("{PRELUDE}{body}"))
+    }
+
+    /// A script without the prelude, for the one that touches a single key of its own.
+    fn bare(body: &str) -> Self {
         Self {
-            hash: Script::new(&body),
-            body,
+            hash: Script::new(body),
+            body: body.to_owned(),
         }
     }
 }
@@ -197,6 +215,7 @@ static PAGE: LazyLock<Program> = LazyLock::new(|| Program::new(PAGE_BODY));
 static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
 static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
 static DELETE: LazyLock<Program> = LazyLock::new(|| Program::new(DELETE_BODY));
+static PROGRESS: LazyLock<Program> = LazyLock::new(|| Program::bare(PROGRESS_BODY));
 
 /// A call of a script, sent as `EVALSHA`, and as `EVAL` when the node does not know the script.
 ///
@@ -340,6 +359,22 @@ pub fn delete(keys: &OwnerKeys, window: Window, id: &str) -> Request {
     let mut call = invocation(&DELETE, keys, window);
     call.arg(id);
     Request::Eval(call)
+}
+
+/// Records the position `up_to` in the mark `key`, keeping the highest, with the expiry `ttl_ms`.
+#[must_use]
+pub fn progress_record(key: &str, up_to: u64, ttl_ms: u64) -> Request {
+    let mut call = Eval::new(&PROGRESS);
+    call.key(key).arg(up_to).arg(ttl_ms);
+    Request::Eval(call)
+}
+
+/// Reads the mark `key`, a single-key command.
+#[must_use]
+pub fn progress_read(key: &str) -> Request {
+    let mut command = redis::cmd("GET");
+    command.arg(key);
+    Request::Command(command)
 }
 
 /// Marks everything read: drops the unread set, a single-key command.

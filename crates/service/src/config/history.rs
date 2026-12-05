@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use history_application::{HistoryCap, HistoryTtl, HistoryTypes};
+use history_application::{HistoryCap, HistoryTtl, HistoryTypes, ProgressRefresh};
 use history_infrastructure::kafka::{BatchMax, ConsumerGroup, SessionTimeout};
 
 use super::{Collector, Parsed, parse_duration, parsed};
@@ -25,6 +25,8 @@ pub struct HistoryConfig {
     pub ttl: HistoryTtl,
     /// The most notifications an owner keeps (`HISTORY_CAP`).
     pub cap: HistoryCap,
+    /// How often an unchanged progress mark is rewritten (`HISTORY_PROGRESS_REFRESH`).
+    pub progress_refresh: ProgressRefresh,
 }
 
 /// Parses each variable of `args` and records its problem.
@@ -47,6 +49,10 @@ pub(super) fn history_settings(
     let types = collector.collect("HISTORY_EVENT_TYPES", types(args.types.as_deref()));
     let ttl = collector.collect(HistoryTtl::VARIABLE, ttl(args.ttl.as_deref()));
     let cap = collector.collect(HistoryCap::VARIABLE, cap(args.cap.as_deref()));
+    let progress_refresh = collector.collect(
+        ProgressRefresh::VARIABLE,
+        progress_refresh(args.progress_refresh.as_deref()),
+    );
     Some(HistoryConfig {
         consumer_group: consumer_group?,
         batch_max: batch_max?,
@@ -54,6 +60,7 @@ pub(super) fn history_settings(
         types: types?,
         ttl: ttl?,
         cap: cap?,
+        progress_refresh: progress_refresh?,
     })
 }
 
@@ -98,4 +105,11 @@ fn cap(raw: Option<&str>) -> Parsed<HistoryCap> {
     let reason = "must be an integer from 10 to 100";
     let notifications = parsed(raw, HistoryCap::DEFAULT.get(), reason)?;
     HistoryCap::new(notifications).map_err(|_invalid| reason.to_owned())
+}
+
+/// `HISTORY_PROGRESS_REFRESH`: a duration from 100 milliseconds to 10 seconds.
+fn progress_refresh(raw: Option<&str>) -> Parsed<ProgressRefresh> {
+    let reason = || "must be a duration from 100ms to 10s".to_owned();
+    let period: Option<Duration> = raw.map_or(Some(ProgressRefresh::DEFAULT.get()), parse_duration);
+    ProgressRefresh::new(period.ok_or_else(reason)?).map_err(|_invalid| reason())
 }

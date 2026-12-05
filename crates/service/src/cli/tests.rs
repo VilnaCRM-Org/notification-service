@@ -443,6 +443,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "HISTORY_CAP",
         "HISTORY_CONSUMER_GROUP",
         "HISTORY_EVENT_TYPES",
+        "HISTORY_PROGRESS_REFRESH",
         "HISTORY_SESSION_TIMEOUT",
         "HISTORY_TTL",
         "HTTP_MAX_BODY_BYTES",

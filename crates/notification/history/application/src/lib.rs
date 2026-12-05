@@ -25,7 +25,7 @@ pub use owner::{
     DeleteNotification, ListNotifications, MarkAllRead, MarkRead, NotificationPage,
     UnreadCountQuery,
 };
-pub use settings::{HistoryCap, HistoryTtl, InvalidSetting};
+pub use settings::{HistoryCap, HistoryTtl, InvalidSetting, ProgressRefresh};
 pub use store::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
 pub use types::{HistoryTypes, InvalidHistoryTypes};
 pub use unread::UnreadNotifier;

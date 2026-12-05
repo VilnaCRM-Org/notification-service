@@ -6,7 +6,7 @@ use history_domain::{
 use redis::Value;
 use uuid::Uuid;
 
-use super::{integer, outcomes, page};
+use super::{Mark, integer, mark, outcomes, page};
 use crate::valkey::codec;
 
 fn owner() -> OwnerId {
@@ -161,4 +161,24 @@ fn a_page_of_another_shape_is_refused() {
     let mut not_utf8 = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
     not_utf8[1] = Value::BulkString(vec![0xff]);
     assert_eq!(page(&owner(), &Value::Array(not_utf8)), None);
+}
+
+#[test]
+fn a_missing_mark_is_none_and_a_mark_is_its_number() {
+    assert_eq!(mark(&Value::Nil), Some(Mark::Missing));
+    assert_eq!(mark(&bulk("0")), Some(Mark::At(0)));
+    assert_eq!(
+        mark(&bulk("9007199254740991")),
+        Some(Mark::At(9_007_199_254_740_991))
+    );
+}
+
+#[test]
+fn a_mark_that_is_no_unsigned_integer_is_refused() {
+    assert_eq!(mark(&bulk("")), None);
+    assert_eq!(mark(&bulk("-1")), None);
+    assert_eq!(mark(&bulk("1.5")), None);
+    assert_eq!(mark(&bulk("12 ")), None);
+    assert_eq!(mark(&Value::BulkString(vec![0xff])), None);
+    assert_eq!(mark(&Value::Int(4)), None);
 }

@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
 use history_domain::{
-    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryStatus, HistoryStatusSource,
-    Notification, NotificationId, NotificationRepository, OwnerId, Parameters, PublishOutcome,
-    SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount, UnreadPublisher,
-    WarningBound,
+    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus,
+    HistoryStatusSource, Notification, NotificationId, NotificationRepository, OwnerId, Parameters,
+    PublishOutcome, SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount,
+    UnreadPublisher, WarningBound,
 };
 use shared_domain::Clock;
 
@@ -451,6 +451,95 @@ impl EventSource for ScriptedEventSource {
 
     fn position(&self) -> Option<u64> {
         locked(&self.0).position
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProgressState {
+    mark: Option<u64>,
+    /// Whether the mark is held back, and the value readers see while it is.
+    held: bool,
+    snapshot: Option<u64>,
+    failing: bool,
+    records: Vec<u64>,
+}
+
+/// A [`HistoryProgress`] in memory: it keeps the maximum, can be held back (readers keep the value
+/// of the moment the hold began while writes go on), can lose its mark (as the expiry does) and can
+/// fail.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHistoryProgress(Arc<Mutex<ProgressState>>);
+
+impl FakeHistoryProgress {
+    /// A mark that does not exist yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A mark that holds `position`.
+    #[must_use]
+    pub fn at(position: u64) -> Self {
+        let progress = Self::default();
+        locked(&progress.0).mark = Some(position);
+        progress
+    }
+
+    /// While `held`, readers keep seeing the value they saw when the hold began, whatever is
+    /// recorded; with `false` they see the latest again.
+    pub fn hold_back(&self, held: bool) {
+        let mut state = locked(&self.0);
+        state.held = held;
+        state.snapshot = state.mark;
+    }
+
+    /// Removes the mark, as an expiry does; the next record creates it again.
+    pub fn expire(&self) {
+        let mut state = locked(&self.0);
+        state.mark = None;
+        state.snapshot = None;
+    }
+
+    /// Makes every call fail with `Unavailable` (or stop failing, with `false`).
+    pub fn set_failing(&self, failing: bool) {
+        locked(&self.0).failing = failing;
+    }
+
+    /// Every value that [`HistoryProgress::record`] was given, in order, failed calls excluded.
+    #[must_use]
+    pub fn recorded(&self) -> Vec<u64> {
+        locked(&self.0).records.clone()
+    }
+}
+
+#[async_trait]
+impl HistoryProgress for FakeHistoryProgress {
+    async fn record(&self, up_to: u64) -> Result<(), HistoryError> {
+        let failing = {
+            let mut state = locked(&self.0);
+            if !state.failing {
+                state.records.push(up_to);
+                state.mark = Some(state.mark.map_or(up_to, |mark| mark.max(up_to)));
+            }
+            state.failing
+        };
+        if failing {
+            Err(HistoryError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn processed(&self) -> Result<Option<u64>, HistoryError> {
+        let state = locked(&self.0);
+        if state.failing {
+            return Err(HistoryError::Unavailable);
+        }
+        Ok(if state.held {
+            state.snapshot
+        } else {
+            state.mark
+        })
     }
 }
 

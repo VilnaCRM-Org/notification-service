@@ -179,6 +179,7 @@ fn every_variable_accepts_a_valid_value() {
             types: some("order.paid:amount+orderNumber,user.registered"),
             ttl: some("10m"),
             cap: some("20"),
+            progress_refresh: some("2s"),
         },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
@@ -220,6 +221,10 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.history.types.len(), 2);
     assert_eq!(config.history.ttl.get(), Duration::from_mins(10));
     assert_eq!(config.history.cap.get(), 20);
+    assert_eq!(
+        config.history.progress_refresh.get(),
+        Duration::from_secs(2)
+    );
     assert_eq!(
         config.kafka,
         KafkaSettings {
@@ -812,7 +817,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 43] = [
+const FIELDS: [(&str, Mutator, &str); 44] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -977,6 +982,11 @@ const FIELDS: [(&str, Mutator, &str); 43] = [
     ),
     ("HISTORY_TTL", |a| a.history.ttl = some("x"), "HISTORY_TTL"),
     ("HISTORY_CAP", |a| a.history.cap = some("x"), "HISTORY_CAP"),
+    (
+        "HISTORY_PROGRESS_REFRESH",
+        |a| a.history.progress_refresh = some("x"),
+        "HISTORY_PROGRESS_REFRESH",
+    ),
     (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),

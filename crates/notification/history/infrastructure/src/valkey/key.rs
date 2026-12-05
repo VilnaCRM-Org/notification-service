@@ -6,6 +6,16 @@
 
 use history_domain::OwnerId;
 
+/// The key of the progress mark of a consumer group: `nh:{progress:<group>}`.
+///
+/// The grammar of a group (`A-Za-z0-9._-`) holds no brace, so the group is the whole tag and the
+/// mark of one group never shares a key with another group's or with a key of an owner, whose
+/// keys all end in `:z`, `:b`, `:u`, `:w` and later `:s`, `:k`, `:n` after the closing brace.
+#[must_use]
+pub fn progress(group: &str) -> String {
+    format!("nh:{{progress:{group}}}")
+}
+
 /// The four keys of an owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerKeys {

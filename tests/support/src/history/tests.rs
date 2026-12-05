@@ -2,16 +2,17 @@ use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use history_domain::{
-    EventSource as _, HistoryCursor, HistoryError, HistoryMetrics as _, HistoryState,
-    HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
+    EventSource as _, HistoryCursor, HistoryError, HistoryMetrics as _, HistoryProgress as _,
+    HistoryState, HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
     NotificationRepository as _, OccurredAt, OwnerId, ParameterValue, Parameters, PublishOutcome,
     SkipReason, SourceRecord, StoreOutcome, TypeCode, UnreadCount, UnreadPublisher as _,
     WarningBound as _,
 };
 
 use super::{
-    CallLog, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
-    RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound, StaticHistoryStatus,
+    CallLog, FakeHistoryProgress, FakeNotificationRepository, HistoryMetricCall,
+    RecordingHistoryMetrics, RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound,
+    StaticHistoryStatus,
 };
 use crate::block_on;
 
@@ -379,4 +380,84 @@ fn the_scripted_bound_gives_its_answers_then_admits_and_records_what_was_asked()
         ]
     );
     assert_eq!(ScriptedWarningBound::admitting().admit("a", "b"), Some(0));
+}
+
+#[test]
+fn the_progress_mark_keeps_the_maximum_and_a_new_one_reads_none() {
+    let progress = FakeHistoryProgress::new();
+    assert_eq!(block_on(progress.processed()), Ok(None));
+
+    for position in [10, 7, 12, 9] {
+        block_on(progress.record(position)).unwrap();
+    }
+
+    assert_eq!(block_on(progress.processed()), Ok(Some(12)));
+    assert_eq!(progress.recorded(), [10, 7, 12, 9]);
+    assert_eq!(
+        block_on(FakeHistoryProgress::at(4).processed()),
+        Ok(Some(4))
+    );
+}
+
+#[test]
+fn a_held_back_mark_shows_the_value_of_the_hold_while_writes_go_on() {
+    let progress = FakeHistoryProgress::at(3);
+    progress.hold_back(true);
+
+    block_on(progress.record(8)).unwrap();
+    let held = block_on(progress.processed());
+    progress.hold_back(false);
+
+    assert_eq!(held, Ok(Some(3)));
+    assert_eq!(block_on(progress.processed()), Ok(Some(8)));
+}
+
+#[test]
+fn a_mark_that_is_held_back_before_it_exists_stays_missing_until_it_is_released() {
+    let progress = FakeHistoryProgress::new();
+    progress.hold_back(true);
+
+    block_on(progress.record(8)).unwrap();
+
+    assert_eq!(block_on(progress.processed()), Ok(None));
+    progress.hold_back(false);
+    assert_eq!(block_on(progress.processed()), Ok(Some(8)));
+}
+
+#[test]
+fn an_expired_mark_reads_none_and_the_next_record_creates_it_again() {
+    let progress = FakeHistoryProgress::at(5);
+
+    progress.expire();
+    let missing = block_on(progress.processed());
+    block_on(progress.record(2)).unwrap();
+
+    assert_eq!(missing, Ok(None));
+    assert_eq!(block_on(progress.processed()), Ok(Some(2)));
+}
+
+#[test]
+fn a_hold_that_began_before_an_expiry_shows_a_missing_mark() {
+    let progress = FakeHistoryProgress::at(5);
+    progress.hold_back(true);
+
+    progress.expire();
+
+    assert_eq!(block_on(progress.processed()), Ok(None));
+}
+
+#[test]
+fn a_failing_mark_fails_both_calls_and_records_nothing() {
+    let progress = FakeHistoryProgress::at(5);
+    progress.set_failing(true);
+
+    assert_eq!(block_on(progress.record(9)), Err(HistoryError::Unavailable));
+    assert_eq!(
+        block_on(progress.processed()),
+        Err(HistoryError::Unavailable)
+    );
+    progress.set_failing(false);
+
+    assert_eq!(block_on(progress.processed()), Ok(Some(5)));
+    assert_eq!(progress.recorded(), Vec::<u64>::new());
 }

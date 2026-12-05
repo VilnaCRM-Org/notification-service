@@ -5,9 +5,11 @@
 use std::time::Duration;
 
 use history_domain::{
-    HistoryCursor, HistoryError, NotificationRepository as _, ParameterKind, StoreOutcome,
-    UnreadCount,
+    HistoryCursor, HistoryError, HistoryProgress as _, MAX_SYNC_KEY, NotificationRepository as _,
+    ParameterKind, StoreOutcome, UnreadCount,
 };
+use history_infrastructure::kafka::ConsumerGroup;
+use history_infrastructure::valkey::ValkeyProgress;
 use history_infrastructure::valkey::link::{Failure, Request, ValkeyLink};
 use redis::cluster::ClusterClient;
 use redis::{AsyncCommands as _, Value};
@@ -1146,4 +1148,101 @@ async fn a_cluster_that_never_answers_is_a_timeout_of_the_link() {
     drop(listener);
 
     assert_eq!(failure, Failure::Timeout);
+}
+
+// ---- the progress mark ------------------------------------------------------------------------
+
+fn progress_on(urls: &[String], group: &str, refresh: Duration) -> ValkeyProgress {
+    let link = ValkeyLink::new(urls, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    ValkeyProgress::new(
+        link,
+        &ConsumerGroup::new(group.to_owned()).unwrap(),
+        refresh,
+    )
+}
+
+#[tokio::test]
+async fn the_progress_mark_keeps_the_maximum_and_a_missing_mark_reads_none() {
+    let progress = progress_on(&valkey_urls(), &fresh("mark"), Duration::from_secs(60));
+
+    assert_eq!(bounded(progress.processed()).await, Ok(None));
+    for position in [10, 7, 12] {
+        bounded(progress.record(position)).await.unwrap();
+    }
+    let after_three = bounded(progress.processed()).await;
+    bounded(progress.record(9)).await.unwrap();
+    let after_smaller = bounded(progress.processed()).await;
+
+    assert_eq!(after_three, Ok(Some(12)));
+    assert_eq!(after_smaller, Ok(Some(12)));
+}
+
+#[tokio::test]
+async fn a_position_that_no_cursor_can_carry_is_kept_as_the_largest_key() {
+    let progress = progress_on(&valkey_urls(), &fresh("mark"), Duration::from_secs(60));
+
+    bounded(progress.record(u64::MAX)).await.unwrap();
+
+    assert_eq!(bounded(progress.processed()).await, Ok(Some(MAX_SYNC_KEY)));
+}
+
+#[tokio::test]
+async fn the_progress_mark_expires_after_three_refreshes_and_a_write_renews_it() {
+    let refresh = Duration::from_millis(200);
+    let progress = progress_on(&valkey_urls(), &fresh("mark"), refresh);
+    bounded(progress.record(5)).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let renewed_at = bounded(progress.record(5)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let renewed = bounded(progress.processed()).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let expired = bounded(progress.processed()).await;
+
+    assert_eq!(renewed_at, Ok(()));
+    assert_eq!(renewed, Ok(Some(5)));
+    assert_eq!(expired, Ok(None));
+}
+
+#[tokio::test]
+async fn the_progress_mark_has_the_expiry_of_three_refreshes() {
+    let group = fresh("mark");
+    let progress = progress_on(&valkey_urls(), &group, Duration::from_secs(2));
+    bounded(progress.record(5)).await.unwrap();
+
+    let mut connection = raw().await;
+    let remaining: i64 = redis::cmd("PTTL")
+        .arg(format!("nh:{{progress:{group}}}"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+
+    assert!((1..=6000).contains(&remaining), "{remaining}");
+    assert!(remaining > 3000, "{remaining}");
+}
+
+#[tokio::test]
+async fn two_groups_never_share_a_mark() {
+    let first = progress_on(&valkey_urls(), &fresh("mark-a"), Duration::from_secs(60));
+    let second = progress_on(&valkey_urls(), &fresh("mark-b"), Duration::from_secs(60));
+
+    bounded(first.record(30)).await.unwrap();
+    bounded(second.record(4)).await.unwrap();
+
+    assert_eq!(bounded(first.processed()).await, Ok(Some(30)));
+    assert_eq!(bounded(second.processed()).await, Ok(Some(4)));
+}
+
+#[tokio::test]
+async fn the_progress_mark_is_written_and_read_on_every_node_without_a_crossslot_error() {
+    for seed in valkey_urls() {
+        for group in owners_across_the_cluster(3).await {
+            let progress =
+                progress_on(std::slice::from_ref(&seed), &group, Duration::from_secs(60));
+
+            bounded(progress.record(8)).await.unwrap();
+
+            assert_eq!(bounded(progress.processed()).await, Ok(Some(8)));
+        }
+    }
 }

@@ -31,3 +31,21 @@ fn an_owner_of_the_whole_grammar_is_the_whole_tag() {
         assert_eq!(key.matches(['{', '}']).count(), 2);
     }
 }
+
+#[test]
+fn the_progress_mark_of_a_group_carries_the_group_as_its_hash_tag() {
+    assert_eq!(
+        super::progress("notification-history"),
+        "nh:{progress:notification-history}"
+    );
+    assert_ne!(super::progress("a"), super::progress("b"));
+}
+
+#[test]
+fn the_progress_mark_is_no_key_of_an_owner_called_progress() {
+    let keys = OwnerKeys::of(&owner("progress:a"));
+
+    for key in [&keys.ranking, &keys.bodies, &keys.unread, &keys.watermark] {
+        assert_ne!(*key, super::progress("a"));
+    }
+}
