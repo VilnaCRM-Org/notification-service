@@ -47,6 +47,26 @@ pub enum InvalidValue {
     /// The page size is outside 1 to 100.
     #[error("A limit must be between 1 and 100.")]
     PageSize,
+    /// The `after` cursor does not match `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$` or its key is 2^53
+    /// or more.
+    #[error("An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>.")]
+    AfterCursor,
+    /// The `since` time is not an RFC 3339 time in UTC from 1970 to 9999.
+    #[error("A since time must be an RFC 3339 time in UTC.")]
+    Since,
+    /// The `cursor` of the list is sent together with `after` or `since`, which start a catch-up.
+    #[error("A cursor cannot be combined with after or since.")]
+    CursorConflict(CatchUpParameter),
+}
+
+/// The catch-up parameter that a [`InvalidValue::CursorConflict`] is reported on: the later one of
+/// `after` and `since` that the request carries together with `cursor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatchUpParameter {
+    /// The `after` parameter.
+    After,
+    /// The `since` parameter.
+    Since,
 }
 
 impl InvalidValue {
@@ -65,10 +85,12 @@ impl InvalidValue {
             | Self::ParametersSize => "parameters",
             Self::Cursor => "cursor",
             Self::PageSize => "limit",
+            Self::AfterCursor | Self::CursorConflict(CatchUpParameter::After) => "after",
+            Self::Since | Self::CursorConflict(CatchUpParameter::Since) => "since",
         }
     }
 
-    /// The machine-readable violation code: `required`, `length`, `pattern`, `format` or `range`.
+    /// The machine-readable violation code: `required`, `length`, `pattern`, `format`, `range` or `conflict`.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -77,10 +99,14 @@ impl InvalidValue {
             Self::OwnerPattern | Self::TypePattern | Self::ParameterName | Self::ParameterChars => {
                 "pattern"
             }
-            Self::NotificationId | Self::OccurredAt | Self::ParameterNumber | Self::Cursor => {
-                "format"
-            }
+            Self::NotificationId
+            | Self::OccurredAt
+            | Self::ParameterNumber
+            | Self::Cursor
+            | Self::AfterCursor
+            | Self::Since => "format",
             Self::ParametersSize | Self::PageSize => "range",
+            Self::CursorConflict(_) => "conflict",
         }
     }
 }

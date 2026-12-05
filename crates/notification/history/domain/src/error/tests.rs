@@ -2,7 +2,7 @@ use std::error::Error as _;
 
 use rstest::rstest;
 
-use super::{HistoryError, InvalidValue};
+use super::{CatchUpParameter, HistoryError, InvalidValue};
 
 #[test]
 fn every_variant_has_its_own_message() {
@@ -64,6 +64,18 @@ fn an_invalid_value_converts_into_invalid_input_and_stays_its_source() {
 #[case::parameters_size(InvalidValue::ParametersSize, "parameters", "range")]
 #[case::cursor(InvalidValue::Cursor, "cursor", "format")]
 #[case::page_size(InvalidValue::PageSize, "limit", "range")]
+#[case::after_cursor(InvalidValue::AfterCursor, "after", "format")]
+#[case::since(InvalidValue::Since, "since", "format")]
+#[case::conflict_on_after(
+    InvalidValue::CursorConflict(CatchUpParameter::After),
+    "after",
+    "conflict"
+)]
+#[case::conflict_on_since(
+    InvalidValue::CursorConflict(CatchUpParameter::Since),
+    "since",
+    "conflict"
+)]
 fn a_violation_names_its_field_and_its_code(
     #[case] invalid: InvalidValue,
     #[case] field: &str,
@@ -79,4 +91,25 @@ fn a_missing_owner_has_its_own_fixed_text() {
         InvalidValue::OwnerRequired.to_string(),
         "A user id is required."
     );
+}
+
+#[rstest]
+#[case::after_cursor(
+    InvalidValue::AfterCursor,
+    "An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>."
+)]
+#[case::since(InvalidValue::Since, "A since time must be an RFC 3339 time in UTC.")]
+#[case::conflict_on_after(
+    InvalidValue::CursorConflict(CatchUpParameter::After),
+    "A cursor cannot be combined with after or since."
+)]
+#[case::conflict_on_since(
+    InvalidValue::CursorConflict(CatchUpParameter::Since),
+    "A cursor cannot be combined with after or since."
+)]
+fn the_catch_up_violations_have_fixed_texts_without_a_value(
+    #[case] invalid: InvalidValue,
+    #[case] text: &str,
+) {
+    assert_eq!(invalid.to_string(), text);
 }
