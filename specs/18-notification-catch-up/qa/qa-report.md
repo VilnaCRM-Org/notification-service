@@ -251,3 +251,7 @@ AUTO-01 to AUTO-13: pass (each named test passed in `unit.log`, `int.log` or `e2
 All nodes started for this pass (A, B, C, the #17 pod) were stopped; no service process is left. Every `docker pause` was undone; the loop that deleted the progress mark was killed inside `f17-valkey-host-2-1`. The f17 compose stack (`f17-kafka-1`, `f17-kafka-tls-1`, `f17-valkey-host-{1,2,3}-1`) is up and healthy. QA files are left uncommitted under `specs/18-notification-catch-up/qa/`.
 
 QA-R1: defects=1 (blockers=0 majors=0 minors=1)
+
+## QA-1 resolution
+
+Fixed in commit 4796392 (`fix(#18): publish the 2^53-1 limit of the cursor key`). The limit of 9007199254740991 stays; the REST and GraphQL descriptions, both violation messages (`after` and `notificationCursor`), the contract snapshots, `docs/notification-history.md` and `docs/streaming-protocol.md` (row 6a) now state it. Tests refuse 9007199254740992 with the new message and accept 9007199254740991 on REST, SSE and WebSocket. TC-REST-18 and TC-SSE-07b pass against the new text.
