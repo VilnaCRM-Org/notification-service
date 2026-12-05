@@ -1,6 +1,6 @@
 //! The store of notifications in a Valkey Cluster.
 //!
-//! One owner is one hash slot: every call runs one script (or the single-key `DEL` of mark-all) on
+//! One owner is one hash slot: every call runs one script on
 //! the keys of that owner. A batch with several owners runs one ingest per owner, at most
 //! [`OWNERS_IN_FLIGHT`] at a time (decision D12). The adapter owns the gauge `notification_history_database_up`: it is set after every
 //! call, so the gauge never lags behind the last use of the cluster. An error is logged as a fixed
@@ -342,7 +342,7 @@ impl NotificationRepository for ValkeyNotificationRepository {
     }
 
     async fn mark_all_read(&self, owner: &OwnerId) -> Result<(), HistoryError> {
-        let request = script::mark_all(&OwnerKeys::of(owner));
+        let request = script::mark_all(&OwnerKeys::of(owner), self.core.window((self.epochs)()));
         self.core.run("mark_all_read", &request).await.map(drop)
     }
 

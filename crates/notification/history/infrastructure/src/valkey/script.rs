@@ -24,6 +24,11 @@ use super::link::Request;
 /// `max(7 days, ttl + 1 day)`. When the arrival keys are gone while `h` is above `f`, the floor
 /// takes `h`: what was there is not replayable any more.
 ///
+/// Every removal of a live entry (the TTL prune and the cap trim; a tombstone is not live, and an
+/// entry that the ingest stored in this very call was never visible) deletes it from the arrival set
+/// and the projects, raises the floor `f` to its key and the revision `r` by one. A mark that flips,
+/// a mark-all that clears and a delete that matches raise `r` by one.
+///
 /// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
 /// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
 /// removed from the millisecond of `m`, so that a replay of one of them is refused (decision D8).
@@ -51,6 +56,29 @@ if redis.call('EXISTS', KEYS[5]) == 0 and redis.call('EXISTS', KEYS[7]) == 1 the
   local meta = redis.call('HMGET', KEYS[7], 'h', 'f')
   if tonumber(meta[1]) > tonumber(meta[2]) then redis.call('HSET', KEYS[7], 'f', meta[1]) end
 end
+local fresh = {}
+local function bump(times)
+  if times <= 0 then return end
+  ensure_epoch()
+  redis.call('HINCRBY', KEYS[7], 'r', times)
+  redis.call('PEXPIRE', KEYS[7], life)
+end
+local function forget(id)
+  local body = redis.call('HGET', KEYS[2], id)
+  local key = tonumber(redis.call('ZSCORE', KEYS[5], id)) or 0
+  redis.call('HDEL', KEYS[2], id)
+  redis.call('SREM', KEYS[3], id)
+  redis.call('ZREM', KEYS[5], id)
+  redis.call('HDEL', KEYS[6], id)
+  if not body or body == '' or fresh[id] then return 0 end
+  if key > 0 then
+    ensure_epoch()
+    if key > tonumber(redis.call('HGET', KEYS[7], 'f')) then
+      redis.call('HSET', KEYS[7], 'f', string.format('%d', key))
+    end
+  end
+  return 1
+end
 local function raise(removed)
   local top = tonumber(removed[#removed])
   local current = tonumber(redis.call('HGET', KEYS[4], 'm'))
@@ -76,16 +104,13 @@ local function raise(removed)
   redis.call('PEXPIRE', KEYS[4], ARGV[2])
 end
 local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below, 'WITHSCORES')
-for i = 1, #stale, 2 do
-  redis.call('HDEL', KEYS[2], stale[i])
-  redis.call('SREM', KEYS[3], stale[i])
-  redis.call('ZREM', KEYS[5], stale[i])
-  redis.call('HDEL', KEYS[6], stale[i])
-end
+local lost = 0
+for i = 1, #stale, 2 do lost = lost + forget(stale[i]) end
 if #stale > 0 then
   redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below)
   raise(stale)
 end
+bump(lost)
 ";
 
 /// Ingest: `ARGV[5..]` are sextuples of id, base score, body, read flag, arrival key (0 for none)
@@ -115,14 +140,13 @@ local function trim()
   local excess = redis.call('ZCARD', KEYS[1]) - cap
   if excess <= 0 then return end
   local trimmed = redis.call('ZRANGE', KEYS[1], 0, excess - 1, 'WITHSCORES')
+  local lost = 0
   for t = 1, #trimmed, 2 do
     redis.call('ZREM', KEYS[1], trimmed[t])
-    redis.call('HDEL', KEYS[2], trimmed[t])
-    redis.call('SREM', KEYS[3], trimmed[t])
-    redis.call('ZREM', KEYS[5], trimmed[t])
-    redis.call('HDEL', KEYS[6], trimmed[t])
+    lost = lost + forget(trimmed[t])
   end
   raise(trimmed)
+  bump(lost)
 end
 local function store(id, base, body, read, key, project)
   local score = place(base)
@@ -130,6 +154,7 @@ local function store(id, base, body, read, key, project)
   redis.call('ZADD', KEYS[1], string.format('%d', score), id)
   redis.call('HSET', KEYS[2], id, body)
   redis.call('ZADD', KEYS[5], key, id)
+  fresh[id] = true
   if project ~= '' then redis.call('HSET', KEYS[6], id, project) end
   if read == '0' then redis.call('SADD', KEYS[3], id) end
   trim()
@@ -207,7 +232,7 @@ const COUNT_BODY: &str = "return redis.call('SCARD', KEYS[3])";
 const MARK_BODY: &str = "
 local body = redis.call('HGET', KEYS[2], ARGV[5])
 if not body or body == '' then return 0 end
-redis.call('SREM', KEYS[3], ARGV[5])
+if redis.call('SREM', KEYS[3], ARGV[5]) == 1 then bump(1) end
 return 1
 ";
 
@@ -217,6 +242,16 @@ local body = redis.call('HGET', KEYS[2], ARGV[5])
 if not body or body == '' then return 0 end
 redis.call('HSET', KEYS[2], ARGV[5], '')
 redis.call('SREM', KEYS[3], ARGV[5])
+bump(1)
+return 1
+";
+
+/// Mark-all: drops the unread set; the revision rises once when it held at least one.
+const MARK_ALL_BODY: &str = "
+if redis.call('SCARD', KEYS[3]) > 0 then
+  redis.call('DEL', KEYS[3])
+  bump(1)
+end
 return 1
 ";
 
@@ -258,6 +293,7 @@ static INGEST: LazyLock<Program> = LazyLock::new(|| Program::new(INGEST_BODY));
 static PAGE: LazyLock<Program> = LazyLock::new(|| Program::new(PAGE_BODY));
 static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
 static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
+static MARK_ALL: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_ALL_BODY));
 static DELETE: LazyLock<Program> = LazyLock::new(|| Program::new(DELETE_BODY));
 static PROGRESS: LazyLock<Program> = LazyLock::new(|| Program::bare(PROGRESS_BODY));
 
@@ -433,12 +469,10 @@ pub fn progress_read(key: &str) -> Request {
     Request::Command(command)
 }
 
-/// Marks everything read: drops the unread set, a single-key command.
+/// Marks everything read: drops the unread set and raises the revision when it held one.
 #[must_use]
-pub fn mark_all(keys: &OwnerKeys) -> Request {
-    let mut command = redis::cmd("DEL");
-    command.arg(&keys.unread);
-    Request::Command(command)
+pub fn mark_all(keys: &OwnerKeys, window: Window) -> Request {
+    Request::Eval(invocation(&MARK_ALL, keys, window))
 }
 
 /// The liveness probe.

@@ -1536,3 +1536,227 @@ async fn an_owner_without_any_key_gets_no_meta_hash_from_a_read() {
     let exists: bool = raw().await.exists(key_of(&user, "n")).await.unwrap();
     assert!(!exists);
 }
+
+// ---- the floor and the revision ---------------------------------------------------------------
+
+async fn project_of(user: &str, id: u128) -> Option<String> {
+    raw()
+        .await
+        .hget(key_of(user, "k"), id_text(id))
+        .await
+        .unwrap()
+}
+
+fn id_text(number: u128) -> String {
+    uuid::Uuid::from_u128(number).to_string()
+}
+
+fn members(arrival: &[(String, u64)]) -> Vec<String> {
+    arrival.iter().map(|(id, _)| id.clone()).collect()
+}
+
+#[tokio::test]
+async fn the_cap_trim_removes_the_entry_from_s_and_k_raises_the_floor_and_the_revision() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    let user = fresh("trim-floor");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, Some("alpha")),
+            keyed(&user, 2, &at(43_201), 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+
+    bounded(store.store(&[keyed(&user, 3, &at(43_300), 12, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "10");
+    assert_eq!(meta["h"], "12");
+    assert_eq!(meta["r"], "3");
+    assert_eq!(members(&arrival(&user).await), [id_text(2), id_text(3)]);
+    assert_eq!(project_of(&user, 1).await, None);
+}
+
+#[tokio::test]
+async fn trimming_a_tombstone_leaves_the_floor_and_the_revision_as_they_were() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    let user = fresh("trim-tombstone");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(bounded(store.delete(&owner(&user), id(1))).await, Ok(1));
+    assert_eq!(meta(&user).await["r"], "2");
+
+    bounded(store.store(&[keyed(&user, 3, &at(43_300), 12, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["r"], "3");
+    assert_eq!(members(&arrival(&user).await), [id_text(2), id_text(3)]);
+}
+
+#[tokio::test]
+async fn a_notification_trimmed_in_its_own_call_changes_nothing_in_s_floor_or_revision() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    let user = fresh("trim-own");
+    let batch = [
+        keyed(&user, 1, &at(43_200), 10, Some("alpha")),
+        keyed(&user, 2, &at(43_201), 11, None),
+        keyed(&user, 3, &at(43_202), 12, None),
+    ];
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::OverCap,
+            StoreOutcome::Stored,
+            StoreOutcome::Stored
+        ]
+    );
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["h"], "12");
+    assert_eq!(meta["r"], "1");
+    assert_eq!(members(&arrival(&user).await), [id_text(2), id_text(3)]);
+    assert_eq!(project_of(&user, 1).await, None);
+}
+
+#[tokio::test]
+async fn the_ttl_prune_removes_live_entries_read_ones_included_and_raises_floor_and_revision() {
+    let (store, clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("prune-floor");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, "2026-12-01T01:00:00Z", 10, Some("alpha")),
+            keyed(&user, 2, "2026-12-01T01:30:00Z", 11, None),
+            keyed(&user, 3, "2026-12-01T11:00:00Z", 12, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(bounded(store.mark_read(&owner(&user), id(2))).await, Ok(1));
+    assert_eq!(meta(&user).await["r"], "2");
+
+    clock.set(valkey_later(14));
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "11");
+    assert_eq!(meta["h"], "12");
+    assert_eq!(meta["r"], "4");
+    assert_eq!(members(&arrival(&user).await), [id_text(3)]);
+    assert_eq!(project_of(&user, 1).await, None);
+}
+
+#[tokio::test]
+async fn the_ttl_prune_of_a_tombstone_leaves_the_floor_and_the_revision() {
+    let (store, clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("prune-tombstone");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, "2026-12-01T01:00:00Z", 10, None),
+            keyed(&user, 2, "2026-12-01T11:00:00Z", 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(bounded(store.delete(&owner(&user), id(1))).await, Ok(1));
+    assert_eq!(meta(&user).await["r"], "2");
+
+    clock.set(valkey_later(14));
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["r"], "2");
+    assert_eq!(members(&arrival(&user).await), [id_text(2)]);
+}
+
+#[tokio::test]
+async fn a_mark_a_mark_all_and_a_delete_raise_the_revision_only_when_they_change_something() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("revision-changes");
+    let who = owner(&user);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 11, None),
+            keyed(&user, 3, &at(43_202), 12, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    let revision = async || meta(&user).await["r"].clone();
+    assert_eq!(revision().await, "1");
+
+    assert_eq!(bounded(store.mark_read(&who, id(1))).await, Ok(1));
+    assert_eq!(revision().await, "2");
+    assert_eq!(bounded(store.mark_read(&who, id(1))).await, Ok(1));
+    assert_eq!(bounded(store.mark_read(&who, id(99))).await, Ok(0));
+    assert_eq!(revision().await, "2");
+
+    bounded(store.mark_all_read(&who)).await.unwrap();
+    assert_eq!(revision().await, "3");
+    bounded(store.mark_all_read(&who)).await.unwrap();
+    assert_eq!(revision().await, "3");
+
+    assert_eq!(bounded(store.delete(&who, id(3))).await, Ok(1));
+    assert_eq!(revision().await, "4");
+    assert_eq!(bounded(store.delete(&who, id(3))).await, Ok(0));
+    assert_eq!(bounded(store.delete(&who, id(98))).await, Ok(0));
+    assert_eq!(revision().await, "4");
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["h"], "12");
+}
+
+#[tokio::test]
+async fn a_mark_all_of_an_owner_without_keys_creates_nothing() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("markall-empty");
+
+    bounded(store.mark_all_read(&owner(&user))).await.unwrap();
+
+    let exists: bool = raw().await.exists(key_of(&user, "n")).await.unwrap();
+    assert!(!exists);
+}
+
+#[tokio::test]
+async fn the_page_the_count_and_the_mark_are_those_of_17_when_only_the_meta_hash_lives() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("only-meta");
+    let who = owner(&user);
+    bounded(store.store(&[keyed(&user, 1, NOON, 5, None)], valkey_floor()))
+        .await
+        .unwrap();
+    for suffix in ["z", "b", "u", "s", "k", "w"] {
+        let _: i64 = raw().await.del(key_of(&user, suffix)).await.unwrap();
+    }
+
+    assert_eq!(bounded(store.list(&who, None, 10)).await.unwrap().len(), 0);
+    assert_eq!(
+        bounded(store.unread_count(&who)).await,
+        Ok(UnreadCount::ZERO)
+    );
+    assert_eq!(bounded(store.mark_read(&who, id(1))).await, Ok(0));
+    assert_eq!(bounded(store.delete(&who, id(1))).await, Ok(0));
+    bounded(store.mark_all_read(&who)).await.unwrap();
+    assert_eq!(meta(&user).await["r"], "1");
+}
