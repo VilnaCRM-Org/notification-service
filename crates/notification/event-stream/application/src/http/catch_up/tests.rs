@@ -711,6 +711,107 @@ async fn a_view_that_did_not_change_keeps_the_cursor_of_every_replayed_frame() {
     assert!(written.iter().all(|(_, cursor)| *cursor));
 }
 
+/// A feed of two pages over the keys 1 to 150 of two types, given the cursor of key 5, that has
+/// written its first page.
+async fn feed_after_the_first_page(h: &Harness) -> CatchUpFeed {
+    h.store.keep(&["order.paid", "order.refunded"]);
+    for key in 1..=150 {
+        h.store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    feed
+}
+
+#[tokio::test]
+async fn an_unsubscribe_during_the_replay_signals_live_with_the_given_cursor() {
+    let h = harness(230);
+    let mut feed = feed_after_the_first_page(&h).await;
+    feed.subscription_mut()
+        .unsubscribe(&[event_type("order.refunded")].into());
+    feed.disable_cursors();
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(5))
+    );
+}
+
+#[tokio::test]
+async fn a_subscribe_during_the_replay_signals_live_with_the_given_cursor() {
+    let h = harness(230);
+    let mut feed = feed_after_the_first_page(&h).await;
+    feed.subscription_mut()
+        .subscribe([event_type("order.refunded")].into())
+        .unwrap();
+    feed.disable_cursors();
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(
+        items.len(),
+        146,
+        "the 145 notifications after key 5, then the signal"
+    );
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(5))
+    );
+}
+
+#[tokio::test]
+async fn a_view_change_and_a_missing_permit_signal_behind_with_the_given_cursor() {
+    let settings = ReplaySettings {
+        permits: 0,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 10, settings);
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    h.store.set_mark(Some(Cursor::new(1_005)));
+    let mut feed = feed_after_the_first_page(&h).await;
+    feed.disable_cursors();
+    for id in 1_011..=1_020 {
+        h.live(id);
+    }
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(items.last().unwrap(), &format!("behind:{}", cursor_text(5)));
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 0);
+}
+
+#[tokio::test]
+async fn a_hub_that_moves_on_during_the_replay_does_not_move_the_cap_of_the_stream() {
+    let settings = ReplaySettings {
+        max_events: 5,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 100, settings);
+    h.store_keys(1..=3);
+    let mut feed = h.feed();
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    tokio::task::yield_now().await;
+
+    let items = until_signal(&mut feed).await;
+
+    // The cap is `max_events` below the position of the subscriber, which the hub does not move.
+    assert_eq!(items.len(), 4);
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(3))
+    );
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 0);
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 1);
+}
+
 #[rstest]
 #[case::below_the_cap(1_003, "behind")]
 #[case::at_the_cap(1_005, "live")]

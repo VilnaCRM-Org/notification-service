@@ -495,9 +495,15 @@ impl CatchUpFeed {
     }
 
     /// Phase 4: moves the subscription behind the replay and yields the signal; the phase to go
-    /// on in. A view that changed during the replay goes live without cursors.
+    /// on in. A view that changed during the replay goes live without cursors and signals the
+    /// cursor the client gave: the walk saw only the opening view, so its keys prove nothing
+    /// for the new one.
     fn resume(&mut self) -> Phase {
-        let cursor = self.signal_cursor();
+        let cursor = if self.view_changed {
+            self.request.cursor.clone()
+        } else {
+            self.signal_cursor()
+        };
         let retention_gap = self.walk.retention_gap;
         let epoch = self.walk.epoch.clone().filter(|_epoch| !self.view_changed);
         let settled = self.walk.bound.max(self.request.floor);

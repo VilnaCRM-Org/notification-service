@@ -120,7 +120,7 @@ const WS_UPGRADED: &str = r#"Switching Protocols: the connection is a WebSocket.
 
 An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
 
-**Catch-up.** With `notificationCursor` the frames of the missed notifications come first, each event object with its `cursor`, then one text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}`; `{"catchUp":{"status":"behind","cursor":"..."}}` says that the history is behind and the connection goes on live without cursors; `{"catchUp":{"status":"reset"}}` says that the cursor is unknown and is followed by the close code 1000. A store that cannot be read closes with 1011. The `cursor` of the live frames stops with the first command.
+**Catch-up.** With `notificationCursor` the frames of the missed notifications come first, each event object with its `cursor`, then one text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}`; `{"catchUp":{"status":"behind","cursor":"..."}}` says that the history is behind and the connection goes on live without cursors; `{"catchUp":{"status":"reset"}}` says that the cursor is unknown and is followed by the close code 1000. A store that cannot be read closes with 1011. The `cursor` of the live frames stops with the first command, and after a command the signal cursor belongs to the opening view: a client whose view changed lists from scratch.
 
 **Client commands.** Text frames of at most 16 384 bytes that add or remove types, each with 1 to 100 distinct names; a valid command gets no answer. For example:
 
