@@ -29,6 +29,12 @@ use super::link::Request;
 /// and the projects, raises the floor `f` to its key and the revision `r` by one. A mark that flips,
 /// a mark-all that clears and a delete that matches raise `r` by one.
 ///
+/// After the prune the prelude reconciles the arrival set with the ranking (decision D3), so that
+/// pods that still run the scripts of #17, which know only the first four keys, can share the owner:
+/// a member of the ranking that the arrival set lacks is added with the score 0, and a member of the
+/// arrival set that the ranking lacks is removed with its project, the floor rising to its key. Each
+/// such member raises the revision by one. At most the cap of members of each set is compared.
+///
 /// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
 /// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
 /// removed from the millisecond of `m`, so that a replay of one of them is refused (decision D8).
@@ -43,13 +49,16 @@ if floor < 0 then floor = 0 end
 local below = '(' .. string.format('%d', floor)
 local cap = tonumber(ARGV[3])
 local life = math.max(604800000, tonumber(ARGV[2]) + 86400000)
+local function create_epoch(high)
+  redis.call('HSET', KEYS[7], 'e', ARGV[4], 'h', string.format('%d', high), 'f', '0', 'r', '0')
+  redis.call('PEXPIRE', KEYS[7], life)
+end
 local function ensure_epoch()
   if redis.call('EXISTS', KEYS[7]) == 1 then return end
   local top = redis.call('ZREVRANGE', KEYS[5], 0, 0, 'WITHSCORES')
   local high = 0
   if #top > 0 then high = tonumber(top[2]) end
-  redis.call('HSET', KEYS[7], 'e', ARGV[4], 'h', string.format('%d', high), 'f', '0', 'r', '0')
-  redis.call('PEXPIRE', KEYS[7], life)
+  create_epoch(high)
 end
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[5]) == 1 then ensure_epoch() end
 if redis.call('EXISTS', KEYS[5]) == 0 and redis.call('EXISTS', KEYS[7]) == 1 then
@@ -63,6 +72,13 @@ local function bump(times)
   redis.call('HINCRBY', KEYS[7], 'r', times)
   redis.call('PEXPIRE', KEYS[7], life)
 end
+local function lift(key)
+  if key <= 0 then return end
+  ensure_epoch()
+  if key > tonumber(redis.call('HGET', KEYS[7], 'f')) then
+    redis.call('HSET', KEYS[7], 'f', string.format('%d', key))
+  end
+end
 local function forget(id)
   local body = redis.call('HGET', KEYS[2], id)
   local key = tonumber(redis.call('ZSCORE', KEYS[5], id)) or 0
@@ -71,12 +87,7 @@ local function forget(id)
   redis.call('ZREM', KEYS[5], id)
   redis.call('HDEL', KEYS[6], id)
   if not body or body == '' or fresh[id] then return 0 end
-  if key > 0 then
-    ensure_epoch()
-    if key > tonumber(redis.call('HGET', KEYS[7], 'f')) then
-      redis.call('HSET', KEYS[7], 'f', string.format('%d', key))
-    end
-  end
+  lift(key)
   return 1
 end
 local function raise(removed)
@@ -111,8 +122,38 @@ if #stale > 0 then
   raise(stale)
 end
 bump(lost)
+local function reconcile()
+  local members = redis.call('ZRANGE', KEYS[1], 0, cap - 1)
+  local indexed = redis.call('ZRANGE', KEYS[5], 0, cap - 1, 'WITHSCORES')
+  local live = {}
+  for _, id in ipairs(members) do live[id] = true end
+  local known = {}
+  local changed = 0
+  local top = 0
+  for i = 1, #indexed, 2 do
+    known[indexed[i]] = true
+    if not live[indexed[i]] then
+      redis.call('ZREM', KEYS[5], indexed[i])
+      redis.call('HDEL', KEYS[6], indexed[i])
+      top = math.max(top, tonumber(indexed[i + 1]))
+      changed = changed + 1
+    end
+  end
+  for _, id in ipairs(members) do
+    if not known[id] then
+      redis.call('ZADD', KEYS[5], 0, id)
+      changed = changed + 1
+    end
+  end
+  lift(top)
+  bump(changed)
+end
+if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[5]) == 1 then reconcile() end
 ";
 
+/// A stored key below the highest key stored (`h`) is an overlapping consumer: the notification is
+/// stored and the floor becomes `h + 1`, so every cursor at or below `h` reports a gap.
+///
 /// Ingest: `ARGV[5..]` are sextuples of id, base score, body, read flag, arrival key (0 for none)
 /// and project (empty for none). One outcome per sextuple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored is over the
 /// cap when its millisecond is before that of the watermark, or is that millisecond and the id was
@@ -123,6 +164,7 @@ bump(lost)
 /// trimmed already).
 const INGEST_BODY: &str = "
 local outcomes = {}
+local newcomer = redis.call('EXISTS', KEYS[7]) == 0
 local function refused(id, base)
   local mark = tonumber(redis.call('HGET', KEYS[4], 'm'))
   if not mark then return false end
@@ -175,21 +217,26 @@ for i = 5, #ARGV, 6 do
   outcomes[#outcomes + 1] = outcome
 end
 local stored = false
-local highest = 0
+local keys = {}
 for i, outcome in ipairs(outcomes) do
   local at = 6 * i - 1
   if outcome == 0 and not redis.call('ZSCORE', KEYS[1], ARGV[at]) then
     outcomes[i] = 2
   elseif outcome == 0 then
     stored = true
-    highest = math.max(highest, tonumber(ARGV[at + 4]))
+    keys[#keys + 1] = tonumber(ARGV[at + 4])
   end
 end
 if stored then
-  ensure_epoch()
-  if highest > tonumber(redis.call('HGET', KEYS[7], 'h')) then
-    redis.call('HSET', KEYS[7], 'h', string.format('%d', highest))
+  if newcomer then create_epoch(0) else ensure_epoch() end
+  local high = tonumber(redis.call('HGET', KEYS[7], 'h'))
+  local floor_key = tonumber(redis.call('HGET', KEYS[7], 'f'))
+  for _, key in ipairs(keys) do
+    if key > 0 then
+      if key < high then floor_key = math.max(floor_key, high + 1) else high = key end
+    end
   end
+  redis.call('HSET', KEYS[7], 'h', string.format('%d', high), 'f', string.format('%d', floor_key))
   redis.call('HINCRBY', KEYS[7], 'r', 1)
   redis.call('PEXPIRE', KEYS[7], life)
 end

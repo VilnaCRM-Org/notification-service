@@ -7,6 +7,8 @@ mod failover;
 #[cfg(test)]
 mod group;
 #[cfg(test)]
+mod legacy;
+#[cfg(test)]
 mod publisher;
 #[cfg(test)]
 mod support;

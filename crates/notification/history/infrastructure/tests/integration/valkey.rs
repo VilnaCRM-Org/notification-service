@@ -15,6 +15,7 @@ use redis::cluster::ClusterClient;
 use redis::{AsyncCommands as _, Value};
 use test_support::history::HistoryMetricCall;
 
+use crate::legacy::{self, Legacy};
 use crate::support::{
     TEST_LIMIT, fresh, id, keyed, notification, owner, valkey_floor, valkey_later,
     valkey_repository, valkey_repository_with_epoch, valkey_urls,
@@ -1759,4 +1760,343 @@ async fn the_page_the_count_and_the_mark_are_those_of_17_when_only_the_meta_hash
     assert_eq!(bounded(store.delete(&who, id(1))).await, Ok(0));
     bounded(store.mark_all_read(&who)).await.unwrap();
     assert_eq!(meta(&user).await["r"], "1");
+}
+
+// ---- the reconcile and the out-of-order guard -------------------------------------------------
+
+fn now_ms(later_hours: u64) -> u64 {
+    let now = if later_hours == 0 {
+        crate::support::valkey_now()
+    } else {
+        valkey_later(later_hours)
+    };
+    u64::try_from(
+        now.duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// What a pod that still runs the scripts of #17 does to store `n`.
+async fn legacy_store(user: &str, n: &history_domain::Notification, cap: u32) {
+    let args = vec![
+        n.id.as_uuid().to_string().into_bytes(),
+        n.occurred_at
+            .unix_millis()
+            .saturating_mul(2048)
+            .to_string()
+            .into_bytes(),
+        codec::encode(n),
+        b"0".to_vec(),
+    ];
+    legacy::run(user, Legacy::Ingest, now_ms(0), cap, &args).await;
+}
+
+fn scores(arrival: &[(String, u64)]) -> Vec<(String, u64)> {
+    let mut sorted = arrival.to_vec();
+    sorted.sort();
+    sorted
+}
+
+#[tokio::test]
+async fn keys_written_by_the_scripts_of_17_get_an_epoch_and_score_0_in_the_arrival_set() {
+    let user = fresh("legacy-first");
+    for number in 1..=3_u128 {
+        legacy_store(
+            &user,
+            &notification(&user, number, &at(43_200 + u32::try_from(number).unwrap())),
+            100,
+        )
+        .await;
+    }
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let who = owner(&user);
+
+    let page = bounded(store.list(&who, None, 10)).await.unwrap();
+    let count = bounded(store.unread_count(&who)).await;
+
+    assert_eq!(ids(&page), [3, 2, 1]);
+    assert_eq!(count, Ok(UnreadCount::new(3)));
+    let meta = meta(&user).await;
+    assert_eq!(meta["e"], "0123456789abcdef");
+    assert_eq!(meta["h"], "0");
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["r"], "3");
+    assert_eq!(
+        scores(&arrival(&user).await),
+        (1..=3_u128).map(|n| (id_text(n), 0)).collect::<Vec<_>>()
+    );
+    assert_eq!(bounded(store.list(&who, None, 10)).await.unwrap().len(), 3);
+    assert_eq!(
+        meta_of(&user).await["r"],
+        "3",
+        "a second call changes nothing"
+    );
+}
+
+async fn meta_of(user: &str) -> std::collections::HashMap<String, String> {
+    meta(user).await
+}
+
+#[tokio::test]
+async fn a_member_that_a_pod_of_17_adds_after_the_epoch_is_indexed_by_the_next_call() {
+    let user = fresh("legacy-add");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(&[keyed(&user, 1, &at(43_200), 10, None)], valkey_floor()))
+        .await
+        .unwrap();
+    let before = meta(&user).await;
+    legacy_store(&user, &notification(&user, 2, &at(43_300)), 100).await;
+
+    assert_eq!(
+        bounded(store.unread_count(&owner(&user))).await,
+        Ok(UnreadCount::new(2))
+    );
+
+    let after = meta(&user).await;
+    assert_eq!(after["r"], "2");
+    assert_eq!(after["f"], before["f"]);
+    assert_eq!(after["h"], before["h"]);
+    assert_eq!(
+        scores(&arrival(&user).await),
+        [(id_text(1), 10), (id_text(2), 0)]
+    );
+}
+
+#[tokio::test]
+async fn a_swap_by_the_trim_of_17_is_reconciled_as_a_removal_and_an_addition() {
+    let user = fresh("legacy-swap");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 3, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, Some("alpha")),
+            keyed(&user, 2, &at(43_201), 11, None),
+            keyed(&user, 3, &at(43_202), 12, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(meta(&user).await["r"], "1");
+    legacy_store(&user, &notification(&user, 4, &at(43_203)), 3).await;
+
+    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    assert_eq!(ids(&page), [4, 3, 2]);
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "10");
+    assert_eq!(meta["h"], "12");
+    assert_eq!(meta["r"], "3");
+    assert_eq!(
+        scores(&arrival(&user).await),
+        [(id_text(2), 11), (id_text(3), 12), (id_text(4), 0)]
+    );
+    assert_eq!(project_of(&user, 1).await, None);
+}
+
+#[tokio::test]
+async fn a_member_without_a_key_that_the_trim_of_17_removes_raises_the_revision_only() {
+    let user = fresh("legacy-keyless");
+    legacy_store(&user, &notification(&user, 1, &at(43_200)), 2).await;
+    legacy_store(&user, &notification(&user, 2, &at(43_201)), 2).await;
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+    let before = meta(&user).await["r"].parse::<u64>().unwrap();
+    legacy_store(&user, &notification(&user, 3, &at(43_202)), 2).await;
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["r"].parse::<u64>().unwrap(), before + 2);
+    assert_eq!(
+        scores(&arrival(&user).await),
+        [(id_text(2), 0), (id_text(3), 0)]
+    );
+}
+
+#[tokio::test]
+async fn the_prune_of_17_is_reconciled_with_the_floor_and_the_revision() {
+    let user = fresh("legacy-prune");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, "2026-12-01T01:00:00Z", 10, None),
+            keyed(&user, 2, "2026-12-01T11:00:00Z", 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    legacy::run(&user, Legacy::Count, now_ms(14), 100, &[]).await;
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "10");
+    assert_eq!(meta["r"], "2");
+    assert_eq!(arrival(&user).await, [(id_text(2), 11)]);
+}
+
+#[tokio::test]
+async fn a_mark_or_a_delete_of_17_leaves_nothing_for_the_reconcile_to_change() {
+    let user = fresh("legacy-mark");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    let before = (arrival(&user).await, meta(&user).await);
+    for (script, number) in [(Legacy::Mark, 1_u128), (Legacy::Delete, 2)] {
+        let answer = legacy::run(
+            &user,
+            script,
+            now_ms(0),
+            100,
+            &[id_text(number).into_bytes()],
+        )
+        .await;
+        assert_eq!(answer, Value::Int(1));
+    }
+
+    assert_eq!(
+        bounded(store.unread_count(&owner(&user))).await,
+        Ok(UnreadCount::ZERO)
+    );
+
+    assert_eq!((arrival(&user).await, meta(&user).await), before);
+}
+
+#[tokio::test]
+async fn a_tombstone_that_a_pod_of_17_trims_is_a_conservative_gap() {
+    let user = fresh("legacy-tombstone");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(bounded(store.delete(&owner(&user), id(1))).await, Ok(1));
+    legacy_store(&user, &notification(&user, 3, &at(43_202)), 2).await;
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    assert_eq!(
+        meta(&user).await["f"],
+        "10",
+        "the owner deleted it, the gap is spurious"
+    );
+}
+
+#[tokio::test]
+async fn the_reconcile_compares_at_most_the_cap_of_members_of_each_set() {
+    let user = fresh("legacy-bound");
+    for number in 1..=5_u128 {
+        legacy_store(
+            &user,
+            &notification(&user, number, &at(43_200 + u32::try_from(number).unwrap())),
+            5,
+        )
+        .await;
+    }
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 3, EPOCH);
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    assert_eq!(arrival(&user).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_key_below_the_highest_stored_is_stored_and_moves_the_floor_above_it() {
+    let user = fresh("overlap");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 20, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(meta(&user).await["f"], "0");
+
+    let outcomes = bounded(store.store(&[keyed(&user, 3, &at(43_202), 15, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(outcomes, [StoreOutcome::Stored]);
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "21");
+    assert_eq!(meta["h"], "20");
+    assert_eq!(meta["r"], "2");
+    assert_eq!(
+        bounded(store.list(&owner(&user), None, 10))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_key_above_the_highest_stored_raises_neither_the_floor_nor_anything_but_h_and_r() {
+    let user = fresh("in-order");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(&[keyed(&user, 1, &at(43_200), 10, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    bounded(store.store(&[keyed(&user, 2, &at(43_201), 11, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "0");
+    assert_eq!(meta["h"], "11");
+}
+
+#[tokio::test]
+async fn a_batch_that_is_out_of_order_in_itself_moves_the_floor_too() {
+    let user = fresh("overlap-batch");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 20, None),
+            keyed(&user, 2, &at(43_201), 15, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["f"], "21");
+    assert_eq!(meta["h"], "20");
+}
+
+#[tokio::test]
+async fn a_notification_without_a_key_never_moves_the_floor() {
+    let user = fresh("keyless");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(&[keyed(&user, 1, &at(43_200), 20, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    bounded(store.store(&[notification(&user, 2, &at(43_201))], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(meta(&user).await["f"], "0");
 }
