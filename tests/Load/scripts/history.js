@@ -38,15 +38,25 @@ const operations = [
   'rest_state',
   'rest_state_not_modified',
   'rest_catch_up',
+  'rest_since',
   'gql_page',
   'gql_next_page',
   'gql_unread_count',
   'gql_catch_up',
+  'gql_since',
   'gql_state',
   'gql_mark_read',
   'gql_mark_all_read',
   'gql_delete',
 ];
+// The stream that opens with `notificationCursor=0` and is read until its `CatchUp` signal. K6 reads the body of a
+// request that never ends only through its own time-out, so this request has a tag of its own (`held_subscription`,
+// like the held subscribers of the scenario `subscriptions`) and stays out of the p99 budget of the profile, whose
+// duration it would be the time-out; its correctness is a check with a threshold like those of the operations.
+const streamOp = 'sse_catch_up';
+// How long the stream is held: the replay of the cap (100 notifications) and the signal come within a few
+// milliseconds of the open.
+const streamHold = '300ms';
 // The page of the write owner that the mutations take their ids from; it has no latency threshold of its own (the
 // budget of the profile covers it) but its checks are tagged and have a threshold like those of the operations.
 const mutationSourceOp = 'mutation_source_page';
@@ -87,7 +97,7 @@ addOperationThresholds(options.thresholds);
  * Adds, for every selected profile, a p99 threshold for every operation with the budget `threshold` of the profile,
  * so each `op` tag becomes a sub-metric of `http_req_duration` that the summary can print, and a correctness
  * threshold (`checks` rate above 0.99, the bar of the aggregate) for every operation and for the mutation source
- * page, so that an operation whose checks all fail cannot hide in the aggregate. k6 2.3.0 evaluates the rate of an
+ * page and for the stream, so that an operation whose checks all fail cannot hide in the aggregate. k6 2.3.0 evaluates the rate of an
  * operation without any check as passing, so an operation that was skipped in the whole run does not fail. The four
  * operations that take an id also need `history_mutation_applied` above 0, so that a run in which they only get
  * not-found answers fails.
@@ -102,7 +112,7 @@ function addOperationThresholds(thresholds) {
         `p(99)<${scenarioConfig[profile].threshold}`,
       ];
     });
-    [...operations, mutationSourceOp, raceVerifyOp].forEach(op => {
+    [...operations, streamOp, mutationSourceOp, raceVerifyOp].forEach(op => {
       thresholds[`checks{op:${op},test_type:${profile}}`] = ['rate>0.99'];
     });
     idOperations.forEach(op => {
@@ -192,6 +202,9 @@ const pageQuery = `query($userId: String!, $limit: Int!, $cursor: String) {
 const catchUpQuery = `query($userId: String!, $after: String!) {
   notifications(userId: $userId, after: $after) { items { id syncCursor } nextCursor resumeCursor retentionGap }
 }`;
+const sinceQuery = `query($userId: String!, $since: String!, $limit: Int!) {
+  notifications(userId: $userId, since: $since, limit: $limit) { items { id syncCursor } nextCursor resumeCursor retentionGap }
+}`;
 const stateQuery = `query($userId: String!) {
   notificationState(userId: $userId) { etag newestCursor unread unchanged }
 }`;
@@ -259,6 +272,7 @@ function readRest() {
 
   readRestState();
   catchUpRest(pageItems);
+  sinceRest();
 }
 
 /** The strong tag of an answer of the state route, or null when it has none. */
@@ -330,6 +344,82 @@ function catchUpRest(pageItems) {
   });
 }
 
+/** An RFC 3339 time in UTC, without a fraction, an hour before now: older than every notification of the read owner. */
+function sinceTime() {
+  return new Date(Date.now() - 3600 * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+/** True when `page` is a catch-up page of the first notifications since the time: items, the cursor to store. */
+function isSincePage(page) {
+  return (
+    Array.isArray(page?.items) &&
+    page.items.length > 0 &&
+    page.items.length <= pageLimit &&
+    page.items.every(item => typeof item?.syncCursor === 'string') &&
+    typeof page?.resumeCursor === 'string'
+  );
+}
+
+/** Calls `since` for a time before every notification of the read owner and expects its first page of the arrivals. */
+function sinceRest() {
+  const res = http.get(
+    restUrl('', readOwner, `&since=${encodeURIComponent(sinceTime())}&limit=${pageLimit}`),
+    tagged('rest_since')
+  );
+  verify(res, 'rest_since', 'rest since is status 200', r => r.status === 200);
+  verify(res, 'rest_since', 'rest since lists the first arrivals and a cursor', r => {
+    return isSincePage(jsonBody(r));
+  });
+}
+
+/** The GraphQL form of [sinceRest]. */
+function sinceGraphql() {
+  const res = graphql('gql_since', sinceQuery, {
+    userId: readOwner,
+    since: sinceTime(),
+    limit: pageLimit,
+  });
+  verify(res, 'gql_since', 'gql since is status 200', r => r.status === 200);
+  verify(res, 'gql_since', 'gql since lists the first arrivals and a cursor', r => {
+    return isSincePage(gqlData(r)?.notifications);
+  });
+}
+
+/** Starts the stream of the read owner from the cursor `0`; the answer is the body received within [streamHold]. */
+function openCatchUpStream() {
+  return http.asyncRequest(
+    'GET',
+    `${baseUrl}/events/stream?types=load.test&userId=${readOwner}&notificationCursor=0`,
+    null,
+    {
+      headers: { Accept: 'text/event-stream' },
+      timeout: streamHold,
+      tags: {
+        name: 'GET /api/events/stream (notificationCursor)',
+        op: streamOp,
+        test_type: 'held_subscription',
+      },
+    }
+  );
+}
+
+/**
+ * The checks of the stream: the body holds notification frames that carry a cursor, then the `CatchUp` signal with the
+ * status `live` and a cursor, and no signal comes before the first frame.
+ */
+function verifyCatchUpStream(res) {
+  const body = typeof res.body === 'string' ? res.body : '';
+  const signal = body.indexOf('event: CatchUp\n');
+  verify(res, streamOp, 'stream replays notifications with a cursor', () => {
+    return signal > 0 && body.slice(0, signal).includes('"cursor":"n1.');
+  });
+  verify(res, streamOp, 'stream signals live with a cursor', () => {
+    return /event: CatchUp\ndata: \{"status":"live","retentionGap":(true|false),"cursor":"n1\.[0-9a-f]{16}\.\d+"\}\n\n/.test(
+      body
+    );
+  });
+}
+
 function readGraphql() {
   const variables = { userId: readOwner, limit: pageLimit };
   const page = graphql('gql_page', pageQuery, variables);
@@ -358,6 +448,7 @@ function readGraphql() {
   });
 
   catchUpGraphql(pageItems);
+  sinceGraphql();
   const state = graphql('gql_state', stateQuery, { userId: readOwner });
   verify(state, 'gql_state', 'gql state is status 200', res => res.status === 200);
   verify(state, 'gql_state', 'gql state has a tag and the members', res => {
@@ -510,10 +601,13 @@ function mutate() {
   markAll();
 }
 
-export default function history() {
+export default async function history() {
+  // The stream is opened first and read last, so its hold overlaps the other operations of the iteration.
+  const stream = openCatchUpStream();
   readRest();
   readGraphql();
   mutate();
+  verifyCatchUpStream(await stream);
 }
 
 function formatMs(value) {
