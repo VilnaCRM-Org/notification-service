@@ -426,6 +426,44 @@ async fn a_late_event_is_caught_up_after_the_cursor_and_the_list_keeps_the_score
 }
 
 #[tokio::test]
+async fn the_list_names_the_arrival_key_of_each_keyed_notification_and_none_for_the_others() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("list-keys");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(40_000), 10, None),
+            notification(&user, 2, &at(40_001)),
+            keyed(&user, 3, &at(40_002), 12, Some("p1")),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+
+    let listing = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+
+    let listed: Vec<(u128, Option<u64>)> = listing
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.notification.id.as_uuid().as_u128(),
+                item.notification.event_id,
+            )
+        })
+        .collect();
+    assert_eq!(listed, [(3, Some(12)), (2, None), (1, Some(10))]);
+    assert_eq!(
+        listing.newest.map(history_domain::SyncCursor::key),
+        Some(12)
+    );
+    assert_eq!(
+        listing.newest.map(history_domain::SyncCursor::epoch),
+        Some(EPOCH)
+    );
+}
+
+#[tokio::test]
 async fn the_retention_gap_follows_the_floor_the_origin_and_the_tombstones() {
     let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
     let user = fresh("floor");

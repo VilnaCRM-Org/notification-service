@@ -93,6 +93,7 @@ fn state_with(
         subscriptions: Arc::new(subscriptions),
         status: Arc::new(StatusSource::new(receiver, window, Arc::<Hub>::clone(&hub))),
         hub,
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },

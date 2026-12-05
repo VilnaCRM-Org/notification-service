@@ -738,3 +738,212 @@ async fn the_feed_hands_out_its_subscription() {
     assert_eq!(feed.subscription().position(), Cursor::new(230));
     assert_eq!(feed.subscription_mut().type_count(), 1);
 }
+
+// ----- the wire form of the signals, the state and the helpers of the transports ------------------
+
+#[test]
+fn the_signals_are_written_in_the_shapes_of_decision_d11() {
+    let live = Signal::Live {
+        retention_gap: true,
+        cursor: cursor_at(9),
+    };
+    let behind = Signal::Behind {
+        cursor: cursor_at(5),
+    };
+    let body = |status: &str, rest: &str| format!(r#"{{"status":"{status}"{rest}}}"#);
+    let live_body = body(
+        "live",
+        &format!(r#","retentionGap":true,"cursor":"{}""#, cursor_text(9)),
+    );
+    let behind_body = body("behind", &format!(r#","cursor":"{}""#, cursor_text(5)));
+    let reset_body = body("reset", "");
+
+    assert_eq!(
+        live.sse_block(),
+        format!("event: CatchUp\ndata: {live_body}\n\n")
+    );
+    assert_eq!(live.ws_text(), format!(r#"{{"catchUp":{live_body}}}"#));
+    assert_eq!(
+        behind.sse_block(),
+        format!("event: CatchUp\ndata: {behind_body}\n\n")
+    );
+    assert_eq!(behind.ws_text(), format!(r#"{{"catchUp":{behind_body}}}"#));
+    assert_eq!(
+        Signal::Reset.sse_block(),
+        format!("event: CatchUp\ndata: {reset_body}\n\n")
+    );
+    assert_eq!(
+        Signal::Reset.ws_text(),
+        format!(r#"{{"catchUp":{reset_body}}}"#)
+    );
+    assert!(!live.sse_block().contains("id:"));
+}
+
+#[tokio::test]
+async fn an_item_is_a_frame_for_the_byte_transports_and_a_signal_a_frame_of_its_own_kind() {
+    let h = harness(230);
+    h.store_keys([1]);
+    let mut feed = h.feed();
+    let Some(first) = feed.next().await else {
+        panic!("a replayed frame");
+    };
+    let Some(second) = feed.next().await else {
+        panic!("the signal");
+    };
+
+    let replayed = first.into_frame();
+    let signal = second.into_frame();
+
+    assert_eq!(replayed.sequence().value(), 1);
+    assert_eq!(signal.sequence(), event_stream_domain::Sequence::SIGNAL);
+    assert_eq!(signal.event_type().as_str(), "CatchUp");
+    assert!(signal.user().is_none());
+    assert!(signal.sse().starts_with(b"event: CatchUp\ndata: "));
+    assert!(
+        signal
+            .json()
+            .as_str()
+            .starts_with(r#"{"catchUp":{"status":"live""#)
+    );
+}
+
+#[rstest]
+#[case::reset(FeedEnd::Reset, EndReason::CatchUpReset)]
+#[case::unavailable(FeedEnd::Unavailable, EndReason::TopicFailed)]
+#[case::hub_closed(FeedEnd::Subscription(EndReason::HubClosed), EndReason::HubClosed)]
+#[case::topic_failed(FeedEnd::Subscription(EndReason::TopicFailed), EndReason::TopicFailed)]
+fn a_feed_ends_for_the_reason_its_transport_closes_with(
+    #[case] end: FeedEnd,
+    #[case] reason: EndReason,
+) {
+    assert_eq!(end.reason(), reason);
+}
+
+#[test]
+fn the_request_of_a_stream_takes_the_types_the_project_and_the_floor_of_its_scope() {
+    let types: std::collections::BTreeSet<EventType> =
+        [event_type("order.paid"), event_type("order.shipped")].into();
+    let scope = Scope::new(Some(scope_id("u1")), Some(scope_id("p1")));
+
+    let floored = CatchUpRequest::new(
+        scope_id("u1"),
+        &types,
+        &scope,
+        cursor_at(3),
+        Some(Cursor::new(7)),
+    );
+    let unfloored = CatchUpRequest::new(
+        scope_id("u1"),
+        &types,
+        &Scope::new(Some(scope_id("u1")), None),
+        CatchUpCursor::origin(),
+        None,
+    );
+
+    assert_eq!(floored.owner, scope_id("u1"));
+    assert_eq!(
+        floored.types,
+        [event_type("order.paid"), event_type("order.shipped")]
+    );
+    assert_eq!(floored.project, Some(scope_id("p1")));
+    assert_eq!(floored.cursor, cursor_at(3));
+    assert_eq!(floored.floor, Cursor::new(7));
+    assert_eq!(unfloored.project, None);
+    assert_eq!(unfloored.floor, Cursor::START);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_state_builds_a_feed_over_its_store_wait_and_metrics() {
+    let h = harness(230);
+    h.store_keys([1, 2]);
+    let state = super::CatchUpState {
+        store: Arc::new(h.store.clone()),
+        wait: StoreWait::new(Duration::from_millis(200)).unwrap(),
+        metrics: Arc::new(h.metrics.clone()),
+    };
+    let scope = Scope::new(Some(scope_id("u1")), None);
+    let subscription = h.node.open_scoped(&["order.paid"], scope, None);
+    let mut feed = state.feed(subscription, request(CatchUpCursor::origin(), 0, None));
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(
+        items,
+        ["F1", "F2", &format!("live:false:{}", cursor_text(2))]
+    );
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 1);
+}
+
+#[tokio::test]
+async fn a_feed_reads_the_store_until_it_is_live_and_the_subscription_after_it() {
+    let h = harness(230);
+    h.store_keys([1]);
+    let mut feed = h.feed();
+    let replaying = [feed.replaying()];
+    feed.step().await;
+    let replaying = [replaying[0], feed.replaying()];
+    feed.step().await;
+    let queued = feed.live_step().await;
+    let signal = feed.live_step().await;
+
+    // The queue holds a frame and the signal: no store read is due, the subscription is live.
+    assert_eq!(replaying, [true, true]);
+    assert!(matches!(queued, FeedStep::Item(FeedItem::Frame(_))));
+    assert!(matches!(
+        signal,
+        FeedStep::Item(FeedItem::Signal(Signal::Live { .. }))
+    ));
+    assert!(!feed.replaying());
+    assert!(matches!(feed.live_step().await, FeedStep::Idle));
+    h.live(231);
+    let frame = loop {
+        match feed.live_step().await {
+            FeedStep::Item(FeedItem::Frame(frame)) => break frame,
+            FeedStep::Idle => {}
+            step @ (FeedStep::Item(_) | FeedStep::End(_)) => panic!("unexpected step {step:?}"),
+        }
+    };
+    assert_eq!(frame.id(), "231");
+    assert!(frame.json().as_str().contains(r#""cursor":"#));
+}
+
+#[tokio::test]
+async fn a_step_that_never_reads_the_store_idles_before_the_live_phase() {
+    let h = harness(230);
+    let mut feed = h.feed();
+
+    let step = feed.live_step().await;
+
+    assert!(matches!(step, FeedStep::Idle));
+    assert_eq!(h.store.replay_calls(), 0);
+}
+
+#[tokio::test]
+async fn a_live_step_reports_the_end_of_the_subscription_and_of_a_finished_feed() {
+    let h = harness(230);
+    h.store.set_unknown(true);
+    let mut feed = h.feed();
+    until_signal_or_reset(&mut feed).await;
+
+    let finished = feed.live_step().await;
+
+    assert!(matches!(finished, FeedStep::End(FeedEnd::Reset)));
+    assert!(!feed.replaying());
+    let h = harness(230);
+    let mut live = h.feed();
+    until_signal(&mut live).await;
+    h.node.hub.close();
+    assert!(matches!(
+        live.live_step().await,
+        FeedStep::End(FeedEnd::Subscription(EndReason::HubClosed))
+    ));
+}
+
+/// Steps until the first item that is a signal, the unknown cursor included.
+async fn until_signal_or_reset(feed: &mut CatchUpFeed) {
+    loop {
+        if let FeedStep::Item(FeedItem::Signal(_)) = feed.step().await {
+            return;
+        }
+    }
+}

@@ -49,6 +49,7 @@ use crate::status::StatusSource;
 use crate::tail::{EventPublisher as _, TailState, TopicFault};
 use crate::window::Window;
 
+mod catch_up;
 mod json_schema;
 
 const PROBLEM: &str = "application/problem+json";
@@ -130,6 +131,7 @@ fn state_on(
             Arc::<Hub>::clone(&hub),
         )),
         hub,
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: KEEP_ALIVE,
         },
@@ -1968,6 +1970,7 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
             ("userId", "query", false),
             ("projectId", "query", false),
             ("lastEventId", "query", false),
+            ("notificationCursor", "query", false),
             ("Last-Event-ID", "header", false),
         ])
     );
@@ -2036,6 +2039,7 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
             ("userId", "query", false),
             ("projectId", "query", false),
             ("lastEventId", "query", false),
+            ("notificationCursor", "query", false),
             ("Connection", "header", true),
             ("Upgrade", "header", true),
             ("Sec-WebSocket-Version", "header", true),

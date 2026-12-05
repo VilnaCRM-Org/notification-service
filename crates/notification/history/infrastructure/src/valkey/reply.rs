@@ -91,7 +91,7 @@ const fn bytes(value: &Value) -> Option<&[u8]> {
     }
 }
 
-/// One quadruple of a page, read.
+/// One entry of a page, read.
 enum Entry {
     /// A notification.
     Valid(Box<StoredNotification>),
@@ -99,45 +99,58 @@ enum Entry {
     Invalid,
 }
 
-/// One quadruple of a page: score, id, body and unread flag. `None` is a shape that the script
+/// One entry of a page: score, id, body, unread flag and arrival key (`0` for none). `None` is a shape that the script
 /// never writes.
-fn entry(owner: &OwnerId, quad: &[Value; 4]) -> Option<Entry> {
-    let [score, id, body, unread] = quad;
+fn entry(owner: &OwnerId, quad: &[Value; 5]) -> Option<Entry> {
+    let [score, id, body, unread, key] = quad;
     let score = std::str::from_utf8(bytes(score)?).ok()?;
     let id = std::str::from_utf8(bytes(id)?).ok()?;
     let body = bytes(body)?;
     let unread = bytes(unread)? == b"1";
+    let key: u64 = std::str::from_utf8(bytes(key)?).ok()?.parse().ok()?;
     Some(
-        stored(owner, score, id, body, unread)
-            .map_or(Entry::Invalid, |item| Entry::Valid(Box::new(item))),
+        stored(
+            owner,
+            &Row {
+                score,
+                id,
+                body,
+                unread,
+                key,
+            },
+        )
+        .map_or(Entry::Invalid, |item| Entry::Valid(Box::new(item))),
     )
 }
 
-fn stored(
-    owner: &OwnerId,
-    score: &str,
-    id: &str,
-    body: &[u8],
+/// The raw fields of one stored notification.
+struct Row<'a> {
+    score: &'a str,
+    id: &'a str,
+    body: &'a [u8],
     unread: bool,
-) -> Option<StoredNotification> {
-    let body = codec::decode(body).ok()?;
+    key: u64,
+}
+
+fn stored(owner: &OwnerId, row: &Row<'_>) -> Option<StoredNotification> {
+    let body = codec::decode(row.body).ok()?;
     Some(StoredNotification {
-        cursor: HistoryCursor::parse(score).ok()?,
+        cursor: HistoryCursor::parse(row.score).ok()?,
         notification: Notification {
-            id: NotificationId::parse(id).ok()?,
+            id: NotificationId::parse(row.id).ok()?,
             owner: owner.clone(),
             type_code: body.type_code,
             occurred_at: body.occurred_at,
             parameters: body.parameters,
-            read: !unread,
-            event_id: None,
+            read: !row.unread,
+            event_id: Some(row.key).filter(|key| *key > 0),
             project_id: None,
         },
     })
 }
 
-/// The score of one quadruple of a page, as an integer.
-fn raw_score(quad: &[Value; 4]) -> Option<i64> {
+/// The score of one entry of a page, as an integer.
+fn raw_score(quad: &[Value; 5]) -> Option<i64> {
     std::str::from_utf8(bytes(&quad[0])?).ok()?.parse().ok()
 }
 
@@ -155,7 +168,7 @@ pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
     let [epoch_value, high_value, entries @ ..] = flat.as_slice() else {
         return None;
     };
-    let (quads, rest) = entries.as_chunks::<4>();
+    let (quads, rest) = entries.as_chunks::<5>();
     if !rest.is_empty() {
         return None;
     }
@@ -211,10 +224,13 @@ fn catch_up_item(owner: &OwnerId, six: &[Value; 6]) -> Option<Read> {
     };
     let stored = stored(
         owner,
-        text(score)?,
-        text(id)?,
-        bytes(body)?,
-        bytes(unread)? == b"1",
+        &Row {
+            score: text(score)?,
+            id: text(id)?,
+            body: bytes(body)?,
+            unread: bytes(unread)? == b"1",
+            key,
+        },
     );
     Some(stored.map_or(Read::Refused, |stored| {
         Read::Item(Box::new(CatchUpItem {

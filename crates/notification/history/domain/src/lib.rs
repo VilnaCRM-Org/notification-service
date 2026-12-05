@@ -10,7 +10,7 @@ pub mod notification;
 pub mod port;
 pub mod value_object;
 
-pub use error::{CatchUpParameter, HistoryError, InvalidValue};
+pub use error::{CatchUpParameter, HistoryError, InvalidValue, ViewParameter};
 pub use notification::{Notification, StoredNotification};
 pub use port::event_source::{EventSource, SourceRecord};
 pub use port::history_progress::HistoryProgress;

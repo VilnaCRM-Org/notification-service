@@ -6,14 +6,16 @@ pub mod handler;
 use std::sync::Arc;
 
 use axum::extract::FromRef;
-use history_domain::{HistoryError, HistoryStatusSource, NotificationRepository};
+use history_domain::{HistoryError, HistoryMetrics, HistoryStatusSource, NotificationRepository};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::catch_up::CatchUpNotifications;
 use crate::error::HistoryFailure;
 use crate::owner::{
     DeleteNotification, ListNotifications, MarkAllRead, MarkRead, UnreadCountQuery,
 };
+use crate::state::NotificationStateQuery;
 use crate::unread::UnreadNotifier;
 
 /// The use cases of the owner operations, built over one store and one notifier.
@@ -21,8 +23,12 @@ use crate::unread::UnreadNotifier;
 pub struct HistoryOperations {
     /// Lists a page of the history.
     pub list: ListNotifications,
+    /// Reads the notifications after a cursor or since a time.
+    pub catch_up: CatchUpNotifications,
     /// Counts the unread notifications.
     pub unread: UnreadCountQuery,
+    /// Reads the state digest.
+    pub state: NotificationStateQuery,
     /// Marks one notification read.
     pub mark_read: MarkRead,
     /// Marks every notification read.
@@ -32,12 +38,19 @@ pub struct HistoryOperations {
 }
 
 impl HistoryOperations {
-    /// The five use cases over `repository`; the three that change the store tell `notifier`.
+    /// The use cases over `repository`; the three that change the store tell `notifier` and the two
+    /// that list count their requests with `metrics`.
     #[must_use]
-    pub fn new(repository: &Arc<dyn NotificationRepository>, notifier: &UnreadNotifier) -> Self {
+    pub fn new(
+        repository: &Arc<dyn NotificationRepository>,
+        notifier: &UnreadNotifier,
+        metrics: &Arc<dyn HistoryMetrics>,
+    ) -> Self {
         Self {
-            list: ListNotifications::new(Arc::clone(repository)),
+            list: ListNotifications::new(Arc::clone(repository), Arc::clone(metrics)),
+            catch_up: CatchUpNotifications::new(Arc::clone(repository), Arc::clone(metrics)),
             unread: UnreadCountQuery::new(Arc::clone(repository)),
+            state: NotificationStateQuery::new(Arc::clone(repository)),
             mark_read: MarkRead::new(Arc::clone(repository), notifier.clone()),
             mark_all_read: MarkAllRead::new(Arc::clone(repository), notifier.clone()),
             delete: DeleteNotification::new(Arc::clone(repository), notifier.clone()),
@@ -80,6 +93,7 @@ where
     OpenApiRouter::new()
         .routes(routes!(handler::list_notifications))
         .routes(routes!(handler::unread_count))
+        .routes(routes!(handler::notification_state))
         .routes(routes!(handler::history_status))
         .routes(routes!(handler::mark_all_notifications_read))
         .routes(routes!(handler::mark_notification_read))

@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, ScopeId};
+use event_stream_domain::{CatchUpCursor, Cursor, EventType, InvalidEvent, Scope, ScopeId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shared_application::http::{Problem, Violation};
@@ -173,16 +173,19 @@ pub struct StreamParams {
     pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
+    /// The notification cursor of a catch-up; it needs `userId`.
+    pub notification_cursor: Option<String>,
 }
 
 impl IntoParams for StreamParams {
-    /// `types`, required, then `userId`, `projectId` and `lastEventId`.
+    /// `types`, required, then `userId`, `projectId`, `lastEventId` and `notificationCursor`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::True, STREAM_TYPES),
             scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
             scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
+            notification_cursor_parameter(),
         ]
     }
 }
@@ -204,16 +207,19 @@ pub struct WsParams {
     pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
+    /// The notification cursor of a catch-up; it needs `userId`.
+    pub notification_cursor: Option<String>,
 }
 
 impl IntoParams for WsParams {
-    /// `types`, optional, then `userId`, `projectId` and `lastEventId`.
+    /// `types`, optional, then `userId`, `projectId`, `lastEventId` and `notificationCursor`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::False, WS_TYPES),
             scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
             scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
+            notification_cursor_parameter(),
         ]
     }
 }
@@ -400,6 +406,23 @@ const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last 
     `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, \
     also beside a valid `Last-Event-ID` header.";
 
+/// The query parameter that carries the notification cursor of a catch-up.
+pub(crate) const NOTIFICATION_CURSOR: &str = "notificationCursor";
+
+/// The grammar of a notification cursor: the origin, or the cursor the history hands out.
+const NOTIFICATION_CURSOR_PATTERN: &str = r"^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$";
+
+/// An example of a notification cursor.
+const EXAMPLE_NOTIFICATION_CURSOR: &str = "n1.0123456789abcdef.1043";
+
+/// The description of `notificationCursor`.
+const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds (the \
+    `resumeCursor` of the history, or `0` for the origin); it needs `userId`. The stream first \
+    writes the stored notifications of the user that arrived after it and match `types` and \
+    `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown \
+    cursor writes the signal `reset` and ends the stream. While the history is disabled the \
+    request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.";
+
 /// The description of the `Last-Event-ID` header.
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
     `lastEventId`; it wins over a valid `lastEventId`, and a malformed `lastEventId` beside it \
@@ -470,6 +493,18 @@ fn cursor_parameter() -> Parameter {
         .description(Some(CURSOR_PARAMETER_TEXT))
         .schema(Some(cursor_schema()))
         .example(Some(json!(EXAMPLE_CURSOR)))
+        .build()
+}
+
+/// The `notificationCursor` parameter.
+fn notification_cursor_parameter() -> Parameter {
+    ParameterBuilder::new()
+        .name(NOTIFICATION_CURSOR)
+        .parameter_in(ParameterIn::Query)
+        .required(Required::False)
+        .description(Some(NOTIFICATION_CURSOR_TEXT))
+        .schema(Some(text_schema(Some(NOTIFICATION_CURSOR_PATTERN))))
+        .example(Some(json!(EXAMPLE_NOTIFICATION_CURSOR)))
         .build()
 }
 
@@ -733,6 +768,39 @@ fn scope_member(name: &str, value: Option<&str>) -> Result<Option<ScopeId>, Viol
             message: reason.to_string(),
             code: reason.code().to_owned(),
         })
+}
+
+/// The notification cursor of a catch-up and its owner, from the `notificationCursor` parameter
+/// and the scope of the request.
+///
+/// # Errors
+///
+/// The 422 problem with one violation for each fault: `format` on `notificationCursor` for a value
+/// that is no cursor, and `required` on `userId` when the scope names no user. A violation never
+/// echoes the value.
+pub(crate) fn parse_notification_cursor(
+    scope: &Scope,
+    raw: Option<&str>,
+) -> Result<Option<(ScopeId, CatchUpCursor)>, Problem> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let cursor = CatchUpCursor::parse(raw).map_err(|fault| Violation {
+        property_path: NOTIFICATION_CURSOR.to_owned(),
+        message: fault.to_string(),
+        code: "format".to_owned(),
+    });
+    let owner = scope.user.clone().ok_or_else(|| Violation {
+        property_path: USER_ID.to_owned(),
+        message: "userId is required with notificationCursor".to_owned(),
+        code: "required".to_owned(),
+    });
+    match (owner, cursor) {
+        (Ok(owner), Ok(cursor)) => Ok(Some((owner, cursor))),
+        (owner, cursor) => Err(Problem::validation_failed(
+            [owner.err(), cursor.err()].into_iter().flatten().collect(),
+        )),
+    }
 }
 
 /// A cursor carrier whose value is not a decimal unsigned 64-bit integer.

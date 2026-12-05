@@ -7,8 +7,8 @@
 //! decision is read from the phase of the [`StreamLink`], which the field sets, never from which
 //! future completed first. A refusal is the 503 problem; otherwise the head is written,
 //! then a comment, then the results: one `next` and `complete` for a single result, one `next`
-//! with the event id per event for a subscription, which never writes `complete` (FR-7, FR-8,
-//! FR-19). A subscription body also writes the comment whenever `STREAM_KEEP_ALIVE` passes without
+//! with the event id per event for a subscription, which writes `complete` only after the error
+//! result of an unknown notification cursor (FR-7, FR-8, FR-19; story 4.6). A subscription body also writes the comment whenever `STREAM_KEEP_ALIVE` passes without
 //! a block, the interval of the other streaming routes, read from the `EventStreamState` in the
 //! schema data (FR-17). The blocks are written as bytes, because `axum::response::sse` cannot write
 //! the bare `data:` line of `complete`; the results that are ready together are written as one
@@ -131,18 +131,27 @@ fn single_result(result: Option<async_graphql::Response>) -> impl Stream<Item = 
 /// The body of a subscription: the comment, then one `next` block per result with the event id
 /// the field handed to the link, and the comment whenever `keep_alive` passes without a block, also
 /// while a replay waits (FR-17, NFR-2); the keep-alive is the lazy one of the SSE route, which
-/// touches no timer per chunk. It ends with the results, without `complete`.
+/// touches no timer per chunk. It ends with the results, without `complete` unless the link says
+/// that the results ended with the error result of an unknown notification cursor.
 fn subscription(
     responses: Responses,
     link: StreamLink,
     keep_alive: Duration,
 ) -> impl Stream<Item = Bytes> + Send {
+    let completion = link.clone();
     let results = Results {
         responses: responses.fuse(),
         link,
     };
+    let complete = stream::once(async move {
+        completion
+            .completes()
+            .then_some(Bytes::from_static(COMPLETE.as_bytes()))
+    })
+    .filter_map(future::ready);
     let blocks = stream::once(future::ready(Bytes::from(KEEP_ALIVE)))
-        .chain(stream::unfold(results, next_chunk));
+        .chain(stream::unfold(results, next_chunk))
+        .chain(complete);
     with_keep_alive(blocks, keep_alive)
 }
 

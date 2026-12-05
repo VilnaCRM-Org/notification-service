@@ -144,8 +144,11 @@ impl Subscriptions {
 pub enum EndReason {
     /// The node is shutting down, or its tail stopped.
     HubClosed,
-    /// A replay could not read Kafka (FR-14).
+    /// A replay could not read Kafka (FR-14), or the store of a catch-up could not be read.
     TopicFailed,
+    /// The notification cursor of a catch-up was unknown: its signal was written and the stream
+    /// ends normally.
+    CatchUpReset,
 }
 
 /// What one [`Subscription::step`] did.

@@ -31,6 +31,7 @@ Feature: API documentation
       | POST   | /api/graphql                     | api_graphql_post                     | GraphQL       |
       | GET    | /api/health                      | api_health_get                       | HealthCheck   |
       | GET    | /api/notifications               | api_notifications_get                | Notification  |
+      | GET    | /api/notifications/state         | api_notifications_state_get          | Notification  |
       | POST   | /api/notifications/mark-all-read | api_notifications_mark_all_read_post | Notification  |
       | GET    | /api/notifications/status        | api_notifications_status_get         | Notification  |
       | GET    | /api/notifications/unread-count  | api_notifications_unread_count_get   | Notification  |

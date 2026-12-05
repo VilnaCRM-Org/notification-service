@@ -100,6 +100,7 @@ fn unstarted_state() -> EventStreamState {
             Arc::<Hub>::clone(&hub),
         )),
         hub,
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },

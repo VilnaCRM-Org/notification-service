@@ -10,6 +10,8 @@ use event_stream_domain::{
 };
 use serde::Deserialize;
 
+use crate::http::catch_up::Signal;
+
 /// What the WebSocket text holds before the sequence: `{"id":"`.
 const WS_ID: &str = r#"{"id":""#;
 
@@ -83,6 +85,20 @@ impl Frame {
             scope: Scope::new(Some(owner.clone()), event.project.clone()),
             json,
         })
+    }
+
+    /// The frame of a `CatchUp` signal: not an event, so no subscriber shares it; its sequence is
+    /// [`Sequence::SIGNAL`] and its type [`EventType::signal`].
+    #[must_use]
+    pub fn signal(signal: &Signal) -> Self {
+        Self {
+            sequence: Sequence::SIGNAL,
+            event_type: EventType::signal(),
+            user: None,
+            sse: Bytes::from(signal.sse_block()),
+            json: Utf8Bytes::from(signal.ws_text()),
+            graphql: OnceLock::new(),
+        }
     }
 
     /// This frame for one connection, with `"cursor":"<cursor>"` as the last member of its event

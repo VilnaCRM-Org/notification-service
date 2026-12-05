@@ -246,8 +246,8 @@ return outcomes
 
 /// Page: `ARGV[5]` is the cursor (empty for none) and `ARGV[6]` the limit. The answer starts with
 /// the epoch (empty for none) and the highest key `h` of the meta hash, read after the prune and
-/// the reconcile of the same call, and goes on with the quadruples score, id, body and unread flag
-/// of the live notifications, newest first.
+/// the reconcile of the same call, and goes on with the entries score, id, body, unread flag and
+/// arrival key (`0` for a notification without one) of the live notifications, newest first.
 const PAGE_BODY: &str = "
 local meta = redis.call('HMGET', KEYS[7], 'e', 'h')
 local limit = tonumber(ARGV[6])
@@ -267,6 +267,7 @@ while found < limit do
       page[#page + 1] = chunk[i]
       page[#page + 1] = body
       page[#page + 1] = redis.call('SISMEMBER', KEYS[3], chunk[i]) == 1 and '1' or '0'
+      page[#page + 1] = string.format('%d', tonumber(redis.call('ZSCORE', KEYS[5], chunk[i]) or '0'))
     end
   end
   offset = offset + 100

@@ -31,6 +31,22 @@ fn unavailable_is_the_503_problem_with_a_fixed_text() {
     );
 }
 
+#[test]
+fn an_unknown_cursor_is_the_410_problem_of_its_own_type_with_one_text() {
+    let problem = Problem::from(HistoryFailure(HistoryError::CursorUnknown));
+
+    assert_eq!(problem.status, 410);
+    assert_eq!(problem.r#type, "/problems/cursor-unknown");
+    assert_eq!(problem.title, "The cursor is unknown.");
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some(
+            "The cursor does not belong to this user or is no longer valid; list the notifications from scratch."
+        )
+    );
+    assert_eq!(problem.violations, []);
+}
+
 #[rstest]
 #[case::owner_required(InvalidValue::OwnerRequired, "userId", "required")]
 #[case::owner_length(InvalidValue::OwnerLength, "userId", "length")]
@@ -38,6 +54,11 @@ fn unavailable_is_the_503_problem_with_a_fixed_text() {
 #[case::notification_id(InvalidValue::NotificationId, "id", "format")]
 #[case::cursor(InvalidValue::Cursor, "cursor", "format")]
 #[case::page_size(InvalidValue::PageSize, "limit", "range")]
+#[case::after(InvalidValue::AfterCursor, "after", "format")]
+#[case::since(InvalidValue::Since, "since", "format")]
+#[case::types(InvalidValue::TypesCount, "types", "max_items")]
+#[case::project(InvalidValue::ProjectPattern, "projectId", "pattern")]
+#[case::flag(InvalidValue::WithoutProject, "withoutProject", "format")]
 fn an_invalid_input_is_the_422_problem_with_one_violation_on_its_field(
     #[case] invalid: InvalidValue,
     #[case] property_path: &str,

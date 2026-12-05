@@ -316,7 +316,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
         Arc::clone(&adapters.metrics),
         Arc::new(Bound::default()),
     );
-    let operations = HistoryOperations::new(&adapters.repository, &notifier);
+    let operations = HistoryOperations::new(&adapters.repository, &notifier, &adapters.metrics);
     let store = store_use_case(&adapters, config, clock, notifier);
     History {
         catch_up: Some(catch_up),

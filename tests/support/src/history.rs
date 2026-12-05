@@ -95,6 +95,8 @@ struct StoreState {
     log: Option<CallLog>,
     hung: Vec<&'static str>,
     policy: Policy,
+    scripted: VecDeque<CatchUpOutcome>,
+    queries: Vec<CatchUpQuery>,
 }
 
 /// An in-memory [`NotificationRepository`] with the rules of the port.
@@ -149,6 +151,18 @@ impl FakeNotificationRepository {
     pub fn seed(&self, notification: Notification) {
         let mut state = locked(&self.0);
         state.insert(notification);
+    }
+
+    /// Queues `outcome` as the answer of the next catch-up call that no earlier script answers; a
+    /// call without a script answers by the rules of the port. Every catch-up query is recorded.
+    pub fn script_catch_up(&self, outcome: CatchUpOutcome) {
+        locked(&self.0).scripted.push_back(outcome);
+    }
+
+    /// The queries of the catch-up calls so far, oldest first.
+    #[must_use]
+    pub fn catch_up_queries(&self) -> Vec<CatchUpQuery> {
+        locked(&self.0).queries.clone()
     }
 
     /// Makes the epoch of the owner expire, as its meta hash does: the next call that needs one makes
@@ -559,6 +573,10 @@ impl StoreState {
     }
 
     fn catch_up(&mut self, owner: &OwnerId, query: CatchUpQuery) -> CatchUpOutcome {
+        self.queries.push(query.clone());
+        if let Some(outcome) = self.scripted.pop_front() {
+            return outcome;
+        }
         let CatchUpQuery {
             start,
             since,

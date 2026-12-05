@@ -2,7 +2,7 @@ use std::error::Error as _;
 
 use rstest::rstest;
 
-use super::{CatchUpParameter, HistoryError, InvalidValue};
+use super::{CatchUpParameter, HistoryError, InvalidValue, ViewParameter};
 
 #[test]
 fn every_variant_has_its_own_message() {
@@ -76,6 +76,25 @@ fn an_invalid_value_converts_into_invalid_input_and_stays_its_source() {
     "since",
     "conflict"
 )]
+#[case::types_empty(InvalidValue::TypesEmpty, "types", "required")]
+#[case::types_blank(InvalidValue::TypesBlank, "types", "required")]
+#[case::types_length(InvalidValue::TypesLength, "types", "length")]
+#[case::types_pattern(InvalidValue::TypesPattern, "types", "pattern")]
+#[case::types_count(InvalidValue::TypesCount, "types", "max_items")]
+#[case::project_length(InvalidValue::ProjectLength, "projectId", "length")]
+#[case::project_pattern(InvalidValue::ProjectPattern, "projectId", "pattern")]
+#[case::without_project(InvalidValue::WithoutProject, "withoutProject", "format")]
+#[case::conflict_on_types(InvalidValue::ViewConflict(ViewParameter::Types), "types", "conflict")]
+#[case::conflict_on_project(
+    InvalidValue::ViewConflict(ViewParameter::ProjectId),
+    "projectId",
+    "conflict"
+)]
+#[case::conflict_on_without_project(
+    InvalidValue::ViewConflict(ViewParameter::WithoutProject),
+    "withoutProject",
+    "conflict"
+)]
 fn a_violation_names_its_field_and_its_code(
     #[case] invalid: InvalidValue,
     #[case] field: &str,
@@ -112,4 +131,57 @@ fn the_catch_up_violations_have_fixed_texts_without_a_value(
     #[case] text: &str,
 ) {
     assert_eq!(invalid.to_string(), text);
+}
+
+#[rstest]
+#[case::types_empty(
+    InvalidValue::TypesEmpty,
+    "The types must hold 1 to 100 event type names."
+)]
+#[case::types_blank(
+    InvalidValue::TypesBlank,
+    "The types must not hold an empty event type name."
+)]
+#[case::types_length(
+    InvalidValue::TypesLength,
+    "An event type name must contain between 1 and 128 characters."
+)]
+#[case::types_pattern(
+    InvalidValue::TypesPattern,
+    "An event type name must match ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$."
+)]
+#[case::types_count(
+    InvalidValue::TypesCount,
+    "The types must hold 1 to 100 event type names."
+)]
+#[case::project_length(
+    InvalidValue::ProjectLength,
+    "A project id must contain between 1 and 128 characters."
+)]
+#[case::project_pattern(
+    InvalidValue::ProjectPattern,
+    "A project id must match ^[A-Za-z0-9._:-]+$."
+)]
+#[case::without_project(
+    InvalidValue::WithoutProject,
+    "A withoutProject flag must be true or false."
+)]
+#[case::view_conflict(
+    InvalidValue::ViewConflict(ViewParameter::Types),
+    "The view parameters need after or since and cannot be combined."
+)]
+fn the_view_violations_have_fixed_texts_without_a_value(
+    #[case] invalid: InvalidValue,
+    #[case] text: &str,
+) {
+    assert_eq!(invalid.to_string(), text);
+}
+
+#[test]
+fn an_unknown_cursor_has_one_text_that_names_no_cause() {
+    assert_eq!(
+        HistoryError::CursorUnknown.to_string(),
+        "The cursor does not belong to this user or is no longer valid; list the notifications from scratch."
+    );
+    assert!(HistoryError::CursorUnknown.source().is_none());
 }

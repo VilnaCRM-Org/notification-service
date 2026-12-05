@@ -213,11 +213,7 @@ async fn the_page_equals_the_answer_of_the_rest_operation_for_the_same_history()
     let (fixture, schema) = seeded(4);
     let rest = list(
         &fixture.api,
-        ListParams {
-            user_id: Some(A.to_owned()),
-            cursor: None,
-            limit: Some("3".to_owned()),
-        },
+        ListParams::list(Some(A.to_owned()), None, Some("3".to_owned())),
     )
     .await
     .unwrap();
@@ -225,7 +221,7 @@ async fn the_page_equals_the_answer_of_the_rest_operation_for_the_same_history()
 
     let graphql = run(
         &schema,
-        r#"{ notifications(userId: "owner-a", limit: 3) { items { id type occurredAt read parameters } nextCursor } }"#,
+        r#"{ notifications(userId: "owner-a", limit: 3) { items { id type occurredAt read parameters syncCursor } nextCursor resumeCursor retentionGap } }"#,
     )
     .await;
 
@@ -485,7 +481,9 @@ async fn a_schema_without_the_state_is_an_internal_error_without_detail() {
     )
     .await;
 
-    for response in [query, mutation] {
+    let state = run(&schema, r#"{ notificationState(userId: "u") { etag } }"#).await;
+
+    for response in [query, mutation, state] {
         assert_eq!(
             error_of(&response),
             (
@@ -498,6 +496,11 @@ async fn a_schema_without_the_state_is_an_internal_error_without_detail() {
 
 #[rstest]
 #[case(HistoryError::NotFound, "The notification was not found.", "NOT_FOUND")]
+#[case(
+    HistoryError::CursorUnknown,
+    "The cursor does not belong to this user or is no longer valid; list the notifications from scratch.",
+    "CURSOR_UNKNOWN"
+)]
 #[case(
     HistoryError::Unavailable,
     "The notification history is unavailable.",
@@ -526,12 +529,15 @@ fn the_objects_are_built_from_the_rest_responses() {
         occurred_at: "2026-12-01T10:00:00Z".to_owned(),
         read: true,
         parameters: serde_json::Map::from_iter([("n".to_owned(), json!(1))]),
+        sync_cursor: Some("n1.00000000000000ff.5".to_owned()),
     };
 
     let object = NotificationObject::from(response.clone());
     let page = NotificationPageObject::from(NotificationPageResponse {
         items: vec![response],
         next_cursor: Some("9".to_owned()),
+        resume_cursor: Some("n1.00000000000000ff.5".to_owned()),
+        retention_gap: true,
     });
 
     assert_eq!(object.id.0, "0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10");
@@ -539,6 +545,9 @@ fn the_objects_are_built_from_the_rest_responses() {
     assert_eq!(object.occurred_at, "2026-12-01T10:00:00Z");
     assert!(object.read);
     assert_eq!(object.parameters.0.get("n"), Some(&json!(1)));
+    assert_eq!(object.sync_cursor.as_deref(), Some("n1.00000000000000ff.5"));
     assert_eq!(page.items, vec![object]);
     assert_eq!(page.next_cursor.as_deref(), Some("9"));
+    assert_eq!(page.resume_cursor.as_deref(), Some("n1.00000000000000ff.5"));
+    assert!(page.retention_gap);
 }

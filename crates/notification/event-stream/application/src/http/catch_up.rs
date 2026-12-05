@@ -18,13 +18,13 @@
 //! Every frame of the subscription of a kept type that is for the owner then gets its cursor, built
 //! for this connection; every other frame is the shared one.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use event_stream_domain::{
     CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpMetrics, CatchUpOutcome, Cursor, EventType,
-    NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, ScopeId,
+    NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, Scope, ScopeId,
 };
 use tokio::task::coop::consume_budget;
 use tokio::time::{sleep, timeout};
@@ -35,6 +35,39 @@ use crate::settings::StoreWait;
 
 /// How often the feed reads the progress mark while it waits for the store.
 const MARK_POLL: Duration = Duration::from_millis(50);
+
+/// What a node needs to serve a catch-up stream: present while the notification history is
+/// enabled, absent otherwise.
+#[derive(Debug, Clone)]
+pub struct CatchUpState {
+    /// The stored notifications of an owner.
+    pub store: Arc<dyn OwnerNotifications>,
+    /// How long a stream waits for the progress mark of the history.
+    pub wait: StoreWait,
+    /// The metrics of the replay of a stream.
+    pub metrics: Arc<dyn CatchUpMetrics>,
+}
+
+impl CatchUpState {
+    /// The feed of a catch-up stream over `subscription`, which must be fresh (see
+    /// [`CatchUpFeed::new`]).
+    #[must_use]
+    pub fn feed(&self, subscription: Subscription, request: CatchUpRequest) -> CatchUpFeed {
+        CatchUpFeed::new(
+            subscription,
+            Arc::clone(&self.store),
+            request,
+            self.wait,
+            Arc::clone(&self.metrics),
+        )
+    }
+}
+
+/// The text of the 410 problem of an unknown cursor.
+///
+/// The GraphQL error result of the same case carries it: the text of `HistoryError::CursorUnknown` of the history, which the service tests keep
+/// equal to this one.
+pub const CURSOR_UNKNOWN_TEXT: &str = "The cursor does not belong to this user or is no longer valid; list the notifications from scratch.";
 
 /// What a catch-up stream asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +82,27 @@ pub struct CatchUpRequest {
     pub cursor: CatchUpCursor,
     /// The floor `L` of the connection: no frame at or below it is written.
     pub floor: Cursor,
+}
+
+impl CatchUpRequest {
+    /// The request of the stream of `owner` for the `types` and the project of `scope`: the
+    /// floor is the Kafka cursor of the request, or the start.
+    #[must_use]
+    pub fn new(
+        owner: ScopeId,
+        types: &BTreeSet<EventType>,
+        scope: &Scope,
+        cursor: CatchUpCursor,
+        floor: Option<Cursor>,
+    ) -> Self {
+        Self {
+            owner,
+            types: types.iter().cloned().collect(),
+            project: scope.project.clone(),
+            cursor,
+            floor: floor.unwrap_or(Cursor::START),
+        }
+    }
 }
 
 /// The `CatchUp` signal of a stream.
@@ -70,6 +124,40 @@ pub enum Signal {
     Reset,
 }
 
+impl Signal {
+    /// The members of the signal in the order of the wire: `status`, `retentionGap`, `cursor`.
+    fn body(&self) -> String {
+        match self {
+            Self::Live {
+                retention_gap,
+                cursor,
+            } => {
+                format!(r#"{{"status":"live","retentionGap":{retention_gap},"cursor":"{cursor}"}}"#)
+            }
+            Self::Behind { cursor } => format!(r#"{{"status":"behind","cursor":"{cursor}"}}"#),
+            Self::Reset => r#"{"status":"reset"}"#.to_owned(),
+        }
+    }
+
+    /// The body as the `data` of a GraphQL `Event` of the type `CatchUp`.
+    #[must_use]
+    pub fn graphql_data(&self) -> async_graphql::Value {
+        serde_json::from_str(&self.body()).unwrap_or_default()
+    }
+
+    /// The SSE block: `event: CatchUp` and the body as the one `data` line, without an `id`.
+    #[must_use]
+    pub fn sse_block(&self) -> String {
+        format!("event: CatchUp\ndata: {}\n\n", self.body())
+    }
+
+    /// The WebSocket text: `{"catchUp":<body>}`.
+    #[must_use]
+    pub fn ws_text(&self) -> String {
+        format!(r#"{{"catchUp":{}}}"#, self.body())
+    }
+}
+
 /// What the feed yields to a transport.
 #[derive(Debug, Clone)]
 pub enum FeedItem {
@@ -77,6 +165,18 @@ pub enum FeedItem {
     Frame(Arc<Frame>),
     /// A signal to write.
     Signal(Signal),
+}
+
+impl FeedItem {
+    /// The frame of the item for the byte transports: a signal is a frame of its own kind that
+    /// no subscriber shares.
+    #[must_use]
+    pub fn into_frame(self) -> Arc<Frame> {
+        match self {
+            Self::Frame(frame) => frame,
+            Self::Signal(signal) => Arc::new(Frame::signal(&signal)),
+        }
+    }
 }
 
 /// Why a feed ended.
@@ -88,6 +188,19 @@ pub enum FeedEnd {
     Unavailable,
     /// The subscription ended.
     Subscription(EndReason),
+}
+
+impl FeedEnd {
+    /// The reason a transport ends its connection for: a store that cannot be read ends like a
+    /// replay that cannot read Kafka.
+    #[must_use]
+    pub const fn reason(self) -> EndReason {
+        match self {
+            Self::Reset => EndReason::CatchUpReset,
+            Self::Unavailable => EndReason::TopicFailed,
+            Self::Subscription(reason) => reason,
+        }
+    }
 }
 
 /// What one [`CatchUpFeed::step`] did.
@@ -219,6 +332,34 @@ impl CatchUpFeed {
                 FeedStep::Idle
             }
             Phase::Live { .. } => self.live().await,
+            Phase::Done(end) => FeedStep::End(end),
+        }
+    }
+
+    /// True while the next step reads the store or Kafka: a turn that no inbound frame may
+    /// interrupt (see [`Subscription::replaying`]).
+    #[must_use]
+    pub fn replaying(&self) -> bool {
+        match self.phase {
+            Phase::Start | Phase::Replay => true,
+            Phase::Live { .. } => self.queue.is_empty() && self.subscription.replaying(),
+            Phase::Done(_end) => false,
+        }
+    }
+
+    /// One step that never reads the store or Kafka, for a turn that inbound frames may cancel:
+    /// the queued items, then a live step of the subscription (see `Subscription::step_live`).
+    pub async fn live_step(&mut self) -> FeedStep {
+        if let Some(item) = self.queue.pop_front() {
+            return FeedStep::Item(item);
+        }
+        match self.phase {
+            Phase::Live { .. } => match self.subscription.step_live().await {
+                Step::Frame(frame) => FeedStep::Item(FeedItem::Frame(self.decorate(frame))),
+                Step::Idle => FeedStep::Idle,
+                Step::End(reason) => FeedStep::End(FeedEnd::Subscription(reason)),
+            },
+            Phase::Start | Phase::Replay => FeedStep::Idle,
             Phase::Done(end) => FeedStep::End(end),
         }
     }

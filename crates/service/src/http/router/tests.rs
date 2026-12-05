@@ -951,7 +951,11 @@ async fn an_allowed_origin_gets_the_cors_headers_on_every_kind_of_answer() {
         assert_same_answer(
             &allowed,
             &baseline,
-            &["vary", "access-control-allow-origin"],
+            &[
+                "vary",
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ],
             &route,
         );
         assert_eq!(
@@ -995,8 +999,14 @@ async fn an_allowed_origin_gets_the_cors_headers_on_every_kind_of_answer() {
             "{route}"
         );
         // The CORS layer adds `vary` to every answer so that a cache keeps the answers to
-        // different origins apart; nothing else of an answer without `Origin` changes.
-        assert_same_answer(&without, &baseline, &["vary"], &route);
+        // different origins apart, and the exposed `ETag` header; nothing else of an answer
+        // without `Origin` changes.
+        assert_same_answer(
+            &without,
+            &baseline,
+            &["vary", "access-control-expose-headers"],
+            &route,
+        );
     }
 }
 
@@ -1600,6 +1610,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
         subscriptions: Arc::new(subscriptions),
         status,
         hub,
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: config.streams.keep_alive,
         },
@@ -2150,14 +2161,16 @@ fn header_list(headers: &HeaderMap, name: &HeaderName) -> Vec<String> {
         .collect()
 }
 
-/// Asserts that no header of an answer allows credentials and none exposes a response header.
-fn assert_no_credentials_and_no_exposed_header(headers: &HeaderMap, route: &str) {
+/// Asserts that no header of an answer allows credentials and that the only response header it
+/// exposes, a preflight answer exposing none, is `ETag` (story 3.2), which the state route sets.
+fn assert_no_credentials_and_only_etag_exposed(headers: &HeaderMap, route: &str) {
     assert!(
         !headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
         "{route}: {headers:?}"
     );
+    let exposed = header_list(headers, &header::ACCESS_CONTROL_EXPOSE_HEADERS);
     assert!(
-        !headers.contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS),
+        exposed.is_empty() || exposed == ["etag"],
         "{route}: {headers:?}"
     );
 }
@@ -2183,7 +2196,7 @@ fn assert_readable_by_the_page(answer: &Answer, list: &AllowList, accepts: usize
         accepts,
         "{route}: {values:?}"
     );
-    assert_no_credentials_and_no_exposed_header(&answer.headers, route);
+    assert_no_credentials_and_only_etag_exposed(&answer.headers, route);
 }
 
 /// The preflight of the POST form from [`ORIGIN`] with the request headers `request_headers`.
@@ -2222,7 +2235,7 @@ async fn the_preflight_of_the_post_form_allows_both_forms_to_an_allowed_origin()
                         .iter()
                         .map(|name| name.to_ascii_lowercase())
                         .collect::<Vec<_>>(),
-                    ["content-type", "last-event-id"],
+                    ["content-type", "last-event-id", "if-none-match"],
                     "{route}"
                 );
                 assert_eq!(
@@ -2390,11 +2403,16 @@ async fn an_allowed_origin_reads_the_problems_of_both_forms() {
                 "{route}"
             );
             assert_readable_by_the_page(&answer, &list, accepts, &route);
-            // The CORS layer changes nothing but `vary` and `Access-Control-Allow-Origin`.
+            // The CORS layer changes nothing but `vary`, `Access-Control-Allow-Origin` and
+            // `Access-Control-Expose-Headers`.
             assert_same_answer(
                 &answer,
                 &baseline,
-                &["vary", "access-control-allow-origin"],
+                &[
+                    "vary",
+                    "access-control-allow-origin",
+                    "access-control-expose-headers",
+                ],
                 &route,
             );
             assert_eq!(other.status, case.4, "{route}");
@@ -2406,7 +2424,7 @@ async fn an_allowed_origin_reads_the_problems_of_both_forms() {
                 list.to_others,
                 "{route}"
             );
-            assert_no_credentials_and_no_exposed_header(&other.headers, &route);
+            assert_no_credentials_and_only_etag_exposed(&other.headers, &route);
         }
     }
 }
@@ -2442,7 +2460,7 @@ async fn an_allowed_origin_reads_the_event_stream_of_both_forms() {
                 list.to_others,
                 "{route}"
             );
-            assert_no_credentials_and_no_exposed_header(&other.headers, &route);
+            assert_no_credentials_and_only_etag_exposed(&other.headers, &route);
         }
         tokio::time::timeout(LIMIT, running.shutdown())
             .await

@@ -12,7 +12,7 @@ use test_support::history::{
 use test_support::log::LogRecorder;
 
 use super::{
-    DeleteNotification, ListNotifications, MarkAllRead, MarkRead, NotificationPage,
+    DeleteNotification, ListNotifications, MarkAllRead, MarkRead, NextCursor, NotificationPage,
     UnreadCountQuery,
 };
 use crate::unread::UnreadNotifier;
@@ -43,6 +43,13 @@ fn fixture() -> Fixture {
         log,
         notifier,
     }
+}
+
+fn list_of(fixture: &Fixture) -> ListNotifications {
+    ListNotifications::new(
+        Arc::new(fixture.repository.clone()),
+        Arc::new(fixture.metrics.clone()),
+    )
 }
 
 fn owner(name: &str) -> OwnerId {
@@ -83,13 +90,13 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn ids(page: &NotificationPage) -> Vec<NotificationId> {
-    page.items.iter().map(|item| item.id).collect()
+    page.items.iter().map(|item| item.notification.id).collect()
 }
 
 #[tokio::test]
 async fn an_empty_history_is_an_empty_page_without_a_next_cursor() {
     let fixture = fixture();
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(30)))
         .await
@@ -99,7 +106,9 @@ async fn an_empty_history_is_an_empty_page_without_a_next_cursor() {
         page,
         NotificationPage {
             items: Vec::new(),
-            next_cursor: None
+            next_cursor: None,
+            resume_cursor: None,
+            retention_gap: false,
         }
     );
 }
@@ -109,7 +118,7 @@ async fn a_page_is_newest_first_and_the_next_cursor_is_the_score_of_its_last_ite
     let fixture = fixture();
     seed(&fixture, "u1", 1..=5);
     seed(&fixture, "u2", 6..=7);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(2))).await.unwrap();
 
@@ -117,7 +126,9 @@ async fn a_page_is_newest_first_and_the_next_cursor_is_the_score_of_its_last_ite
     // 2026-11-14T10:00:00Z in milliseconds times 2048, plus the tie-break of the fourth seed.
     assert_eq!(
         page.next_cursor,
-        HistoryCursor::new(3_675_444_019_200_003).ok()
+        HistoryCursor::new(3_675_444_019_200_003)
+            .ok()
+            .map(NextCursor::Score)
     );
 }
 
@@ -125,7 +136,7 @@ async fn a_page_is_newest_first_and_the_next_cursor_is_the_score_of_its_last_ite
 async fn the_pages_together_hold_every_notification_exactly_once() {
     let fixture = fixture();
     seed(&fixture, "u1", 1..=5);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
     let mut seen = Vec::new();
     let mut cursor = None;
 
@@ -134,10 +145,10 @@ async fn the_pages_together_hold_every_notification_exactly_once() {
             .await
             .unwrap();
         seen.extend(ids(&page));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
+        cursor = match page.next_cursor {
+            Some(NextCursor::Score(next)) => Some(next),
+            Some(NextCursor::Arrival(_)) | None => break,
+        };
     }
 
     assert_eq!(seen, [id(5), id(4), id(3), id(2), id(1)]);
@@ -147,7 +158,7 @@ async fn the_pages_together_hold_every_notification_exactly_once() {
 async fn a_page_that_holds_exactly_the_limit_is_the_last_page() {
     let fixture = fixture();
     seed(&fixture, "u1", 1..=2);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(2))).await.unwrap();
 
@@ -159,7 +170,7 @@ async fn a_page_that_holds_exactly_the_limit_is_the_last_page() {
 async fn one_more_than_the_limit_opens_a_next_page() {
     let fixture = fixture();
     seed(&fixture, "u1", 1..=3);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(2))).await.unwrap();
 
@@ -172,7 +183,7 @@ async fn a_page_asks_the_store_for_one_more_than_the_limit() {
     // 101 rows, a limit of 100: the surplus row is the sign of a next page.
     let fixture = fixture();
     seed(&fixture, "u1", 1..=101);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(100)))
         .await
@@ -181,7 +192,9 @@ async fn a_page_asks_the_store_for_one_more_than_the_limit() {
     assert_eq!(page.items.len(), 100);
     assert_eq!(
         page.next_cursor,
-        HistoryCursor::new(3_675_444_019_200_001).ok()
+        HistoryCursor::new(3_675_444_019_200_001)
+            .ok()
+            .map(NextCursor::Score)
     );
 }
 
@@ -194,7 +207,7 @@ async fn deleted_notifications_are_not_listed() {
         fixture.notifier.clone(),
     );
     within(delete.run(&owner("u1"), id(2))).await.unwrap();
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
 
     let page = within(list.run(&owner("u1"), None, size(30)))
         .await
@@ -212,7 +225,14 @@ async fn an_unavailable_store_fails_every_operation() {
     let u1 = owner("u1");
 
     assert_eq!(
-        within(ListNotifications::new(Arc::clone(&repository)).run(&u1, None, size(5))).await,
+        within(
+            ListNotifications::new(
+                Arc::clone(&repository),
+                Arc::new(RecordingHistoryMetrics::new())
+            )
+            .run(&u1, None, size(5))
+        )
+        .await,
         Err(HistoryError::Unavailable)
     );
     assert_eq!(
@@ -408,7 +428,7 @@ async fn a_failed_publication_is_logged_counted_and_never_changes_the_result() {
 async fn a_walk_of_100_notifications_with_a_limit_of_30_lists_each_once_newest_first() {
     let fixture = fixture();
     seed(&fixture, "u1", 1..=100);
-    let list = ListNotifications::new(Arc::new(fixture.repository.clone()));
+    let list = list_of(&fixture);
     let mut seen = Vec::new();
     let mut sizes = Vec::new();
     let mut cursor = None;
@@ -419,10 +439,10 @@ async fn a_walk_of_100_notifications_with_a_limit_of_30_lists_each_once_newest_f
             .unwrap();
         sizes.push(page.items.len());
         seen.extend(ids(&page));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
+        cursor = match page.next_cursor {
+            Some(NextCursor::Score(next)) => Some(next),
+            Some(NextCursor::Arrival(_)) | None => break,
+        };
     }
 
     assert_eq!(sizes, [30, 30, 30, 10]);

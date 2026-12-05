@@ -1,6 +1,6 @@
 //! GraphQL adapter of the history: the object types, the query and the mutation root.
 //!
-//! The query fields are `notifications` and `unreadNotificationCount`; the mutation fields are
+//! The query fields are `notifications`, `notificationState` and `unreadNotificationCount`; the mutation fields are
 //! `markNotificationRead`, `markAllNotificationsRead` and `deleteNotification`. The resolvers call
 //! the same use-case functions as the REST handlers, so both transports check the same input and
 //! give the same answers. A faulty input is `VALIDATION_FAILED` with the
@@ -18,8 +18,9 @@ use shared_application::http::Problem;
 
 use crate::error::HistoryFailure;
 use crate::http::HistoryApi;
+use crate::http::dto::NotificationStateResponse;
 use crate::http::dto::{ListParams, NotificationPageResponse, NotificationResponse};
-use crate::http::handler::{delete, list, mark_all_read, mark_read, unread};
+use crate::http::handler::{delete, list, mark_all_read, mark_read, notification_state_of, unread};
 
 /// A notification of the history: a stable type code and allow-listed parameters, never a sentence.
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
@@ -36,6 +37,8 @@ pub struct NotificationObject {
     pub read: bool,
     /// The allow-listed members of the event data: texts, numbers and booleans.
     pub parameters: Json<Map<String, Value>>,
+    /// The arrival cursor, valid as `after` for the view it was read in; null without a key.
+    pub sync_cursor: Option<String>,
 }
 
 impl From<NotificationResponse> for NotificationObject {
@@ -46,18 +49,23 @@ impl From<NotificationResponse> for NotificationObject {
             occurred_at: response.occurred_at,
             read: response.read,
             parameters: Json(response.parameters),
+            sync_cursor: response.sync_cursor,
         }
     }
 }
 
-/// One page of the history, newest first.
+/// One page of the history: newest first, or oldest arrival first in a catch-up.
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "NotificationPage")]
 pub struct NotificationPageObject {
     /// The notifications of the page.
     pub items: Vec<NotificationObject>,
-    /// The cursor of the next page; null on the last page.
+    /// The cursor of the next page, null on the last page; in a catch-up the `after` of the next call.
     pub next_cursor: Option<String>,
+    /// The cursor to store: the newest of the owner for a list, the one to resume from for a catch-up.
+    pub resume_cursor: Option<String>,
+    /// Whether a notification the client has not seen may be gone; always false for a list.
+    pub retention_gap: bool,
 }
 
 impl From<NotificationPageResponse> for NotificationPageObject {
@@ -69,8 +77,24 @@ impl From<NotificationPageResponse> for NotificationPageObject {
                 .map(NotificationObject::from)
                 .collect(),
             next_cursor: response.next_cursor,
+            resume_cursor: response.resume_cursor,
+            retention_gap: response.retention_gap,
         }
     }
+}
+
+/// What a client can see of an owner: the tag of the state, the newest cursor and the unread count.
+#[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "NotificationState")]
+pub struct NotificationStateObject {
+    /// The strong tag of the state, quotes included; it changes whenever what a client can see changes.
+    pub etag: String,
+    /// The cursor of the newest stored notification, null for a user who has none.
+    pub newest_cursor: Option<String>,
+    /// The exact number of the unread, not deleted notifications.
+    pub unread: i32,
+    /// Whether `ifNoneMatch` held the current tag; false when it is absent.
+    pub unchanged: bool,
 }
 
 /// The schema was built without the `HistoryApi` data.
@@ -89,6 +113,7 @@ fn failure_to_error(failure: HistoryFailure) -> Error {
     match failure.0 {
         HistoryError::InvalidInput(_invalid) => problem_to_error(Problem::from(failure)),
         HistoryError::NotFound => coded(failure, "NOT_FOUND"),
+        HistoryError::CursorUnknown => coded(failure, "CURSOR_UNKNOWN"),
         HistoryError::Unavailable => coded(failure, "SERVICE_UNAVAILABLE"),
     }
 }
@@ -106,21 +131,54 @@ pub struct NotificationsQuery;
 
 #[Object]
 impl NotificationsQuery {
-    /// Retrieves one page of the notifications of a user, newest first; `limit` is 1 to 100.
+    /// Retrieves one page of the notifications of a user, newest first; with `after` or `since` a catch-up.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one GraphQL argument for each query parameter of the REST route"
+    )]
     async fn notifications(
         &self,
         ctx: &Context<'_>,
         user_id: String,
         cursor: Option<String>,
         #[graphql(default = 30)] limit: i32,
+        after: Option<String>,
+        since: Option<String>,
+        types: Option<Vec<String>>,
+        project_id: Option<String>,
+        without_project: Option<bool>,
     ) -> async_graphql::Result<NotificationPageObject> {
         let params = ListParams {
             user_id: Some(user_id),
             cursor,
             limit: Some(limit.to_string()),
+            after,
+            since,
+            types,
+            project_id,
+            without_project: without_project.map(|flag| flag.to_string()),
         };
         let page = list(state(ctx)?, params).await.map_err(failure_to_error)?;
         Ok(NotificationPageResponse::from(page).into())
+    }
+
+    /// Retrieves the state digest of a user; `unchanged` says whether `ifNoneMatch` holds the current tag.
+    async fn notification_state(
+        &self,
+        ctx: &Context<'_>,
+        user_id: String,
+        if_none_match: Option<String>,
+    ) -> async_graphql::Result<NotificationStateObject> {
+        let answer = notification_state_of(state(ctx)?, Some(user_id), if_none_match.as_deref())
+            .await
+            .map_err(failure_to_error)?;
+        let body = NotificationStateResponse::from(answer.state);
+        Ok(NotificationStateObject {
+            etag: body.etag,
+            newest_cursor: body.newest_cursor,
+            unread: i32::try_from(body.unread).unwrap_or(i32::MAX),
+            unchanged: answer.unchanged,
+        })
     }
 
     /// Retrieves the exact number of the unread, not deleted notifications of a user.

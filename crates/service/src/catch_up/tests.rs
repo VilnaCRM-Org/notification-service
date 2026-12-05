@@ -28,6 +28,7 @@ use super::{HistoryNotifications, StreamMetrics, wire};
 use crate::cli::{HistoryArgs, KafkaArgs, ServeArgs, StreamArgs};
 use crate::config::Config;
 use crate::history::{HistoryAdapters, HistoryHealth, SourceFactory, StatusMetrics};
+use event_stream_application::http::catch_up::CatchUpState;
 
 const TYPES: &str = "order.paid:amount,user.registered";
 
@@ -866,4 +867,21 @@ fn the_default_wait_is_three_seconds() {
 
     assert_eq!(catch_up.wait.get(), Duration::from_secs(3));
     assert!(format!("{catch_up:?}").starts_with("CatchUp"));
+}
+
+#[tokio::test]
+async fn the_state_of_the_event_stream_carries_the_store_the_wait_and_the_metrics_of_the_catch_up()
+{
+    let recorded = RecordingHistoryMetrics::new();
+    let adapters = adapters(FakeHistoryProgress::at(11), &recorded);
+
+    let state = CatchUpState::from(wire(&adapters, &config(Some("4s"))));
+
+    assert_eq!(state.wait.get(), Duration::from_secs(4));
+    assert_eq!(
+        state.store.processed_up_to().await,
+        Ok(Some(Cursor::new(11)))
+    );
+    state.metrics.stream(StreamOutcome::Reset);
+    assert_eq!(recorded.calls().len(), 1);
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use event_stream_domain::TopicError;
 use serde_json::{Value, json};
+use test_support::catch_up::{FakeNotification, FakeOwnerNotifications};
 use test_support::topic::ScriptedTopicReplay;
 use tokio::io::AsyncWriteExt as _;
 use tokio_tungstenite::tungstenite::Message;
@@ -13,7 +14,8 @@ use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
 
 use crate::support::{
-    BODY_LIMIT, Client, Settings, barrier, bounded, frame, next, node, node_with, send, text, texts,
+    BODY_LIMIT, Client, Settings, barrier, bounded, frame, next, node, node_catching, node_with,
+    send, text, texts,
 };
 
 /// The largest inbound message and frame the server reads.
@@ -424,5 +426,44 @@ async fn an_invalid_scope_is_a_422_problem_and_opens_no_socket() {
     let problem: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(problem["violations"][0]["propertyPath"], "projectId");
     assert_eq!(problem["violations"][0]["code"], "pattern");
+    assert_eq!(node.hub.subscriber_count(), 0);
+}
+
+#[tokio::test]
+async fn a_notification_cursor_writes_the_missed_notifications_then_the_signal_then_the_live_frames()
+ {
+    let store = FakeOwnerNotifications::new();
+    for key in 1..=3 {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    let node = node_catching(Settings::default(), &store).await;
+    let query = "?types=order.paid&userId=u1&notificationCursor=n1.0123456789abcdef.1";
+    let (mut client, status) = node.connect(query, None).await;
+
+    let replayed = texts(&mut client, 3).await;
+    node.pass_scoped(901, "order.paid", Some("u1"), None);
+    let live = text(&mut client).await;
+
+    assert_eq!(status, 101);
+    let missed: Vec<Value> = replayed[..2]
+        .iter()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+    assert_eq!(missed[0]["data"]["cursor"], "n1.0123456789abcdef.2");
+    assert_eq!(missed[1]["data"]["cursor"], "n1.0123456789abcdef.3");
+    let signal: Value = serde_json::from_str(&replayed[2]).unwrap();
+    assert_eq!(signal["catchUp"]["status"], "live");
+    assert_eq!(id_of(&live), 901);
+}
+
+#[tokio::test]
+async fn a_notification_cursor_without_a_history_is_a_503_problem_and_opens_no_socket() {
+    let node = node(Settings::default()).await;
+    let query = "?types=order.paid&userId=u1&notificationCursor=n1.0123456789abcdef.1";
+
+    let (status, content_type, _body) = node.connect_refused(query).await;
+
+    assert_eq!(status, 503);
+    assert_eq!(content_type, "application/problem+json");
     assert_eq!(node.hub.subscriber_count(), 0);
 }

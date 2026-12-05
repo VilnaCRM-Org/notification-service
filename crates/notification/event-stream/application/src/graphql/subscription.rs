@@ -11,25 +11,32 @@
 use std::borrow::Cow;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_graphql::parser::types::Field;
 use async_graphql::registry::{Deprecation, MetaInputValue, MetaType, Registry};
 use async_graphql::{
-    Context, ContextSelectionSet, InputType, Json, Object, OutputType, Positioned, Response,
-    ServerResult, SubscriptionType,
+    Context, ContextSelectionSet, ErrorExtensions as _, InputType, Json, Object, OutputType,
+    Positioned, Response, ServerResult, SubscriptionType,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::{Sequence, Transport};
-use futures_util::stream::{self, Stream, StreamExt as _};
+use event_stream_domain::{CatchUpCursor, Cursor, EventType, ScopeId, Sequence, Transport};
+use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
 use tokio::sync::watch;
+use tokio::task::coop::consume_budget;
 
 use super::state;
 use crate::http::EventStreamState;
-use crate::http::dto::{CursorFault, parse_names, parse_scope, read_cursor, types_problem};
+use crate::http::catch_up::{
+    CURSOR_UNKNOWN_TEXT, CatchUpFeed, CatchUpRequest, FeedItem, FeedStep, Signal,
+};
+use crate::http::dto::{
+    CursorFault, parse_names, parse_notification_cursor, parse_scope, read_cursor, types_problem,
+};
 use crate::http::frame::Frame;
+use crate::http::handler::CATCH_UP_UNAVAILABLE;
 use crate::http::hub::HubError;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
 
@@ -64,6 +71,8 @@ struct LinkInner {
     phase: watch::Sender<StreamPhase>,
     /// The event id behind the last result the field yielded; 0 when none.
     delivered: AtomicU64,
+    /// Whether the transport writes `complete` once the results end (an unknown cursor).
+    completes: AtomicBool,
 }
 
 impl StreamLink {
@@ -75,6 +84,7 @@ impl StreamLink {
                 last_event_id,
                 phase: watch::Sender::new(StreamPhase::Pending),
                 delivered: AtomicU64::new(0),
+                completes: AtomicBool::new(false),
             }),
         }
     }
@@ -110,9 +120,21 @@ impl StreamLink {
         Sequence::new(self.inner.delivered.swap(0, Ordering::Relaxed)).ok()
     }
 
+    /// Whether the transport writes `complete` after the last result: the subscription ended with
+    /// the error result of an unknown cursor.
+    #[must_use]
+    pub fn completes(&self) -> bool {
+        self.inner.completes.load(Ordering::Relaxed)
+    }
+
     /// The `Last-Event-ID` header of the request.
     pub(crate) fn last_event_id(&self) -> Option<&HeaderValue> {
         self.inner.last_event_id.as_ref()
+    }
+
+    /// The results end with `complete`.
+    pub(crate) fn complete_after_end(&self) {
+        self.inner.completes.store(true, Ordering::Relaxed);
     }
 
     /// The field registered its hub subscriber.
@@ -146,38 +168,69 @@ impl StreamLink {
     }
 }
 
-/// An event of a subscribed type: the same object as a WebSocket frame. It holds the frame the hub
-/// shares, so its fields are read from the frame and not built per subscriber.
+/// An event of a subscribed type: the same object as a WebSocket frame.
+///
+/// It holds the frame the hub shares, so its fields are read from the frame and not built per
+/// subscriber; the one other object is the `CatchUp` event of a store that is behind.
 #[derive(Debug, Clone)]
-pub struct EventObject {
-    frame: Arc<Frame>,
+pub struct EventObject(Source);
+
+/// What an event object reads its members from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// The frame the hub shares.
+    Frame(Arc<Frame>),
+    /// The `CatchUp` event of status `behind`: its id and its data.
+    Behind {
+        id: String,
+        data: async_graphql::Value,
+    },
 }
 
 impl From<Arc<Frame>> for EventObject {
     fn from(frame: Arc<Frame>) -> Self {
-        Self { frame }
+        Self(Source::Frame(frame))
     }
 }
 
-/// An event of a subscribed type: the same object as a WebSocket frame.
+impl Source {
+    /// The `CatchUp` event of `signal`, whose id is `id`.
+    fn behind(signal: &Signal, id: String) -> Self {
+        Self::Behind {
+            id,
+            data: signal.graphql_data(),
+        }
+    }
+}
+
+/// An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor` and a store that is behind, one event has the type `CatchUp` (never an event type) and the data `{"status":"behind","cursor":"..."}`: its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it.
 #[Object(name = "Event")]
 impl EventObject {
     /// Event id: the Kafka offset of the event plus one, in decimal; the cursor of a resume.
     async fn id(&self) -> &str {
-        self.frame.id()
+        match &self.0 {
+            Source::Frame(frame) => frame.id(),
+            Source::Behind { id, .. } => id,
+        }
     }
 
     /// Event type name.
     #[graphql(name = "type")]
     async fn event_type(&self) -> &str {
-        self.frame.event_type().as_str()
+        match &self.0 {
+            Source::Frame(frame) => frame.event_type().as_str(),
+            Source::Behind { .. } => EventType::SIGNAL,
+        }
     }
 
     /// The event object the producer wrote: envelope id, type, occurredAt and data.
     // More than half of the complexity limit 1 000: a document selects `data` at most once (FR-1).
     #[graphql(complexity = 501)]
     async fn data(&self) -> EventData<'_> {
-        EventData(self.frame.graphql_data())
+        EventData(match &self.0 {
+            Source::Frame(frame) => frame.graphql_data(),
+            Source::Behind { data, .. } => data,
+        })
     }
 }
 
@@ -290,6 +343,124 @@ async fn next_event((mut subscription, link): Live) -> Option<(EventObject, Live
     None
 }
 
+/// The error result of a failure: `message` and the stable `code`.
+fn coded(message: &str, code: &'static str) -> async_graphql::Error {
+    async_graphql::Error::new(message).extend_with(|_error, extensions| {
+        extensions.set("code", code);
+    })
+}
+
+/// The feed of a catch-up subscription, with what its `CatchUp` event needs.
+struct LiveFeed {
+    feed: CatchUpFeed,
+    link: StreamLink,
+    /// The floor `L` of the connection: the Kafka cursor of the request, or 0.
+    floor: Cursor,
+    /// The id of the last event written.
+    written: Option<Sequence>,
+}
+
+impl LiveFeed {
+    /// The result of `item`, or `None` for the signal `live`, which GraphQL does not carry: the
+    /// event of a frame, the `CatchUp` event of a store that is behind, or the error result of an
+    /// unknown cursor, after which the transport writes `complete`.
+    fn result_of(&mut self, item: FeedItem) -> Option<async_graphql::Result<EventObject>> {
+        match item {
+            FeedItem::Frame(frame) => {
+                self.link.delivered(frame.sequence());
+                self.written = Some(frame.sequence());
+                Some(Ok(EventObject::from(frame)))
+            }
+            FeedItem::Signal(Signal::Live { .. }) => None,
+            FeedItem::Signal(signal @ Signal::Behind { .. }) => {
+                let id = self
+                    .written
+                    .map_or_else(|| self.floor.value(), Sequence::value);
+                Some(Ok(EventObject(Source::behind(&signal, id.to_string()))))
+            }
+            FeedItem::Signal(Signal::Reset) => {
+                self.link.complete_after_end();
+                Some(Err(coded(CURSOR_UNKNOWN_TEXT, "CURSOR_UNKNOWN")))
+            }
+        }
+    }
+}
+
+/// The results of a catch-up subscription, once the transport released the link (FR-9).
+fn feed_events(
+    feed: CatchUpFeed,
+    link: StreamLink,
+    floor: Cursor,
+) -> impl Stream<Item = async_graphql::Result<EventObject>> {
+    stream::once(async move {
+        link.released().await;
+        let live = LiveFeed {
+            feed,
+            link,
+            floor,
+            written: None,
+        };
+        stream::unfold(live, next_feed_event)
+    })
+    .flatten()
+}
+
+/// The next result of a feed; at the end, `replay failed` when a replay could not read Kafka
+/// (FR-19 (c)), and nothing when the store could not be read, the cursor was unknown or the hub
+/// closed.
+async fn next_feed_event(
+    mut live: LiveFeed,
+) -> Option<(async_graphql::Result<EventObject>, LiveFeed)> {
+    loop {
+        match live.feed.step().await {
+            FeedStep::Item(item) => {
+                if let Some(result) = live.result_of(item) {
+                    return Some((result, live));
+                }
+            }
+            FeedStep::Idle => consume_budget().await,
+            FeedStep::End(_end) => {
+                if let Some(error) = live.feed.subscription().failure() {
+                    log_replay_failed(TRANSPORT, error);
+                }
+                return None;
+            }
+        }
+    }
+}
+
+/// The feed of the subscription that names a notification cursor: the 503 error result while the
+/// history is disabled, checked before the subscriber registers, then the subscriber at the hub
+/// position and the feed in front of it.
+///
+/// # Errors
+///
+/// The error result of a disabled history, or of the hub's refusal.
+fn resume(
+    state: &EventStreamState,
+    link: &StreamLink,
+    request: SubscriptionRequest,
+    owner: ScopeId,
+    cursor: CatchUpCursor,
+) -> async_graphql::Result<BoxStream<'static, async_graphql::Result<EventObject>>> {
+    let catch_up = state
+        .catch_up
+        .as_ref()
+        .ok_or_else(|| coded(CATCH_UP_UNAVAILABLE, "SERVICE_UNAVAILABLE"))?;
+    let floor = request.cursor;
+    let feed_request = CatchUpRequest::new(owner, &request.types, &request.scope, cursor, floor);
+    let subscription = open(
+        state,
+        link,
+        SubscriptionRequest {
+            cursor: None,
+            ..request
+        },
+    )?;
+    let feed = catch_up.feed(subscription, feed_request);
+    Ok(feed_events(feed, link.clone(), floor.unwrap_or(Cursor::START)).boxed())
+}
+
 /// The name of the subscription field.
 const EVENTS: &str = "events";
 /// The argument of the field that lists the event types.
@@ -300,12 +471,14 @@ const USER_ID: &str = "userId";
 const PROJECT_ID: &str = "projectId";
 /// The argument of the field that resumes after an event id.
 const LAST_EVENT_ID: &str = "lastEventId";
+/// The argument of the field that resumes after a notification cursor.
+const NOTIFICATION_CURSOR: &str = "notificationCursor";
 
 /// The arguments of the `events` field.
 ///
-/// The field has four arguments and the `Subscription` macro passes each one as a parameter of
+/// The field has five arguments and the `Subscription` macro passes each one as a parameter of
 /// the resolver, next to `self` and the context, which is more than the argument limit of the
-/// lint policy. The macro-declared field therefore has no argument: the root declares the four
+/// lint policy. The macro-declared field therefore has no argument: the root declares the five
 /// in the schema ([`declare_arguments`]) and the resolver reads them here, from the same
 /// selection, with the same coercion as the macro.
 #[derive(Debug)]
@@ -314,6 +487,7 @@ struct Arguments {
     user_id: Option<String>,
     project_id: Option<String>,
     last_event_id: Option<String>,
+    notification_cursor: Option<String>,
 }
 
 impl Arguments {
@@ -329,6 +503,9 @@ impl Arguments {
             user_id: ctx.param_value::<Option<String>>(USER_ID, None)?.1,
             project_id: ctx.param_value::<Option<String>>(PROJECT_ID, None)?.1,
             last_event_id: ctx.param_value::<Option<String>>(LAST_EVENT_ID, None)?.1,
+            notification_cursor: ctx
+                .param_value::<Option<String>>(NOTIFICATION_CURSOR, None)?
+                .1,
         })
     }
 
@@ -355,7 +532,7 @@ fn argument(name: &str, ty: String) -> (String, MetaInputValue) {
     (name.to_owned(), value)
 }
 
-/// Adds the four arguments to the `events` field that the macro registered without any.
+/// Adds the five arguments to the `events` field that the macro registered without any.
 fn declare_arguments(registry: &mut Registry) {
     let required_names = <Vec<String> as InputType>::create_type_info(registry);
     let optional_id = <Option<String> as InputType>::create_type_info(registry);
@@ -366,7 +543,8 @@ fn declare_arguments(registry: &mut Registry) {
             argument(TYPES, required_names),
             argument(USER_ID, optional_id.clone()),
             argument(PROJECT_ID, optional_id.clone()),
-            argument(LAST_EVENT_ID, optional_id),
+            argument(LAST_EVENT_ID, optional_id.clone()),
+            argument(NOTIFICATION_CURSOR, optional_id),
         ]);
     }
 }
@@ -377,11 +555,11 @@ struct Events;
 
 #[async_graphql::Subscription(name = "EventStreamSubscription")]
 impl Events {
-    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first.
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (it needs userId), the notifications missed since that cursor come first, each with its cursor.
     async fn events(
         &self,
         ctx: &Context<'_>,
-    ) -> async_graphql::Result<impl Stream<Item = EventObject>> {
+    ) -> async_graphql::Result<impl Stream<Item = async_graphql::Result<EventObject>>> {
         let state = state(ctx)?;
         let link = link(ctx)?;
         let arguments = Arguments::read(ctx)?;
@@ -392,13 +570,21 @@ impl Events {
             arguments.last_event_id.as_deref(),
         )
         .map_err(problem_to_error)?;
-        let subscription = open(state, link, request)?;
+        let resumed =
+            parse_notification_cursor(&request.scope, arguments.notification_cursor.as_deref())
+                .map_err(problem_to_error)?;
+        let results = match resumed {
+            Some((owner, cursor)) => resume(state, link, request, owner, cursor)?,
+            None => events(open(state, link, request)?, link.clone())
+                .map(Ok)
+                .boxed(),
+        };
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
-        std::future::ready(Ok(events(subscription, link.clone()))).await
+        std::future::ready(Ok(results)).await
     }
 }
 
-/// Subscription root of the event stream: the `events` field with its four arguments.
+/// Subscription root of the event stream: the `events` field with its five arguments.
 #[derive(Debug, Default)]
 pub struct EventStreamSubscription;
 

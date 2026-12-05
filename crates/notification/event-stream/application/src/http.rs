@@ -25,6 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::status::StatusSource;
+use catch_up::CatchUpState;
 use hub::Hub;
 use subscription::Subscriptions;
 
@@ -47,6 +48,8 @@ pub struct EventStreamState {
     pub status: Arc<StatusSource>,
     /// The hub of this node's subscribers.
     pub hub: Arc<Hub>,
+    /// What a catch-up stream reads; `None` while the notification history is disabled.
+    pub catch_up: Option<CatchUpState>,
     /// The timing of the streaming transports.
     pub settings: StreamSettings,
 }

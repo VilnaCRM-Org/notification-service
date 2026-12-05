@@ -106,6 +106,7 @@ const fn reason(error: HistoryError) -> &'static str {
         HistoryError::Unavailable => "unavailable",
         HistoryError::NotFound => "not found",
         HistoryError::InvalidInput(_) => "invalid input",
+        HistoryError::CursorUnknown => "cursor unknown",
     }
 }
 

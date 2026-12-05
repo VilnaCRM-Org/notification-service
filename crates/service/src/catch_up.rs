@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use event_stream_application::StoreWait;
+use event_stream_application::http::catch_up::CatchUpState;
 use event_stream_domain::{
     CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpMetrics, CatchUpOutcome as StreamOutcome,
     Cursor, EventType, NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest,
@@ -43,6 +44,16 @@ pub struct CatchUp {
     pub wait: StoreWait,
     /// The metrics of the replay of a stream.
     pub metrics: Arc<dyn CatchUpMetrics>,
+}
+
+impl From<CatchUp> for CatchUpState {
+    fn from(catch_up: CatchUp) -> Self {
+        Self {
+            store: catch_up.store,
+            wait: catch_up.wait,
+            metrics: catch_up.metrics,
+        }
+    }
 }
 
 /// The catch-up of a node over the adapters of its enabled history; a node without them has none.

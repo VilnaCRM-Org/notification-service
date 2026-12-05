@@ -5,6 +5,8 @@ mod bootstrap;
 #[cfg(test)]
 mod broker;
 #[cfg(test)]
+mod catch_up_stream;
+#[cfg(test)]
 mod check_config;
 #[cfg(test)]
 mod client;

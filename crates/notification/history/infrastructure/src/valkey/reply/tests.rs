@@ -39,7 +39,17 @@ fn bulk(text: &str) -> Value {
 }
 
 fn quad(score: &str, id: &str, body: Vec<u8>, unread: &str) -> Vec<Value> {
-    vec![bulk(score), bulk(id), Value::BulkString(body), bulk(unread)]
+    keyed(score, id, body, unread, "0")
+}
+
+fn keyed(score: &str, id: &str, body: Vec<u8>, unread: &str, key: &str) -> Vec<Value> {
+    vec![
+        bulk(score),
+        bulk(id),
+        Value::BulkString(body),
+        bulk(unread),
+        bulk(key),
+    ]
 }
 
 const ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -153,12 +163,18 @@ fn a_last_score_that_is_no_integer_is_none_and_the_page_still_reads() {
 #[test]
 fn a_page_of_another_shape_is_refused() {
     let short = Value::Array(vec![bulk("1"), bulk(ID), bulk("x")]);
-    let not_text = Value::Array(vec![Value::Int(1), bulk(ID), bulk("x"), bulk("1")]);
+    let not_text = Value::Array(vec![
+        Value::Int(1),
+        bulk(ID),
+        bulk("x"),
+        bulk("1"),
+        bulk("0"),
+    ]);
 
     assert_eq!(page(&owner(), &Value::Nil), None);
     assert_eq!(page(&owner(), &short), None);
     assert_eq!(page(&owner(), &not_text), None);
-    for position in 1..4 {
+    for position in 1..5 {
         let mut broken = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
         broken[position] = Value::Nil;
         assert_eq!(page(&owner(), &headed(broken)), None);
@@ -168,6 +184,45 @@ fn a_page_of_another_shape_is_refused() {
     assert_eq!(page(&owner(), &headed(not_utf8)), None);
     let mut not_utf8 = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
     not_utf8[1] = Value::BulkString(vec![0xff]);
+    assert_eq!(page(&owner(), &headed(not_utf8)), None);
+}
+
+#[test]
+fn an_entry_carries_its_arrival_key_and_a_zero_key_is_none() {
+    let value = headed(
+        [
+            keyed(
+                "3678452121600001",
+                ID,
+                body("2026-12-01T10:00:00Z"),
+                "1",
+                "7",
+            ),
+            keyed(
+                "3678452121600000",
+                ID,
+                body("2026-12-01T10:00:00Z"),
+                "1",
+                "0",
+            ),
+        ]
+        .concat(),
+    );
+
+    let page = page(&owner(), &value).unwrap();
+
+    assert_eq!(page.items[0].notification.event_id, Some(7));
+    assert_eq!(page.items[1].notification.event_id, None);
+}
+
+#[test]
+fn a_key_that_is_no_number_refuses_the_page() {
+    for key in ["x", "-1", ""] {
+        let value = headed(keyed("1", ID, body("2026-12-01T10:00:00Z"), "1", key));
+        assert_eq!(page(&owner(), &value), None, "{key:?}");
+    }
+    let mut not_utf8 = keyed("1", ID, body("2026-12-01T10:00:00Z"), "1", "1");
+    not_utf8[4] = Value::BulkString(vec![0xff]);
     assert_eq!(page(&owner(), &headed(not_utf8)), None);
 }
 

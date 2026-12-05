@@ -5,7 +5,7 @@ use async_graphql::{Request, Response};
 
 use super::*;
 
-const EXPECTED_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame."
+const EXPECTED_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor` and a store that is behind, one event has the type `CatchUp` (never an event type) and the data `{\"status\":\"behind\",\"cursor\":\"...\"}`: its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it."
 type Event {
   "The event object the producer wrote: envelope id, type, occurredAt and data."
   data: JSON!
@@ -72,16 +72,34 @@ type Notification {
   parameters: JSON!
   "Whether the owner marked the notification read."
   read: Boolean!
+  "The arrival cursor, valid as `after` for the view it was read in; null without a key."
+  syncCursor: String
   "The stable type code of the event."
   type: String!
 }
 
-"One page of the history, newest first."
+"One page of the history: newest first, or oldest arrival first in a catch-up."
 type NotificationPage {
   "The notifications of the page."
   items: [Notification!]!
-  "The cursor of the next page; null on the last page."
+  "The cursor of the next page, null on the last page; in a catch-up the `after` of the next call."
   nextCursor: String
+  "The cursor to store: the newest of the owner for a list, the one to resume from for a catch-up."
+  resumeCursor: String
+  "Whether a notification the client has not seen may be gone; always false for a list."
+  retentionGap: Boolean!
+}
+
+"What a client can see of an owner: the tag of the state, the newest cursor and the unread count."
+type NotificationState {
+  "The strong tag of the state, quotes included; it changes whenever what a client can see changes."
+  etag: String!
+  "The cursor of the newest stored notification, null for a user who has none."
+  newestCursor: String
+  "Whether `ifNoneMatch` held the current tag; false when it is absent."
+  unchanged: Boolean!
+  "The exact number of the unread, not deleted notifications."
+  unread: Int!
 }
 
 "Query root."
@@ -90,16 +108,18 @@ type Query {
   eventStreamStatus: EventStreamStatus!
   "Retrieves one page of the subscribable event types, in byte order of their names."
   eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!
-  "Retrieves one page of the notifications of a user, newest first; `limit` is 1 to 100."
-  notifications(cursor: String, limit: Int! = 30, userId: String!): NotificationPage!
+  "Retrieves the state digest of a user; `unchanged` says whether `ifNoneMatch` holds the current tag."
+  notificationState(ifNoneMatch: String, userId: String!): NotificationState!
+  "Retrieves one page of the notifications of a user, newest first; with `after` or `since` a catch-up."
+  notifications(after: String, cursor: String, limit: Int! = 30, projectId: String, since: String, types: [String!], userId: String!, withoutProject: Boolean): NotificationPage!
   "Retrieves the exact number of the unread, not deleted notifications of a user."
   unreadNotificationCount(userId: String!): Int!
 }
 
 "Subscription root."
 type Subscription {
-  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (it needs userId), the notifications missed since that cursor come first, each with its cursor."
+  events(lastEventId: String, notificationCursor: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 
 "Directs the executor to include this field or fragment only when the `if` argument is true."
@@ -126,10 +146,10 @@ fn the_sdl_has_the_queries_the_mutations_of_the_history_and_the_one_subscription
     assert!(text.contains("eventTypes(itemsPerPage: Int! = 30, page: Int! = 1): [EventType!]!"));
     assert!(text.contains("type Subscription {"));
     assert!(text.contains(
-        "events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!"
+        "events(lastEventId: String, notificationCursor: String, projectId: String, types: [String!]!, userId: String): Event!"
     ));
     assert!(text.contains(
-        "notifications(cursor: String, limit: Int! = 30, userId: String!): NotificationPage!"
+        "notifications(after: String, cursor: String, limit: Int! = 30, projectId: String, since: String, types: [String!], userId: String!, withoutProject: Boolean): NotificationPage!"
     ));
     assert!(text.contains("unreadNotificationCount(userId: String!): Int!"));
     assert!(text.contains("type Mutation {"));
@@ -157,7 +177,7 @@ fn every_description_is_one_line_and_no_argument_carries_one() {
         .lines()
         .filter(|line| line.trim_start().starts_with('"'))
         .collect();
-    assert_eq!(descriptions.len(), 42);
+    assert_eq!(descriptions.len(), 51);
     for line in descriptions {
         let quoted = line.trim_start();
         assert!(

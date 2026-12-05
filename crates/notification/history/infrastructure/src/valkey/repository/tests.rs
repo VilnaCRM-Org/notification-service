@@ -444,10 +444,12 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
         bulk(id),
         redis::Value::BulkString(b"garbage".to_vec()),
         bulk("1"),
+        bulk("0"),
         bulk("3678452121600000"),
         bulk(id),
         redis::Value::BulkString(good),
         bulk("0"),
+        bulk("9"),
     ]);
     let (repository, metrics) = answering([Ok(page)]);
 
@@ -455,6 +457,7 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
 
     assert_eq!(listed.len(), 1);
     assert!(listed[0].notification.read);
+    assert_eq!(listed[0].notification.event_id, Some(9));
     let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
     assert_eq!(
         metrics
@@ -480,6 +483,7 @@ fn entry_of(score: &str, id: u128, body: &[u8]) -> Vec<redis::Value> {
         bulk(Uuid::from_u128(id).to_string().as_bytes()),
         bulk(body),
         bulk(b"1"),
+        bulk(b"0"),
     ]
 }
 

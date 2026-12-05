@@ -216,4 +216,5 @@ fn every_error_of_a_port_has_its_own_reason_word() {
         super::reason(HistoryError::InvalidInput(InvalidValue::PageSize)),
         "invalid input"
     );
+    assert_eq!(super::reason(HistoryError::CursorUnknown), "cursor unknown");
 }

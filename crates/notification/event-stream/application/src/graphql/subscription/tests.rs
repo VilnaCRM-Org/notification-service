@@ -53,7 +53,7 @@ const MAX_COMPLEXITY: usize = 1_000;
 const EVENT_JSON: &str = r#"{"id":"0192f3a0-7b1c-7d2e-8f3a-4b5c6d7e8f90","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{"name":"x"}}"#;
 
 /// The `Event` type and the `JSON` scalar as the sorted SDL of FR-1 prints them.
-const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame."
+const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor` and a store that is behind, one event has the type `CatchUp` (never an event type) and the data `{\"status\":\"behind\",\"cursor\":\"...\"}`: its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it."
 type Event {
   "The event object the producer wrote: envelope id, type, occurredAt and data."
   data: JSON!
@@ -262,9 +262,15 @@ async fn every_object_of_a_frame_resolves_the_one_shared_value() {
     let first = EventObject::from(Arc::clone(&frame));
     let second = EventObject::from(Arc::clone(&frame));
 
-    assert!(std::ptr::eq(first.frame.graphql_data(), read));
-    assert!(std::ptr::eq(second.frame.graphql_data(), read));
+    for object in [first, second] {
+        assert!(matches!(
+            &object.0,
+            super::Source::Frame(shared) if std::ptr::eq(shared.graphql_data(), read)
+        ));
+    }
 }
+
+mod catch_up;
 
 // ---- the Event type in a schema ----
 
@@ -368,8 +374,8 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (it needs userId), the notifications missed since that cursor come first, each with its cursor."
+  events(lastEventId: String, notificationCursor: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 "#;
 
@@ -593,6 +599,7 @@ fn state_of(
             Arc::<Hub>::clone(hub),
         )),
         hub: Arc::clone(hub),
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },

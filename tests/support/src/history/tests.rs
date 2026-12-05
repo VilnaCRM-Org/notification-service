@@ -527,6 +527,34 @@ fn clocked(cap: usize, hours: u64) -> (FakeNotificationRepository, crate::clock:
 }
 
 #[test]
+fn a_scripted_catch_up_answers_once_in_order_and_every_query_is_recorded() {
+    let repository = FakeNotificationRepository::new();
+    repository.script_catch_up(CatchUpOutcome::CursorUnknown);
+    repository.script_catch_up(CatchUpOutcome::CursorUnknown);
+
+    let scripted = [
+        block_on(repository.catch_up(&owner("u1"), q(None, None, 3, false))).unwrap(),
+        block_on(repository.catch_up(&owner("u1"), q(Some(CatchUpStart::Origin), None, 4, true)))
+            .unwrap(),
+    ];
+    let by_rules = block_on(repository.catch_up(&owner("u1"), q(None, None, 5, false))).unwrap();
+
+    assert_eq!(
+        scripted,
+        [CatchUpOutcome::CursorUnknown, CatchUpOutcome::CursorUnknown]
+    );
+    assert!(matches!(by_rules, CatchUpOutcome::Page(_)));
+    assert_eq!(
+        repository.catch_up_queries(),
+        [
+            q(None, None, 3, false),
+            q(Some(CatchUpStart::Origin), None, 4, true),
+            q(None, None, 5, false),
+        ]
+    );
+}
+
+#[test]
 fn a_catch_up_walks_the_live_keys_oldest_first_in_pages() {
     let repository = FakeNotificationRepository::new();
     let batch: Vec<Notification> = (1..=20)
