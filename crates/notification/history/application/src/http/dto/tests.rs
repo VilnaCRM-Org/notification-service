@@ -672,7 +672,7 @@ fn the_query_string_names_are_split_at_every_comma() {
 
 #[test]
 fn the_helpers_have_one_fault_each() {
-    assert_eq!(since_of("x".to_owned()), Err(InvalidValue::Since));
+    assert_eq!(since_of("x"), Err(InvalidValue::Since));
     assert_eq!(flag_of("1"), Err(InvalidValue::WithoutProject));
     assert_eq!(flag_of("true"), Ok(true));
     assert_eq!(flag_of("false"), Ok(false));
@@ -714,4 +714,27 @@ fn a_page_carries_the_resume_cursor_the_gap_and_the_cursor_of_each_item() {
     assert_eq!(value["resumeCursor"], CURSOR);
     assert_eq!(value["retentionGap"], true);
     assert_eq!(value["items"][0]["syncCursor"], CURSOR);
+}
+
+#[rstest]
+#[case::upper("2026-12-05T22:33:35.621Z")]
+#[case::lower_t_and_z("2026-12-05t22:33:35.621z")]
+#[case::lower_z_only("2026-12-05T22:33:35.621z")]
+fn since_accepts_a_lower_case_t_and_z_as_the_upper_case_time(#[case] text: &str) {
+    assert_eq!(
+        since_of(text),
+        since_of("2026-12-05T22:33:35.621Z"),
+        "{text}"
+    );
+    assert!(since_of(text).is_ok(), "{text}");
+}
+
+#[rstest]
+#[case("yesterday")]
+#[case("2026-12-05 22:33:35Z")]
+#[case("2026-12-05t22:33:35")]
+#[case("2026-12-05t22:33:35+02:00")]
+#[case("")]
+fn since_still_refuses_a_value_that_is_not_rfc_3339_in_utc(#[case] text: &str) {
+    assert_eq!(since_of(text), Err(InvalidValue::Since), "{text}");
 }

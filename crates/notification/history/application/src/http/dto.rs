@@ -239,7 +239,7 @@ impl ListParams {
             .transpose()?;
         let limit = limit_of(self.limit.as_deref())?;
         let after = self.after.as_deref().map(CatchUpStart::parse).transpose()?;
-        let since = self.since.map(since_of).transpose()?;
+        let since = self.since.as_deref().map(since_of).transpose()?;
         let view = ViewParams {
             types: self.types.as_deref().map(types_of).transpose()?,
             project: self.project_id.map(project_of).transpose()?,
@@ -301,9 +301,11 @@ impl ViewParams {
     }
 }
 
-/// The `since` time: an RFC 3339 time in UTC.
-fn since_of(text: String) -> Result<OccurredAt, InvalidValue> {
-    OccurredAt::parse(text).map_err(|_invalid| InvalidValue::Since)
+/// The `since` time: an RFC 3339 time in UTC. RFC 3339 section 5.6 allows a lower-case `t` and `z`,
+/// which are made upper case here; the envelope times of `OccurredAt::parse` stay strict.
+fn since_of(text: &str) -> Result<OccurredAt, InvalidValue> {
+    OccurredAt::parse(text.replace('t', "T").replace('z', "Z"))
+        .map_err(|_invalid| InvalidValue::Since)
 }
 
 /// The names of `types`: each in order is checked for being empty, then for the grammar, then

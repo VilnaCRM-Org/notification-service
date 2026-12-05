@@ -344,6 +344,25 @@ async fn the_two_transports_catch_up_alike_since_a_time_and_with_both() {
     assert_eq!(numbers(&future), Vec::<u128>::new());
 }
 
+#[tokio::test]
+async fn a_lower_case_t_and_z_in_since_is_the_same_time_on_both_transports() {
+    let fixture = seeded();
+    let upper = Case {
+        since: Some("2026-12-01T10:00:00Z".to_owned()),
+        ..Case::default()
+    };
+    let lower = Case {
+        since: Some("2026-12-01t10:00:00z".to_owned()),
+        ..Case::default()
+    };
+
+    let upper = page(both(&fixture.api, &upper).await);
+    let lower = page(both(&fixture.api, &lower).await);
+
+    assert_eq!(numbers(&lower), [6, 1, 2, 3, 4, 5]);
+    assert_eq!(lower, upper);
+}
+
 /// The numbers that live delivery of the view would have delivered after the key `after`.
 fn expected(types: Option<&[&str]>, project: ProjectScope<'_>, after: u64) -> Vec<u128> {
     let view = View {

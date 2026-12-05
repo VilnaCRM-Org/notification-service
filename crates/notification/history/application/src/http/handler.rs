@@ -271,16 +271,25 @@ pub async fn notification_state(
     headers: HeaderMap,
     ValidatedQuery(params): ValidatedQuery<OwnerParams>,
 ) -> Result<Response, Problem> {
-    let tag = headers
-        .get(IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok());
-    let answer = notification_state_of(&api, params.user_id, tag).await?;
+    let tag = if_none_match_of(&headers);
+    let answer = notification_state_of(&api, params.user_id, tag.as_deref()).await?;
     let etag = answer.state.etag.clone();
     let headers = [(ETAG, etag), (CACHE_CONTROL, NO_CACHE.to_owned())];
     if answer.unchanged {
         return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
     }
     Ok((headers, Json(NotificationStateResponse::from(answer.state))).into_response())
+}
+
+/// The `If-None-Match` value of a request: every header line joined with commas, as a list of tags
+/// sent as several lines is one list; `None` when a line is not header text.
+fn if_none_match_of(headers: &HeaderMap) -> Option<String> {
+    let lines = headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some(lines.join(","))
 }
 
 /// Marks one notification of an owner read.

@@ -167,6 +167,45 @@ async fn a_stale_tag_garbage_an_empty_value_and_the_tag_of_another_owner_answer_
     }
 }
 
+async fn rest_lines(api: &HistoryApi, lines: &[HeaderValue]) -> StatusCode {
+    let mut request = HttpRequest::builder().uri("/notifications/state?userId=owner-a");
+    for line in lines {
+        request = request.header("if-none-match", line);
+    }
+    app(api.clone())
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn a_list_of_tags_sent_as_several_header_lines_is_read_as_one_list() {
+    let fixture = seeded();
+    let etag = current(&fixture.api, OWNER).await;
+
+    let current_last = rest_lines(&fixture.api, &[tag("\"x\""), tag(&etag)]).await;
+    let current_first = rest_lines(&fixture.api, &[tag(&etag), tag("\"x\"")]).await;
+    let neither = rest_lines(&fixture.api, &[tag("\"x\""), tag("\"y\"")]).await;
+
+    assert_eq!(current_last, StatusCode::NOT_MODIFIED);
+    assert_eq!(current_first, StatusCode::NOT_MODIFIED);
+    assert_eq!(neither, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_header_line_that_is_not_text_makes_the_whole_header_no_match() {
+    let fixture = seeded();
+    let etag = current(&fixture.api, OWNER).await;
+    let binary = HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap();
+
+    let after = rest_lines(&fixture.api, &[tag(&etag), binary.clone()]).await;
+    let before = rest_lines(&fixture.api, &[binary, tag(&etag)]).await;
+
+    assert_eq!(after, StatusCode::OK);
+    assert_eq!(before, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_header_that_is_not_text_is_no_match() {
     let fixture = seeded();
