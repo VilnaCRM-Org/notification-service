@@ -785,6 +785,95 @@ async fn a_view_change_and_a_missing_permit_signal_behind_with_the_given_cursor(
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 0);
 }
 
+/// A feed over the keys 1 to 10 of two held types, given the cursor of key 5, that has queued its
+/// only page and its `Live` signal: nothing of the queue was taken yet.
+async fn feed_with_the_single_page_queued(h: &Harness) -> CatchUpFeed {
+    h.store.keep(&["order.paid", "order.refunded"]);
+    h.store_keys(1..=10);
+    let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    feed
+}
+
+#[tokio::test]
+async fn a_signal_takes_the_cursor_of_the_replay_when_the_view_did_not_change() {
+    let h = harness(230);
+    let mut feed = feed_with_the_single_page_queued(&h).await;
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(items.len(), 6, "the keys 6 to 10, then the signal");
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(10))
+    );
+}
+
+#[tokio::test]
+async fn an_unsubscribe_after_the_only_page_was_queued_signals_live_with_the_given_cursor() {
+    let h = harness(230);
+    let mut feed = feed_with_the_single_page_queued(&h).await;
+    feed.subscription_mut()
+        .unsubscribe(&[event_type("order.refunded")].into());
+    feed.disable_cursors();
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(5))
+    );
+    h.live(231);
+    let Some(FeedItem::Frame(live)) = feed.next().await else {
+        panic!("a live frame");
+    };
+    assert!(!live.json().as_str().contains("cursor"));
+}
+
+#[tokio::test]
+async fn a_subscribe_after_the_only_page_was_queued_signals_live_with_the_given_cursor() {
+    let h = harness(230);
+    let mut feed = feed_with_the_single_page_queued(&h).await;
+    feed.subscription_mut()
+        .subscribe([event_type("order.refunded")].into())
+        .unwrap();
+    feed.disable_cursors();
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(
+        items.last().unwrap(),
+        &format!("live:false:{}", cursor_text(5))
+    );
+}
+
+#[tokio::test]
+async fn a_view_change_after_the_behind_fallback_queued_its_signal_signals_the_given_cursor() {
+    let settings = ReplaySettings {
+        permits: 0,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 10, settings);
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    h.store.set_mark(Some(Cursor::new(1_005)));
+    h.store_keys(1..=10);
+    let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    for id in 1_011..=1_020 {
+        h.live(id);
+    }
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    feed.disable_cursors();
+
+    let items = until_signal(&mut feed).await;
+
+    assert_eq!(items.last().unwrap(), &format!("behind:{}", cursor_text(5)));
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
+}
+
 #[tokio::test]
 async fn a_hub_that_moves_on_during_the_replay_does_not_move_the_cap_of_the_stream() {
     let settings = ReplaySettings {

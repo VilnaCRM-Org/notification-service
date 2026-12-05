@@ -260,12 +260,21 @@ pub struct CatchUpFeed {
     view_changed: bool,
 }
 
-/// What waits in the queue of the feed: an item that is ready, or a replayed notification that is
-/// encoded when it is taken, so that a view that changed in between is applied to it.
+/// What waits in the queue of the feed: an item that is ready, a replayed notification, or a
+/// `Live` or `Behind` signal. The last two are built when they are taken, so that a view that
+/// changed in between is applied to them: a replayed notification is encoded for the types held
+/// then, and a signal carries the cursor the client gave once the view has changed.
 #[derive(Debug)]
 enum Queued {
     Item(FeedItem),
     Replayed(ReplayedEvent),
+    Live {
+        retention_gap: bool,
+        cursor: CatchUpCursor,
+    },
+    Behind {
+        cursor: CatchUpCursor,
+    },
 }
 
 impl CatchUpFeed {
@@ -393,7 +402,9 @@ impl CatchUpFeed {
     }
 
     /// The next queued item: a replayed notification is encoded now, for the view of the
-    /// connection now, and left out when its type is no longer held.
+    /// connection now, and left out when its type is no longer held; a `Live` or `Behind` signal
+    /// takes its cursor now: the one the client gave when the view changed, else the one the
+    /// replay reached.
     fn queued(&mut self) -> Option<FeedItem> {
         loop {
             match self.queue.pop_front()? {
@@ -403,6 +414,20 @@ impl CatchUpFeed {
                     return Some(FeedItem::Frame(Arc::new(frame)));
                 }
                 Queued::Replayed(_removed) => {}
+                Queued::Live {
+                    retention_gap,
+                    cursor,
+                } => {
+                    let cursor = self.signal_cursor_now(cursor);
+                    return Some(FeedItem::Signal(Signal::Live {
+                        retention_gap,
+                        cursor,
+                    }));
+                }
+                Queued::Behind { cursor } => {
+                    let cursor = self.signal_cursor_now(cursor);
+                    return Some(FeedItem::Signal(Signal::Behind { cursor }));
+                }
             }
         }
     }
@@ -494,26 +519,30 @@ impl CatchUpFeed {
         }
     }
 
-    /// Phase 4: moves the subscription behind the replay and yields the signal; the phase to go
-    /// on in. A view that changed during the replay goes live without cursors and signals the
-    /// cursor the client gave: the walk saw only the opening view, so its keys prove nothing
-    /// for the new one.
-    fn resume(&mut self) -> Phase {
-        let cursor = if self.view_changed {
+    /// The cursor a signal carries when it is taken from the queue: a view that changed since the
+    /// replay (also after the last page was queued) signals the cursor the client gave, because
+    /// the walk saw only the opening view, so its keys prove nothing for the new one.
+    fn signal_cursor_now(&self, replayed: CatchUpCursor) -> CatchUpCursor {
+        if self.view_changed {
             self.request.cursor.clone()
         } else {
-            self.signal_cursor()
-        };
+            replayed
+        }
+    }
+
+    /// Phase 4: moves the subscription behind the replay and queues the signal; the phase to go
+    /// on in. The signal takes its cursor when it is taken (see [`Self::queued`]).
+    fn resume(&mut self) -> Phase {
+        let cursor = self.signal_cursor();
         let retention_gap = self.walk.retention_gap;
         let epoch = self.walk.epoch.clone().filter(|_epoch| !self.view_changed);
         let settled = self.walk.bound.max(self.request.floor);
         if self.subscription.rewind(settled).is_ok() {
             self.metrics.stream(CatchUpOutcome::Live);
-            self.queue
-                .push_back(Queued::Item(FeedItem::Signal(Signal::Live {
-                    retention_gap,
-                    cursor,
-                })));
+            self.queue.push_back(Queued::Live {
+                retention_gap,
+                cursor,
+            });
             Phase::Live { epoch }
         } else {
             // A resume that needs Kafka found no free permit and changed nothing: the stream is
@@ -545,8 +574,7 @@ impl CatchUpFeed {
         // A cursor at or above the hub position needs no permit, so the result is always Ok.
         let settled = self.request.floor.max(self.subscription.position());
         let _no_permit_needed = self.subscription.rewind(settled);
-        self.queue
-            .push_back(Queued::Item(FeedItem::Signal(Signal::Behind { cursor })));
+        self.queue.push_back(Queued::Behind { cursor });
         Phase::Live { epoch: None }
     }
 

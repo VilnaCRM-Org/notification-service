@@ -1357,6 +1357,44 @@ async fn the_first_command_stops_the_cursors_of_the_live_frames() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_command_during_the_batch_of_a_single_page_replay_signals_the_given_cursor() {
+    let node = node();
+    let store = stored_store();
+    for key in 6..=8 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let pump = spawn_with(
+        catching_up(&node, &store, &["user.created"], given),
+        &[Write::Slow],
+    )
+    .await;
+    pass_time(Duration::from_millis(10)).await;
+
+    pump.send(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"subscribe","types":["order.paid"]}"#,
+    )));
+    pass_time(SLOW).await;
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    let signal = written
+        .iter()
+        .find(|item| item.get("catchUp").is_some())
+        .expect("the signal is written");
+    assert_eq!(signal["catchUp"]["status"], "live");
+    assert_eq!(
+        signal["catchUp"]["cursor"],
+        format!("n1.{}.5", store.epoch().as_str())
+    );
+    let live = written
+        .iter()
+        .find(|item| item["id"] == "1001")
+        .expect("the live frame is written");
+    assert!(live["data"].get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unsubscribe_command_stops_the_cursors_too_and_an_invalid_one_does_not() {
     let node = node();
     let store = stored_store();
