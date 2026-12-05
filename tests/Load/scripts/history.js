@@ -17,8 +17,13 @@ const readOwner = 'load-user-a';
 const writeOwner = 'load-user-b';
 // The first page holds this many notifications, so a next page exists once the owner holds more than that.
 const pageLimit = 10;
-// setup asks the unread count once a second, within the setup timeout of the kit (60 s).
-const readinessAttempts = 45;
+// HISTORY_CAP, the most notifications an owner keeps, at its default and maximum. setup waits until the read owner
+// holds that many, so the page, the state and the catch-up operations are measured on an owner at the cap, where every
+// write also trims and the reconcile of the catch-up reads the whole index. The scenario adds no setting for it.
+const ownerCap = 100;
+// setup asks the unread count once a second, within the setup timeout of the kit (60 s). The read owner gets a third
+// of the events, one every 300 ms, so the cap is reached about 30 s after the publisher started.
+const readinessAttempts = 55;
 const jsonHeaders = { headers: { 'Content-Type': 'application/json' } };
 
 // One entry per measured operation: the value of the `op` tag.
@@ -30,9 +35,14 @@ const operations = [
   'rest_mark_all_read',
   'rest_delete',
   'rest_status',
+  'rest_state',
+  'rest_state_not_modified',
+  'rest_catch_up',
   'gql_page',
   'gql_next_page',
   'gql_unread_count',
+  'gql_catch_up',
+  'gql_state',
   'gql_mark_read',
   'gql_mark_all_read',
   'gql_delete',
@@ -53,6 +63,9 @@ const deleteNotFound = new Counter('history_delete_not_found');
 // A mark-read that finds the notification gone (another VU deleted it after the page was read) is counted here too,
 // after the same confirmation.
 const markReadNotFound = new Counter('history_mark_read_not_found');
+// A state read of the read owner that answered 200 to a current-looking tag because a notification arrived between the
+// two calls (the publisher writes to the owner all the time): the tag then differs and the call is repeated.
+const stateChanged = new Counter('history_state_changed');
 // An operation that has no notification id or no next page to work on in this iteration is counted here.
 const skippedOperations = new Counter('history_operations_skipped');
 // A mutation that the service applied (204, or `true`), tagged with its `op`; a threshold requires more than 0 per op,
@@ -111,6 +124,28 @@ function tagged(op) {
   return { tags: { op } };
 }
 
+function taggedWith(op, headers) {
+  return { tags: { op }, headers };
+}
+
+/** The catch-up cursor of a page: the `syncCursor` of its last (oldest) item, or null for a page without one. */
+function lastCursor(items) {
+  const cursor = Array.isArray(items) ? items[items.length - 1]?.syncCursor : null;
+  return typeof cursor === 'string' && cursor !== '' ? cursor : null;
+}
+
+/**
+ * True when the catch-up `items` after the last item of `pageItems` hold every newer id of that page: the page is
+ * newest first, so these are all its items but the last. Notifications that arrived since the page may come after.
+ */
+function holdsNewerThanLast(items, pageItems) {
+  if (!Array.isArray(items) || !Array.isArray(pageItems)) {
+    return false;
+  }
+  const seen = new Set(items.map(item => item?.id));
+  return pageItems.slice(0, -1).every(item => seen.has(item?.id));
+}
+
 function graphql(op, query, variables) {
   return http.post(graphqlUrl, JSON.stringify({ query, variables }), {
     ...jsonHeaders,
@@ -150,9 +185,15 @@ function gqlErrorCode(res) {
   }
 }
 
-const pageFields = 'items { id occurredAt parameters read type } nextCursor';
+const pageFields = 'items { id occurredAt parameters read syncCursor type } nextCursor';
 const pageQuery = `query($userId: String!, $limit: Int!, $cursor: String) {
   notifications(userId: $userId, limit: $limit, cursor: $cursor) { ${pageFields} }
+}`;
+const catchUpQuery = `query($userId: String!, $after: String!) {
+  notifications(userId: $userId, after: $after) { items { id syncCursor } nextCursor resumeCursor retentionGap }
+}`;
+const stateQuery = `query($userId: String!) {
+  notificationState(userId: $userId) { etag newestCursor unread unchanged }
 }`;
 const unreadQuery = 'query($userId: String!) { unreadNotificationCount(userId: $userId) }';
 const markReadMutation =
@@ -162,8 +203,7 @@ const deleteMutation =
   'mutation($userId: String!, $id: ID!) { deleteNotification(userId: $userId, id: $id) }';
 
 /**
- * Waits until the history holds more than one page of unread notifications for the read owner and some for the
- * write owner, so the start of the stack, of the publisher and of the consumer stay out of the measured iterations.
+ * Waits until the history holds the cap of notifications for the read owner and some for the write owner, so the start of the stack, of the publisher and of the consumer stay out of the measured iterations.
  */
 export function setup() {
   for (let attempt = 1; attempt <= readinessAttempts; attempt += 1) {
@@ -172,7 +212,7 @@ export function setup() {
     if (
       reader.status === 200 &&
       writer.status === 200 &&
-      jsonBody(reader)?.unread > pageLimit &&
+      jsonBody(reader)?.unread >= ownerCap &&
       jsonBody(writer)?.unread > 0
     ) {
       return;
@@ -180,7 +220,7 @@ export function setup() {
     sleep(1);
   }
   throw new Error(
-    `the history held no page of ${readOwner} and no notification of ${writeOwner} within ${readinessAttempts} attempts`
+    `the history held fewer than ${ownerCap} notifications of ${readOwner} and no notification of ${writeOwner} within ${readinessAttempts} attempts`
   );
 }
 
@@ -192,6 +232,7 @@ function readRest() {
     return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
   });
 
+  const pageItems = jsonBody(page)?.items;
   const cursor = page.status === 200 ? jsonBody(page)?.nextCursor : null;
   if (cursor) {
     const next = http.get(
@@ -215,6 +256,78 @@ function readRest() {
   const status = http.get(`${baseUrl}/notifications/status`, tagged('rest_status'));
   verify(status, 'rest_status', 'rest status is status 200', res => res.status === 200);
   verify(status, 'rest_status', 'rest status is ready', res => jsonBody(res)?.state === 'ready');
+
+  readRestState();
+  catchUpRest(pageItems);
+}
+
+/** The strong tag of an answer of the state route, or null when it has none. */
+function stateTag(res) {
+  const tag = res.headers.Etag ?? res.headers.ETag;
+  return typeof tag === 'string' && /^"[^"]+"$/.test(tag) ? tag : null;
+}
+
+/**
+ * Reads the state of the read owner, then repeats the call with its tag in `If-None-Match` and expects 304 with an
+ * empty body. A notification that arrives between the two calls changes the tag, so a 200 whose tag differs from the
+ * one sent is counted and the call is repeated with the new tag (twice at most); a 200 with the tag that was sent is
+ * a failed check.
+ */
+function readRestState() {
+  const state = http.get(restUrl('/state', readOwner), tagged('rest_state'));
+  verify(state, 'rest_state', 'rest state is status 200', res => res.status === 200);
+  verify(state, 'rest_state', 'rest state has a strong tag and the members', res => {
+    const body = jsonBody(res);
+    return (
+      stateTag(res) !== null &&
+      Number.isInteger(body?.unread) &&
+      typeof body?.newestCursor === 'string'
+    );
+  });
+  let tag = stateTag(state);
+  if (tag === null) {
+    skippedOperations.add(1, { op: 'rest_state_not_modified' });
+    return;
+  }
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const sent = tag;
+    const again = http.get(
+      restUrl('/state', readOwner),
+      taggedWith('rest_state_not_modified', { 'If-None-Match': sent })
+    );
+    const changed = again.status === 200 && stateTag(again) !== null && stateTag(again) !== sent;
+    if (changed && attempt < 3) {
+      stateChanged.add(1);
+      tag = stateTag(again);
+      continue;
+    }
+    verify(again, 'rest_state_not_modified', 'rest state answers 304 with no body', res => {
+      return res.status === 304 && !res.body;
+    });
+    return;
+  }
+}
+
+/** Calls `after` with the cursor of the last item of the page just read and expects the notifications that follow. */
+function catchUpRest(pageItems) {
+  const after = lastCursor(pageItems);
+  if (after === null) {
+    skippedOperations.add(1, { op: 'rest_catch_up' });
+    return;
+  }
+  const res = http.get(
+    restUrl('', readOwner, `&after=${encodeURIComponent(after)}`),
+    tagged('rest_catch_up')
+  );
+  verify(res, 'rest_catch_up', 'rest catch-up is status 200', r => r.status === 200);
+  verify(res, 'rest_catch_up', 'rest catch-up lists the newer notifications of the page', r => {
+    const body = jsonBody(r);
+    return (
+      holdsNewerThanLast(body?.items, pageItems) &&
+      body?.retentionGap === false &&
+      typeof body?.resumeCursor === 'string'
+    );
+  });
 }
 
 function readGraphql() {
@@ -226,6 +339,7 @@ function readGraphql() {
     return Array.isArray(items) && items.length > 0 && items.length <= pageLimit;
   });
 
+  const pageItems = gqlData(page)?.notifications?.items;
   const cursor = gqlData(page)?.notifications?.nextCursor;
   if (cursor) {
     const next = graphql('gql_next_page', pageQuery, { ...variables, cursor });
@@ -241,6 +355,38 @@ function readGraphql() {
   verify(unread, 'gql_unread_count', 'gql unread count is status 200', res => res.status === 200);
   verify(unread, 'gql_unread_count', 'gql unread count has a number', res => {
     return Number.isInteger(gqlData(res)?.unreadNotificationCount);
+  });
+
+  catchUpGraphql(pageItems);
+  const state = graphql('gql_state', stateQuery, { userId: readOwner });
+  verify(state, 'gql_state', 'gql state is status 200', res => res.status === 200);
+  verify(state, 'gql_state', 'gql state has a tag and the members', res => {
+    const body = gqlData(res)?.notificationState;
+    return (
+      typeof body?.etag === 'string' &&
+      Number.isInteger(body?.unread) &&
+      typeof body?.newestCursor === 'string' &&
+      body?.unchanged === false
+    );
+  });
+}
+
+/** The GraphQL form of [catchUpRest]. */
+function catchUpGraphql(pageItems) {
+  const after = lastCursor(pageItems);
+  if (after === null) {
+    skippedOperations.add(1, { op: 'gql_catch_up' });
+    return;
+  }
+  const res = graphql('gql_catch_up', catchUpQuery, { userId: readOwner, after });
+  verify(res, 'gql_catch_up', 'gql catch-up is status 200', r => r.status === 200);
+  verify(res, 'gql_catch_up', 'gql catch-up lists the newer notifications of the page', r => {
+    const page = gqlData(r)?.notifications;
+    return (
+      holdsNewerThanLast(page?.items, pageItems) &&
+      page?.retentionGap === false &&
+      typeof page?.resumeCursor === 'string'
+    );
   });
 }
 
@@ -381,7 +527,7 @@ function formatMs(value) {
 export function handleSummary(data) {
   const lines = [
     'history: request duration per operation (milliseconds)',
-    `${'operation'.padEnd(20)}${'profile'.padEnd(9)}${'p50'.padStart(9)}${'p95'.padStart(9)}${'p99'.padStart(9)}${'budget'.padStart(8)}`,
+    `${'operation'.padEnd(25)}${'profile'.padEnd(9)}${'p50'.padStart(9)}${'p95'.padStart(9)}${'p99'.padStart(9)}${'budget'.padStart(8)}`,
   ];
   profiles.forEach(profile => {
     operations.forEach(op => {
@@ -391,7 +537,7 @@ export function handleSummary(data) {
       }
       const values = trend.values;
       lines.push(
-        `${op.padEnd(20)}${profile.padEnd(9)}${formatMs(values.med)}${formatMs(values['p(95)'])}${formatMs(values['p(99)'])}${String(scenarioConfig[profile].threshold).padStart(8)}`
+        `${op.padEnd(25)}${profile.padEnd(9)}${formatMs(values.med)}${formatMs(values['p(95)'])}${formatMs(values['p(99)'])}${String(scenarioConfig[profile].threshold).padStart(8)}`
       );
     });
   });
@@ -405,11 +551,14 @@ export function handleSummary(data) {
   if (checks) {
     lines.push(`checks: ${checks.passes} passed, ${checks.fails} failed`);
   }
-  ['history_delete_not_found', 'history_mark_read_not_found', 'history_operations_skipped'].forEach(
-    name => {
-      lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
-    }
-  );
+  [
+    'history_delete_not_found',
+    'history_mark_read_not_found',
+    'history_state_changed',
+    'history_operations_skipped',
+  ].forEach(name => {
+    lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
+  });
   profiles.forEach(profile => {
     idOperations.forEach(op => {
       const applied = data.metrics[`history_mutation_applied{op:${op},test_type:${profile}}`];
