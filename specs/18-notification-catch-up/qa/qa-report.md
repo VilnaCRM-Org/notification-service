@@ -391,3 +391,127 @@ Fix commit `2121538` (`fix(#18): accept a lower-case t and z in since and read e
 - **QA-3:** the state route reads every `If-None-Match` line with `get_all` and joins them with commas; a line that is not header text still makes the header no match (200). Tests in `state_routes.rs`: two lines `"x"` then the current tag give 304 (also in the other order), two stale lines give 200, a binary line gives 200.
 
 Gates: lint-code, complexity, architecture, format-check, docs-check, `mutation-tests-diff base_ref=HEAD` (6 mutants: 4 caught, 2 unviable, 0 missed, 0 timeout); on the final tree unit-tests (4 649), integration-tests (365), e2e-tests (90 scenarios), tests-with-coverage, validate-contract-snapshots and openapi-diff pass.
+
+## Round 3 (QA-R3)
+
+Item: branch `feat/18-notification-catch-up` at `58b73c9` (QA-2/QA-3 fix `2121538`). Date: 2026-12-05. The service binary was rebuilt at `58b73c9` in the existing `target/` (`cargo build --bin service`, incremental, no new target directory). Nodes A (`localhost:8191`, group `qa18-A`) and B (`localhost:8192`, group `qa18-B`) ran against the f17 stack, as in rounds 1 and 2. Raw evidence: `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/r3/` — `results.tsv` (the new round-3 checks, 206 rows), `results-regression.tsv` (the re-runs of the round-1/2 scripts), `t_r3a.py` (QA-2/QA-3 re-test and the strict envelope), `t_r3ws.py` and `t_r3ws_raw.py` (WebSocket commands against the `CatchUp` signal), `t_r3x.py` (state headers, methods, GraphQL `ifNoneMatch`, query-string abuse, metric cardinality), `t_x5r.py` (X5-01 timing re-run), `t_*.out`, `unit.log`, `int.log`, `e2e.log`.
+
+### Summary of round 3
+
+| | Count |
+| --- | --- |
+| new checks recorded (`results.tsv`) | 206: 205 pass, 1 fail of the harness (X5-01r with a 4 s window, see below) |
+| QA-2 / QA-3 re-test and strict envelope | 60, all pass |
+| round-1/2 scripts re-run (`t_rest`, `t_sse`, `t_ws2`, `t_ws3`, `t_state`, `t_x1`..`t_x6`, `t_x2b`) | 215 recorded + 1 manual (`t_ws3`): 213 pass, 3 fail, none a defect (see "Regression re-runs") |
+| exploratory checks (new in round 3) | 146: 145 pass, 1 harness timing |
+| new defects | 0 |
+
+| Automated suite (through make, against the running f17 stack, nodes A and B stopped first) | Result |
+| --- | --- |
+| `make -o ensure-deps unit-tests` | 4 649 tests run, 4 649 passed, 0 skipped (11 more than round 2: the tests of `2121538`); documentation tests passed; `EXIT 0` |
+| `make -o ensure-deps integration-tests` | 365 tests run, 365 passed, 0 skipped; `EXIT 0` |
+| `make -o ensure-deps e2e-tests` | 12 features, 90 scenarios (90 passed), 748 steps (748 passed); `EXIT 0` |
+
+### QA-2 re-test (`since` with a lower-case `t` / `z`)
+
+Owner `qa18-r3qa2-*`, 6 `order.paid` entries 10 s apart; `since` = the time of entry 2 plus 5 s, so entries 3 to 5 are expected (script `t_r3a.py`).
+
+| Value of `since` | REST `GET /api/notifications?since=` | GraphQL `notifications(since:)` |
+| --- | --- | --- |
+| `...T...Z` (control), `...t...Z`, `...T...z`, `...t...z` | 200, the same 3 ids, in arrival order | the same 3 ids; `resumeCursor` equal to REST in all four |
+| `...t...+00:00`, `...t...` with nine fraction digits and `z` | 200, the same 3 ids | — |
+| `2026-12-05tt10:00:00z`, `2026-12-05z10:00:00Z`, `...00t`, `...00zz`, `...+00:00z`, `2026-12-05 10:00:00z`, no offset, `t`, `z`, empty, a trailing NUL, a Cyrillic `т` | 422, `propertyPath` `since`, `code` `format` | `VALIDATION_FAILED` on `since` |
+
+The fix upper-cases every `t` and `z` of the value (`dto.rs:307`, `text.replace('t', "T").replace('z', "Z")`), not only the two RFC positions; since the grammar has no other letter, every misplaced letter is still refused (rows above). **Strict envelope path unchanged:** four `order.paid` envelopes for owner `qa18-r3env-*` with `occurredAt` `...t...z`, `...t...Z`, `...T...z` and `...T...Z`: `notification_records_rejected_total{reason="invalid_occurred_at"}` rose by exactly 3 and only the upper-case envelope is stored (`after=0` lists its id only). **QA-2: closed.**
+
+### QA-3 re-test (several `If-None-Match` lines)
+
+Owner `qa18-r3qa3-*`, tag `T` = `"d1.1422722a5c794c5f.108961.0.1.2"`; every case on node A and node B (curl with several `-H` lines).
+
+| Header lines | A | B |
+| --- | --- | --- |
+| `"x"` then `T` | 304 | 304 |
+| `T` then `"x"` | 304 | 304 |
+| `"x"` then `"y"` | 200 | 200 |
+| `"a"`, `"b", "c"`, `T` (three lines, a list inside one) | 304 | 304 |
+| `"a"` then `W/T` | 304 | 304 |
+| `"a"` then `*` | 304 | 304 |
+| an empty line then `T` | 304 | 304 |
+| `T` split across two lines | 200 | 200 |
+| a line with obs-text (`"é"`, Latin-1) then `T` | 200 (documented in the fix: a line that is not header text makes no match) | — |
+
+GraphQL `ifNoneMatch` `"x", T` and `"x",T` → `unchanged: true`, `"x"` → false (parity). **QA-3: closed.**
+
+### Regression re-runs of the round-1/2 scripts
+
+| Script | Checks | Result |
+| --- | --- | --- |
+| `t_rest.py` | 62 | all pass |
+| `t_sse.py` | 24 | all pass |
+| `t_ws2.py` | 4 | 3 pass; TC-WS-07 again got the replay before the `unsubscribe` arrived (the known race O-4 of round 1, as in round 2) |
+| `t_ws3.py` (TC-WS-07 with the store wait held) | 1 | pass: lag 937 at open, `SEND unsubscribe` at 61 ms, only `{"catchUp":{"status":"live","retentionGap":false,"cursor":"0"}}` |
+| `t_state.py` | 32 | all pass, node B digest = node A |
+| `t_x1.py` | 35 | all pass |
+| `t_x2.py` | 24 | 23 pass: X2-00 (GraphQL lower-case `since`) and X2-05 (two header lines) now pass; X2-01 fails by a flaw of this first version of the script (it deletes `ids[len(seen)]`, which after the first deletions is an entry already seen, while its expectation drops it as "ahead"); round 2 replaced the case with `t_x2b.py` |
+| `t_x2b.py` (X2-01 corrected) | 2 | pass |
+| `t_x3.py`, `t_x4.py`, `t_x6.py` | 9, 8, 7 | all pass |
+| `t_x5.py` | 10 | 9 pass; X5-01 GET missed the live event inside its 4 s window. Re-run (`t_x5r.py`): 12 runs, GET and POST with 4 s and 8 s windows: every 8 s run got the live event (6/6), two 4 s POST runs missed it, and the missed event was in the replay of the next run (the frame count grew by 2). `kafka-console-producer` takes 1.98–2.19 s to start (measured), so an event produced at 2 s arrives at about 4 s, the end of the window: harness timing, not a loss |
+
+### Exploratory cases (new in round 3)
+
+| Id | Case | Verdict | Evidence |
+| --- | --- | --- | --- |
+| R3-ST-01 | `If-None-Match: *` on a known owner and on an unknown owner (zero digest) | pass | 304 both; the zero tag of one unknown owner also matches another unknown owner (same state) |
+| R3-ST-02 | empty value, only spaces, `W/*` | pass | 200 with the body |
+| R3-ST-03 | mixed weak and strong: `W/"x", T` and `"x", W/T` | pass | 304 |
+| R3-ST-04 | `W/ T` (space after `W/`), tag without quotes, `"x"T` (no comma), comma inside a quoted tag | pass | 200 |
+| R3-ST-05 | whitespace: tab separators, leading tab | pass | 304 |
+| R3-ST-06 | the tag of another owner alone / followed by the own tag | pass | 200 / 304 |
+| R3-ST-07 | very long: 1 000 tags with `T` last (14 KB), 8 KB and 64 KB values with `T` last | pass | 304 in 6–8 ms |
+| R3-ST-08 | 200 KB and 1 MB values | pass | refused by the HTTP server (431 / connection refused), no 5xx, the node keeps serving |
+| R3-ST-09 | 50 header lines with `T` last / 120 header lines | pass | 304 / bare 431 (more than 100 header fields, the documented limit of the HTTP server, `streaming-protocol.md` 100) |
+| R3-ST-10 | `If-Match` and `If-Modified-Since` only | pass | 200 (ignored) |
+| R3-ST-11 | `garbage, *` | pass (O-11) | 304 |
+| R3-ST-12 | `HEAD /api/notifications/state` without and with the current tag | pass | 200 with `ETag`, `Cache-Control: private, no-cache`, `Content-Length: 102`, no body / 304 with `ETag` |
+| R3-ST-13 | `OPTIONS`, `POST`, `PUT`, `DELETE`, `PATCH`; a CORS preflight from a foreign origin (no `CORS_ALLOWED_ORIGINS`) | pass | 405 problem with `Allow: GET,HEAD` in every case; `DELETE` does not reach the delete-by-id route |
+| R3-ST-14 | `/state/`, `/STATE`, `/state;x`; no `userId`, unknown parameter, `after=0`, `userId=bad id` | pass | 404 for the paths; 422, 200, 200, 422; no 5xx |
+| R3-GQL-01 | `notificationState(ifNoneMatch:)` null variable, literal `null`, omitted, `""`, `garbage`, spaces, 10 KB, control characters, `é`, another owner's tag | pass | `unchanged: false`, no error |
+| R3-GQL-02 | `ifNoneMatch` `W/T`; 30 KB and 60 KB of tags with `T` last | pass | `unchanged: true` |
+| R3-GQL-03 | 70 KB and 100 KB values | pass | 413 problem (`HTTP_MAX_BODY_BYTES`, documented row 2) |
+| R3-GQL-04 | `ifNoneMatch: 5`, `ifNoneMatch: ["a"]`, `userId: null`, `userId: "a b"` | pass | GraphQL argument-type errors; `VALIDATION_FAILED` for the bad `userId`; HTTP 200, no 5xx |
+| R3-Q-01 | `types` with 100 / 101 names; a name of 128 / 129 characters; 101 distinct names each twice; 100 distinct names ×5 | pass | 200 / 422 `max_items`; 200 / 422 `length`; 422; 200 |
+| R3-Q-02 | `types` with `%ZZ`, `%00`, `%C3%A9`, `%252C` (double-encoded comma), 1 000 commas, 60 KB of one repeated name | pass | 422 `pattern` ×4, 422 `required`, 200 (duplicates count once, as in X1-05) |
+| R3-Q-03 | repeated `types=` or `since=` parameters | pass | 400 problem (documented: "A repeated parameter is a 400 problem", `notification-history.md` 77) |
+| R3-Q-04 | `since` of 10 KB, with an unencoded `+` (a space), with `%00`; `since[]=`; 1 000 fraction digits; `%2B00:00` | pass | 422 `format` ×3; 200 (unknown parameter ignored); 200 (RFC 3339 `time-secfrac` is `1*DIGIT`); 200 |
+| R3-Q-05 | request target above 65 534 bytes | pass | bare 414 (documented) |
+| R3-Q-06 | GraphQL parity: 101 names, a NUL in a type, `since` of 10 KB, `since` with NUL | pass | `VALIDATION_FAILED` each |
+| R3-WS-01 | WebSocket command sent 0 to 40 ms after `OPEN` (10 delays × `unsubscribe order.paid` / `subscribe task.assigned`), 100 stored entries | pass | each time the whole replay (100 frames, all with `cursor`) was written before the command, the signal `live` carried the cursor of the last replayed frame; one signal, last; no duplicate; arrival order |
+| R3-WS-02 | the command pipelined in the same TCP write as the handshake (before the replay), raw socket client, 4 runs | pass | `unsubscribe order.paid`: only the 25 `user.created` frames, none with `cursor`, signal `{"status":"live","retentionGap":false,"cursor":"0"}` (the given cursor); `subscribe task.assigned`: 100 frames, none with `cursor`, no `task.assigned` replayed, signal cursor `"0"` (`streaming-protocol.md` 142) |
+| R3-WS-03 | the command while the client does not read (receive buffer 1–8 KB, 0.3–1.0 s pause, entries with 256-character `orderId`) | pass, but mid-replay not reached (O-12) | the server had already handed the whole replay to the kernel (`/proc/net/tcp` server `tx_queue` 40 403 bytes), so every frame carried its cursor and the signal the last cursor |
+| R3-WS-04 | command after `live` (`subscribe task.assigned`, `unsubscribe user.created`), then three live events | pass | one signal only (the replay cursor); live frames of the kept and added types, none with `cursor`; no `user.created` after its unsubscribe; control without command: live frames carry `cursor` |
+| R3-WS-05 | a no-op `subscribe` of a held type, `{"action":"jump"}`, `hello`, `subscribe ["Bad Type"]` at 0 ms | pass | replay intact with cursors, one signal; error frames `{"error":"invalid command"}` / `{"error":"invalid event type name"}`; connection stays open |
+| R3-CARD-01 | 150 rounds of random `userId`, `types`, `after` cursors, `If-None-Match` tags, bad types and unknown paths on REST and GraphQL; 30 catch-up SSE streams with random types and owners; 80 envelopes with random unknown types, scoped and unscoped | pass | `/metrics` of node A: 88 series before and after, no new series; node B: no new series (`event_type` stays bounded by `(other)`, no label carries an owner, type, cursor or path) |
+
+### Defects found in round 3
+
+None.
+
+### Observations (round 3, not defects)
+
+- **O-11:** `*` is accepted as a member of a list (`garbage, *`, also `"x", *` in round 2) and answers 304. RFC 9110 §13.1.2 has `*` only as the whole field value; a client that sends `*` in a list asked for "any representation", so the 304 is harmless. `crates/notification/history/application/src/state.rs:53-55` (`candidate == "*"` for every list member). Optional: honour `*` only when it is the whole (trimmed) value.
+- **O-12:** a WebSocket command in the middle of a replay cannot be reached from a client on loopback: the replay of the cap (100 entries, at most about 40 KB with the largest parameters) fits the server's socket send buffer, so it is written before any command is read. Command before the replay (R3-WS-02, and `t_ws3.py` during the store wait) and after `live` (R3-WS-04) were tested end to end; mid-replay is covered by unit tests: `crates/notification/event-stream/application/src/http/socket/tests.rs:1360` and `:1469`, `crates/notification/event-stream/application/src/http/catch_up/tests.rs:743` and `:759`.
+- **O-13:** the QA-2 fix upper-cases every `t` and `z` of `since`, not only the separator and the suffix (`dto.rs:307`). No value that is not RFC 3339 is accepted by it (R3-QA2 refusals above); noted for the reader of the code.
+- **O-14:** the round-1 script `t_x2.py` X2-01 and the 4 s window of `t_x5.py` X5-01 are harness flaws (above); `t_x2b.py` and `t_x5r.py` supersede them.
+
+### Not executed in round 3, and why
+
+- Mid-replay WebSocket command end to end: not reachable from a black-box client (O-12); covered by the unit tests named there.
+- `make smoke-load-tests`, coverage and mutation gates, `graphql-diff`, `openapi-diff`, `kubeconform`: not run by this round (a second compose stack, owned by the verification story; npm and schema downloads fail TLS through the proxy). `2121538` was gated by its author with `mutation-tests-diff`, `tests-with-coverage`, `validate-contract-snapshots` and `openapi-diff` (QA-2/QA-3 resolution above); not repeated.
+- CI results on PR #52 (head `ff70146`, checked 2026-12-05): `GraphQL breaking changes`, `Smoke load tests`, `Tests and coverage`, `End-to-end tests`, `Contract snapshots` and `OpenAPI lint` passed, so the gates that this round could not run locally ran there. `Schemathesis` failed on two ST202 cases of the SSE schema and `OpenAPI breaking changes` failed; both wait for a user decision on the OpenAPI schema of the SSE stream and are not resolved here. The four mutation shards were still running at that time.
+- Helm, configuration, failure injection, retention and rolling-deploy cases of round 1: not re-run; `2121538` touches only `since_of`, the `If-None-Match` reading of the state route and their tests.
+
+### Clean-up of round 3
+
+Nodes A and B (started for this round) were stopped before the integration and e2e suites; no node, WebSocket client or curl stream of this round is left. A service on port 18181 with the group `qa18-st` (started at 23:22 from this worktree, not by this round) was left untouched. While this section was written, another process began uncommitted edits in this worktree to `crates/notification/event-stream/application/src/http/dto.rs` and `handler.rs` (a `CatchUp` SSE frame schema; first modified 23:26:03 UTC, after the e2e suite finished at 23:24:40, and `git status` was clean at the start of the round), so every result above is of `58b73c9` unchanged; QA did not touch those files. Only test owners `qa18-r3*`, `qa18-card-*` and the random owners of R3-CARD were written. The f17 stack is up.
+
+QA-R3: defects=0 (blockers=0 majors=0 minors=0)
