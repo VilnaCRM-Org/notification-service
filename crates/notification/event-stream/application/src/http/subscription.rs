@@ -165,6 +165,11 @@ pub enum Step {
 #[error("three page reads in a row without a record and without progress")]
 struct ReplayStalled;
 
+/// A rewind that needs to read Kafka while every replay permit is taken (decision D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no replay permit is free")]
+pub struct NoReplayPermit;
+
 /// A command would raise the types of a connection above [`Subscription::MAX_TYPES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{}", Self::MESSAGE)]
@@ -333,6 +338,40 @@ impl Subscription {
         self.pending.is_empty()
             && self.target.is_some_and(|target| self.floor < target)
             && self.floor < self.window.start()
+    }
+
+    /// Moves the subscription to `cursor`: the floor becomes the cursor and the next step resumes
+    /// through the path of a request with a cursor, with the window first, then Kafka under the
+    /// replay permits, then the queue (decision D8). The catch-up feed calls it once, before any
+    /// frame of the subscription was taken, with the highest id that the replay of the stored
+    /// notifications settled. A cursor at the hub position, which is the floor of a subscription
+    /// that has not moved, always succeeds and leaves it live; a cursor above it waits for the
+    /// tail like the cursor of a request.
+    ///
+    /// # Errors
+    ///
+    /// [`NoReplayPermit`] when the resume must read Kafka and no permit is free at this moment;
+    /// nothing changes.
+    pub fn rewind(&mut self, cursor: Cursor) -> Result<(), NoReplayPermit> {
+        if self.needs_kafka(cursor) && self.permits.available_permits() == 0 {
+            return Err(NoReplayPermit);
+        }
+        self.floor = cursor;
+        self.target = None;
+        self.pending = VecDeque::new();
+        self.stalls = 0;
+        self.ahead_since = None;
+        Ok(())
+    }
+
+    /// True when resuming at `cursor` reads below the window floor, the cap of `max_events` below
+    /// the hub position included.
+    fn needs_kafka(&self, cursor: Cursor) -> bool {
+        let position = self.subscriber.position();
+        if cursor >= position || self.types.is_empty() {
+            return false;
+        }
+        cursor.max(position.rewound_by(self.settings.max_events)) < self.window.start()
     }
 
     /// Adds the types that are new, each with the hub position at this moment as its since; a

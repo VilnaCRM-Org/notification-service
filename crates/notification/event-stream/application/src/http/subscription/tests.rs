@@ -23,8 +23,8 @@ use tokio::time::timeout;
 use tracing::Level;
 
 use super::{
-    EndReason, ReplaySettings, Step, Subscription, SubscriptionRequest, Subscriptions,
-    TooManyTypes, log_replay_failed,
+    EndReason, NoReplayPermit, ReplaySettings, Step, Subscription, SubscriptionRequest,
+    Subscriptions, TooManyTypes, log_replay_failed,
 };
 use crate::http::hub::{Hub, HubError, HubSettings};
 use crate::http::test_node::{Node, REPLAY, names};
@@ -1942,4 +1942,182 @@ async fn three_pages_without_progress_end_the_replay_without_counting_a_failed_r
             .count(&MetricCall::KafkaReadFailed(ReadOperation::Replay)),
         0
     );
+}
+
+// ----- rewind ------------------------------------------------------------------------------------
+
+#[test]
+fn no_replay_permit_reads_as_the_state_of_the_permits() {
+    assert_eq!(NoReplayPermit.to_string(), "no replay permit is free");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_inside_the_window_replays_from_the_window_then_the_queue_without_a_permit() {
+    let (node, replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+    pass_all(&node, 1_001..=1_004);
+
+    assert_eq!(subscription.rewind(Cursor::new(950)), Ok(()));
+
+    assert_eq!(subscription.position(), Cursor::new(950));
+    assert_eq!(ids(&mut subscription, 27).await, {
+        let mut expected = odd(951..=999);
+        expected.extend([1_001, 1_003]);
+        expected
+    });
+    assert!(waits(&mut subscription).await);
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_below_the_window_reads_kafka_under_a_permit_then_the_window_then_live() {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(page(501..=700, 700)));
+    replay.push_page(Ok(page(701..=900, 900)));
+    let node = node(900, Arc::new(replay.clone()), REPLAY);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+
+    assert_eq!(subscription.rewind(Cursor::new(500)), Ok(()));
+
+    assert_eq!(ids(&mut subscription, 250).await, odd(501..=999));
+    pass_all(&node, 1_001..=1_003);
+    assert_eq!(ids(&mut subscription, 2).await, [1_001, 1_003]);
+    assert!(waits(&mut subscription).await);
+    assert_eq!(replay.calls(), cursors(&[500, 700]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_that_needs_kafka_without_a_free_permit_fails_and_changes_nothing() {
+    let (node, replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+    subscription.stalls = 2;
+    subscription.ahead_since = Some(3);
+
+    assert_eq!(subscription.rewind(Cursor::new(500)), Err(NoReplayPermit));
+
+    assert_eq!(subscription.floor, Cursor::new(1_000));
+    assert_eq!(subscription.target, Some(Cursor::new(1_000)));
+    assert_eq!(
+        (subscription.stalls, subscription.ahead_since),
+        (2, Some(3))
+    );
+    pass_all(&node, 1_001..=1_003);
+    assert_eq!(ids(&mut subscription, 2).await, [1_001, 1_003]);
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_at_the_window_floor_or_at_the_hub_position_needs_no_permit() {
+    let (node, _replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+
+    assert_eq!(subscription.rewind(Cursor::new(900)), Ok(()));
+    assert_eq!(subscription.rewind(Cursor::new(1_000)), Ok(()));
+
+    assert_eq!(subscription.position(), Cursor::new(1_000));
+    pass_all(&node, 1_001..=1_001);
+    assert_eq!(ids(&mut subscription, 1).await, [1_001]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_to_the_hub_position_moves_a_replaying_subscription_to_live() {
+    let (node, replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a", "b"], Some(950));
+    idle(&mut subscription).await;
+    idle(&mut subscription).await;
+    assert!(!subscription.pending.is_empty());
+
+    assert_eq!(subscription.rewind(Cursor::new(1_000)), Ok(()));
+
+    assert!(subscription.pending.is_empty());
+    assert_eq!(subscription.floor, Cursor::new(1_000));
+    assert_eq!(subscription.target, None);
+    idle(&mut subscription).await;
+    assert_eq!(subscription.target, Some(Cursor::new(1_000)));
+    pass_all(&node, 1_001..=1_002);
+    assert_eq!(ids(&mut subscription, 2).await, [1_001, 1_002]);
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_clears_the_stalls_and_the_wait_of_a_cursor_ahead() {
+    let (node, _replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+    subscription.stalls = 2;
+    subscription.ahead_since = Some(3);
+
+    assert_eq!(subscription.rewind(Cursor::new(950)), Ok(()));
+
+    assert_eq!((subscription.stalls, subscription.ahead_since), (0, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_needs_one_free_permit_and_no_more() {
+    let replay = ScriptedTopicReplay::new();
+    replay.push_page(Ok(page(501..=900, 900)));
+    let settings = ReplaySettings {
+        permits: 1,
+        ..REPLAY
+    };
+    let node = node(900, Arc::new(replay.clone()), settings);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+    let held = Arc::clone(&node.subscriptions.permits)
+        .try_acquire_owned()
+        .unwrap();
+
+    assert_eq!(subscription.rewind(Cursor::new(500)), Err(NoReplayPermit));
+    drop(held);
+    assert_eq!(subscription.rewind(Cursor::new(500)), Ok(()));
+    assert_eq!(ids(&mut subscription, 200).await, odd(501..=899));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_below_the_cap_of_max_events_is_raised_to_the_cap_and_needs_no_permit() {
+    let settings = ReplaySettings {
+        max_events: 50,
+        ..NO_PERMIT
+    };
+    let replay = ScriptedTopicReplay::new();
+    let node = node(900, Arc::new(replay.clone()), settings);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a"], None);
+
+    assert_eq!(subscription.rewind(Cursor::new(500)), Ok(()));
+
+    assert_eq!(ids(&mut subscription, 25).await, odd(951..=999));
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_of_a_subscription_without_types_needs_no_permit_and_starts_live() {
+    let (node, replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&[], None);
+
+    assert_eq!(subscription.rewind(Cursor::new(500)), Ok(()));
+
+    idle(&mut subscription).await;
+    assert_eq!(subscription.floor, Cursor::new(1_000));
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewind_above_the_hub_position_waits_for_the_tail_like_the_cursor_of_a_request() {
+    let (node, _replay) = quiet_node(1_000);
+    let mut subscription = node.open(&["a", "b"], None);
+    pass_all(&node, 1_001..=1_010);
+
+    assert_eq!(subscription.rewind(Cursor::new(1_005)), Ok(()));
+
+    assert!(waits(&mut subscription).await);
+    observe(&node, 1_010);
+    observe(&node, 1_010);
+    assert_eq!(ids(&mut subscription, 5).await, all(1_006..=1_010));
 }
