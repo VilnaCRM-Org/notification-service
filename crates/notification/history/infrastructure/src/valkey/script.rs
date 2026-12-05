@@ -33,7 +33,10 @@ use super::link::Request;
 /// pods that still run the scripts of #17, which know only the first four keys, can share the owner:
 /// a member of the ranking that the arrival set lacks is added with the score 0, and a member of the
 /// arrival set that the ranking lacks is removed with its project, the floor rising to its key. Each
-/// such member raises the revision by one. At most the cap of members of each set is compared.
+/// such member raises the revision by one. Both sets are read whole (each holds at most the cap of
+/// members, a larger one is a set that the cap was lowered under) and a member is matched by its
+/// score, so that a keyed member never gets the score 0. When it changed anything and the ranking
+/// exists, the arrival keys and the projects take the `PEXPIRE` of the owner, as the ingest does.
 ///
 /// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
 /// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
@@ -123,16 +126,12 @@ if #stale > 0 then
 end
 bump(lost)
 local function reconcile()
-  local members = redis.call('ZRANGE', KEYS[1], 0, cap - 1)
-  local indexed = redis.call('ZRANGE', KEYS[5], 0, cap - 1, 'WITHSCORES')
-  local live = {}
-  for _, id in ipairs(members) do live[id] = true end
-  local known = {}
+  local members = redis.call('ZRANGE', KEYS[1], 0, -1)
+  local indexed = redis.call('ZRANGE', KEYS[5], 0, -1, 'WITHSCORES')
   local changed = 0
   local top = 0
   for i = 1, #indexed, 2 do
-    known[indexed[i]] = true
-    if not live[indexed[i]] then
+    if not redis.call('ZSCORE', KEYS[1], indexed[i]) then
       redis.call('ZREM', KEYS[5], indexed[i])
       redis.call('HDEL', KEYS[6], indexed[i])
       top = math.max(top, tonumber(indexed[i + 1]))
@@ -140,13 +139,17 @@ local function reconcile()
     end
   end
   for _, id in ipairs(members) do
-    if not known[id] then
-      redis.call('ZADD', KEYS[5], 0, id)
+    if not redis.call('ZSCORE', KEYS[5], id) then
+      redis.call('ZADD', KEYS[5], 'NX', 0, id)
       changed = changed + 1
     end
   end
   lift(top)
   bump(changed)
+  if changed > 0 and redis.call('EXISTS', KEYS[1]) == 1 then
+    redis.call('PEXPIRE', KEYS[5], ARGV[2])
+    redis.call('PEXPIRE', KEYS[6], ARGV[2])
+  end
 end
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[5]) == 1 then reconcile() end
 ";

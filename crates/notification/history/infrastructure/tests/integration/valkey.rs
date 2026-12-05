@@ -1196,11 +1196,21 @@ async fn a_cluster_that_never_answers_is_a_timeout_of_the_link() {
 // ---- the progress mark ------------------------------------------------------------------------
 
 fn progress_on(urls: &[String], group: &str, refresh: Duration) -> ValkeyProgress {
+    progress_waiting(urls, group, refresh, Duration::ZERO)
+}
+
+fn progress_waiting(
+    urls: &[String],
+    group: &str,
+    refresh: Duration,
+    fetch_wait: Duration,
+) -> ValkeyProgress {
     let link = ValkeyLink::new(urls, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
     ValkeyProgress::new(
         link,
         &ConsumerGroup::new(group.to_owned()).unwrap(),
         refresh,
+        fetch_wait,
     )
 }
 
@@ -1229,22 +1239,29 @@ async fn a_position_that_no_cursor_can_carry_is_kept_as_the_largest_key() {
     assert_eq!(bounded(progress.processed()).await, Ok(Some(MAX_SYNC_KEY)));
 }
 
+async fn mark_ttl(group: &str) -> i64 {
+    redis::cmd("PTTL")
+        .arg(format!("nh:{{progress:{group}}}"))
+        .query_async(&mut raw().await)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
-async fn the_progress_mark_expires_after_three_refreshes_and_a_write_renews_it() {
-    let refresh = Duration::from_millis(200);
-    let progress = progress_on(&valkey_urls(), &fresh("mark"), refresh);
+async fn a_write_renews_the_expiry_of_the_progress_mark() {
+    let group = fresh("mark");
+    let progress = progress_on(&valkey_urls(), &group, Duration::from_secs(2));
     bounded(progress.record(5)).await.unwrap();
+    let first = mark_ttl(&group).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let later = mark_ttl(&group).await;
 
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let renewed_at = bounded(progress.record(5)).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let renewed = bounded(progress.processed()).await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let expired = bounded(progress.processed()).await;
+    bounded(progress.record(5)).await.unwrap();
+    let renewed = mark_ttl(&group).await;
 
-    assert_eq!(renewed_at, Ok(()));
-    assert_eq!(renewed, Ok(Some(5)));
-    assert_eq!(expired, Ok(None));
+    assert!(first <= 6000 && later < first, "{first} {later}");
+    assert!(renewed > later && renewed <= 6000, "{later} {renewed}");
+    assert_eq!(bounded(progress.processed()).await, Ok(Some(5)));
 }
 
 #[tokio::test]
@@ -1262,6 +1279,22 @@ async fn the_progress_mark_has_the_expiry_of_three_refreshes() {
 
     assert!((1..=6000).contains(&remaining), "{remaining}");
     assert!(remaining > 3000, "{remaining}");
+}
+
+#[tokio::test]
+async fn the_progress_mark_outlives_one_idle_round_of_the_consumer() {
+    let group = fresh("mark");
+    let progress = progress_waiting(
+        &valkey_urls(),
+        &group,
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    );
+    bounded(progress.record(5)).await.unwrap();
+
+    let remaining = mark_ttl(&group).await;
+
+    assert!((5001..=6000).contains(&remaining), "{remaining}");
 }
 
 #[tokio::test]
@@ -2060,21 +2093,80 @@ async fn a_tombstone_that_a_pod_of_17_trims_is_a_conservative_gap() {
 }
 
 #[tokio::test]
-async fn the_reconcile_compares_at_most_the_cap_of_members_of_each_set() {
+async fn a_cap_lowered_under_the_sets_reads_both_whole_and_zeroes_no_key() {
     let user = fresh("legacy-bound");
-    for number in 1..=5_u128 {
-        legacy_store(
-            &user,
-            &notification(&user, number, &at(43_200 + u32::try_from(number).unwrap())),
-            5,
-        )
-        .await;
+    let (wide, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 5, EPOCH);
+    let batch: Vec<_> = (1..=5_u128)
+        .map(|number| {
+            let offset = u32::try_from(number).unwrap();
+            keyed(
+                &user,
+                number,
+                &at(43_200 + offset),
+                20 - u64::from(offset),
+                None,
+            )
+        })
+        .collect();
+    bounded(wide.store(&batch, valkey_floor())).await.unwrap();
+    let before = (scores(&arrival(&user).await), meta(&user).await);
+    let (narrow, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 3, EPOCH);
+
+    bounded(narrow.unread_count(&owner(&user))).await.unwrap();
+
+    let after = (scores(&arrival(&user).await), meta(&user).await);
+    assert_eq!(after.0.len(), 5);
+    assert!(after.0.iter().all(|(_, key)| *key > 0), "{:?}", after.0);
+    assert_eq!(after, before, "nothing changed, so nothing is raised");
+}
+
+async fn ttl_of(user: &str, suffix: &str) -> i64 {
+    raw().await.pttl(key_of(user, suffix)).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_read_that_reconciles_gives_the_arrival_keys_and_the_projects_an_expiry() {
+    for operation in 0..4_u8 {
+        let user = fresh("legacy-expiry");
+        let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+        let who = owner(&user);
+        bounded(store.store(
+            &[keyed(&user, 1, &at(43_200), 10, Some("alpha"))],
+            valkey_floor(),
+        ))
+        .await
+        .unwrap();
+        for suffix in ["s", "k"] {
+            let kept: bool = raw().await.persist(key_of(&user, suffix)).await.unwrap();
+            assert!(kept, "{suffix} had an expiry");
+        }
+        legacy_store(&user, &notification(&user, 2, &at(43_300)), 100).await;
+
+        match operation {
+            0 => drop(bounded(store.list(&who, None, 10)).await.unwrap()),
+            1 => drop(bounded(store.unread_count(&who)).await.unwrap()),
+            2 => drop(bounded(store.digest(&who)).await.unwrap()),
+            _ => drop(bounded(store.mark_read(&who, id(2))).await.unwrap()),
+        }
+
+        for suffix in ["s", "k"] {
+            let ttl = ttl_of(&user, suffix).await;
+            assert!(ttl > 0 && ttl <= 86_400_000, "{operation} {suffix}: {ttl}");
+        }
     }
-    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 3, EPOCH);
+}
+
+#[tokio::test]
+async fn the_arrival_set_that_a_read_creates_for_an_owner_of_17_has_an_expiry() {
+    let user = fresh("legacy-created");
+    legacy_store(&user, &notification(&user, 1, &at(43_200)), 100).await;
+    assert_eq!(ttl_of(&user, "s").await, -2);
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
 
     bounded(store.unread_count(&owner(&user))).await.unwrap();
 
-    assert_eq!(arrival(&user).await.len(), 3);
+    let ttl = ttl_of(&user, "s").await;
+    assert!(ttl > 0 && ttl <= 86_400_000, "{ttl}");
 }
 
 #[tokio::test]

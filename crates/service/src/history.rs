@@ -218,6 +218,7 @@ fn progress_mark(
         link,
         &config.history.consumer_group,
         config.history.progress_refresh.get(),
+        config.kafka.fetch_wait,
     )))
 }
 

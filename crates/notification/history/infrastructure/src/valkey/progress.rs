@@ -2,7 +2,9 @@
 //!
 //! One key, `nh:{progress:<group>}`, written by a script that keeps the maximum and reads by `GET`.
 //! The group is in the name so that two groups never share a mark. The key expires after three
-//! times the refresh period, so a consumer that stopped is a missing mark. No command touches
+//! times the refresh period, or after one idle round (the long-poll wait of the consumer) plus one
+//! refresh period when that is longer, so that a consumer that is alive never lets its mark lapse
+//! between two writes, and a consumer that stopped is a missing mark. No command touches
 //! another key, and a call is bounded by the command timeout of the link.
 
 use std::fmt;
@@ -41,10 +43,19 @@ impl fmt::Debug for ValkeyProgress {
 }
 
 impl ValkeyProgress {
-    /// The mark of `group` over `link`, which expires after three times `refresh`.
+    /// The mark of `group` over `link`, which expires after the longer of three times `refresh` and
+    /// `fetch_wait` plus `refresh`: an idle consumer round takes up to `fetch_wait` to come back
+    /// and write the mark again.
     #[must_use]
-    pub fn new(link: ValkeyLink, group: &ConsumerGroup, refresh: Duration) -> Self {
-        let ttl = refresh.saturating_mul(LIVES_FOR_REFRESHES);
+    pub fn new(
+        link: ValkeyLink,
+        group: &ConsumerGroup,
+        refresh: Duration,
+        fetch_wait: Duration,
+    ) -> Self {
+        let ttl = refresh
+            .saturating_mul(LIVES_FOR_REFRESHES)
+            .max(fetch_wait.saturating_add(refresh));
         Self {
             link,
             key: key::progress(group.as_str()),

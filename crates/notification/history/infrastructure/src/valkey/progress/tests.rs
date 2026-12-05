@@ -15,7 +15,7 @@ fn group() -> ConsumerGroup {
 }
 
 fn on(link: ValkeyLink, refresh: Duration) -> ValkeyProgress {
-    ValkeyProgress::new(link, &group(), refresh)
+    ValkeyProgress::new(link, &group(), refresh, Duration::ZERO)
 }
 
 fn unreachable_link() -> ValkeyLink {
@@ -39,6 +39,44 @@ fn the_mark_lives_three_refresh_periods_under_the_key_of_its_group() {
 
     assert_eq!(progress.ttl_ms, 750);
     assert_eq!(progress.key, "nh:{progress:notification-history}");
+}
+
+#[test]
+fn the_mark_lives_one_idle_round_and_a_refresh_when_that_is_longer_than_three_refreshes() {
+    let long_wait = ValkeyProgress::new(
+        unreachable_link(),
+        &group(),
+        Duration::from_millis(250),
+        Duration::from_secs(2),
+    );
+    let short_wait = ValkeyProgress::new(
+        unreachable_link(),
+        &group(),
+        Duration::from_millis(250),
+        Duration::from_millis(500),
+    );
+    let at_the_edge = ValkeyProgress::new(
+        unreachable_link(),
+        &group(),
+        Duration::from_millis(250),
+        Duration::from_millis(500) - Duration::from_millis(1),
+    );
+
+    assert_eq!(long_wait.ttl_ms, 2250);
+    assert_eq!(short_wait.ttl_ms, 750);
+    assert_eq!(at_the_edge.ttl_ms, 750);
+}
+
+#[test]
+fn a_wait_that_overflows_the_milliseconds_saturates() {
+    let progress = ValkeyProgress::new(
+        unreachable_link(),
+        &group(),
+        Duration::from_secs(1),
+        Duration::MAX,
+    );
+
+    assert_eq!(progress.ttl_ms, u64::MAX);
 }
 
 #[test]

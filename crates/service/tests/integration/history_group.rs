@@ -108,6 +108,7 @@ async fn wait_for_mark(group: &str, last: u64) {
         link(),
         &ConsumerGroup::new(group.to_owned()).unwrap(),
         Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let waited = tokio::time::timeout(LIMIT, async {
         loop {
