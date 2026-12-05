@@ -9,12 +9,16 @@ pub mod event;
 pub mod port;
 pub mod value_object;
 
-pub use error::{InvalidCursor, InvalidEvent};
+pub use error::{InvalidCatchUpCursor, InvalidCursor, InvalidEvent};
 pub use event::StoredEvent;
 pub use port::metrics::{NoMetrics, ReadOperation, StreamMetrics, Transport};
+pub use port::owner_notifications::{
+    NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, ReplayedEvent,
+};
 pub use port::topic::{
     Batch, Refusal, Refused, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail,
 };
+pub use value_object::catch_up_cursor::{CatchUpCursor, CatchUpEpoch, MAX_CATCH_UP_KEY};
 pub use value_object::cursor::Cursor;
 pub use value_object::event_type::EventType;
 pub use value_object::offset::Offset;

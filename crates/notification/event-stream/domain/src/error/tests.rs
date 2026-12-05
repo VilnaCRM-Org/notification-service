@@ -1,6 +1,6 @@
 use rstest::rstest;
 
-use super::{InvalidCursor, InvalidEvent};
+use super::{InvalidCatchUpCursor, InvalidCursor, InvalidEvent};
 
 #[rstest]
 #[case(InvalidEvent::TypeLength, "length")]
@@ -39,5 +39,13 @@ fn an_invalid_cursor_states_the_rule() {
     assert_eq!(
         InvalidCursor.to_string(),
         "A cursor must be a decimal unsigned 64-bit integer."
+    );
+}
+
+#[test]
+fn an_invalid_catch_up_cursor_states_the_rule_without_a_value() {
+    assert_eq!(
+        InvalidCatchUpCursor.to_string(),
+        "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>."
     );
 }
