@@ -205,8 +205,14 @@ fn text(value: &Value) -> Option<&str> {
     std::str::from_utf8(bytes(value)?).ok()
 }
 
-/// One six-tuple of a catch-up, read.
-enum Read {
+/// One six-tuple of a catch-up, read: the key of the entry, 0 for none, and what it holds.
+struct Read {
+    key: u64,
+    entry: Content,
+}
+
+/// What a six-tuple of a catch-up holds.
+enum Content {
     /// A notification.
     Item(Box<CatchUpItem>),
     /// A body that the codec or the domain refuses.
@@ -232,13 +238,14 @@ fn catch_up_item(owner: &OwnerId, six: &[Value; 6]) -> Option<Read> {
             key,
         },
     );
-    Some(stored.map_or(Read::Refused, |stored| {
-        Read::Item(Box::new(CatchUpItem {
+    let entry = stored.map_or(Content::Refused, |stored| {
+        Content::Item(Box::new(CatchUpItem {
             key: (key > 0).then_some(key),
             project_id: project,
             stored,
         }))
-    }))
+    });
+    Some(Read { key, entry })
 }
 
 /// The catch-up of `owner` in `value`.
@@ -273,15 +280,19 @@ pub fn catch_up(owner: &OwnerId, value: &Value) -> Option<CatchUp> {
     }
     let mut items = Vec::new();
     let mut invalid = 0_usize;
+    let mut last_key = None;
     for six in sixes {
-        match catch_up_item(owner, six)? {
-            Read::Item(item) => items.push(*item),
-            Read::Refused => invalid = invalid.saturating_add(1),
+        let read = catch_up_item(owner, six)?;
+        last_key = Some(read.key);
+        match read.entry {
+            Content::Item(item) => items.push(*item),
+            Content::Refused => invalid = invalid.saturating_add(1),
         }
     }
     Some(CatchUp {
         outcome: CatchUpOutcome::Page(CatchUpPage {
             items,
+            last_key,
             more: flag(more)?,
             retention_gap: flag(gap)?,
             epoch,

@@ -247,7 +247,9 @@ impl<'a> Walk<'a> {
         if !page.more {
             return Ok(Next::Done { more: false });
         }
-        let last = page.items.last().and_then(|item| item.key);
+        // After the last entry the store answered, a refused body included, so that a page whose
+        // bodies were all refused still moves the replay on.
+        let last = page.last_key.filter(|key| *key > 0);
         Ok(last
             .and_then(|key| SyncCursor::new(epoch, key).ok())
             .map_or(Next::Done { more: true }, Next::After))

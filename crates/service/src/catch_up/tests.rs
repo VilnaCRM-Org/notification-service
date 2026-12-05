@@ -574,6 +574,7 @@ fn item(key: Option<u64>, type_code: &str) -> CatchUpItem {
 
 fn page_of(items: Vec<CatchUpItem>, more: bool) -> CatchUpPage {
     CatchUpPage {
+        last_key: items.last().map(|item| item.key.unwrap_or(0)),
         items,
         more,
         retention_gap: false,
@@ -700,6 +701,29 @@ async fn a_page_without_a_key_to_advance_from_ends_the_walk_with_more_to_come() 
     assert_eq!(nothing.events, []);
     assert!(nothing.more);
     assert_eq!(empty_store.queries().len(), 1);
+}
+
+#[tokio::test]
+async fn a_page_whose_bodies_were_all_refused_still_moves_the_replay_on() {
+    let refused = CatchUpOutcome::Page(CatchUpPage {
+        last_key: Some(40),
+        ..page_of(vec![], true)
+    });
+    let (store, notifications) = scripted(vec![
+        refused,
+        answer(vec![item(Some(41), "order.paid")], false),
+    ]);
+
+    let found = page(&notifications, request(&["order.paid"], None, "0", 10)).await;
+
+    assert_eq!(wire_ids(&found), [41]);
+    assert!(!found.more);
+    let queries = store.queries();
+    assert_eq!(queries.len(), 2);
+    assert_eq!(
+        queries[1].start,
+        Some(CatchUpStart::parse(&format!("n1.{EPOCH}.40")).unwrap())
+    );
 }
 
 #[tokio::test]

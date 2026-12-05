@@ -156,12 +156,16 @@ impl CatchUpNotifications {
             };
             walk.retention_gap |= page.retention_gap;
             walk.epoch = page.epoch;
+            // The last entry that the store answered, a refused body included: the walk goes on
+            // after it, so a chunk whose bodies were all refused cannot hold it.
             let last = page
-                .items
-                .last()
-                .map(|item| sync_cursor_of(walk.epoch, item.key));
+                .last_key
+                .map(|key| sync_cursor_of(walk.epoch, (key > 0).then_some(key)));
             if walk.take(page.items) {
                 return Ok(walk.finish(true));
+            }
+            if let Some(Some(cursor)) = last {
+                walk.examined = Some(CatchUpStart::After(cursor));
             }
             start = match (page.more, last) {
                 (true, Some(Some(cursor))) => Some(CatchUpStart::After(cursor)),

@@ -117,6 +117,10 @@ pub struct CatchUpPage {
     pub items: Vec<CatchUpItem>,
     /// Whether more notifications follow the last one of the page.
     pub more: bool,
+    /// The key of the last entry that the store answered, bodies that were refused included: 0
+    /// for an entry without a key, `None` when it answered no entry. A walk goes on after it, so
+    /// that a page whose bodies were all refused still moves it on.
+    pub last_key: Option<u64>,
     /// Whether a notification that the client has not seen may be gone (decision D7).
     pub retention_gap: bool,
     /// The epoch of the owner's index; `None` for an owner with nothing stored when the call did

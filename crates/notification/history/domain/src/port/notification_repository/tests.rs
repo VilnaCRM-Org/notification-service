@@ -90,6 +90,7 @@ impl NotificationRepository for Fixed {
             _ => CatchUpOutcome::Page(CatchUpPage {
                 items: Vec::new(),
                 more: false,
+                last_key: None,
                 retention_gap: false,
                 epoch: query.ensure_epoch.then(|| Epoch::new(7)),
             }),
@@ -145,6 +146,7 @@ fn the_repository_is_used_as_a_shared_trait_object() {
         Ok(CatchUpOutcome::Page(CatchUpPage {
             items: Vec::new(),
             more: false,
+            last_key: None,
             retention_gap: false,
             epoch: Some(Epoch::new(7)),
         }))
@@ -159,6 +161,7 @@ fn the_repository_is_used_as_a_shared_trait_object() {
         Ok(CatchUpOutcome::Page(CatchUpPage {
             items: Vec::new(),
             more: false,
+            last_key: None,
             retention_gap: false,
             epoch: None,
         }))

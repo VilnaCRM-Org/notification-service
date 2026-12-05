@@ -601,6 +601,7 @@ impl StoreState {
         let retention_gap = self.gap(&live, index, start, since.as_ref());
         let (items, more) = Self::select(live, start, since.as_ref(), limit);
         CatchUpOutcome::Page(CatchUpPage {
+            last_key: items.last().map(|item| item.key.unwrap_or(0)),
             items,
             more,
             retention_gap,

@@ -406,10 +406,43 @@ fn a_catch_up_page_holds_the_keys_projects_flags_and_the_epoch() {
     );
     assert_eq!(page.items[0].stored.cursor.value(), 3_678_452_121_600_001);
     assert!(!page.items[0].stored.notification.read);
+    assert_eq!(page.last_key, Some(0), "an entry without a key is 0");
     assert_eq!(page.items[1].key, None);
     assert_eq!(page.items[1].project_id, None);
     assert!(page.items[1].stored.notification.read);
     assert_eq!(answer.invalid, 0);
+}
+
+#[test]
+fn a_catch_up_names_the_key_of_the_last_entry_whatever_its_body() {
+    let value = answer(
+        EPOCH,
+        1,
+        0,
+        &[
+            six("7", b"garbage".to_vec(), "", "3678452121600001", "1"),
+            six("9", b"garbage".to_vec(), "", "3678452121600002", "1"),
+        ],
+    );
+
+    let answer = catch_up(&owner(), &value).unwrap();
+
+    let CatchUpOutcome::Page(page) = answer.outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.items.len(), 0);
+    assert_eq!(answer.invalid, 2);
+    assert_eq!(page.last_key, Some(9));
+}
+
+#[test]
+fn an_empty_catch_up_names_no_last_key() {
+    let answer = catch_up(&owner(), &answer(EPOCH, 0, 0, &[])).unwrap();
+
+    let CatchUpOutcome::Page(page) = answer.outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.last_key, None);
 }
 
 #[test]

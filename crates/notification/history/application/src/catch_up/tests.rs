@@ -764,6 +764,7 @@ fn scripted_page(
     epoch: Epoch,
 ) -> CatchUpOutcome {
     CatchUpOutcome::Page(CatchUpPage {
+        last_key: items.last().map(|item| item.key.unwrap_or(0)),
         items,
         more,
         retention_gap: gap,
@@ -797,6 +798,54 @@ async fn an_empty_page_that_says_more_follow_ends_the_walk_with_what_was_examine
     assert_eq!(page.resume_cursor, Some(cursor(epoch, 4)));
     assert!(page.retention_gap, "the gap of a later chunk counts");
     assert_eq!(fixture.repository.catch_up_queries().len(), 2);
+}
+
+#[tokio::test]
+async fn a_chunk_whose_bodies_were_all_refused_still_moves_the_walk_on() {
+    let epoch = Epoch::new(7);
+    let refused = CatchUpOutcome::Page(CatchUpPage {
+        items: Vec::new(),
+        more: true,
+        last_key: Some(40),
+        retention_gap: false,
+        epoch: Some(epoch),
+    });
+    let fixture = scripted([
+        refused,
+        scripted_page(vec![scripted_item(2, Some(41))], (false, false), epoch),
+    ]);
+
+    let page = within(fixture.use_case.run(&owner(OWNER), &origin(), size(5)))
+        .await
+        .unwrap();
+
+    assert_eq!(numbers(&page), [2]);
+    let asked = fixture.repository.catch_up_queries();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].start, Some(cursor(epoch, 40)));
+}
+
+#[tokio::test]
+async fn a_last_chunk_of_refused_bodies_resumes_after_them() {
+    let epoch = Epoch::new(7);
+    let refused = CatchUpOutcome::Page(CatchUpPage {
+        items: Vec::new(),
+        more: false,
+        last_key: Some(40),
+        retention_gap: false,
+        epoch: Some(epoch),
+    });
+    let fixture = scripted([
+        scripted_page(vec![scripted_item(1, Some(4))], (true, false), epoch),
+        refused,
+    ]);
+
+    let page = within(fixture.use_case.run(&owner(OWNER), &origin(), size(5)))
+        .await
+        .unwrap();
+
+    assert_eq!(numbers(&page), [1]);
+    assert_eq!(page.resume_cursor, Some(cursor(epoch, 40)));
 }
 
 #[tokio::test]
