@@ -24,3 +24,4 @@ pub use port::clock::Clock;
 pub use port::uuid_generator::UuidGenerator;
 pub use value_object::page_request::{InvalidPageRequest, PageRequest};
 pub use value_object::uuid::{InvalidUuid, Uuid};
+pub use value_object::view::{ProjectScope, TypeFilter, View, matches};

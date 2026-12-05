@@ -2,3 +2,4 @@
 
 pub mod page_request;
 pub mod uuid;
+pub mod view;
