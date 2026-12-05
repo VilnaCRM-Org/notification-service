@@ -181,18 +181,18 @@ impl Session {
         match command {
             Command::Subscribe { types } => {
                 let types = event_types(&types)?;
-                self.view_changes();
                 self.subscription_mut()
                     .subscribe(types)
-                    .map_err(|_limit| TooManyTypes::MESSAGE)
+                    .map_err(|_limit| TooManyTypes::MESSAGE)?;
             }
             Command::Unsubscribe { types } => {
                 let types = event_types(&types)?;
-                self.view_changes();
                 self.subscription_mut().unsubscribe(&types);
-                Ok(())
             }
         }
+        // Only a command that was applied changes the view: a refused one changes nothing.
+        self.view_changes();
+        Ok(())
     }
 
     /// The view of the connection changes, so its frames stop carrying a cursor (decision D10).
