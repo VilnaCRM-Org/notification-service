@@ -371,7 +371,10 @@ fn lags(metrics: &RecordingHistoryMetrics) -> Vec<u64> {
             HistoryMetricCall::Stored(_)
             | HistoryMetricCall::Skipped(_)
             | HistoryMetricCall::UnreadPublished(_)
-            | HistoryMetricCall::DatabaseUp(_) => None,
+            | HistoryMetricCall::DatabaseUp(_)
+            | HistoryMetricCall::CatchUpRequest(..)
+            | HistoryMetricCall::CatchUpStream(_)
+            | HistoryMetricCall::CatchUpFrames(..) => None,
         })
         .collect()
 }

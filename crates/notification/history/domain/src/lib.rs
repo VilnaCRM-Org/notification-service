@@ -14,7 +14,10 @@ pub use error::{CatchUpParameter, HistoryError, InvalidValue};
 pub use notification::{Notification, StoredNotification};
 pub use port::event_source::{EventSource, SourceRecord};
 pub use port::history_progress::HistoryProgress;
-pub use port::metrics::{HistoryMetrics, NoMetrics, PublishOutcome, SkipReason};
+pub use port::metrics::{
+    CatchUpFrameKind, CatchUpMode, CatchUpResult, CatchUpStreamOutcome, HistoryMetrics, NoMetrics,
+    PublishOutcome, SkipReason,
+};
 pub use port::notification_repository::{
     CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, Digest, Listing,
     NotificationRepository, StoreOutcome,

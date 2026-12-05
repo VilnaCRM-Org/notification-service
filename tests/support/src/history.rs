@@ -12,11 +12,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
 use history_domain::{
-    CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Digest, Epoch,
-    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus,
-    HistoryStatusSource, Listing, Notification, NotificationId, NotificationRepository, OccurredAt,
-    OwnerId, Parameters, PublishOutcome, SkipReason, SourceRecord, StoreOutcome,
-    StoredNotification, SyncCursor, UnreadCount, UnreadPublisher, WarningBound,
+    CatchUpFrameKind, CatchUpItem, CatchUpMode, CatchUpOutcome, CatchUpPage, CatchUpQuery,
+    CatchUpResult, CatchUpStart, CatchUpStreamOutcome, Digest, Epoch, EventSource, HistoryCursor,
+    HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus, HistoryStatusSource, Listing,
+    Notification, NotificationId, NotificationRepository, OccurredAt, OwnerId, Parameters,
+    PublishOutcome, SkipReason, SourceRecord, StoreOutcome, StoredNotification, SyncCursor,
+    UnreadCount, UnreadPublisher, WarningBound,
 };
 use shared_domain::Clock;
 
@@ -948,6 +949,12 @@ pub enum HistoryMetricCall {
     DatabaseUp(bool),
     /// `consumer_lag`.
     ConsumerLag(u64),
+    /// `catch_up_request`.
+    CatchUpRequest(CatchUpMode, CatchUpResult),
+    /// `catch_up_stream`.
+    CatchUpStream(CatchUpStreamOutcome),
+    /// `catch_up_frames`.
+    CatchUpFrames(CatchUpFrameKind, u64),
 }
 
 /// A [`HistoryMetrics`] that appends every call to a list.
@@ -997,6 +1004,18 @@ impl HistoryMetrics for RecordingHistoryMetrics {
 
     fn consumer_lag(&self, records: u64) {
         self.push(HistoryMetricCall::ConsumerLag(records));
+    }
+
+    fn catch_up_request(&self, mode: CatchUpMode, result: CatchUpResult) {
+        self.push(HistoryMetricCall::CatchUpRequest(mode, result));
+    }
+
+    fn catch_up_stream(&self, outcome: CatchUpStreamOutcome) {
+        self.push(HistoryMetricCall::CatchUpStream(outcome));
+    }
+
+    fn catch_up_frames(&self, kind: CatchUpFrameKind, count: u64) {
+        self.push(HistoryMetricCall::CatchUpFrames(kind, count));
     }
 }
 

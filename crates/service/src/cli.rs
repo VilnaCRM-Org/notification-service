@@ -360,6 +360,14 @@ pub struct StreamArgs {
         hide_env_values = true
     )]
     pub keep_alive: Option<String>,
+    /// How long a catch-up stream waits for the notification store to reach the hub position,
+    /// `100ms` to `30s` (default 3s); it must be above `HISTORY_PROGRESS_REFRESH`.
+    #[arg(
+        long = "catch-up-store-wait",
+        env = "CATCH_UP_STORE_WAIT",
+        hide_env_values = true
+    )]
+    pub catch_up_store_wait: Option<String>,
 }
 
 /// Settings of the notification history. They only matter while `VALKEY_URLS` is set; they are

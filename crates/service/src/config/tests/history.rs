@@ -254,7 +254,10 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
 #[case::default("1s", Duration::from_secs(1))]
 #[case::high("10s", Duration::from_secs(10))]
 fn the_progress_refresh_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
-    let config = Config::from_args(with_history(REFRESH, raw)).unwrap();
+    let mut args = with_history(REFRESH, raw);
+    // The store wait must stay above the refresh, so the longest refresh needs the longest wait.
+    args.streams.catch_up_store_wait = some("30s");
+    let config = Config::from_args(args).unwrap();
 
     assert_eq!(config.history.progress_refresh.get(), expected);
 }

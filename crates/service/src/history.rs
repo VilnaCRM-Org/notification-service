@@ -36,6 +36,7 @@ use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 
 use crate::bootstrap::BootstrapError;
+use crate::catch_up::{self, CatchUp};
 use crate::config::{Config, ValkeySettings};
 pub use health::{HistoryHealth, StatusMetrics};
 pub use supervisor::HistoryBackground;
@@ -106,6 +107,9 @@ pub struct History {
     /// What the metrics route renders for the history; `None` while it is disabled, so a
     /// delivery-only node exports no history series and no alert can fire for it.
     pub exposition: Option<Arc<HistoryExposition>>,
+    /// What a catch-up stream reads; `None` while the history is disabled, the state in which a
+    /// request that names a notification cursor is refused as unavailable.
+    pub catch_up: Option<CatchUp>,
 }
 
 /// The history series of the metrics route: the registry of the metrics port and the two gauges
@@ -268,6 +272,7 @@ impl History {
             },
             background: None,
             exposition: None,
+            catch_up: None,
         }
     }
 }
@@ -304,6 +309,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
         return History::disabled();
     };
     let settings = &config.history;
+    let catch_up = catch_up::wire(&adapters, config);
     let notifier = UnreadNotifier::new(
         Arc::clone(&adapters.repository),
         Arc::clone(&adapters.publisher),
@@ -313,6 +319,7 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
     let operations = HistoryOperations::new(&adapters.repository, &notifier);
     let store = store_use_case(&adapters, config, clock, notifier);
     History {
+        catch_up: Some(catch_up),
         exposition: Some(Arc::new(HistoryExposition::new(
             adapters.registry,
             Arc::clone(&adapters.health),

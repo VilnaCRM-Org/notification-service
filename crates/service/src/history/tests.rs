@@ -140,6 +140,7 @@ fn a_disabled_history_has_no_operations_no_background_and_a_degraded_status() {
 
     assert!(history.api.operations.is_none());
     assert!(history.background.is_none());
+    assert!(history.catch_up.is_none());
     let status = history.api.status.status();
     assert_eq!(status.state, HistoryState::Degraded);
     assert!(!status.database_reachable);
@@ -152,6 +153,7 @@ fn the_disabled_history_is_the_one_wire_builds_without_adapters() {
 
     assert!(disabled.api.operations.is_none());
     assert!(disabled.background.is_none());
+    assert!(disabled.catch_up.is_none());
 }
 
 #[test]
@@ -165,6 +167,7 @@ fn an_enabled_history_has_operations_and_a_background_that_carry_the_settings() 
     let history = wire(Some(adapters()), &config, &clock());
 
     assert!(history.api.operations.is_some());
+    assert!(history.catch_up.is_some());
     let background = history.background.unwrap();
     assert_eq!(background.batch_max, 12);
     assert_eq!(background.progress_refresh, Duration::from_millis(250));

@@ -148,6 +148,7 @@ fn the_limits_are_reported_in_the_order_of_the_table() {
         subscriber_buffer: some("0"),
         max_subscribers: some("0"),
         keep_alive: some("0s"),
+        catch_up_store_wait: some("0s"),
     };
 
     assert_eq!(
@@ -165,6 +166,7 @@ fn the_limits_are_reported_in_the_order_of_the_table() {
             "SUBSCRIBER_BUFFER",
             "MAX_SUBSCRIBERS",
             "STREAM_KEEP_ALIVE",
+            "CATCH_UP_STORE_WAIT",
             "CORS_ALLOWED_ORIGINS",
         ]
     );
