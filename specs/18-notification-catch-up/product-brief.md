@@ -22,7 +22,7 @@ A CRM client that was offline has two options today, and both are bad. Re-listin
 
 ## Goals and scope
 
-In scope: a per-user cursor in arrival order, unique and monotonic per owner across all nodes; `after` and `since` on the list operation of both transports; a seamless resume of the live stream from the cursor with no gap and no duplicate between the replay and the live phase; a state digest as `ETag` with `If-None-Match` and as a GraphQL field; bounded, paginated replay with a signal when the retention removed notifications; ADR 0031; the client algorithm in `docs/streaming-protocol.md`; the smoke load scenario and the end-to-end scenarios.
+In scope: a per-user cursor in arrival order (the Kafka id of the record, unique and monotonic per owner across all nodes while the topic has one partition); `after` and `since` on the list operation of both transports; a seamless resume of the live stream from the cursor with no gap and no duplicate between the replay and the live phase; a state digest as `ETag` with `If-None-Match` and as a GraphQL field; bounded, paginated replay with a signal when the retention removed notifications; ADR 0031; the client algorithm in `docs/streaming-protocol.md`; the smoke load scenario and the end-to-end scenarios.
 
 Out of scope: authentication and authorization of the owner (gateway and IAM, `docs/streaming-protocol.md` "No subscriber authorization"); rate limiting (gateway); a longer retention than #17 gives (one day, the newest 100 per owner); push or e-mail; preferences; project-scoped catch-up; replaying the full `data` of an event (the store keeps type code and allow-listed parameters); changing the #17 contract.
 

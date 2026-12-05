@@ -1,135 +1,171 @@
 ---
-stepsCompleted: [autonomous-create-epics-stories]
+stepsCompleted: [autonomous-create-epics-stories, autonomous-revise-epics-review]
 inputDocuments:
   - https://github.com/VilnaCRM-Org/notification-service/issues/18
   - specs/18-notification-catch-up/prd.md
   - specs/18-notification-catch-up/architecture.md
 date: 2026-12-05
-author: bmad-autonomous-planning (create-epics-stories stage, plan iteration 1)
+author: bmad-autonomous-planning (create-epics-stories stage, plan iteration 2)
 ---
 
 # Epics and Stories: per-user notification catch-up (issue #18)
 
 This file cuts `architecture.md` into stories and adds no component. `FR-<n>` and `NFR-<n>` are the requirements of `prd.md`; `D<n>` are the decisions of `architecture.md`. The stories build on the merged #17 history (commit 8bdadf6): the Valkey store, its scripts, the REST and GraphQL operations, the consumer group and the streams stay as built unless a story changes them.
 
-**How the stories run.** A story is ready when the stories of its `Depends on` line are done. Stories that share a wave run only the DB-free targets of `## Constraints` part (b). A serialized verify step after each wave runs `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests`, which start the Valkey Cluster and the brokers through `ensure-deps`; `make.setup_test_db` and `make.sqlx_prepare` read `not available: capability absent` and are skipped and reported. Each story is committed on its own through the hooks as `<type>(#18): story N.M <title>`. Each story is sized for one implementation session of a Sonnet agent: it names the files it owns, its tests and its gates.
+**How the stories run.** A story is ready when the stories of its `Depends on` line are done. Stories that share a wave run only the DB-free targets of `## Constraints` part (b). A serialized verify step after each wave runs `make.integration_tests`, `make.tests_with_coverage` and `make.e2e_tests`, which start the Valkey Cluster and the brokers through `ensure-deps`; `make.setup_test_db` and `make.sqlx_prepare` read `not available: capability absent` and are skipped and reported. Each story is committed on its own through the hooks as `<type>(#18): story N.M <title>`. Each story is sized for one session of a Sonnet agent: it names the files it owns, its tests and its gates.
 
 **Rules for every story.**
 
-- Every story carries its own tests to the repository bar: 100 % line and function coverage of its code, both sides of every bound, every error branch asserted, every awaited call of a test inside `tokio::time::timeout`, paused tokio time wherever a timer is involved.
+- Every story carries its own tests to the repository bar: 100 % line and function coverage of its code, both sides of every bound, every error branch asserted, every awaited call of a test inside `tokio::time::timeout`, paused tokio time wherever a timer is involved. A port method is added in the story that implements it, with its fake, its adapter and their tests; no story leaves a stub behind.
 - No `#[allow]`, `#[mutants::skip]`, `#[coverage(off)]`, coverage or mutation exclusion, lowered bar or protected edit. No story edits `architecture.toml`, `deny.toml`, `tests/CLI/bats/`, `.claude/settings.json`, `.config/nextest.toml`, `tests/Load/utils/thresholdsBuilder.js` or a budget of `tests/Load/config.json.dist`; if a gate seems to need it, the story stops with an escalation that names the line.
 - Tests against Valkey use a fresh random owner each and never flush or scan the cluster. A test that needs the clock uses the `Clock` port; a test that needs a random epoch passes a fixed one.
 - A story that changes a route, a GraphQL type or a description regenerates both contract snapshots in its own commit (`make.generate_openapi_spec`, `make.generate_graphql_spec`) and runs `make.openapi_diff` and `make.graphql_diff`, which must report no unapproved breaking change.
 - A story that changes `workspace.dsl` keeps `make.validate_architecture_model` passing. A file that the template sync would restore and a story edits stays on `.templatesyncignore`.
-- A story never logs, labels or returns a cursor, an epoch, an owner id or a parameter value outside the answer to its owner (NFR-4).
+- A story never logs, labels or returns a cursor, an epoch, an ETag, an owner id or a parameter value outside the answer to its owner (NFR-4).
 
 **Waves.**
 
 | Wave | Stories |
 | --- | --- |
 | 1 | 1.1, 2.1, 4.1 |
-| 2 | 2.2 |
-| 3 | 2.3 |
-| 4 | 2.4 |
-| 5 | 2.5, 3.1 |
-| 6 | 3.2, 4.2 |
-| 7 | 4.3 |
-| 8 | 4.4 |
-| 9 | 5.1, 5.2, 5.3 |
-| 10 | 6.1 |
+| 2 | 2.2, 4.2 |
+| 3 | 2.3, 2.7 |
+| 4 | 2.4, 2.8 |
+| 5 | 2.5 |
+| 6 | 2.6 |
+| 7 | 3.1, 4.3 |
+| 8 | 3.2, 4.4 |
+| 9 | 4.5 |
+| 10 | 5.1, 5.2, 5.3 |
+| 11 | 6.1 |
 
-> Assumption: wave 1 stories touch disjoint files (1.1 the ADR files; 2.1 the history domain crate and `tests/support/src/history`; 4.1 the event-stream crates and `tests/support/src/catch_up`). Wave 5: 2.5 owns `consume.rs`, the group source and the service history supervisor; 3.1 owns the history application REST and GraphQL files. Wave 6: 3.2 owns the state route, the ETag code and `crates/service/src/http/origin.rs`; 4.2 owns the service adapter, settings and metrics wiring. Wave 9: 5.1 owns `features/` and `tests/e2e`, 5.2 `tests/Load`, 5.3 `docs/`, `workspace.dsl` and the guidance files. Where two stories of one wave need the same file, the lower id owns it and the other waits for it.
+> Assumption: wave 1 stories touch disjoint files (1.1 the ADR files; 2.1 the history domain value objects; 4.1 the event-stream domain port, the replay matcher and `tests/support/src/catch_up`). Wave 2: 2.2 owns the history domain and application source and the group source, 4.2 owns the event-stream subscription and feed. Wave 3: 2.3 owns `script.rs`, `key.rs` and `repository.rs`, 2.7 owns a new `progress.rs` and its port (the module line of `valkey.rs` belongs to 2.3). Wave 4: 2.4 owns the reconcile in `script.rs`, 2.8 owns `consume.rs` and the history supervisor of the service. Wave 7: 3.1 owns the history application REST and GraphQL files, 4.3 owns `crates/service/src/catch_up.rs`, settings and metrics wiring. Wave 8: 3.2 owns the state route, the ETag code and `crates/service/src/http/origin.rs`, 4.4 owns the SSE and WebSocket files of the event stream. Wave 10: 5.1 owns `features/` and `tests/e2e`, 5.2 `tests/Load`, 5.3 `docs/`, `workspace.dsl` and the guidance files. Where two stories of one wave need the same file, the lower id owns it and the other waits for it.
 
 ## Epic 1: Decision
 
 ### Story 1.1: ADR 0031 records the arrival cursor
 
-As a maintainer, I want the catch-up decisions recorded, so that reviewers know why the cursor is in arrival order, how it is checked, and what the stream boundary guarantees.
+As a maintainer, I want the catch-up decisions recorded, so that reviewers know why the cursor is in arrival order, how it is checked, and what the stream boundary and the single partition mean for it.
 
 **Acceptance Criteria:**
 
-- **Given** the next free number is 0031, **When** `docs/adr/0031-notification-catch-up-uses-an-arrival-cursor.md` is written, **Then** it states D1 (two orders, late events), D2 (the arrival number as the larger of the counter plus one and the ingest time, and why that survives a failover), D4 (epoch, validation against the owner's keys, one 410 text, no secret, no token check), D7 (the retention floor), D8 (replay up to the node position then live, the wait for the consumer) and D12 (the digest and its `ETag`), with the alternatives rejected: a cursor in score space (loses late events), the Kafka offset as the cursor (global, tied to a topic, the problem of the issue), a plain counter (repeats after a failover), a signed cursor (needs a secret to rotate) and a dedupe set on the stream (needs the consumer's progress anyway).
-- **Given** ADR 0025 and ADR 0030, **When** the ADR is read, **Then** it says that it amends ADR 0025 with the opt-in parameter `notificationCursor` and ADR 0030 with the two keys `s` and `n` and the progress key, and that the trust model of ADR 0025 is unchanged (the gateway authorizes, the service filters).
+- **Given** the next free number is 0031, **When** `docs/adr/0031-notification-catch-up-uses-an-arrival-cursor.md` is written, **Then** it states D1 (two orders, late events), D2 (the Kafka id as the arrival key, why it is strictly increasing per owner and survives a failover, the out-of-order guard), D4 (epoch, validation against the owner's keys, one 410 text, no secret, no token check), D7 (the retention floor), D8 (replay up to `min(W, P)` then the resumed subscription), D9 (the progress mark) and D12 (the digest on the state route only), with the alternatives rejected: a cursor in score space (loses late events), a counter in the ingest script (needs a clock floor against a failover and a store lookup for every live frame), a signed cursor (needs a secret to rotate), a dedupe set on the stream (needs the consumer's progress anyway) and a `304` on the list route (its page depends on parameters the digest does not cover).
+- **Given** ADR 0015 and ADR 0029, **When** the ADR is read, **Then** it states that the cursor, the boundary `P` of the stream and the progress mark `W` are positions in one log and depend on the single partition guard of ADR 0015, and what ADR 0029 would have to do: key the producer by `userId` so one owner stays on one partition, carry the partition in the cursor, and make the progress mark and the boundary vectors of one position per partition.
+- **Given** ADR 0025 and ADR 0030, **When** the ADR is read, **Then** it says that it amends ADR 0025 with the opt-in parameter `notificationCursor` and ADR 0030 with the keys `s`, `k` and `n` and the progress key, and that the trust model of ADR 0025 is unchanged (the gateway authorizes, the service filters).
 - **Given** `docs/adr/README.md`, **When** the row for 0031 is added and the rows of 0025 and 0030 name the amendment, **Then** `make.docs_check` passes and no link is broken.
 
 **Depends on:** none
 
 ## Epic 2: The arrival cursor in the store
 
-### Story 2.1: Domain model, ports and fakes of the catch-up
+### Story 2.1: The cursor value objects
 
-As the history, I want the value objects and the port methods of the catch-up and a faithful in-memory fake, so that every later story builds on one model and tests it without a cluster.
+As the history, I want the cursor types and their grammar, so that every later story builds on one checked model.
 
 **Acceptance Criteria:**
 
-- **Given** `history-domain`, **When** `Epoch` (a `u64` shown as 16 lower-case hex digits), `Arrival` (a `u64` below 2^53), `SyncCursor` (epoch and arrival, text `n1.<epoch>.<arrival>`), `CatchUpStart` (`Origin` or `After(SyncCursor)`) and `Digest` (epoch, newest, floor, revision, unread, last change) are added, **Then** `SyncCursor::parse` accepts exactly the grammar `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$` (`0` is `Origin`), refuses upper-case hex, 15 and 17 hex digits, a missing part, an arrival at 2^53, a sign, a blank and the empty text, and `Display` round-trips every accepted value, proved by unit tests on both sides of each bound and a property test.
-- **Given** `NotificationRepository`, **When** it gains `catch_up(owner, start, since, limit) -> CatchUpOutcome` (`Page` with the items oldest first, `more`, `resume`, `retention_gap` and the digest, or `CursorUnknown`), `digest(owner) -> Digest` and `locate(owner, id) -> Option<SyncCursor>`, and `list` returns a `Listing` of the rows and the digest, **Then** the doc comment of the port states rules 7 to 10 (catch-up is arrival order, tombstones are skipped, a cursor of another epoch is unknown, `f` is the highest removed live arrival) and every existing call site compiles.
-- **Given** the port `HistoryProgress` (`record(up_to)` and `processed() -> Option<u64>`), **When** it is declared with the contract "the mark never falls", **Then** it is dyn-compatible and has a doc comment with the failure rule (`HistoryError::Unavailable` only).
-- **Given** `InvalidValue`, **When** the cases `AfterCursor`, `Since` and `CursorConflict` are added with fixed texts and their field names `after`, `since` and the later of the two, **Then** `field()` and `Display` are tested and no text holds a value.
-- **Given** the in-memory fake of `tests/support/src/history`, **When** it implements D1, D2, D5, D7 and D12 (arrival numbers from the fake clock with the max rule, an epoch it is given, tombstones skipped, `since` by `occurredAt`, the floor, the revision, `CursorUnknown` for another epoch, an absent epoch and a number above the newest), **Then** its own tests prove a late event is returned by `after` after a newer one, the origin returns everything oldest first, a page walk of 100 items with `limit=7` yields each once, the floor rises on a cap trim and not on a tombstone, and the digest changes on store, mark, delete and expiry and not on a duplicate or a repeated mark.
+- **Given** `history-domain`, **When** `Epoch` (a `u64` shown as 16 lower-case hex digits), `SyncCursor` (epoch and key, text `n1.<epoch>.<key>`) and `CatchUpStart` (`Origin` or `After(SyncCursor)`) are added, **Then** `SyncCursor::parse` accepts exactly the grammar `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$` (`0` is `Origin`), refuses upper-case hex, 15 and 17 hex digits, a missing part, a key of 17 digits or at 2^53, a sign, a blank and the empty text, and `Display` round-trips every accepted value, proved by unit tests on both sides of each bound and a property test.
+- **Given** `InvalidValue`, **When** the cases `AfterCursor`, `Since` and `CursorConflict` are added with fixed texts and the field names `after`, `since` and the later of the two, **Then** `field()` and `Display` are tested and no text holds a value.
+- **Given** `Epoch::random` over a source of bytes that the adapter supplies, **When** it is built from fixed bytes, **Then** it is deterministic in tests and never zero.
 
 **Depends on:** none
 
-### Story 2.2: Kafka id on the notification and the position of the consumer
+### Story 2.2: Kafka id and project on the notification, position of the consumer
 
-As the history, I want each stored notification to know the Kafka id of its record and the consumer to know how far it committed, so that a stream can replay with true wire ids and can tell when the store has seen everything the node has read.
+As the history, I want each notification to carry the Kafka id and the `projectId` of its record and the consumer to know how far it committed, so that later stories can store them and report progress.
 
 **Acceptance Criteria:**
 
 - **Given** `SourceRecord`, **When** it carries the offset of its record and the group source fills it, **Then** a unit test over fake fetches shows the offsets of a batch in order, and `Debug` still shows the size only.
-- **Given** `EventSource`, **When** `position()` is added (the id bound below which every record is committed: the committed offset, the offset after the last commit, or the consumer position while idle, so transaction markers are passed), **Then** the group source answers it from its progress record, a poll without a commit does not move it, a commit moves it to the end of the batch, and a failed session keeps the last known value; the cases are tested without a broker.
-- **Given** `Notification`, **When** it gains `event_id` (the Kafka id, `offset + 1`, optional) set by the envelope reader of the history from the offset of the record, **Then** the store use case passes it to the repository unchanged and a replay of a batch keeps the first id.
-- **Given** the body codec, **When** version 2 appends the event id and version 1 still decodes with none, **Then** the property test round-trips every notification with and without an id, a truncated body, an unknown version and an id above `u64` are decode errors, and a version 1 body written by the #17 codec in a fixture decodes.
-- **Given** the live cluster, **When** a batch with offsets is stored and read back, **Then** the id is returned by the page and by the list, and a body of version 1 stored before the change is listed with no id.
+- **Given** `EventSource`, **When** `position()` is added (the id bound below which every record is committed or passed: the offset after the last commit, or the consumer position, which passes transaction markers), **Then** the group source answers it from its progress record, a poll without a commit does not move it, a commit moves it to the end of the batch, a failed session keeps the last known value, and the cases are tested without a broker.
+- **Given** `Notification`, **When** it gains `event_id` (the Kafka id, `offset + 1`, optional) and `project_id` (the optional `projectId` of the envelope, under the scope id grammar), set by the envelope reader from the record and its offset, **Then** the store use case passes both to the repository unchanged, a replay of a batch keeps the first values, and `Debug` of a notification still shows no owner, no project and no parameter.
+- **Given** the envelope reader of the history, **When** an envelope has a valid `projectId`, none, or an invalid one, **Then** the notification carries it, carries none, or the record is skipped as invalid exactly as the existing scope rule of the reader says, each case a test.
 
 **Depends on:** 2.1
 
-### Story 2.3: Arrival number, epoch, floor and revision in the scripts
+### Story 2.3: Index, metadata and revision maintained by the scripts
 
-As the history, I want the ingest and the prelude to maintain the arrival order, the epoch, the retention floor and the revision on the owner's one slot, so that every later read is a single script call.
+As the history, I want the ingest and the prelude to keep the arrival index, the project metadata, the epoch, the floor and the revision on the owner's one slot, so that every later read is a single script call.
 
 **Acceptance Criteria:**
 
-- **Given** the keys, **When** `OwnerKeys` returns six keys (`z`, `b`, `u`, `w`, `s`, `n`) and every script takes them in `KEYS` with the epoch candidate in `ARGV`, **Then** all six hash to one slot (tested with `CLUSTER KEYSLOT`), all six carry the `PEXPIRE` of the ingest, and the `CROSSSLOT` proof test of #17 passes over six keys with its failing control kept.
-- **Given** an ingest of one owner, **When** notifications are stored, **Then** each stored one gets `arrival = max(n + 1, now)`, a duplicate, an expired and an over-cap one get none and leave `n` unchanged, the first ingest creates the epoch from `ARGV`, and the same batch replayed changes neither `s` nor `n`.
-- **Given** two tasks that ingest for one owner at the same time through two seeds, **When** 200 notifications are stored, **Then** the 200 arrival numbers are distinct and, read by arrival, are in the order of the stored calls.
-- **Given** the field `n` was reset to a smaller value by hand (a failover that lost writes) and the clock is later than the old numbers, **When** a notification is stored, **Then** its number is at least the clock and above every earlier number.
-- **Given** the trim of the cap, the prune of the TTL and a tombstone, **When** each removes a live notification, **Then** `s` loses the id, `f` becomes the highest removed arrival, a removed tombstone leaves `f` as it was, and a notification trimmed in its own call is `OverCap` and consumes no number.
-- **Given** a mark that flips a notification, a mark-all that clears at least one, a delete that matches, and an ingest that stores, **When** each runs, **Then** `r` rises by one and `t` takes the clock for the three user actions; a repeated mark, an empty mark-all and a duplicate leave `r` as it was.
-- **Given** keys written by the #17 scripts (`z`, `b`, `u`, `w` and no `s` or `n`), **When** any script runs, **Then** the prelude creates the epoch, gives the members arrival numbers in score order from the clock upwards with `f` 0, and the page, count and mark results of #17 are unchanged (a fixture test).
+- **Given** the keys, **When** `OwnerKeys` returns seven keys (`z`, `b`, `u`, `w`, `s`, `k`, `n`) and every script takes them in `KEYS` with the epoch candidate in `ARGV`, **Then** all seven hash to one slot (tested with `CLUSTER KEYSLOT`), every key a script creates gets a `PEXPIRE` (the six like #17, `n` seven days), and the `CROSSSLOT` proof test of #17 passes over seven keys with its failing control kept.
+- **Given** the body of a notification, **When** the ingest stores it, **Then** the body is codec version 1 byte for byte as before (a test compares it with the #17 encoding), the key `k` of the record goes to `s` as the score, the `projectId` goes to `k` only when there is one, and `h` of `n` becomes the highest key stored.
+- **Given** an ingest of one owner, **When** notifications are stored, **Then** a duplicate, an expired and an over-cap notification change neither `s` nor `h`, the first ingest creates the epoch from `ARGV`, and the same batch replayed changes nothing.
+- **Given** two tasks that ingest for one owner at the same time through two seeds with increasing keys, **When** 200 notifications are stored, **Then** `s` holds 200 distinct scores in the order of the stored calls.
+- **Given** the cap trim, the TTL prune and a tombstone, **When** each removes a notification, **Then** `s` and `k` lose the id, `f` becomes the highest removed key of a live notification, `r` rises by one for each removal of a live entry, a read one included, and removing a tombstone leaves `f` and `r` as they were; a notification trimmed in its own call is `OverCap` and changes nothing in `s`.
+- **Given** a mark that flips a notification, a mark-all that clears at least one, a delete that matches and an ingest that stores, **When** each runs, **Then** `r` rises by one; a repeated mark, an empty mark-all and a duplicate leave `r` as it was.
+- **Given** the other keys expired while `n` is alive, **When** any script runs, **Then** the prelude sets `f = max(f, h)` and the page, count and mark results of #17 are unchanged.
 
 **Depends on:** 2.1, 2.2
 
-### Story 2.4: Catch-up, digest, locate and progress scripts and the repository
+### Story 2.4: Reconcile, legacy data and the out-of-order guard
 
-As the history, I want the read scripts and the repository methods of the catch-up, so that every operation is one script on one slot and returns the answer, the cursor and the digest together.
+As an operator of a rolling deploy, I want every script to reconcile the index with the sorted set and to guard the order of keys, so that old and new pods can run side by side and an overlapping consumer cannot hide a notification.
 
 **Acceptance Criteria:**
 
-- **Given** a catch-up from the origin and from a known cursor, **When** the owner holds 100 notifications with tombstones among them and `limit=7`, **Then** the pages are oldest arrival first, each live notification appears once across pages, tombstones never appear, `more` is true on every page but the last, `resume` is the cursor of the last item (or the given cursor on an empty page, or the newest cursor at the origin), and the whole walk is one script call per page.
-- **Given** the cursor of another owner, a forged epoch, a number above `n`, keys that expired and a cursor of the old epoch after the owner's keys expired and were written again, **When** `catch_up` runs, **Then** each is `CursorUnknown` and the returned values are identical for the five cases.
-- **Given** `since`, **When** it is combined with the origin, with a cursor and with an empty result, **Then** only notifications with `occurredAt` at or after it are returned in arrival order, one that is older than the stream's memory window is included, a time in the future gives an empty page, and the continuation with the same `since` and the last cursor is exact.
-- **Given** a late event (its `occurredAt` older than a notification already stored), **When** it is stored after a client read up to the newer one, **Then** `catch_up` after that client's cursor returns it, and `list` still shows it in score order.
-- **Given** the retention, **When** the cap, the TTL and a client cursor interact, **Then** `retention_gap` is true when `f` is above the cursor, false at the origin, false when only tombstones were removed, and with `since` also true when `since` is older than the TTL cutoff or at or below the trim watermark, each case a test.
-- **Given** `digest`, **When** it runs after a store, a mark, a delete, an expiry and a trim, **Then** it differs from the digest before in each case, equals it after a duplicate and a repeated mark, is the all-zero digest for an owner with no keys, and `list` returns the digest of its own call with its page.
-- **Given** `locate`, **When** it is asked for a stored id, a tombstone, an unknown id and another owner's id, **Then** it returns the cursor of the stored one and none for the other three.
-- **Given** `ValkeyProgress`, **When** `record` is called with 10, 7 and 12 and `processed` is read, **Then** the mark is 12 (a script keeps the maximum), the key expires after the refresh times three, a missing key reads none, and an unreachable cluster is `Unavailable` within the command timeout; the key is `nh:{progress}` and no command touches another key.
+- **Given** keys written by the unchanged #17 scripts (`z`, `b`, `u`, `w`, no `s`, `k` or `n`), **When** any script runs, **Then** the epoch is created, the members of `z` are added to `s` with score 0, the results of #17 are unchanged, and a fixture test uses the real #17 script text.
+- **Given** the epoch exists, **When** the #17 ingest script adds a member to `z`, **Then** the next script call adds it to `s` with score 0 and, because `h` is above 0, raises `f` to `h` and `r` by one.
+- **Given** the epoch exists, **When** the #17 prune or trim removes a member of `z`, **Then** the next call removes it from `s` and `k`, raises `f` to its key and `r` by one; a swap (one member removed and one added) of equal cardinality is reconciled as both.
+- **Given** keys mutated by the #17 scripts after the epoch exists, **When** a script of this change reads them, **Then** every case above yields a consistent page, count and digest, and an old pod's `mark` and `delete` (which touch `u` and `b` only) change nothing the reconcile needs.
+- **Given** the ingest of a key below `h` for an owner (an overlapping consumer), **When** it stores the notification, **Then** it is stored and listed, `f` becomes `h + 1`, `r` rises by one, and `after` with any cursor at or below `h` reports `retentionGap`; a key above `h` raises neither.
+- **Given** the reconcile on an owner at the cap, **When** a script runs, **Then** it compares at most the cap of members of each set and the page and count scripts of #17 stay within the budget of the smoke scenario (checked by story 5.2).
 
 **Depends on:** 2.3
 
-### Story 2.5: The consumer reports its progress
+### Story 2.5: Catch-up read: `after`, `since` and the retention gap
+
+As the history, I want one script and one port method that read the owner's notifications after a cursor, so that REST, GraphQL and the stream share one answer.
+
+**Acceptance Criteria:**
+
+- **Given** the port method `catch_up(owner, start, since, limit, ensure_epoch) -> CatchUpOutcome` (`Page` with the items oldest first with their keys, `more`, `retention_gap`, the epoch, or `CursorUnknown`), **When** it is implemented by the script, the repository and the in-memory fake together, **Then** the doc comment of the port states the rules (arrival order, tombstones skipped, another epoch is unknown, `f` is the highest removed live key), and every existing call site compiles.
+- **Given** a catch-up from the origin and from a known cursor, **When** the owner holds 100 notifications with tombstones among them and `limit=7`, **Then** the pages are oldest key first, notifications without a key come first at the origin and never after a cursor, each live notification appears once across pages, `more` is true on every page but the last, and the walk is one script call per page.
+- **Given** the cursor of another owner, a forged epoch and a cursor of an old epoch after the owner's `n` expired and was written again, **When** `catch_up` runs, **Then** each is `CursorUnknown`, the returned values are identical for the cases, a key above `h` with the right epoch is accepted and returns what is stored after it, and `ensure_epoch` creates the epoch of an owner with none and returns it.
+- **Given** `since`, **When** it is combined with the origin, with a cursor and with an empty result, **Then** only notifications with `occurredAt` at or after it are returned in arrival order, one older than the memory window of the stream is included, a time in the future gives an empty page, and the continuation with the same `since` and the last cursor is exact.
+- **Given** a late event (its `occurredAt` older than a notification already stored), **When** it is stored after a client read up to the newer one, **Then** `catch_up` after that client's cursor returns it, and `list` still shows it in score order.
+- **Given** the retention, **When** the cap, the TTL and a cursor interact, **Then** `retention_gap` is true when `f` is above the cursor, false at the origin, false when only tombstones were removed, and with `since` also true when `since` is older than the TTL cutoff or at or below the trim watermark, each case a test.
+
+**Depends on:** 2.4
+
+### Story 2.6: The digest and the snapshot cursor of the list
+
+As the history, I want the digest and the newest cursor read in one script call with the page, so that the state route and the list agree.
+
+**Acceptance Criteria:**
+
+- **Given** the port method `digest(owner) -> Digest` (epoch, `h`, `f`, `r`, unread) and `list` returning a `Listing` of its rows and the newest cursor read in the same call, **When** they are implemented by the scripts, the repository and the fake together, **Then** every call site compiles, the digest of an owner with no epoch is the all-zero digest, and the newest cursor is null for such an owner.
+- **Given** a store, a mark, a delete, a mark-all, an expiry of a read notification whose key is at or below `f`, a trim and a reconcile removal, **When** `digest` runs after each, **Then** it differs from the digest before in every case (the expiry of the read item is the case that a digest built from the unread count and `f` alone would miss), and equals it after a duplicate, a repeated mark and an empty mark-all.
+- **Given** a list page and a store that runs between two reads, **When** the page is read, **Then** its newest cursor equals the one the digest of the same moment reports (one script call).
+- **Given** the cluster, **When** the digest and the page run for an owner, **Then** each is one round trip on one slot.
+
+**Depends on:** 2.5
+
+### Story 2.7: The progress mark in Valkey
+
+As the history, I want the consumer's committed position stored where every node can read it, so that a stream can tell what the store has seen.
+
+**Acceptance Criteria:**
+
+- **Given** the port `HistoryProgress` (`record(up_to)` and `processed() -> Option<u64>`), **When** `ValkeyProgress` implements it with the key `nh:{progress:<group>}` and a script that keeps the maximum, **Then** `record` of 10, 7 and 12 reads back 12, the key expires after three times the refresh, a missing key reads none, an unreachable cluster is `Unavailable` within the command timeout, no command touches another key, and two groups never share a key.
+- **Given** `HISTORY_PROGRESS_REFRESH` (default `1s`, 100 ms to 10 s), **When** the setting is loaded, **Then** both sides of each bound are tested, a value outside is an invalid configuration naming the variable, `service check-config` validates it, and `docs/environment.md` has its row.
+- **Given** the in-memory fake of the port, **When** it is used by other stories, **Then** it keeps the maximum, can be held back, and can fail, each proved by its own tests.
+
+**Depends on:** 2.2
+
+### Story 2.8: The consumer records its progress
 
 As an operator, I want the consumer to publish how far it committed, so that streams can tell when the store has seen everything their node has read.
 
 **Acceptance Criteria:**
 
-- **Given** `HISTORY_PROGRESS_REFRESH` (default `5s`, 1 s to 60 s), **When** the setting is loaded, **Then** both sides of each bound are tested, a value outside is an invalid configuration naming the variable, `service check-config` validates it, and `docs/environment.md` has its row.
-- **Given** the consumer round, **When** a batch is stored and committed, **Then** `HistoryProgress::record` is called with `EventSource::position()` after the commit and never before, a failed store or commit records nothing, and a failed `record` never fails the round or the commit (a counted warning with a fixed text).
-- **Given** an idle consumer, **When** paused time advances by the refresh, **Then** the loop records the current position without a poll result, once per refresh, and a record failure is retried at the next refresh.
+- **Given** the consumer round, **When** a round ends, also one whose poll was empty, **Then** `HistoryProgress::record` is called with `max(committed, position())` after the commit and never before it, a failed store or commit records nothing, and a failed `record` never fails the round or the commit (a counted warning with a fixed text).
+- **Given** rounds that follow each other faster than 100 ms, **When** paused time advances, **Then** at most one write is made per 100 ms, the last value wins, and an unchanged value is rewritten once per `HISTORY_PROGRESS_REFRESH`.
 - **Given** the supervisor of the history, **When** the consumer is restarted after a death, **Then** it records its position again at its first round, and the paused-time test of the supervisor still passes.
-- **Given** an idle topic whose last offsets are transaction markers, **When** the consumer position and the tail position are compared in a test over fakes that report markers, **Then** the recorded mark reaches the tail position, and the story records in its commit message what the krafka client reports for the position past a marker (the finding that D9 names as a risk).
+- **Given** the real brokers and a transactional producer, **When** a transaction is committed and then aborted so that the last offsets of the topic are markers and an aborted record, and the consumer is idle, **Then** the recorded mark reaches the position the tail reports, and the commit message of the story records what the krafka client reports for the position past a marker.
 
-**Depends on:** 2.4
+**Depends on:** 2.7, 2.2
 
 ## Epic 3: REST and GraphQL
 
@@ -143,64 +179,74 @@ As a CRM frontend, I want to ask for the notifications after my cursor or after 
 - **Given** a client that holds notifications 1 to 5 with the cursor of 5 and 4 more were stored by any node, **When** it calls `after=<cursor of 5>`, **Then** the answer holds exactly 6 to 9 oldest first with `resumeCursor` the cursor of 9, `nextCursor` null and `retentionGap` false; with `limit=2` the pages are 6 and 7, then 8 and 9, and `nextCursor` of the first page is the cursor of 7.
 - **Given** `since=<time>` and `since` with `after`, **When** the owner holds notifications older and newer than the time, **Then** only those at or after it are returned in arrival order, `retentionGap` follows D7, and a `since` that is not an RFC 3339 time in UTC is the 422 `format` violation on `since`.
 - **Given** a cursor of another owner, a forged one and one from expired keys, **When** the three are sent as `after`, **Then** each is the 410 problem with the type `/problems/cursor-unknown` and one text, the three bodies are equal byte for byte, and a malformed cursor is the 422 violation `format` on `after`.
-- **Given** a list request with none of the new parameters, **When** it is answered, **Then** the items, the order, `nextCursor` and every status are those of #17 and the only additions are `resumeCursor` (the newest cursor of the owner read with the page, null for an owner with none), `retentionGap` false and `syncCursor` on each item.
+- **Given** a list request with none of the new parameters, **When** it is answered, **Then** the items, the order, `nextCursor` and every status are those of #17 and the only additions are `resumeCursor`, `retentionGap` false and `syncCursor` on each item that has a key; the list answer carries no `ETag` header and ignores `If-None-Match`.
 - **Given** GraphQL `notifications(userId, cursor, limit, after, since)` with nullable `after` and `since`, **When** the same table of cases of the REST tests runs through it, **Then** items, `nextCursor`, `resumeCursor`, `retentionGap` and the refusals (`VALIDATION_FAILED`, `CURSOR_UNKNOWN`, `SERVICE_UNAVAILABLE`) are equal to the REST answers member by member, proved by one parity test over the shared table.
-- **Given** the history disabled, **When** `after` is sent, **Then** the answer is the 503 problem of #17 after the input checks; `make.generate_openapi_spec` and `make.generate_graphql_spec` regenerate the snapshots and `make.openapi_diff` and `make.graphql_diff` report no breaking change.
+- **Given** the history disabled, **When** `after` is sent, **Then** the answer is the 503 problem of #17 after the input checks; the snapshots are regenerated and `make.openapi_diff` and `make.graphql_diff` report no breaking change.
 
-**Depends on:** 2.4
+**Depends on:** 2.5, 2.6
 
-### Story 3.2: The state digest, `ETag` and `304`
+### Story 3.2: The state route, the digest `ETag` and `304`
 
 As a CRM frontend, I want a cheap "anything new?" check, so that I never re-download the list to find out that nothing changed.
 
 **Acceptance Criteria:**
 
-- **Given** `GET /api/notifications/state?userId=`, **When** it is called, **Then** it answers 200 with `etag`, `newestCursor`, `unread` and `lastChangeAt`, the header `ETag` equal to `etag`, and `Cache-Control: private, no-cache`; a missing or malformed `userId` is the 422 problem of the other routes and a disabled history the 503.
-- **Given** the current tag in `If-None-Match`, **When** the state route and the list route are called, **Then** both answer 304 with no body and the `ETag` header; a stale tag, a garbage value, an empty value and a tag of another owner answer 200; a list of tags, a weak tag and `*` are matched by weak comparison; the parser is unit-tested on each of those inputs.
-- **Given** a digest read, **When** a notification is stored, one is marked read, one is deleted, mark-all clears an unread and a notification expires or is trimmed, **Then** the next `ETag` differs in each case, and a replayed duplicate, a repeated mark and an empty mark-all leave it equal (integration test against the cluster).
-- **Given** a list request whose `after` carries an epoch other than the owner's, **When** its `If-None-Match` equals the current tag, **Then** the answer is not 304 and is the 410 problem; a 304 never hides a refusal.
-- **Given** the list route, **When** it answers 200, **Then** its `ETag` is the digest read by the same script call as its page, so the tag and the body agree even under concurrent writes (a test that stores between two reads).
+- **Given** `GET /api/notifications/state?userId=`, **When** it is called, **Then** it answers 200 with `etag`, `newestCursor` and `unread`, the header `ETag` equal to `etag`, and `Cache-Control: private, no-cache`; a missing or malformed `userId` is the 422 problem of the other routes and a disabled history the 503.
+- **Given** the current tag in `If-None-Match`, **When** the state route is called, **Then** it answers 304 with no body and the `ETag` header; a stale tag, a garbage value, an empty value and a tag of another owner answer 200; a list of tags, a weak tag and `*` are matched by weak comparison; the parser is unit-tested on each of those inputs.
+- **Given** a digest read, **When** a notification is stored, one is marked read, one is deleted, mark-all clears an unread, a read notification at or below the floor expires, and a notification is trimmed, **Then** the next `ETag` differs in each case, and a replayed duplicate, a repeated mark and an empty mark-all leave it equal (integration test against the cluster).
 - **Given** GraphQL `notificationState(userId, ifNoneMatch)`, **When** `ifNoneMatch` equals the current tag, differs, or is absent, **Then** `unchanged` is true, false and false, the other members equal the REST body, and the parity test of story 3.1 covers it.
 - **Given** the CORS layer of `crates/service/src/http/origin.rs`, **When** a preflight asks for `if-none-match` and a response carries `ETag`, **Then** the header is allowed in the request and listed in `access-control-expose-headers`, and the existing origin tests still pass.
-- **Given** the new route and query, **When** the snapshots are regenerated, **Then** the diffs are additive and `make.openapi_diff` and `make.graphql_diff` report no breaking change.
+- **Given** logs and metrics, **When** the state route runs, **Then** no log entry holds an ETag and the snapshots are regenerated with additive diffs only.
 
 **Depends on:** 3.1
 
 ## Epic 4: Stream resume
 
-### Story 4.1: The port and the catch-up feed
+### Story 4.1: The port, the cursor and the replay matcher
 
-As the event stream, I want a feed in front of the subscription that replays the owner's missed notifications and then goes live, so that every transport can resume from a per-user cursor with one piece of logic.
+As the event stream, I want a port to the owner's stored notifications and a matcher that applies the stream's types and scope to them, so that a replay selects exactly what live delivery would have.
 
 **Acceptance Criteria:**
 
-- **Given** `event-stream-domain`, **When** the port `OwnerNotifications` (`keeps`, `processed_up_to`, `replay`, `locate`), the opaque `CatchUpCursor` (grammar `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$`, no owner logic), `Replay` (`Unknown` or `Page` with the replayed events, `more`, `resume` and `retention_gap`), `ReplayedEvent` and `NotificationsError` are added, **Then** the port is dyn-compatible, its doc comment states the rules of D8 to D10, and `CatchUpCursor::parse` is tested on both sides of every bound.
-- **Given** the feed over a fake `OwnerNotifications` and a fake `Subscription`, **When** the progress mark is below `P` and rises, **Then** nothing is written until `W >= P`, the replay then starts, and when `CATCH_UP_STORE_WAIT` passes first (paused time) the feed ends without a frame and counts `store_behind`; a store error ends it and counts `unavailable`.
-- **Given** the replay of three pages with items whose Kafka ids are below, at and above `P`, **When** the feed writes them, **Then** it writes only ids at or below `P`, stops paging at the first id above `P`, writes the frames in arrival order with strictly increasing wire ids, and the `CatchUp` signal follows the last replayed frame with `retentionGap` and the resume cursor of the replay.
-- **Given** a notification that the fake store inserts after the first replay page, **When** its Kafka id is above `P`, **Then** it is written once by the live phase with its cursor, and when it is at or below `P` it is written once by the replay; a frame at or below the floor is dropped and counted `floor_dropped`.
-- **Given** a live event of a kept type whose scope names the stream's owner, **When** the mark reaches its wire id before `CATCH_UP_CURSOR_WAIT`, **Then** its frame is built for this connection with `"cursor":"<cursor>"` before the closing brace and the object stays valid compact JSON in the test; when the wait passes, or `locate` finds nothing or fails, the shared frame is written unchanged and `absent` or `timeout` is counted; an event of another type, another user or no user never waits.
-- **Given** an unknown cursor, **When** the replay answers `Unknown`, **Then** the feed yields the `reset` signal and ends, and a feed without a cursor is not constructed (a stream without `notificationCursor` uses the subscription directly); the replayed frame carries `data` equal to the stored parameters and `occurredAt` with millisecond precision in UTC.
-- **Given** the settings types `StoreWait` (100 ms to 30 s) and `CursorWait` (0 to 2 s, 0 reads once without waiting) of the feed, **When** they are built, **Then** both sides of each bound are tested and a value outside is a typed error that names the variable `CATCH_UP_STORE_WAIT` or `CATCH_UP_CURSOR_WAIT` and never the value.
+- **Given** `event-stream-domain`, **When** the port `OwnerNotifications` (`keeps`, `processed_up_to`, `replay`), the opaque `CatchUpCursor` (grammar `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$`, no owner logic), `Replay` (`Unknown` or `Page` with the replayed events, `more`, `retention_gap` and the epoch), `ReplayedEvent` (wire id, envelope id, type, `occurredAt`, parameters, optional `projectId`, cursor) and `NotificationsError` are added, **Then** the port is dyn-compatible, its doc comment states the rules of D8 to D11, and `CatchUpCursor::parse` is tested on both sides of every bound.
+- **Given** the replay matcher over the opening request's types and scope, **When** a stored event of another type, a project-scoped event on a user-only stream, a project-scoped event on a stream of another project, a project-scoped event on a stream of its own project, an event with no project on a stream with a project, and any event on a WebSocket opened without `types` are offered, **Then** exactly the cases the scope table of `docs/streaming-protocol.md` delivers live are selected and the rest are dropped, one test per row of the table and per case above.
 - **Given** the fake of `OwnerNotifications` in `tests/support/src/catch_up`, **When** it is used by the feed tests, **Then** it can insert between pages, hold the mark back, fail and answer `Unknown`, and its own tests prove each switch.
 
 **Depends on:** none
 
-### Story 4.2: The adapter between the contexts, settings and metrics
+### Story 4.2: The feed, `Subscription::rewind` and the store wait
 
-As an operator, I want the stream to read the history store through the composition root, so that the two contexts stay apart and the waits are configurable.
+As the event stream, I want a feed in front of the subscription that replays and then resumes the live subscription from the right point, so that every transport can resume from a per-user cursor with one piece of logic.
 
 **Acceptance Criteria:**
 
-- **Given** `crates/service/src/catch_up.rs`, **When** it implements `OwnerNotifications` over `NotificationRepository`, `HistoryProgress` and the allow-list of `HISTORY_EVENT_TYPES`, **Then** `keeps` is true for exactly the stored types, `processed_up_to` reads the mark (a missing mark is 0), `replay` turns the history page into replayed events with the Kafka id as the wire id and drops notifications that have no id, `CursorUnknown` becomes `Replay::Unknown`, and each mapping is unit-tested without a cluster.
-- **Given** `CATCH_UP_STORE_WAIT` (default `3s`, 100 ms to 30 s) and `CATCH_UP_CURSOR_WAIT` (default `250ms`, 0 to 2 s), **When** `serve` loads its settings, **Then** both sides of each bound are tested, an invalid value exits with status 2 naming the variable and never the value, `service check-config` validates them, and `docs/environment.md` has one row each.
-- **Given** the metrics of D14, **When** they are registered with the history metrics, **Then** the names and the fixed label values appear in the exposition, a unit test asserts no label holds an owner, a cursor or a parameter, and the existing exposition tests pass.
+- **Given** `Subscription::rewind(cursor)`, **When** it is called with a cursor at or below the hub position, **Then** the floor becomes the cursor and the next step resumes through the existing path (window, then Kafka under the permits, then the queue), and the existing tests of floors and strictly increasing ids pass unchanged.
+- **Given** the feed over the fake `OwnerNotifications`, **When** the mark is below `P` and rises, **Then** nothing is written until `W >= P`, `B = P`, the replay starts, and the `CatchUp` signal follows the last replayed frame with `retentionGap` and the cursor of the last replayed notification, or the given cursor when nothing was replayed.
+- **Given** a mark that stays below `P` until `CATCH_UP_STORE_WAIT` passes (paused time), **When** `W` is at or above the window floor, **Then** the feed replays up to `W`, calls `rewind(W)`, and the window delivers `(W, P]` once each in the test; and when `W` is below the window floor the feed writes `reset` and ends, both paths counted in `notification_catch_up_streams_total`; a store error ends it without a frame and counts `unavailable`.
+- **Given** the replay of three pages with keys below, at and above `B`, **When** the feed writes them, **Then** it writes only keys at or below `B`, stops paging at the first key above `B`, writes the frames in arrival order with strictly increasing wire ids, and a frame at or below the starting floor `L` is dropped and counted `floor_dropped`.
+- **Given** a notification that the fake store inserts after the first replay page, **When** its key is above `B`, **Then** it is written once by the live subscription, and when it is at or below `B` it is written once by the replay.
+- **Given** a live event of a kept type whose scope names the stream's owner, **When** it is written, **Then** its frame is built for this connection with `"cursor":"n1.<epoch>.<id>"` before the closing brace, from its own id and the epoch the first replay returned, the object stays valid compact JSON in the test, and nothing waits for the store; an event of another type, another user or no user is the shared frame unchanged.
+- **Given** an unknown cursor, **When** the replay answers `Unknown`, **Then** the feed yields the `reset` signal and ends; a replayed frame carries `data` equal to the stored parameters and `occurredAt` with millisecond precision in UTC.
+- **Given** the settings type `StoreWait` (100 ms to 30 s), **When** it is built, **Then** both sides of each bound are tested and a value outside is a typed error that names `CATCH_UP_STORE_WAIT` and never the value.
+
+**Depends on:** 4.1
+
+### Story 4.3: The adapter between the contexts, settings and metrics
+
+As an operator, I want the stream to read the history store through the composition root, so that the two contexts stay apart and the wait is configurable.
+
+**Acceptance Criteria:**
+
+- **Given** `crates/service/src/catch_up.rs`, **When** it implements `OwnerNotifications` over `NotificationRepository`, `HistoryProgress` and the allow-list of `HISTORY_EVENT_TYPES`, **Then** `keeps` is true for exactly the stored types, `processed_up_to` reads the mark (a missing mark is 0), `replay` calls `catch_up` with `ensure_epoch`, applies the matcher of story 4.1 with the stored `projectId`, pages until the limit or the end, drops notifications that have no key, and turns `CursorUnknown` into `Replay::Unknown`; each mapping is unit-tested without a cluster.
+- **Given** `CATCH_UP_STORE_WAIT` (default `3s`, 100 ms to 30 s) and `HISTORY_PROGRESS_REFRESH`, **When** `serve` loads its settings and `service check-config` runs, **Then** both sides of each bound are tested, an invalid value exits with status 2 naming the variable and never the value, a `CATCH_UP_STORE_WAIT` that is not above `HISTORY_PROGRESS_REFRESH` is refused naming `CATCH_UP_STORE_WAIT`, and `docs/environment.md` has a row each.
+- **Given** the three metrics of D14, **When** they are registered with the history metrics, **Then** the names and the fixed label values appear in the exposition, a unit test asserts no label holds an owner, a cursor or a parameter, and the existing exposition tests pass.
 - **Given** the cached mark, **When** 200 waiters ask while the mark is behind, **Then** the store is read at most once per 50 ms (paused time), and a read failure wakes the waiters with the error.
-- **Given** `VALKEY_URLS` unset, **When** the node starts, **Then** no adapter is built, `serve` runs as before, and the catch-up state of the request is "disabled" for stories 4.3 and 4.4.
-- **Given** the integration test over the real cluster and the consumer, **When** a record is produced and stored, **Then** `locate` returns the stored cursor and the mark reaches the Kafka id of the record within the refresh.
+- **Given** `VALKEY_URLS` unset, **When** the node starts, **Then** no adapter is built, `serve` runs as before, and the catch-up state of a request is "disabled" for stories 4.4 and 4.5.
+- **Given** the real cluster and brokers with a consumer group of two members, **When** the active member is stopped so that the other takes the partition and a producer keeps writing, **Then** every record is stored once, the keys of each owner are in increasing order or the floor is raised for it, and the mark reaches the last id.
 
-**Depends on:** 2.5, 3.1, 4.1
+**Depends on:** 2.5, 2.8, 4.2
 
-### Story 4.3: SSE and WebSocket resume
+### Story 4.4: SSE and WebSocket resume
 
 As a CRM frontend, I want to open the SSE or WebSocket stream with my notification cursor, so that I receive what I missed and then the live notifications, each once.
 
@@ -208,28 +254,29 @@ As a CRM frontend, I want to open the SSE or WebSocket stream with my notificati
 
 - **Given** `GET /api/events/stream` and `GET /api/events/ws`, **When** `notificationCursor` is present, **Then** the checks run as in "Answers before a stream opens" (types, scope, the Kafka cursor carriers, then `notificationCursor`): a malformed value is the 422 violation `format` on `notificationCursor`, a missing `userId` the violation `required` on `userId`, the value `0` and a well-formed cursor are accepted, and a request without the parameter takes the old path with no change.
 - **Given** the history disabled, **When** a request names `notificationCursor`, **Then** it is the 503 problem `the notification catch-up is unavailable` before the stream opens.
-- **Given** an owner who holds notifications 1 to 5 with the cursor of 5 and 4 more stored, **When** the stream opens with that cursor, **Then** it writes exactly 6 to 9 in order with their cursors and their Kafka ids as the SSE `id` and the WebSocket `id`, then the `CatchUp` signal with status `live`, then live events; it writes none of 1 to 5.
-- **Given** a notification produced while the replay runs, **When** it falls below, at or above `P`, **Then** the client receives it exactly once in each case (an integration test with a store that inserts between pages and a run on the real cluster with brokers).
-- **Given** an unknown cursor, **When** the stream opens, **Then** SSE writes `event: CatchUp` with `{"status":"reset"}` and ends, WebSocket writes `{"catchUp":{"status":"reset"}}` and closes with 1000, and no frame of an owner is written.
-- **Given** a consumer that is behind for longer than `CATCH_UP_STORE_WAIT` and a store that is down, **When** the stream opens, **Then** SSE ends without a frame and WebSocket closes with 1011, a plain stream on the same node still delivers, and `GET /api/health` is ready.
-- **Given** a catch-up stream and a plain stream of the same owner, **When** a live notification is produced, **Then** the plain stream's frame is byte for byte what #16 writes and the catch-up stream's frame is the same with the `cursor` member; the stream counts as one subscriber and takes no replay permit.
+- **Given** an owner who holds notifications 1 to 5 with the cursor of 5 and 4 more stored, **When** the stream opens with that cursor and types that include the type, **Then** it writes exactly 6 to 9 in order with their cursors and their Kafka ids as the SSE `id` and the WebSocket `id`, then the `CatchUp` signal with status `live` and the cursor of 9, then live events; it writes none of 1 to 5.
+- **Given** the matching cases (another type, a project-scoped notification on a user-only stream, another project, a WebSocket without `types`), **When** the stream opens, **Then** the replay writes what live delivery would and nothing else, proved on the fake feed.
+- **Given** a stream opened with the same URL and a `Last-Event-ID` header equal to the id of 7, **When** the replay would write 6 to 9, **Then** it writes 8 and 9 only, and a malformed `Last-Event-ID` is the 400 problem as before.
+- **Given** a notification produced while the replay runs, **When** it falls below, at or above `B` (deterministic cases on the fake store that inserts between pages), **Then** the client receives it exactly once; a run on the real cluster and brokers asserts exactly-once only: every produced notification arrives once and none twice.
+- **Given** an unknown cursor, **When** the stream opens, **Then** SSE writes `event: CatchUp` with `{"status":"reset"}` and ends, WebSocket writes `{"catchUp":{"status":"reset"}}` and closes with 1000, and no frame of an owner is written; a store that is down ends SSE without a frame and closes WebSocket with 1011 while a plain stream on the same node still delivers and `GET /api/health` is ready.
+- **Given** a catch-up stream and a plain stream of the same owner, **When** a live notification is produced, **Then** the plain stream's frame is byte for byte what #16 writes and the catch-up stream's frame is the same with the `cursor` member.
 - **Given** the contract snapshots, **When** the parameter is added to both routes, **Then** both snapshots are regenerated and `make.openapi_diff` reports no breaking change.
 
-**Depends on:** 4.2
+**Depends on:** 4.3
 
-### Story 4.4: GraphQL subscription resume
+### Story 4.5: GraphQL subscription resume
 
 As a CRM frontend, I want the GraphQL subscription `events` to resume from my notification cursor like the other transports, so that every transport behaves the same.
 
 **Acceptance Criteria:**
 
 - **Given** the subscription `events`, **When** the nullable argument `notificationCursor` is declared and sent, **Then** it is validated after the types, the scope and the cursor of the stream, a malformed value or a missing `userId` is the `VALIDATION_FAILED` error result of an accepted stream with no subscriber registered, and an absent argument takes the old path.
-- **Given** the table of cases of story 4.3 (exactly the missed notifications once, the boundary at `P`, a notification created during the replay), **When** it runs through the GraphQL subscription over SSE, **Then** the events and their `cursor` members equal those of the SSE route, and the event objects are the same compact objects.
-- **Given** an unknown cursor, **When** the subscription starts, **Then** it yields one error result with the code `CURSOR_UNKNOWN` and the text of the 410 problem, then `complete`; a consumer that is behind or a store that is down ends the response without `complete`, as a failed replay does.
+- **Given** the table of cases of story 4.4 (exactly the missed notifications once, the matching cases, `Last-Event-ID` as the floor, the boundary at `B`, a notification created during the replay), **When** it runs through the GraphQL subscription over SSE, **Then** the events and their `cursor` members equal those of the SSE route, and the event objects are the same compact objects.
+- **Given** an unknown cursor, **When** the subscription starts, **Then** it yields one error result with the code `CURSOR_UNKNOWN` and the text of the 410 problem, then `complete`; a store that is down ends the response without `complete`, as a failed replay does.
 - **Given** the history disabled, **When** the argument is sent, **Then** the error result is `SERVICE_UNAVAILABLE` with the text of the 503 problem.
 - **Given** the schema, **When** the argument is added, **Then** the GraphQL snapshot is regenerated and `make.graphql_diff` reports no breaking change.
 
-**Depends on:** 4.3
+**Depends on:** 4.4
 
 ## Epic 5: Proof and documentation
 
@@ -239,16 +286,17 @@ As a reviewer, I want the acceptance criteria shown through HTTP, SSE and GraphQ
 
 **Acceptance Criteria:**
 
-- **Given** `features/notification_catch_up.feature` and the steps of `tests/e2e`, **When** notifications 1 to 5 are produced and read, 4 more are produced while the client is away, and the client calls `after` with the cursor of 5 on each of two nodes, **Then** it receives exactly 6 to 9 once, oldest first (AC1).
-- **Given** a stream opened with that cursor, **When** a notification is produced while the replay runs, **Then** the client sees each of 6 to 10 exactly once (AC2).
-- **Given** `since` with a time before the stream's memory window and notifications older than `EVENT_WINDOW_MAX_EVENTS` events, **When** the client calls it, **Then** every stored notification at or after the time is returned (AC3).
+- **Given** `tests/e2e/world.rs`, **When** the world is extended to start a second node of the service against the same topic and the same cluster (its own port, its own settings, the same group), **Then** a step can send a request to either node, and the existing scenarios still run with one node.
+- **Given** `features/notification_catch_up.feature` and the steps of `tests/e2e`, **When** notifications 1 to 5 are produced and read, 4 more are produced while the client is away, and the client calls `after` with the cursor of 5 on each of the two nodes, **Then** it receives exactly 6 to 9 once, oldest first (AC1).
+- **Given** a stream opened with that cursor, **When** a notification is produced while the replay runs, **Then** every one of 6 to 10 arrives once and none twice (AC2).
+- **Given** `since` with a time before the stream's memory window and more notifications than `EVENT_WINDOW_MAX_EVENTS` events ago, **When** the client calls it, **Then** every stored notification at or after the time is returned (AC3).
 - **Given** another user's cursor and a forged one, **When** they are sent as `after`, **Then** both give the 410 problem with equal bodies, and on a stream both give the `reset` signal (AC4).
 - **Given** the state route, **When** the current `ETag` is sent, **Then** the answer is 304 with no body, and after a new notification, a mark and a delete the next `ETag` differs (AC5).
 - **Given** a node with `HISTORY_CAP=10` and a client whose cursor lies below what the cap kept, **When** it calls `after`, **Then** the answer has `retentionGap` true and lists what remains, and `since` older than `HISTORY_TTL` has it true (AC6).
 - **Given** the same cursor and the same time, **When** REST and GraphQL are called, **Then** the two answers are equal (AC7); a late notification whose `occurredAt` is older than one the client holds is returned by the next `after`.
 - **Given** owners whose slots lie on different masters, **When** the scenarios run for each, **Then** all pass.
 
-**Depends on:** 3.2, 4.4
+**Depends on:** 3.2, 4.5
 
 ### Story 5.2: The smoke load scenario measures the new operations
 
@@ -257,7 +305,7 @@ As an operator, I want the catch-up operations measured under the smoke budget, 
 **Acceptance Criteria:**
 
 - **Given** `tests/Load/scripts/history.js`, **When** the operations `rest_catch_up`, `rest_state`, `rest_state_not_modified`, `gql_catch_up` and `gql_state` are added to its list with their own `op` tags, **Then** each has the p99 threshold of the profile (the budget in `tests/Load/config.json.dist` is read, never changed) and the correctness threshold of the others, and the script lints (`make.ci_static_analysis` load-script lint).
-- **Given** the read owner, **When** an iteration runs, **Then** it reads the state, repeats the call with `If-None-Match` and expects 304 with an empty body, calls `after` with the cursor of the last read page and expects the pages of the cursor, and the same through GraphQL, with checks tagged per operation.
+- **Given** the read owner, **When** an iteration runs, **Then** it reads the state, repeats the call with `If-None-Match` and expects 304 with an empty body, calls `after` with the cursor of the last read page and expects the pages of the cursor, and the same through GraphQL, with checks tagged per operation; the existing page and count operations stay within their budget with the reconcile of story 2.4.
 - **Given** the stack of `make.smoke_load_tests`, **When** it runs, **Then** every new operation passes its threshold and no protected threshold file changes.
 
 **Depends on:** 3.2
@@ -268,13 +316,13 @@ As a reader, I want the feature documented as built, so that a client author can
 
 **Acceptance Criteria:**
 
-- **Given** `docs/streaming-protocol.md`, **When** the section "Catching up a notification client" is added with the algorithm, **Then** it states: store the last `resumeCursor` or `cursor`; on reconnect call `after` or open the stream with `notificationCursor`; with no cursor use `since`, or list once and take `resumeCursor` of the first page; on `410` or `retentionGap` list from scratch; check the digest with `If-None-Match` before a list; close and recreate a browser `EventSource` with the newest cursor instead of relying on its automatic reconnect; the rows for `notificationCursor` in "Opening a stream" and "Answers before a stream opens"; the `cursor` member, the `CatchUp` signal and the frame shape of a replay (stored parameters only).
-- **Given** `docs/notification-history.md`, **When** it is revised, **Then** it describes the two orders and late events, the cursor, the retention signal, the digest, the new keys, the progress mark and what degrades when the consumer is behind, with a worked example of AC1.
+- **Given** `docs/streaming-protocol.md`, **When** the section "Catching up a notification client" is added with the algorithm, **Then** it states: store the last `resumeCursor` or `cursor`; on reconnect call `after` or open the stream with `notificationCursor`; with no cursor use `since`, or list once and take `resumeCursor` of the first page; on `410` or `retentionGap` list from scratch (a `since` older than the TTL cutoff normally reports a gap); check the state route with `If-None-Match` before a list; a cursor covers the types and scope of the stream that produced it, so a client that changes them lists from scratch; a browser `EventSource` that reconnects by itself is safe because `Last-Event-ID` is the starting floor; plus the rows for `notificationCursor` in "Opening a stream" and "Answers before a stream opens", the `cursor` member, the `CatchUp` signal and the frame shape of a replay (stored parameters only).
+- **Given** `docs/notification-history.md`, **When** it is revised, **Then** it describes the two orders and late events, the cursor, the retention signal, the digest on the state route only, the new keys, the progress mark (and that an operator offset reset needs the key deleted), the rolling deploy rule for notifications stored without a key, and a worked example of AC1.
 - **Given** `docs/environment.md`, `docs/operations.md` (the consumer behind, the store down, the wait settings, sizing), `docs/architecture.md`, `docs/requests.http` (the new requests), `README.md` and the ADR index, **When** they are updated, **Then** `make.docs_check` passes and every new variable and metric is named.
 - **Given** `workspace.dsl`, **When** the relationship "reads the owner's notifications for the catch-up of a stream" from the composition root to the Valkey Cluster and the port are added, **Then** `make.validate_architecture_model` passes.
 - **Given** the repository guidance (`CLAUDE.md`, `AGENTS.md`) and the two history skills edited in #17, **When** a sentence names the cursor, the digest or the stream parameter, **Then** it is correct and `make.docs_check` passes; a sentence that says clients resume only with `Last-Event-ID` is corrected.
 
-**Depends on:** 3.2, 4.4
+**Depends on:** 3.2, 4.5
 
 ## Epic 6: Verification
 

@@ -37,37 +37,37 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 ## Risks
 
-1. **Order mismatch.** Resuming "after a cursor" in `occurredAt` order loses a late event for ever. Resolved by a separate arrival order (decision D1).
-2. **Two writers of the sequence after a failover.** Valkey replicates asynchronously; a promoted replica can lack the last second of writes, so a plain counter could hand out a number again. Mitigated by taking the number as the larger of "counter plus one" and the ingest time in milliseconds (D2).
-3. **The live frame races the store.** The consumer stores an event a moment after the stream sees it, so the cursor of a live notification may not exist yet. Mitigated by the progress mark of the consumer and a bounded wait (D9, D10); delivery never waits longer than the wait setting.
-4. **Gap between the store and the node position.** An event the node read but the consumer has not stored is neither in the replay nor live. Closed by waiting until the consumer has committed up to the node position before the replay is read (D8); a stream that cannot wait ends and the client retries.
-5. **Progress mark versus transaction markers.** The consumer position and the tail position must agree on an idle topic whose last offsets are markers; if they cannot, the wait ends in a retry, never in a silent gap. Story 2.5 proves the idle case with a test and records what the client of krafka reports.
-6. **Replay frames carry the stored parameters.** The store keeps type code and allow-listed parameters, not the whole `data`; a replayed frame therefore holds fewer members than the live one (D11).
-7. **Browser `EventSource` reconnects with a stale URL.** Its automatic reconnect sends `Last-Event-ID`, not the new `notificationCursor`. The client algorithm closes and recreates the source (documented in story 5.3).
-8. **Cursor scope leak.** A cursor must reveal nothing of another owner. Mitigated by an unguessable per-owner epoch validated against the owner's own keys, with one answer for every refusal (D4).
-9. **Contract snapshots.** New response members, parameters, a route and a GraphQL query must stay additive; `make.openapi_diff` and `make.graphql_diff` decide.
-10. **Old keys without a sequence.** Notifications stored by #17 before this change have no arrival number. Mitigated by a lazy backfill in the script prelude (D3).
+1. **Order mismatch.** Resuming "after a cursor" in `occurredAt` order loses a late event for ever. Resolved by a separate arrival order, the Kafka id of the record (D1, D2).
+2. **Single partition.** The Kafka id is a per-owner arrival key only while the topic has one partition (ADR 0015, enforced by its partition guard). ADR 0031 states the dependency and what ADR 0029 would need (D2).
+3. **Overlapping consumers.** A zombie member of the consumer group could store an older offset after a newer one. Guarded by raising the retention floor when an out-of-order offset is stored (D2); a two-member group test proves it (story 4.3).
+4. **Gap between the store and the node position.** An event the node read but the consumer has not stored is neither in the replay nor live. Closed by the progress mark `W` (D8, D9): the stream replays up to `min(W, P)` and resumes the live subscription from there through the existing window path, which delivers `(W, P]`; it sends `reset` only when that point lies below the window floor.
+5. **Progress mark versus transaction markers.** The consumer position must pass markers so that `W` reaches `P` on an idle topic. The consumer records `max(committed, position())` after every round and a test with a transactional producer against the real brokers proves the marker case (story 2.8).
+6. **Replay must match like live.** A replay applies the opening request's types and the scope table; the store keeps the event's `projectId` outside the body (D3, D11).
+7. **Rolling deploy.** Old pods run the #17 scripts against keys that new pods extend. The body stays at codec version 1, the extra data lives in same-tag keys, and every script reconciles the index with the sorted set on every call (D3, D19).
+8. **Replay frames carry the stored parameters** (D11).
+9. **Browser `EventSource` reconnects with a stale URL.** A catch-up stream takes `Last-Event-ID` as its starting floor, so the stale `notificationCursor` causes no repeat (D10).
+10. **Cursor scope leak.** Mitigated by an unguessable per-owner epoch validated against the owner's own keys, one answer for every refusal (D4).
+11. **Contract snapshots.** New members, parameters, a route and a GraphQL query must stay additive; `make.openapi_diff` and `make.graphql_diff` decide.
+12. **Notifications of old pods.** Notifications written without an offset are reachable by list, `since` and `after=0` only, and age out within `HISTORY_TTL` (D3).
 
 ## Open questions and their resolutions
 
 > Assumption: catch-up uses its own cursor in arrival order and leaves the #17 `cursor` (score order, newest first) untouched, because one number cannot be both the time order of a list and the arrival order of a feed, and because the #17 contract must stay as it is.
 
-> Assumption: a late event is delivered by `after` because it gets a higher arrival number than the cursor of the client; the #17 rules still decide whether it is stored (older than the TTL, below the trim watermark or over the cap it is refused and is never caught up), and the plan says so in the documentation.
+> Assumption: the arrival key is the Kafka id of the notification's record (offset plus 1), not a counter: the topic has one partition (ADR 0015), so it is strictly increasing per owner on every node, a late event has a higher id, it survives a Valkey failover, and a live frame knows its cursor from its own id. A counter in the ingest script was considered first and dropped: it needs a clock floor against failover and a store lookup (with a wait) for every live frame.
 
-> Assumption: `since` takes the grammar of `occurredAt` (an RFC 3339 time in UTC, `Z` or `+00:00`) so that the one parser of the domain serves both; a client converts its local time.
+> Assumption: a late event is delivered by `after` because its record has a higher offset than the cursor of the client; the #17 rules still decide whether it is stored (older than the TTL, below the trim watermark or over the cap it is refused and never caught up).
 
-> Assumption: `since` and `after` may be given together, and then both filters hold (notifications of the owner that arrived after the cursor and occurred at or after the time, oldest arrival first); this makes the continuation of a `since` query exact. `cursor` of #17 and `after` or `since` exclude each other (422).
+> Assumption: `since` takes the grammar of `occurredAt` (an RFC 3339 time in UTC, `Z` or `+00:00`); `since` and `after` may be given together and then both filters hold; `cursor` of #17 and `after` or `since` exclude each other (422).
 
-> Assumption: a cursor the owner's keys do not know (another owner's, forged, from keys that expired, from the future) is the 410 problem `/problems/cursor-unknown` with one fixed text, on REST, and the code `CURSOR_UNKNOWN` on GraphQL; the client then lists from scratch. A cursor that is known but has lost notifications to the retention gets a 200 answer with `retentionGap` true; both mean "list from scratch if completeness matters".
+> Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 410 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
 
-> Assumption: the stream resume is opt-in through the new parameter `notificationCursor` (query parameter on SSE, WebSocket and the GraphQL subscription), so that an existing client sees no new member and no new latency. `0` means "from the first notification the store keeps".
+> Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor covers the types and the scope of the stream that produced it; a client that changes them lists from scratch.
 
-> Assumption: the stream accepts `notificationCursor` and the Kafka cursor carriers together, and a catch-up stream ignores the Kafka cursor (the carriers are still validated); the types that the history does not keep are live only on such a stream.
+> Assumption: on a catch-up stream `Last-Event-ID` or `lastEventId` is the starting floor of the connection: no frame with a wire id at or below it is written, replayed or live.
 
-> Assumption: the live frames of a catch-up stream carry the cursor as a member `cursor` of the event object, after `data`, so the member appears on every transport without a change of the frame layout; a frame without a stored notification (an event the history refused or does not keep) has no `cursor`.
+> Assumption: the state digest is an `ETag` with `If-None-Match` and `304` on the new `GET /api/notifications/state` only, and the GraphQL query `notificationState` with `unchanged`; the list route carries no `ETag` and never answers `304`, because its page depends on query parameters the digest does not cover.
 
-> Assumption: the state digest is an `ETag` on `GET /api/notifications` and on the new `GET /api/notifications/state`, and the GraphQL query `notificationState` with `ifNoneMatch` answers `unchanged`; the digest covers the epoch, the newest arrival number, the retention floor, a revision counter and the unread count, so a mark, a delete, a new notification and an expiry each change it.
+> Assumption: authentication stays outside; the 410 text is the same for a foreign and a forged cursor and the epoch holds 64 random bits, so a guess costs the rate limit of the gateway, not this service.
 
-> Assumption: authentication stays outside; the 410 answer is the same text for a foreign and a forged cursor and the epoch holds 64 random bits, so a guess costs the gateway's rate limit, not this service.
-
-> Assumption: the live stream and the REST catch-up share one retention rule and one bound: an owner never has more than `HISTORY_CAP` notifications, so a replay is at most 100 notifications and tombstones in at most one script call per page of at most 100.
+> Assumption: an owner holds at most `HISTORY_CAP` notifications, so a replay is at most 100 notifications and tombstones, in pages of at most 100.
