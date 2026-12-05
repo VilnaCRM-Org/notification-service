@@ -99,6 +99,47 @@ async fn a_new_group_reads_from_the_earliest_offset_in_batches_and_resumes_after
     drop(topic);
 }
 
+/// Polls until the position of the source reaches `target`, or panics.
+async fn position_reaches(source: &mut GroupSource, target: u64) -> u64 {
+    for _ in 0..120 {
+        assert_eq!(bounded(source.poll(10)).await.unwrap(), Vec::new());
+        if source.position() == Some(target) {
+            return target;
+        }
+    }
+    panic!("the position stayed at {:?}", source.position());
+}
+
+#[tokio::test]
+async fn the_position_of_an_idle_consumer_passes_the_markers_and_an_aborted_record_to_the_tail() {
+    let topic = TestTopic::create(Cluster::Plain, "group-markers").await;
+    topic
+        .produce_transactions(&numbered("kept", 1), &numbered("aborted", 1))
+        .await;
+    let tail = topic.tail().await;
+    let (mut source, _) = source(topic.settings(), group_of("group-markers"), 10);
+
+    let seen = poll_some(&mut source, 10).await;
+    bounded(source.commit()).await.unwrap();
+    let committed = source.position();
+    let reached = position_reaches(&mut source, tail).await;
+
+    assert_eq!(seen, ["kept-0"]);
+    assert_eq!(
+        tail, 4,
+        "a record, its marker, an aborted record, its marker"
+    );
+    assert_eq!(
+        committed,
+        Some(1),
+        "a commit is the offset after the record"
+    );
+    assert_eq!(reached, tail);
+    drop(source);
+    topic.delete().await;
+    drop(topic);
+}
+
 #[tokio::test]
 async fn a_broker_that_nothing_listens_on_is_unavailable_within_the_request_timeout() {
     let (recorder, _guard) = LogRecorder::install();

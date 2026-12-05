@@ -257,6 +257,50 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// Writes `committed` in a transaction that is committed and then `aborted` in one that is
+    /// aborted, both to partition 0 through a transactional producer, so that the last offsets of
+    /// the topic are a commit marker, an aborted record and an abort marker.
+    pub(crate) async fn produce_transactions(&self, committed: &[String], aborted: &[String]) {
+        let producer = bounded(
+            self.kafka
+                .producer()
+                .linger(Duration::ZERO)
+                .transaction_timeout(Duration::from_secs(60))
+                .delivery_timeout(Duration::from_secs(45))
+                .build_transactional(self.name.as_str()),
+        )
+        .await
+        .unwrap();
+        for (values, commit) in [(committed, true), (aborted, false)] {
+            producer.begin().unwrap();
+            for value in values {
+                let record =
+                    Record::new(self.name.as_str(), value.clone().into_bytes()).partition(0);
+                assert_eq!(bounded(producer.send(record)).await.unwrap().partition, 0);
+            }
+            if commit {
+                bounded(producer.commit()).await.unwrap();
+            } else {
+                bounded(producer.abort()).await.unwrap();
+            }
+        }
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
+    /// The end of partition 0 as the broker reports it: the last stable offset, which is the next
+    /// offset after the last marker once no transaction is open.
+    pub(crate) async fn tail(&self) -> u64 {
+        let partition = krafka::admin::TopicPartition::new(self.name.as_str(), 0);
+        let listed = bounded(self.kafka.admin().list_offsets(
+            [(partition.clone(), krafka::admin::OffsetSpec::Latest)],
+            krafka::admin::ListOffsetsOptions::default().read_committed(true),
+        ))
+        .await
+        .unwrap();
+        u64::try_from(listed[&partition].clone().unwrap().offset).unwrap()
+    }
+
     /// The values of the first `count` records of partition 0, read without a group.
     pub(crate) async fn read(&self, count: usize) -> Vec<String> {
         let consumer = bounded(self.kafka.consumer_without_group().build())

@@ -48,6 +48,7 @@ fn history_adapters(
     HistoryAdapters {
         repository: Arc::new(repository.clone()),
         publisher: Arc::new(RecordingUnreadPublisher::new()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(move || Box::new(source.clone())),
         metrics: Arc::new(StatusMetrics::new(
             Arc::clone(&health),
@@ -197,6 +198,7 @@ fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnr
     adapters.history = Some(HistoryAdapters {
         repository: Arc::new(repository.clone()),
         publisher: Arc::new(publisher.clone()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(|| Box::new(ScriptedEventSource::new())),
         metrics: Arc::new(StatusMetrics::new(
             Arc::clone(&health),
@@ -362,6 +364,7 @@ pub(super) fn exporting_adapters(source: &ScriptedEventSource) -> HistoryAdapter
     HistoryAdapters {
         repository: Arc::new(FakeNotificationRepository::new()),
         publisher: Arc::new(RecordingUnreadPublisher::new()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(move || Box::new(source.clone())),
         metrics: Arc::new(StatusMetrics::new(
             Arc::clone(&health),

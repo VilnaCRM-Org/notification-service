@@ -4,11 +4,13 @@ use std::time::{Duration, UNIX_EPOCH};
 use history_domain::{HistoryError, SourceRecord};
 use test_support::clock::FixedClock;
 use test_support::history::{
-    CallLog, FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
-    ScriptedEventSource, ScriptedWarningBound,
+    CallLog, FakeHistoryProgress, FakeNotificationRepository, RecordingHistoryMetrics,
+    RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound,
 };
+use test_support::log::LogRecorder;
+use tracing::Level;
 
-use super::ConsumeHistory;
+use super::{ConsumeHistory, PROGRESS_COALESCE};
 use crate::settings::HistoryTtl;
 use crate::store::{StoreNotifications, StorePorts, StoreReport, StoreSettings};
 use crate::types::HistoryTypes;
@@ -168,4 +170,214 @@ async fn a_store_that_never_answers_fails_the_round_and_commits_nothing() {
     assert_eq!(report, Err(HistoryError::Unavailable));
     assert_eq!(fixture.source.commits(), 0);
     assert_eq!(fixture.repository.row_count(), 0);
+}
+
+const REFRESH: Duration = Duration::from_secs(1);
+
+struct Reporting {
+    fixture: Fixture,
+    progress: FakeHistoryProgress,
+    warnings: ScriptedWarningBound,
+}
+
+fn reporting() -> Reporting {
+    reporting_with(ScriptedWarningBound::admitting())
+}
+
+fn reporting_with(warnings: ScriptedWarningBound) -> Reporting {
+    let mut fixture = fixture();
+    let progress = FakeHistoryProgress::new();
+    fixture.consumer = fixture.consumer.with_progress(
+        Arc::new(progress.clone()),
+        REFRESH,
+        Arc::new(warnings.clone()),
+    );
+    Reporting {
+        fixture,
+        progress,
+        warnings,
+    }
+}
+
+async fn idle_round(reporting: &mut Reporting) {
+    reporting.fixture.source.push_poll(Ok(Vec::new()));
+    assert_eq!(
+        reporting.fixture.consumer.round().await,
+        Ok(StoreReport::default())
+    );
+}
+
+#[test]
+fn the_coalescing_period_is_100_milliseconds() {
+    assert_eq!(PROGRESS_COALESCE, Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_committed_batch_records_the_position_of_the_source_alone() {
+    let mut reporting = reporting();
+    reporting.fixture.source.set_position(Some(9));
+    reporting
+        .fixture
+        .source
+        .push_poll(Ok(vec![paid(1), paid(2)]));
+
+    let report = reporting.fixture.consumer.round().await;
+
+    assert_eq!(
+        report,
+        Ok(StoreReport {
+            stored: 2,
+            skipped: 0
+        })
+    );
+    assert_eq!(reporting.progress.recorded(), vec![9]);
+    assert_eq!(reporting.fixture.source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_poll_records_the_position_too() {
+    let mut reporting = reporting();
+    reporting.fixture.source.set_position(Some(4));
+
+    idle_round(&mut reporting).await;
+
+    assert_eq!(reporting.progress.recorded(), vec![4]);
+    assert_eq!(reporting.fixture.source.commits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_knows_no_position_records_nothing() {
+    let mut reporting = reporting();
+
+    idle_round(&mut reporting).await;
+
+    assert_eq!(reporting.progress.recorded(), Vec::<u64>::new());
+    assert_eq!(reporting.warnings.asked(), Vec::<(String, String)>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_poll_a_failed_store_and_a_failed_commit_record_nothing() {
+    let mut reporting = reporting();
+    reporting.fixture.source.set_position(Some(3));
+    reporting
+        .fixture
+        .source
+        .push_poll(Err(HistoryError::Unavailable));
+    assert_eq!(
+        reporting.fixture.consumer.round().await,
+        Err(HistoryError::Unavailable)
+    );
+
+    reporting.fixture.repository.set_unavailable(true);
+    reporting.fixture.source.push_poll(Ok(vec![paid(1)]));
+    assert_eq!(
+        reporting.fixture.consumer.round().await,
+        Err(HistoryError::Unavailable)
+    );
+    reporting.fixture.repository.set_unavailable(false);
+
+    reporting.fixture.source.push_poll(Ok(vec![paid(1)]));
+    reporting
+        .fixture
+        .source
+        .push_commit(Err(HistoryError::Unavailable));
+    assert_eq!(
+        reporting.fixture.consumer.round().await,
+        Err(HistoryError::Unavailable)
+    );
+
+    assert_eq!(reporting.progress.recorded(), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_record_neither_fails_the_round_nor_the_commit_and_is_a_counted_warning() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut reporting = reporting_with(ScriptedWarningBound::with_answers([Some(3)]));
+    reporting.progress.set_failing(true);
+    reporting.fixture.source.set_position(Some(8));
+    reporting.fixture.source.push_poll(Ok(vec![paid(1)]));
+
+    let report = reporting.fixture.consumer.round().await;
+
+    assert_eq!(
+        report,
+        Ok(StoreReport {
+            stored: 1,
+            skipped: 0
+        })
+    );
+    assert_eq!(reporting.fixture.source.commits(), 1);
+    assert_eq!(
+        reporting.warnings.asked(),
+        vec![("progress".to_owned(), "record".to_owned())]
+    );
+    let lines = logs.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::WARN);
+    assert_eq!(lines[0].message, "history progress mark was not written");
+    assert_eq!(lines[0].field("suppressed"), Some("3"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bounded_warning_is_left_out_without_failing_anything() {
+    let (logs, _guard) = LogRecorder::install();
+    let mut reporting = reporting_with(ScriptedWarningBound::with_answers([None]));
+    reporting.progress.set_failing(true);
+    reporting.fixture.source.set_position(Some(8));
+
+    idle_round(&mut reporting).await;
+
+    assert_eq!(reporting.warnings.asked().len(), 1);
+    assert_eq!(logs.lines().len(), 0, "a bounded warning writes no line");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_position_is_written_once_per_100_milliseconds_and_the_last_value_wins() {
+    let mut reporting = reporting();
+    reporting.fixture.source.set_position(Some(1));
+    idle_round(&mut reporting).await;
+
+    reporting.fixture.source.set_position(Some(2));
+    tokio::time::advance(PROGRESS_COALESCE.saturating_sub(Duration::from_millis(1))).await;
+    idle_round(&mut reporting).await;
+    assert_eq!(reporting.progress.recorded(), vec![1]);
+
+    reporting.fixture.source.set_position(Some(3));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    idle_round(&mut reporting).await;
+
+    assert_eq!(reporting.progress.recorded(), vec![1, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unchanged_position_is_rewritten_once_per_refresh() {
+    let mut reporting = reporting();
+    reporting.fixture.source.set_position(Some(5));
+    idle_round(&mut reporting).await;
+
+    tokio::time::advance(REFRESH.saturating_sub(Duration::from_millis(1))).await;
+    idle_round(&mut reporting).await;
+    assert_eq!(reporting.progress.recorded(), vec![5]);
+
+    tokio::time::advance(Duration::from_millis(1)).await;
+    idle_round(&mut reporting).await;
+    assert_eq!(reporting.progress.recorded(), vec![5, 5]);
+
+    idle_round(&mut reporting).await;
+    assert_eq!(reporting.progress.recorded(), vec![5, 5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_write_counts_as_an_attempt_so_a_down_mark_is_tried_at_the_same_pace() {
+    let mut reporting = reporting();
+    reporting.progress.set_failing(true);
+    reporting.fixture.source.set_position(Some(5));
+    idle_round(&mut reporting).await;
+    idle_round(&mut reporting).await;
+    assert_eq!(reporting.warnings.asked().len(), 1);
+
+    tokio::time::advance(REFRESH).await;
+    idle_round(&mut reporting).await;
+
+    assert_eq!(reporting.warnings.asked().len(), 2);
 }

@@ -117,6 +117,7 @@ fn adapters() -> HistoryAdapters {
     HistoryAdapters {
         repository: Arc::new(FakeNotificationRepository::new()),
         publisher: Arc::new(RecordingUnreadPublisher::new()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(|| Box::new(ScriptedEventSource::new())),
         metrics: Arc::new(StatusMetrics::new(
             Arc::clone(&health),
@@ -157,6 +158,7 @@ fn the_disabled_history_is_the_one_wire_builds_without_adapters() {
 fn an_enabled_history_has_operations_and_a_background_that_carry_the_settings() {
     let config = config(HistoryArgs {
         batch_max_records: Some("12".to_owned()),
+        progress_refresh: Some("250ms".to_owned()),
         ..HistoryArgs::default()
     });
 
@@ -165,6 +167,7 @@ fn an_enabled_history_has_operations_and_a_background_that_carry_the_settings() 
     assert!(history.api.operations.is_some());
     let background = history.background.unwrap();
     assert_eq!(background.batch_max, 12);
+    assert_eq!(background.progress_refresh, Duration::from_millis(250));
     assert_eq!(background.retry_delay, Duration::from_secs(3));
     assert_eq!(history.api.status.status().state, HistoryState::Starting);
 }

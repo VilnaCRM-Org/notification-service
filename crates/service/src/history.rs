@@ -22,12 +22,14 @@ use history_application::{
     HistoryApi, HistoryOperations, StoreNotifications, StorePorts, StoreSettings, UnreadNotifier,
 };
 use history_domain::{
-    EventSource, HistoryMetrics, HistoryStatusSource as _, NotificationRepository, UnreadPublisher,
+    EventSource, HistoryMetrics, HistoryProgress, HistoryStatusSource as _, NotificationRepository,
+    UnreadPublisher,
 };
 use history_infrastructure::kafka::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
 use history_infrastructure::warning::Bound;
 use history_infrastructure::{
-    GroupSource, PrometheusHistoryMetrics, UnreadProducer, ValkeyLink, ValkeyNotificationRepository,
+    GroupSource, PrometheusHistoryMetrics, UnreadProducer, ValkeyLink,
+    ValkeyNotificationRepository, ValkeyProgress,
 };
 use shared_domain::Clock;
 use shared_infrastructure::clock::SystemClock;
@@ -76,6 +78,8 @@ pub struct HistoryAdapters {
     pub publisher: Arc<dyn UnreadPublisher>,
     /// Starts the readers of the consumer group.
     pub source: SourceFactory,
+    /// The progress mark of the consumer group, which the consumer writes after every round.
+    pub progress: Arc<dyn HistoryProgress>,
     /// The metrics of the history; the adapters report to them, and [`StatusMetrics`] keeps
     /// `health` up to date from them.
     pub metrics: Arc<dyn HistoryMetrics>,
@@ -179,6 +183,7 @@ pub fn connect(
     Ok(HistoryAdapters {
         repository: Arc::<ValkeyNotificationRepository>::clone(&repository),
         publisher: Arc::new(publisher),
+        progress: progress_mark(config, valkey)?,
         source: SourceFactory::new(move || {
             Box::new(
                 GroupSource::new(
@@ -196,6 +201,20 @@ pub fn connect(
         store_timeout: valkey.command_timeout.saturating_mul(batch_max.get()),
         probe: Some(repository),
     })
+}
+
+/// The progress mark of the consumer group, over a link of its own so that a slow store call never
+/// holds up the mark.
+fn progress_mark(
+    config: &Config,
+    valkey: &ValkeySettings,
+) -> Result<Arc<dyn HistoryProgress>, BootstrapError> {
+    let link = ValkeyLink::new(&valkey.urls, valkey.connect_timeout, valkey.command_timeout)?;
+    Ok(Arc::new(ValkeyProgress::new(
+        link,
+        &config.history.consumer_group,
+        config.history.progress_refresh.get(),
+    )))
 }
 
 /// The `KAFKA_*` settings of the node as the settings of the history adapters, which keep a copy
@@ -306,6 +325,8 @@ pub fn wire(adapters: Option<HistoryAdapters>, config: &Config, clock: &Arc<dyn 
             source: adapters.source,
             store,
             batch_max: usize::try_from(settings.batch_max.get()).unwrap_or(usize::MAX),
+            progress: adapters.progress,
+            progress_refresh: settings.progress_refresh.get(),
             retry_delay: config.streams.retry_delay,
             health: adapters.health,
             probe: adapters.probe,

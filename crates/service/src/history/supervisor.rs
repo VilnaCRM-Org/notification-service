@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use history_application::{ConsumeHistory, StoreNotifications};
-use history_domain::WarningBound as _;
+use history_domain::{HistoryProgress, WarningBound as _};
 use history_infrastructure::ValkeyNotificationRepository;
 use history_infrastructure::warning::Bound;
 use tokio::task::{JoinHandle, JoinSet};
@@ -33,6 +33,10 @@ pub struct HistoryBackground {
     pub store: StoreNotifications,
     /// The most records one round reads (`HISTORY_BATCH_MAX_RECORDS`).
     pub batch_max: usize,
+    /// The progress mark the consumer publishes its position to after every round.
+    pub progress: Arc<dyn HistoryProgress>,
+    /// How often an unchanged position is rewritten (`HISTORY_PROGRESS_REFRESH`).
+    pub progress_refresh: Duration,
     /// The pause after a failed round or a dead loop (`KAFKA_RETRY_DELAY`).
     pub retry_delay: Duration,
     /// The readiness the status route reports.
@@ -68,6 +72,8 @@ impl HistoryBackground {
             source: self.source,
             store: self.store,
             batch_max: self.batch_max,
+            progress: self.progress,
+            progress_refresh: self.progress_refresh,
             restart: restart.clone(),
         });
         tasks.spawn(supervise(CONSUMER, restart, stop.clone(), {
@@ -96,6 +102,8 @@ struct ConsumerParts {
     source: SourceFactory,
     store: StoreNotifications,
     batch_max: usize,
+    progress: Arc<dyn HistoryProgress>,
+    progress_refresh: Duration,
     restart: Restart,
 }
 
@@ -126,7 +134,12 @@ where
 async fn consume(parts: Arc<ConsumerParts>, mut stop: Stop) {
     let health = &parts.restart.health;
     let mut consumer =
-        ConsumeHistory::new(parts.source.make(), parts.store.clone(), parts.batch_max);
+        ConsumeHistory::new(parts.source.make(), parts.store.clone(), parts.batch_max)
+            .with_progress(
+                Arc::clone(&parts.progress),
+                parts.progress_refresh,
+                Arc::<Bound>::clone(&parts.restart.warnings),
+            );
     // Not running until a round has succeeded: a consumer that fails every round (or dies at every
     // start) must hold the gauge at 0, or the alert on it would never get past its `for` window.
     loop {
