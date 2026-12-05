@@ -98,6 +98,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 
@@ -322,6 +323,10 @@ impl EventSource for Tracked {
 
     async fn commit(&mut self) -> Result<(), HistoryError> {
         self.inner.commit().await
+    }
+
+    fn position(&self) -> Option<u64> {
+        self.inner.position()
     }
 }
 

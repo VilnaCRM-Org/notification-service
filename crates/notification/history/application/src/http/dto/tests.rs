@@ -160,6 +160,8 @@ fn notification() -> Notification {
         occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
         parameters: parameters(),
         read: true,
+        event_id: None,
+        project_id: None,
     }
 }
 
@@ -339,6 +341,8 @@ fn the_example_of_the_document_is_a_notification_as_the_service_writes_it() {
         )
         .unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     };
 
     assert_eq!(

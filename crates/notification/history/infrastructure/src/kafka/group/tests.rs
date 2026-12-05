@@ -188,7 +188,178 @@ async fn a_record_without_a_value_is_handed_out_without_one() {
         }
     }
 
-    assert_eq!(seen, [SourceRecord { value: None }]);
+    assert_eq!(
+        seen,
+        [SourceRecord {
+            value: None,
+            offset: 0
+        }]
+    );
+}
+
+/// The offsets of `records`.
+fn offsets(records: &[SourceRecord]) -> Vec<u64> {
+    records.iter().map(|record| record.offset).collect()
+}
+
+/// Polls until a poll returns records and answers them whole.
+async fn poll_records(source: &mut GroupSource, max: usize) -> Vec<SourceRecord> {
+    for _ in 0..20 {
+        let records = bounded_test(source.poll(max)).await.unwrap();
+        if !records.is_empty() {
+            return records;
+        }
+    }
+    panic!("the group read nothing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_records_of_every_batch_carry_the_offsets_in_order() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut source, _) = source(&broker);
+
+    let first = poll_records(&mut source, 2).await;
+    bounded_test(source.commit()).await.unwrap();
+    let second = poll_records(&mut source, 10).await;
+
+    assert_eq!(offsets(&first), [0, 1]);
+    assert_eq!(offsets(&second), [2, 3, 4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_is_read_again_carries_the_same_offsets() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2"]).await;
+    let (mut source, _) = source(&broker);
+
+    let first = poll_records(&mut source, 3).await;
+    let again = poll_records(&mut source, 3).await;
+
+    assert_eq!(offsets(&first), [0, 1, 2]);
+    assert_eq!(first, again);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_position_is_the_committed_offset_and_an_uncommitted_batch_does_not_move_it() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1", "r2", "r3", "r4"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(source.position(), None, "nothing was polled");
+
+    assert_eq!(offsets(&poll_records(&mut source, 3).await), [0, 1, 2]);
+    let pending = source.position();
+    bounded_test(source.commit()).await.unwrap();
+    let committed = source.position();
+    assert_eq!(offsets(&poll_records(&mut source, 1).await), [3]);
+    let pending_again = source.position();
+    bounded_test(source.commit()).await.unwrap();
+    let after_second = source.position();
+
+    assert!(pending.unwrap_or(0) == 0, "{pending:?}");
+    assert_eq!(committed, Some(3));
+    assert_eq!(pending_again, Some(3));
+    assert_eq!(after_second, Some(4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_poll_after_the_last_commit_leaves_the_position_at_the_tail() {
+    let broker = Broker::start();
+    broker.produce(&["r0", "r1"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(offsets(&poll_records(&mut source, 10).await), [0, 1]);
+    bounded_test(source.commit()).await.unwrap();
+
+    let empty = bounded_test(source.poll(10)).await.unwrap();
+
+    assert_eq!(empty, Vec::new());
+    assert_eq!(source.position(), Some(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_topic_has_the_position_zero_after_an_empty_poll() {
+    let broker = Broker::start();
+    let (mut source, _) = source(&broker);
+
+    for _ in 0..3 {
+        bounded_test(source.poll(10)).await.unwrap();
+    }
+
+    assert_eq!(source.position(), Some(0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_session_keeps_the_last_known_position() {
+    let broker = Broker::start();
+    broker.produce(&["r0"]).await;
+    let (mut source, _) = source(&broker);
+    assert_eq!(offsets(&poll_records(&mut source, 10).await), [0]);
+    bounded_test(source.commit()).await.unwrap();
+    broker.fake.crash(0);
+
+    let (failed, _) = poll_until_it_fails(&mut source).await;
+
+    assert_eq!(failed, Err(HistoryError::Unavailable));
+    assert_eq!(source.position(), Some(1));
+}
+
+#[test]
+fn the_position_of_the_progress_is_the_lowest_finished_offset_of_the_assigned_partitions() {
+    let known = Progress {
+        assigned: BTreeSet::from([0, 1]),
+        finished: BTreeMap::from([(0, 9), (1, 4), (2, 1)]),
+        ..Progress::default()
+    };
+
+    assert_eq!(known.position(), Some(4));
+}
+
+#[test]
+fn the_position_of_the_progress_is_unknown_while_nothing_or_a_partition_is_finished() {
+    let none = Progress::default();
+    let one_missing = Progress {
+        assigned: BTreeSet::from([0, 1]),
+        finished: BTreeMap::from([(0, 9)]),
+        ..Progress::default()
+    };
+    let negative = Progress {
+        assigned: BTreeSet::from([0, 1]),
+        finished: BTreeMap::from([(0, 9), (1, -1)]),
+        ..Progress::default()
+    };
+
+    assert_eq!(none.position(), None, "nothing is assigned");
+    assert_eq!(one_missing.position(), None, "partition 1 has none");
+    assert_eq!(negative.position(), None, "a negative offset is none");
+}
+
+#[test]
+fn an_empty_poll_that_passed_markers_moves_the_finished_offset_to_the_position() {
+    let mut progress = Progress::default();
+    progress.observe([(0, Some(9), Some(4))], &BTreeMap::new());
+    assert_eq!(progress.position(), Some(4));
+
+    progress.observe([(0, Some(9), Some(9))], &BTreeMap::new());
+
+    assert_eq!(progress.position(), Some(9));
+}
+
+#[test]
+fn a_pending_batch_does_not_move_the_finished_offset_and_a_commit_moves_it_to_the_batch_end() {
+    let mut progress = Progress::default();
+    progress.observe([(0, Some(9), Some(4))], &BTreeMap::new());
+    let pending = BTreeMap::from([(0, Span { first: 6, next: 8 })]);
+
+    progress.observe([(0, Some(9), Some(8))], &pending);
+    let while_pending = progress.position();
+    progress.commit([(0, 8)]);
+
+    assert_eq!(
+        while_pending,
+        Some(4),
+        "the markers before the batch are not passed"
+    );
+    assert_eq!(progress.position(), Some(8));
 }
 
 fn lags(metrics: &RecordingHistoryMetrics) -> Vec<u64> {
@@ -466,6 +637,7 @@ fn progress(
         assigned: assigned.iter().copied().collect(),
         ends: ends.iter().copied().collect(),
         committed: committed.iter().copied().collect(),
+        finished: BTreeMap::new(),
     }
 }
 

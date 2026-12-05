@@ -70,6 +70,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 

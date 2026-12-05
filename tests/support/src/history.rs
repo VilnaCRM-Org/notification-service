@@ -386,6 +386,7 @@ struct SourceState {
     commits: VecDeque<Result<(), HistoryError>>,
     requested: Vec<usize>,
     committed: usize,
+    position: Option<u64>,
 }
 
 /// An [`EventSource`] that answers from a script of polls and a script of commits. A poll with an
@@ -408,6 +409,11 @@ impl ScriptedEventSource {
     /// Queues the answer of the next commit.
     pub fn push_commit(&self, answer: Result<(), HistoryError>) {
         locked(&self.0).commits.push_back(answer);
+    }
+
+    /// Sets the value that [`EventSource::position`] answers; `None` is a source that knows none.
+    pub fn set_position(&self, position: Option<u64>) {
+        locked(&self.0).position = position;
     }
 
     /// The `max_records` of every poll so far.
@@ -441,6 +447,10 @@ impl EventSource for ScriptedEventSource {
         let mut state = locked(&self.0);
         state.committed = state.committed.saturating_add(1);
         state.commits.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn position(&self) -> Option<u64> {
+        locked(&self.0).position
     }
 }
 

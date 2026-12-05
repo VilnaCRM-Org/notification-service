@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history_domain::{
-    HistoryCursor, HistoryError, HistoryMetrics, InvalidValue, Notification,
+    HistoryCursor, HistoryError, HistoryMetrics, InvalidValue, MAX_SYNC_KEY, Notification,
     NotificationRepository, OccurredAt, OwnerId, ParameterValue, Parameters, SkipReason,
     SourceRecord, StoreOutcome,
 };
@@ -184,7 +184,7 @@ impl StoreNotifications {
         // An event from 2109 on has no score (decision D9), so it is no valid record.
         HistoryCursor::from_score(envelope.occurred_at.unix_millis(), 0)
             .map_err(|_unscorable| SkipReason::Invalid)?;
-        Ok(notification(envelope, parameters))
+        Ok(notification(envelope, parameters, record.offset))
     }
 }
 
@@ -203,7 +203,7 @@ fn count_new(outcomes: &[StoreOutcome]) -> usize {
         .count()
 }
 
-fn notification(envelope: Envelope, parameters: Parameters) -> Notification {
+fn notification(envelope: Envelope, parameters: Parameters, offset: u64) -> Notification {
     Notification {
         id: envelope.id,
         owner: envelope.owner,
@@ -211,6 +211,10 @@ fn notification(envelope: Envelope, parameters: Parameters) -> Notification {
         occurred_at: envelope.occurred_at,
         parameters,
         read: false,
+        // The Kafka id is the offset plus one (decision D2); one that no cursor can carry gives no
+        // key, and the notification is then stored without a key like any older one.
+        event_id: offset.checked_add(1).filter(|id| *id <= MAX_SYNC_KEY),
+        project_id: envelope.project,
     }
 }
 

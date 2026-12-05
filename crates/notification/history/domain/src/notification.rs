@@ -13,7 +13,7 @@ use crate::value_object::type_code::TypeCode;
 ///
 /// A stable type code and the few parameters the client needs to write the sentence; the service
 /// renders no text. `Debug` shows the id, the type code, the time and the
-/// read flag, and never the owner or a parameter value.
+/// read flag, and never the owner, the project or a parameter value.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notification {
     /// The id of the envelope that made the notification.
@@ -28,6 +28,12 @@ pub struct Notification {
     pub parameters: Parameters,
     /// Whether the owner marked the notification read.
     pub read: bool,
+    /// The Kafka id of the record that made the notification, `offset + 1`: the arrival key of
+    /// the catch-up (decision D2). `None` for a notification built without a record.
+    pub event_id: Option<u64>,
+    /// The `projectId` of the envelope, when it has one (decision D9). It is kept next to the
+    /// body in the store, never in it.
+    pub project_id: Option<OwnerId>,
 }
 
 impl fmt::Debug for Notification {

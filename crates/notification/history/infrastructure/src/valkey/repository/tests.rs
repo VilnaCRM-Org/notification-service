@@ -25,6 +25,8 @@ fn notification(owner: &str, id: u128, at: &str) -> Notification {
         occurred_at: OccurredAt::parse(at.to_owned()).unwrap(),
         parameters: Parameters::new(BTreeMap::new()).unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 

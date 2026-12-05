@@ -21,6 +21,8 @@ fn body(at: &str) -> Vec<u8> {
         occurred_at: OccurredAt::parse(at.to_owned()).unwrap(),
         parameters: Parameters::new(BTreeMap::new()).unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     })
 }
 

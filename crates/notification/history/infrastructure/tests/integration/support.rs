@@ -37,6 +37,8 @@ pub(crate) fn notification(owner_name: &str, number: u128, at: &str) -> Notifica
         )]))
         .unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 

@@ -80,6 +80,8 @@ fn notification(owner: &str, number: u128) -> Notification {
         occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
         parameters: Parameters::default(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 

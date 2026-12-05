@@ -63,6 +63,10 @@ struct Progress {
     ends: BTreeMap<PartitionId, Offset>,
     /// The offset after the last commit, or where the uncommitted batch starts, per partition.
     committed: BTreeMap<PartitionId, Offset>,
+    /// The offset up to which the consumer finished, per partition: what the last commit wrote, or
+    /// the position after a poll that left no batch pending. It does not move while a batch is
+    /// pending, so it never exceeds the end of the last committed batch then.
+    finished: BTreeMap<PartitionId, Offset>,
 }
 
 impl Progress {
@@ -84,12 +88,31 @@ impl Progress {
             if let Some(committed) = start.or(position) {
                 self.committed.insert(partition, committed);
             }
+            if let Some(position) = position.filter(|_position| start.is_none()) {
+                self.finished.insert(partition, position);
+            }
         }
     }
 
     /// Takes the commit of `offsets`, `(partition, next offset)` pairs.
     fn commit(&mut self, offsets: impl IntoIterator<Item = (PartitionId, Offset)>) {
-        self.committed.extend(offsets);
+        for (partition, next) in offsets {
+            self.committed.insert(partition, next);
+            self.finished.insert(partition, next);
+        }
+    }
+
+    /// How far the consumer finished: the lowest finished offset over the assigned partitions.
+    /// It is `None` while nothing is assigned or an assigned partition has none yet, so that the
+    /// caller keeps its last known value.
+    fn position(&self) -> Option<u64> {
+        let finished = self
+            .assigned
+            .iter()
+            .map(|partition| self.finished.get(partition).copied())
+            .collect::<Option<Vec<Offset>>>()?;
+        let lowest = finished.into_iter().min()?;
+        u64::try_from(lowest).ok()
     }
 
     /// The partitions that this session has seen, assigned or not.
@@ -130,6 +153,8 @@ pub struct GroupSource {
     /// The partitions that a session of this source has seen, kept across sessions so that the lag is
     /// known while a new session has no partition yet.
     known: Vec<PartitionId>,
+    /// The last position that a session knew, kept across sessions and failed calls.
+    position: Option<u64>,
 }
 
 impl fmt::Debug for GroupSource {
@@ -172,6 +197,7 @@ impl GroupSource {
             metrics,
             session: None,
             known: Vec::new(),
+            position: None,
         }
     }
 
@@ -261,6 +287,7 @@ impl GroupSource {
             .into_iter()
             .map(|record| SourceRecord {
                 value: record.value.map(Vec::from),
+                offset: u64::try_from(record.offset).unwrap_or_default(),
             })
             .collect())
     }
@@ -307,6 +334,7 @@ impl GroupSource {
         if let Some(seen) = seen.filter(|seen| !seen.is_empty()) {
             self.known = seen;
         }
+        self.remember_position();
         Ok(fetched)
     }
 
@@ -332,7 +360,17 @@ impl GroupSource {
         session.progress.commit(committed);
         session.uncommitted.clear();
         report(self.metrics.as_ref(), session.progress.behind());
+        self.remember_position();
         Ok(())
+    }
+
+    /// Takes the position of the session when it knows one; otherwise the last one stays.
+    fn remember_position(&mut self) {
+        let known = self
+            .session
+            .as_ref()
+            .and_then(|session| session.progress.position());
+        self.position = known.or(self.position);
     }
 }
 
@@ -533,6 +571,10 @@ impl EventSource for GroupSource {
             self.discard();
             self.connector.failed(failure, "commit")
         })
+    }
+
+    fn position(&self) -> Option<u64> {
+        self.position
     }
 }
 

@@ -179,6 +179,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 
@@ -312,6 +313,7 @@ async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
             )
             .into_bytes(),
         ),
+        offset: 0,
     };
 
     let background = wire(Some(adapters), &config, &clock()).background.unwrap();

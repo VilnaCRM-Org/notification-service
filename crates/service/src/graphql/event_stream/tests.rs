@@ -681,6 +681,8 @@ fn history_with_two_unread() -> (
             occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
             parameters: Parameters::default(),
             read: false,
+            event_id: None,
+            project_id: None,
         });
     }
     let publisher = RecordingUnreadPublisher::new();

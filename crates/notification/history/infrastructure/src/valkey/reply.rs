@@ -104,6 +104,8 @@ fn stored(
             occurred_at: body.occurred_at,
             parameters: body.parameters,
             read: !unread,
+            event_id: None,
+            project_id: None,
         },
     })
 }

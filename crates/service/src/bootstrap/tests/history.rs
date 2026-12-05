@@ -20,6 +20,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 
@@ -187,6 +188,8 @@ fn router_with_two_unread() -> (Router, FakeNotificationRepository, RecordingUnr
                 .unwrap(),
             parameters: history_domain::Parameters::default(),
             read: false,
+            event_id: None,
+            project_id: None,
         });
     }
     let health = Arc::new(HistoryHealth::enabled());

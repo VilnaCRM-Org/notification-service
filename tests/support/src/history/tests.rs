@@ -31,6 +31,8 @@ fn notification(owner_name: &str, id: u128, at: &str) -> Notification {
         )]))
         .unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 
@@ -253,7 +255,10 @@ fn the_store_fails_after_the_set_number_of_calls_and_logs_every_call() {
 fn the_source_answers_its_script_and_counts_commits() {
     let mut source = ScriptedEventSource::new();
     let handle = source.clone();
-    handle.push_poll(Ok(vec![SourceRecord { value: None }]));
+    handle.push_poll(Ok(vec![SourceRecord {
+        value: None,
+        offset: 0,
+    }]));
     handle.push_poll(Err(HistoryError::Unavailable));
     handle.push_commit(Err(HistoryError::Unavailable));
 
@@ -263,6 +268,18 @@ fn the_source_answers_its_script_and_counts_commits() {
     assert_eq!(block_on(source.commit()), Ok(()));
     assert_eq!(handle.requested(), [5, 7]);
     assert_eq!(handle.commits(), 2);
+}
+
+#[test]
+fn the_source_answers_the_position_that_it_was_given() {
+    let source = ScriptedEventSource::new();
+    let handle = source.clone();
+
+    assert_eq!(source.position(), None);
+    handle.set_position(Some(12));
+    assert_eq!(source.position(), Some(12));
+    handle.set_position(None);
+    assert_eq!(source.position(), None);
 }
 
 #[test]
