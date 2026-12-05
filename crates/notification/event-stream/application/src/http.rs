@@ -4,6 +4,7 @@
 //! It also holds the subscriptions that read every connection by position: from the window, from
 //! a Kafka replay below it, then live, and the session and the pump of a WebSocket connection.
 
+pub mod catch_up;
 pub mod dto;
 pub mod frame;
 pub mod handler;

@@ -11,6 +11,7 @@ pub mod value_object;
 
 pub use error::{InvalidCatchUpCursor, InvalidCursor, InvalidEvent};
 pub use event::StoredEvent;
+pub use port::catch_up_metrics::{CatchUpFrame, CatchUpMetrics, CatchUpOutcome, NoCatchUpMetrics};
 pub use port::metrics::{NoMetrics, ReadOperation, StreamMetrics, Transport};
 pub use port::owner_notifications::{
     NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, ReplayedEvent,

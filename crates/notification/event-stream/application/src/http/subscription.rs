@@ -419,6 +419,13 @@ impl Subscription {
         self.floor
     }
 
+    /// The floor of the window of this node: the lowest cursor it serves completely. The catch-up
+    /// feed compares the history progress with it (decision D8).
+    #[must_use]
+    pub fn window_start(&self) -> Cursor {
+        self.window.start()
+    }
+
     /// The error chain of the read that ended the replay, once a step returned
     /// [`EndReason::TopicFailed`]; the transports write it in `replay failed` (NFR-15).
     #[must_use]

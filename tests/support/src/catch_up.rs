@@ -9,6 +9,8 @@
 //! The double is a shared handle: a clone sees the same state, so a test keeps a clone after it
 //! hands the double to the code under test.
 
+pub mod metrics;
+
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;

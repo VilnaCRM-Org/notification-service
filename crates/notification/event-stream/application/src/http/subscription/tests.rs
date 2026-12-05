@@ -2121,3 +2121,18 @@ async fn rewind_above_the_hub_position_waits_for_the_tail_like_the_cursor_of_a_r
     observe(&node, 1_010);
     assert_eq!(ids(&mut subscription, 5).await, all(1_006..=1_010));
 }
+
+// ----- window_start ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_window_start_is_the_floor_of_the_window_and_follows_its_eviction() {
+    let node = Node::started(1_000, Arc::new(StaticTopic::empty()), REPLAY, HUB, 2);
+    let subscription = node.open(&["a"], None);
+    assert_eq!(subscription.window_start(), Cursor::new(1_000));
+
+    for id in 1_001..=1_004 {
+        node.pass(id, "a");
+    }
+
+    assert_eq!(subscription.window_start(), Cursor::new(1_002));
+}

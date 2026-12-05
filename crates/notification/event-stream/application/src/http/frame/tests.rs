@@ -162,6 +162,7 @@ fn hand_built(json: &'static str) -> Frame {
     Frame {
         sequence: Sequence::new(5).unwrap(),
         event_type: EventType::new("order.paid".to_owned()).unwrap(),
+        user: None,
         sse: axum::body::Bytes::new(),
         json: Utf8Bytes::from_static(json),
         graphql: std::sync::OnceLock::new(),
@@ -237,4 +238,126 @@ fn error_json_is_byte_equal_to_serde_json_for_every_reason_of_the_protocol(#[cas
     let expected = serde_json::to_string(&ErrorFrame { error: reason }).unwrap();
 
     assert_eq!(error_json(reason), expected);
+}
+
+// ----- the frames of a catch-up (decisions D10 and D11) -----------------------------------------
+
+fn cursor(key: u64) -> event_stream_domain::CatchUpCursor {
+    event_stream_domain::CatchUpCursor::at(
+        &event_stream_domain::CatchUpEpoch::new("0123456789abcdef".to_owned()).unwrap(),
+        key,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_frame_names_the_user_of_its_event() {
+    let event = event_stream_domain::StoredEvent {
+        scope: test_support::fixture::scope(Some("u1"), None),
+        ..stored_event(1, "a", EVENT_JSON)
+    };
+
+    assert_eq!(
+        Frame::encode(&event)
+            .user()
+            .map(event_stream_domain::ScopeId::as_str),
+        Some("u1")
+    );
+    assert!(
+        Frame::encode(&stored_event(1, "a", EVENT_JSON))
+            .user()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_cursor_is_the_last_member_of_the_event_object_in_both_transports() {
+    let frame = Frame::encode(&stored_event(1_043, "user.created", EVENT_JSON));
+
+    let with = frame.with_cursor(&cursor(1_043));
+
+    let object = EVENT_JSON.strip_suffix('}').unwrap();
+    let expected = format!(r#"{object},"cursor":"n1.0123456789abcdef.1043"}}"#);
+    assert_eq!(
+        with.sse().as_ref(),
+        format!("id: 1043\nevent: user.created\ndata: {expected}\n\n").as_bytes()
+    );
+    assert_eq!(
+        with.json().as_str(),
+        format!(r#"{{"id":"1043","type":"user.created","data":{expected}}}"#)
+    );
+    let parsed: Value = serde_json::from_str(with.json().as_str()).unwrap();
+    assert_eq!(parsed["data"]["cursor"], "n1.0123456789abcdef.1043");
+    assert_eq!(with.sequence(), frame.sequence());
+    assert_eq!(with.event_type(), frame.event_type());
+    assert_eq!(with.id(), "1043");
+    assert_eq!(
+        with.graphql_data(),
+        &async_graphql::Value::from_json(parsed["data"].clone()).unwrap()
+    );
+    assert!(!frame.json().as_str().contains("cursor"));
+}
+
+#[test]
+fn a_cursor_goes_into_an_empty_event_object_without_a_comma() {
+    let frame = Frame::encode(&stored_event(7, "a", "{}"));
+
+    let with = frame.with_cursor(&cursor(7));
+
+    assert_eq!(
+        with.json().as_str(),
+        r#"{"id":"7","type":"a","data":{"cursor":"n1.0123456789abcdef.7"}}"#
+    );
+}
+
+#[test]
+fn a_frame_that_is_not_in_the_shape_of_encode_gets_no_cursor() {
+    let frame = Frame {
+        sse: axum::body::Bytes::from_static(b"garbage"),
+        ..hand_built("not a frame")
+    };
+
+    let with = frame.with_cursor(&cursor(1));
+
+    assert_eq!(with.sse().as_ref(), b"garbage");
+    assert_eq!(with.json().as_str(), "not a frame");
+}
+
+#[test]
+fn a_frame_whose_event_is_no_object_is_left_as_it_is() {
+    let frame = Frame::encode(&stored_event(1, "a", "[1]"));
+
+    let with = frame.with_cursor(&cursor(1));
+
+    assert_eq!(with.json().as_str(), frame.json().as_str());
+    assert_eq!(with.sse(), frame.sse());
+}
+
+#[test]
+fn a_replayed_frame_is_built_like_any_frame_with_the_stored_parameters() {
+    let event = event_stream_domain::ReplayedEvent {
+        wire_id: Sequence::new(12).unwrap(),
+        id: uuid::Uuid::from_u128(9),
+        event_type: EventType::new("order.paid".to_owned()).unwrap(),
+        occurred_at: "2026-12-05T10:00:00.250Z".to_owned(),
+        parameters: r#"{"orderNumber":5}"#.to_owned(),
+        project: Some(event_stream_domain::ScopeId::new("p1".to_owned()).unwrap()),
+        cursor: cursor(12),
+    };
+    let owner = event_stream_domain::ScopeId::new("u1".to_owned()).unwrap();
+
+    let frame = Frame::replayed(&event, &owner);
+
+    let expected = r#"{"id":"00000000-0000-0000-0000-000000000009","type":"order.paid","occurredAt":"2026-12-05T10:00:00.250Z","data":{"orderNumber":5},"cursor":"n1.0123456789abcdef.12"}"#;
+    assert_eq!(
+        frame.sse().as_ref(),
+        format!("id: 12\nevent: order.paid\ndata: {expected}\n\n").as_bytes()
+    );
+    assert_eq!(frame.id(), "12");
+    assert_eq!(
+        frame.user().map(event_stream_domain::ScopeId::as_str),
+        Some("u1")
+    );
+    let parsed: Value = serde_json::from_str(expected).unwrap();
+    assert_eq!(parsed["data"]["orderNumber"], 5);
 }
