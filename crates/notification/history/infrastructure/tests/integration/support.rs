@@ -288,13 +288,27 @@ impl TestTopic {
         drop(producer);
     }
 
-    /// The end of partition 0 as the broker reports it: the last stable offset, which is the next
-    /// offset after the last marker once no transaction is open.
+    /// The end of partition 0 once no transaction is open: the last stable offset, which is the
+    /// next offset after the last marker. A transaction's commit or abort returns before the
+    /// broker has written its marker, so the last stable offset is read until it equals the high
+    /// watermark; the wait ends at the limit of [`bounded`], never on a sleep that guesses.
     pub(crate) async fn tail(&self) -> u64 {
+        loop {
+            let stable = self.end_offset(true).await;
+            if stable == self.end_offset(false).await {
+                return stable;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The end of partition 0 as the broker reports it, to the last stable offset or to the
+    /// high watermark.
+    async fn end_offset(&self, read_committed: bool) -> u64 {
         let partition = krafka::admin::TopicPartition::new(self.name.as_str(), 0);
         let listed = bounded(self.kafka.admin().list_offsets(
             [(partition.clone(), krafka::admin::OffsetSpec::Latest)],
-            krafka::admin::ListOffsetsOptions::default().read_committed(true),
+            krafka::admin::ListOffsetsOptions::default().read_committed(read_committed),
         ))
         .await
         .unwrap();

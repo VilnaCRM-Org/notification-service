@@ -116,7 +116,7 @@ async fn the_position_of_an_idle_consumer_passes_the_markers_and_an_aborted_reco
     topic
         .produce_transactions(&numbered("kept", 1), &numbered("aborted", 1))
         .await;
-    let tail = topic.tail().await;
+    let tail = bounded(topic.tail()).await;
     let (mut source, _) = source(topic.settings(), group_of("group-markers"), 10);
 
     let seen = poll_some(&mut source, 10).await;
