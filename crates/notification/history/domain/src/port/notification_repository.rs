@@ -16,6 +16,14 @@
 //!    event is older than the time to live. There is no sweep.
 //! 6. Newest first means by score (decision D9): the time of the event in milliseconds times 2048
 //!    plus a tie-break that keeps the arrival order within one millisecond.
+//! 7. [`catch_up`](NotificationRepository::catch_up) is the arrival order (decisions D1 to D7): the
+//!    notifications that carry an arrival key, oldest key first, tombstones skipped. A notification
+//!    stored without a key is never returned after the origin or after a cursor; it is returned only
+//!    when no start is given, before every keyed one, and its presence sets the retention gap. A
+//!    cursor of another epoch than the owner's is unknown, whoever it was made for, and the answer
+//!    carries nothing of any owner; a key above the highest key stored is accepted. The floor `f` is
+//!    the highest key of a live notification that the cap, the trim, the time to live or the
+//!    reconcile removed: a cursor below it has a retention gap. Removing a tombstone raises nothing.
 
 use std::fmt::Debug;
 use std::time::SystemTime;
@@ -24,8 +32,11 @@ use async_trait::async_trait;
 
 use crate::error::HistoryError;
 use crate::notification::{Notification, StoredNotification};
+use crate::value_object::catch_up_start::CatchUpStart;
+use crate::value_object::epoch::Epoch;
 use crate::value_object::history_cursor::HistoryCursor;
 use crate::value_object::notification_id::NotificationId;
+use crate::value_object::occurred_at::OccurredAt;
 use crate::value_object::owner_id::OwnerId;
 use crate::value_object::unread_count::UnreadCount;
 
@@ -41,6 +52,58 @@ pub enum StoreOutcome {
     /// The owner already keeps the cap of newer notifications, so the new one ranks below them, or
     /// it is a replay of one that the cap trimmed; nothing was stored.
     OverCap,
+}
+
+/// What a catch-up asks (the arguments of [`NotificationRepository::catch_up`] besides the owner,
+/// gathered in one value to keep the method within the argument limit of the lint policy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUpQuery {
+    /// Where the catch-up starts; `None` starts below every key, notifications without one
+    /// included.
+    pub start: Option<CatchUpStart>,
+    /// The earliest time of an event, when one is asked.
+    pub since: Option<OccurredAt>,
+    /// The most notifications of the page.
+    pub limit: u32,
+    /// Whether an owner without an epoch gets one.
+    pub ensure_epoch: bool,
+}
+
+/// One notification of a catch-up page, with the arrival key and the project the store keeps next
+/// to its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUpItem {
+    /// The arrival key (the Kafka id); `None` for a notification stored without one, which only a
+    /// catch-up without a start returns.
+    pub key: Option<u64>,
+    /// The `projectId` of the event, when it had one.
+    pub project_id: Option<OwnerId>,
+    /// The notification with its position in the list order.
+    pub stored: StoredNotification,
+}
+
+/// A page of a catch-up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUpPage {
+    /// The notifications, oldest key first.
+    pub items: Vec<CatchUpItem>,
+    /// Whether more notifications follow the last one of the page.
+    pub more: bool,
+    /// Whether a notification that the client has not seen may be gone (decision D7).
+    pub retention_gap: bool,
+    /// The epoch of the owner's index; `None` for an owner with nothing stored when the call did
+    /// not ask to create it.
+    pub epoch: Option<Epoch>,
+}
+
+/// The answer of [`NotificationRepository::catch_up`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatchUpOutcome {
+    /// The notifications after the start.
+    Page(CatchUpPage),
+    /// The cursor belongs to no index of this owner: another owner's, a forged one or one of an
+    /// epoch that is gone. The three are not told apart.
+    CursorUnknown,
 }
 
 /// The store of notifications.
@@ -108,6 +171,22 @@ pub trait NotificationRepository: Debug + Send + Sync {
     ///
     /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError>;
+
+    /// At most `query.limit` live notifications of the owner in arrival order, oldest key first, after
+    /// `query.start` (rule 7): `Some(Origin)` and `Some(After(..))` return keyed notifications above the
+    /// cursor, `None` starts below every key and also returns those stored without one, first. With
+    /// `since`, only notifications whose event occurred at or after it. `more` says that another
+    /// notification follows the last one of the page; `retention_gap` follows decision D7. With
+    /// `ensure_epoch` an owner without an epoch gets one, and the answer carries it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
+    async fn catch_up(
+        &self,
+        owner: &OwnerId,
+        query: CatchUpQuery,
+    ) -> Result<CatchUpOutcome, HistoryError>;
 }
 
 #[cfg(test)]

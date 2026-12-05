@@ -3,6 +3,8 @@
 //! so the tests run in parallel.
 
 #[cfg(test)]
+mod catch_up;
+#[cfg(test)]
 mod failover;
 #[cfg(test)]
 mod group;

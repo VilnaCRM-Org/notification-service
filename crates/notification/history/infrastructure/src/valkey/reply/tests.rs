@@ -6,7 +6,9 @@ use history_domain::{
 use redis::Value;
 use uuid::Uuid;
 
-use super::{Mark, integer, mark, outcomes, page};
+use history_domain::{CatchUpOutcome, Epoch};
+
+use super::{Mark, catch_up, integer, mark, outcomes, page};
 use crate::valkey::codec;
 
 fn owner() -> OwnerId {
@@ -181,4 +183,169 @@ fn a_mark_that_is_no_unsigned_integer_is_refused() {
     assert_eq!(mark(&bulk("12 ")), None);
     assert_eq!(mark(&Value::BulkString(vec![0xff])), None);
     assert_eq!(mark(&Value::Int(4)), None);
+}
+
+fn six(key: &str, body: Vec<u8>, project: &str, score: &str, unread: &str) -> Vec<Value> {
+    vec![
+        bulk(key),
+        bulk(ID),
+        Value::BulkString(body),
+        bulk(project),
+        bulk(score),
+        bulk(unread),
+    ]
+}
+
+fn answer(epoch: &str, more: i64, gap: i64, entries: &[Vec<Value>]) -> Value {
+    let mut flat = vec![
+        Value::Int(1),
+        bulk(epoch),
+        Value::Int(more),
+        Value::Int(gap),
+    ];
+    flat.extend(entries.concat());
+    Value::Array(flat)
+}
+
+const EPOCH: &str = "00000000000000ff";
+
+#[test]
+fn an_unknown_cursor_is_the_answer_zero_alone() {
+    let answer = catch_up(&owner(), &Value::Array(vec![Value::Int(0)])).unwrap();
+
+    assert_eq!(answer.outcome, CatchUpOutcome::CursorUnknown);
+    assert_eq!(answer.invalid, 0);
+}
+
+#[test]
+fn a_catch_up_page_holds_the_keys_projects_flags_and_the_epoch() {
+    let first = six(
+        "42",
+        body("2026-12-01T10:00:00Z"),
+        "project-7",
+        "3678452121600001",
+        "1",
+    );
+    let second = six(
+        "0",
+        body("2026-11-14T10:00:00Z"),
+        "",
+        "3675444019200003",
+        "0",
+    );
+    let value = answer(EPOCH, 1, 0, &[first, second]);
+
+    let answer = catch_up(&owner(), &value).unwrap();
+
+    let CatchUpOutcome::Page(page) = answer.outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.epoch, Some(Epoch::new(255)));
+    assert!(page.more);
+    assert!(!page.retention_gap);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].key, Some(42));
+    assert_eq!(
+        page.items[0].project_id.as_ref().unwrap().as_str(),
+        "project-7"
+    );
+    assert_eq!(page.items[0].stored.cursor.value(), 3_678_452_121_600_001);
+    assert!(!page.items[0].stored.notification.read);
+    assert_eq!(page.items[1].key, None);
+    assert_eq!(page.items[1].project_id, None);
+    assert!(page.items[1].stored.notification.read);
+    assert_eq!(answer.invalid, 0);
+}
+
+#[test]
+fn the_gap_flag_and_an_empty_epoch_are_read() {
+    let value = answer("", 0, 1, &[]);
+
+    let answer = catch_up(&owner(), &value).unwrap();
+
+    let CatchUpOutcome::Page(page) = answer.outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.epoch, None);
+    assert!(!page.more);
+    assert!(page.retention_gap);
+    assert_eq!(page.items, []);
+}
+
+#[test]
+fn a_refused_body_is_left_out_and_counted() {
+    let good = six(
+        "5",
+        body("2026-12-01T10:00:00Z"),
+        "",
+        "3678452121600001",
+        "0",
+    );
+    let bad = six("6", b"garbage".to_vec(), "", "3678452121600002", "0");
+    let value = answer(EPOCH, 0, 0, &[bad, good]);
+
+    let answer = catch_up(&owner(), &value).unwrap();
+
+    let CatchUpOutcome::Page(page) = answer.outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].key, Some(5));
+    assert_eq!(answer.invalid, 1);
+}
+
+#[test]
+fn shapes_that_the_script_never_writes_are_refused() {
+    let good = || {
+        six(
+            "5",
+            body("2026-12-01T10:00:00Z"),
+            "",
+            "3678452121600001",
+            "0",
+        )
+    };
+    let with = |index: usize, value: Value| {
+        let mut entry = good();
+        entry[index] = value;
+        answer(EPOCH, 0, 0, &[entry])
+    };
+    let mut leftover = answer(EPOCH, 0, 0, &[good()]);
+    if let Value::Array(flat) = &mut leftover {
+        flat.push(Value::Int(1));
+    }
+    let cases = [
+        Value::Int(1),
+        Value::Array(Vec::new()),
+        Value::Array(vec![bulk("1")]),
+        Value::Array(vec![Value::Int(2)]),
+        Value::Array(vec![Value::Int(0), Value::Int(0)]),
+        Value::Array(vec![Value::Int(1), bulk(EPOCH), Value::Int(0)]),
+        leftover,
+        answer("zz", 0, 0, &[]),
+        answer("00000000000000fg", 0, 0, &[]),
+        answer(EPOCH, 2, 0, &[]),
+        answer(EPOCH, 0, 2, &[]),
+        answer(EPOCH, 0, -1, &[]),
+        with(0, bulk("x")),
+        with(0, Value::Nil),
+        with(1, Value::Nil),
+        with(2, Value::Nil),
+        with(3, bulk("not a project!")),
+        with(3, Value::Nil),
+        with(4, Value::Nil),
+        with(5, Value::Nil),
+        Value::Array(vec![
+            Value::Int(1),
+            Value::Int(5),
+            Value::Int(0),
+            Value::Int(0),
+        ]),
+        Value::Array(vec![Value::Int(1), bulk(EPOCH), bulk("0"), Value::Int(0)]),
+        Value::Array(vec![Value::Int(1), bulk(EPOCH), Value::Int(0), bulk("0")]),
+    ];
+
+    for case in cases {
+        assert_eq!(catch_up(&owner(), &case), None, "{case:?}");
+    }
 }

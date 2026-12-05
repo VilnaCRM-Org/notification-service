@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use history_domain::Epoch;
+use history_domain::{CatchUpStart, Epoch};
 use redis::Script;
 
 use super::key::OwnerKeys;
@@ -302,6 +302,78 @@ end
 return 1
 ";
 
+/// Catch-up: `ARGV[5]` is the kind of the start (`none`, `origin` or `after`), `ARGV[6]` the epoch
+/// and `ARGV[7]` the key of the cursor (`after` only, else empty and 0), `ARGV[8]` the `since` time
+/// in milliseconds (empty for none), `ARGV[9]` the limit and `ARGV[10]` whether to create the epoch.
+///
+/// The answer is `{0}` for a cursor of another epoch than the owner's (also for an owner that has
+/// none), else `{1, epoch, more, gap, ...}` followed by the six-tuples key, id, body, project, score
+/// and unread flag of at most `limit` live notifications, oldest key first. `none` starts at the
+/// score 0 and so lists the notifications without a key first; the other kinds start above the
+/// score 0 or above the key. The walk goes up the arrival set in chunks of 100 and stops at the
+/// first match beyond the limit, which only sets `more`. The gap is true while a live notification
+/// without a key exists, when the floor is above the key of the cursor, and, with `since`, when
+/// `since` is older than the time-to-live cutoff or not above the trim watermark.
+const CATCH_UP_BODY: &str = "
+if ARGV[10] == '1' then ensure_epoch() end
+local kind = ARGV[5]
+local epoch = redis.call('HGET', KEYS[7], 'e')
+if kind == 'after' and epoch ~= ARGV[6] then return {0} end
+local since = tonumber(ARGV[8])
+local limit = tonumber(ARGV[9])
+local gap = 0
+if kind == 'after' and (tonumber(redis.call('HGET', KEYS[7], 'f')) or 0) > tonumber(ARGV[7]) then gap = 1 end
+if since then
+  if since < tonumber(ARGV[1]) - tonumber(ARGV[2]) then gap = 1 end
+  local mark = tonumber(redis.call('HGET', KEYS[4], 'm'))
+  if mark and mark >= since * 2048 then gap = 1 end
+end
+local seen = 0
+while gap == 0 do
+  local chunk = redis.call('ZRANGEBYSCORE', KEYS[5], 0, 0, 'LIMIT', seen, 100)
+  if #chunk == 0 then break end
+  for _, id in ipairs(chunk) do
+    local body = redis.call('HGET', KEYS[2], id)
+    if body and body ~= '' then gap = 1 end
+  end
+  seen = seen + 100
+end
+local low = '0'
+if kind == 'origin' then low = '(0' elseif kind == 'after' then low = '(' .. ARGV[7] end
+local items = {}
+local found = 0
+local more = 0
+local offset = 0
+local finished = false
+while not finished do
+  local chunk = redis.call('ZRANGEBYSCORE', KEYS[5], low, '+inf', 'WITHSCORES', 'LIMIT', offset, 100)
+  for i = 1, #chunk, 2 do
+    local id = chunk[i]
+    local body = redis.call('HGET', KEYS[2], id)
+    local score = redis.call('ZSCORE', KEYS[1], id)
+    if not finished and body and body ~= '' and score and (not since or tonumber(score) >= since * 2048) then
+      if found == limit then
+        more = 1
+        finished = true
+      else
+        found = found + 1
+        items[#items + 1] = string.format('%d', tonumber(chunk[i + 1]))
+        items[#items + 1] = id
+        items[#items + 1] = body
+        items[#items + 1] = redis.call('HGET', KEYS[6], id) or ''
+        items[#items + 1] = string.format('%d', tonumber(score))
+        items[#items + 1] = redis.call('SISMEMBER', KEYS[3], id) == 1 and '1' or '0'
+      end
+    end
+  end
+  offset = offset + 100
+  if #chunk < 200 then finished = true end
+end
+local answer = {1, epoch or '', more, gap}
+for _, value in ipairs(items) do answer[#answer + 1] = value end
+return answer
+";
+
 /// Progress record: `KEYS[1]` is the mark, `ARGV[1]` the position and `ARGV[2]` the time to live in
 /// milliseconds. It keeps the maximum and renews the expiry; it touches no other key and has no
 /// prelude. A position is an integer below 2^53, so it is exact in a double. The answer is the mark.
@@ -342,6 +414,7 @@ static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
 static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
 static MARK_ALL: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_ALL_BODY));
 static DELETE: LazyLock<Program> = LazyLock::new(|| Program::new(DELETE_BODY));
+static CATCH_UP: LazyLock<Program> = LazyLock::new(|| Program::new(CATCH_UP_BODY));
 static PROGRESS: LazyLock<Program> = LazyLock::new(|| Program::bare(PROGRESS_BODY));
 
 /// A call of a script, sent as `EVALSHA`, and as `EVAL` when the node does not know the script.
@@ -497,6 +570,37 @@ pub fn mark(keys: &OwnerKeys, window: Window, id: &str) -> Request {
 pub fn delete(keys: &OwnerKeys, window: Window, id: &str) -> Request {
     let mut call = invocation(&DELETE, keys, window);
     call.arg(id);
+    Request::Eval(call)
+}
+
+/// What a catch-up asks of the owner's arrival set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Query {
+    /// Where it starts; `None` starts below every key, notifications without one included.
+    pub start: Option<CatchUpStart>,
+    /// The earliest event time in Unix milliseconds, when one is asked.
+    pub since_ms: Option<u64>,
+    /// The most notifications of the page.
+    pub limit: u32,
+    /// Whether an owner without an epoch gets one.
+    pub ensure_epoch: bool,
+}
+
+/// The notifications of the arrival set after the start of `query`, oldest key first.
+#[must_use]
+pub fn catch_up(keys: &OwnerKeys, window: Window, query: Query) -> Request {
+    let mut call = invocation(&CATCH_UP, keys, window);
+    let (kind, epoch, key) = match query.start {
+        None => ("none", String::new(), 0),
+        Some(CatchUpStart::Origin) => ("origin", String::new(), 0),
+        Some(CatchUpStart::After(cursor)) => ("after", cursor.epoch().to_string(), cursor.key()),
+    };
+    call.arg(kind)
+        .arg(epoch)
+        .arg(key)
+        .arg(query.since_ms.map_or_else(String::new, |ms| ms.to_string()))
+        .arg(query.limit)
+        .arg(if query.ensure_epoch { "1" } else { "0" });
     Request::Eval(call)
 }
 

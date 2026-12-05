@@ -4,9 +4,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
-use super::{NotificationRepository, StoreOutcome};
+use super::{CatchUpOutcome, CatchUpPage, CatchUpQuery, NotificationRepository, StoreOutcome};
 use crate::error::HistoryError;
 use crate::notification::{Notification, StoredNotification};
+use crate::value_object::catch_up_start::CatchUpStart;
+use crate::value_object::epoch::Epoch;
 use crate::value_object::history_cursor::HistoryCursor;
 use crate::value_object::notification_id::NotificationId;
 use crate::value_object::owner_id::OwnerId;
@@ -61,6 +63,31 @@ impl NotificationRepository for Fixed {
     async fn delete(&self, _owner: &OwnerId, _id: NotificationId) -> Result<u64, HistoryError> {
         Err(HistoryError::Unavailable)
     }
+
+    async fn catch_up(
+        &self,
+        _owner: &OwnerId,
+        query: CatchUpQuery,
+    ) -> Result<CatchUpOutcome, HistoryError> {
+        Ok(match query.start {
+            Some(CatchUpStart::After(_)) => CatchUpOutcome::CursorUnknown,
+            _ => CatchUpOutcome::Page(CatchUpPage {
+                items: Vec::new(),
+                more: false,
+                retention_gap: false,
+                epoch: query.ensure_epoch.then(|| Epoch::new(7)),
+            }),
+        })
+    }
+}
+
+fn query(start: Option<CatchUpStart>, ensure_epoch: bool) -> CatchUpQuery {
+    CatchUpQuery {
+        start,
+        since: None,
+        limit: 5,
+        ensure_epoch,
+    }
 }
 
 #[test]
@@ -80,6 +107,29 @@ fn the_repository_is_used_as_a_shared_trait_object() {
     assert_eq!(
         block_on(repository.delete(&owner, id)),
         Err(HistoryError::Unavailable)
+    );
+    assert_eq!(
+        block_on(repository.catch_up(&owner, query(Some(CatchUpStart::Origin), true))),
+        Ok(CatchUpOutcome::Page(CatchUpPage {
+            items: Vec::new(),
+            more: false,
+            retention_gap: false,
+            epoch: Some(Epoch::new(7)),
+        }))
+    );
+    let cursor = CatchUpStart::parse("n1.0000000000000001.5").unwrap();
+    assert_eq!(
+        block_on(repository.catch_up(&owner, query(Some(cursor), false))),
+        Ok(CatchUpOutcome::CursorUnknown)
+    );
+    assert_eq!(
+        block_on(repository.catch_up(&owner, query(None, false))),
+        Ok(CatchUpOutcome::Page(CatchUpPage {
+            items: Vec::new(),
+            more: false,
+            retention_gap: false,
+            epoch: None,
+        }))
     );
 }
 

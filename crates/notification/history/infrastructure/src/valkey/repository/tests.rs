@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history_domain::{
-    Epoch, HistoryError, Notification, NotificationId, NotificationRepository as _, OccurredAt,
-    OwnerId, Parameters, StoreOutcome, TypeCode,
+    CatchUpOutcome, CatchUpQuery, CatchUpStart, Epoch, HistoryError, Notification, NotificationId,
+    NotificationRepository as _, OccurredAt, OwnerId, Parameters, StoreOutcome, TypeCode,
 };
 use test_support::clock::SettableClock;
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
@@ -303,6 +303,86 @@ async fn an_answer_that_is_no_page_fails_the_list() {
     let outcome = repository.list(&owner("o"), None, 10).await;
 
     assert_eq!(outcome, Err(HistoryError::Unavailable));
+    assert!(
+        metrics
+            .calls()
+            .contains(&HistoryMetricCall::DatabaseUp(false))
+    );
+}
+
+fn query(start: Option<CatchUpStart>, ensure_epoch: bool) -> CatchUpQuery {
+    CatchUpQuery {
+        start,
+        since: None,
+        limit: 10,
+        ensure_epoch,
+    }
+}
+
+#[tokio::test]
+async fn a_catch_up_returns_its_page_and_counts_the_bodies_that_do_not_read_back() {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let good = codec::encode(&notification("o", 1, "2026-12-01T12:00:00Z"));
+    let id = "00000000-0000-0000-0000-000000000001";
+    let mut flat = vec![
+        redis::Value::Int(1),
+        bulk("00000000000000ff"),
+        redis::Value::Int(1),
+        redis::Value::Int(0),
+    ];
+    for (key, body) in [("8", b"garbage".to_vec()), ("9", good)] {
+        flat.extend([
+            bulk(key),
+            bulk(id),
+            redis::Value::BulkString(body),
+            bulk(""),
+            bulk("3678452121600000"),
+            bulk("0"),
+        ]);
+    }
+    let (repository, metrics) = answering([Ok(redis::Value::Array(flat))]);
+
+    let outcome = repository
+        .catch_up(&owner("o"), query(Some(CatchUpStart::Origin), false))
+        .await
+        .unwrap();
+
+    let CatchUpOutcome::Page(page) = outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].key, Some(9));
+    assert!(page.more);
+    let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
+    assert_eq!(
+        metrics
+            .calls()
+            .iter()
+            .filter(|call| **call == skipped)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_cursor_is_the_answer_zero() {
+    let (repository, _metrics) = answering([Ok(redis::Value::Array(vec![redis::Value::Int(0)]))]);
+
+    let outcome = repository.catch_up(&owner("o"), query(None, true)).await;
+
+    assert_eq!(outcome, Ok(CatchUpOutcome::CursorUnknown));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_catch_up_and_a_failed_call_fail_it() {
+    let (repository, metrics) = answering([Ok(redis::Value::Okay), Err(Failure::Timeout)]);
+
+    for _ in 0..2 {
+        assert_eq!(
+            repository.catch_up(&owner("o"), query(None, false)).await,
+            Err(HistoryError::Unavailable)
+        );
+    }
     assert!(
         metrics
             .calls()

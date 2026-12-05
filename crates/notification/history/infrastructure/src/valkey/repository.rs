@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use history_domain::{
-    Epoch, HistoryCursor, HistoryError, HistoryMetrics, Notification, NotificationId,
-    NotificationRepository, OwnerId, SkipReason, StoreOutcome, StoredNotification, UnreadCount,
+    CatchUpOutcome, CatchUpQuery, Epoch, HistoryCursor, HistoryError, HistoryMetrics, Notification,
+    NotificationId, NotificationRepository, OwnerId, SkipReason, StoreOutcome, StoredNotification,
+    UnreadCount,
 };
 use redis::Value;
 use shared_domain::port::clock::Clock;
@@ -24,7 +25,7 @@ use super::fanout;
 use super::key::OwnerKeys;
 use super::link::{Failure, Request, ValkeyLink};
 use super::reply;
-use super::script::{self, Item, Window};
+use super::script::{self, Item, Query, Window};
 use crate::warning::Bound;
 use history_domain::WarningBound as _;
 
@@ -357,6 +358,32 @@ impl NotificationRepository for ValkeyNotificationRepository {
         self.core
             .count_of("delete", &value)
             .map(|matched| u64::try_from(matched).unwrap_or_default())
+    }
+
+    async fn catch_up(
+        &self,
+        owner: &OwnerId,
+        query: CatchUpQuery,
+    ) -> Result<CatchUpOutcome, HistoryError> {
+        let query = Query {
+            start: query.start,
+            since_ms: query.since.map(|time| time.unix_millis()),
+            limit: query.limit,
+            ensure_epoch: query.ensure_epoch,
+        };
+        let request = script::catch_up(
+            &OwnerKeys::of(owner),
+            self.core.window((self.epochs)()),
+            query,
+        );
+        let value = self.core.run("catch_up", &request).await?;
+        let Some(answer) = reply::catch_up(owner, &value) else {
+            return Err(self.core.malformed("catch_up"));
+        };
+        for _ in 0..answer.invalid {
+            self.core.metrics.skipped(SkipReason::Invalid);
+        }
+        Ok(answer.outcome)
     }
 }
 

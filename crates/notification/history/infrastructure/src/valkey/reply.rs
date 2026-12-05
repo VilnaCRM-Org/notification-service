@@ -2,7 +2,8 @@
 //! not shaped as the script writes it, which the repository reports as a failed call.
 
 use history_domain::{
-    HistoryCursor, Notification, NotificationId, OwnerId, StoreOutcome, StoredNotification,
+    CatchUpItem, CatchUpOutcome, CatchUpPage, Epoch, HistoryCursor, Notification, NotificationId,
+    OwnerId, StoreOutcome, StoredNotification,
 };
 use redis::Value;
 
@@ -159,6 +160,110 @@ pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
         }
     }
     Some(page)
+}
+
+/// A catch-up as the script answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUp {
+    /// The outcome, without the notifications whose bodies were refused.
+    pub outcome: CatchUpOutcome,
+    /// The number of bodies that the codec or the domain refused; they are left out.
+    pub invalid: usize,
+}
+
+fn text(value: &Value) -> Option<&str> {
+    std::str::from_utf8(bytes(value)?).ok()
+}
+
+/// One six-tuple of a catch-up, read.
+enum Read {
+    /// A notification.
+    Item(Box<CatchUpItem>),
+    /// A body that the codec or the domain refuses.
+    Refused,
+}
+
+/// One six-tuple of a catch-up: key, id, body, project, score and unread flag. `None` is a shape
+/// that the script never writes.
+fn catch_up_item(owner: &OwnerId, six: &[Value; 6]) -> Option<Read> {
+    let [key, id, body, project, score, unread] = six;
+    let key: u64 = text(key)?.parse().ok()?;
+    let project = match text(project)? {
+        "" => None,
+        name => Some(OwnerId::new(name.to_owned()).ok()?),
+    };
+    let stored = stored(
+        owner,
+        text(score)?,
+        text(id)?,
+        bytes(body)?,
+        bytes(unread)? == b"1",
+    );
+    Some(stored.map_or(Read::Refused, |stored| {
+        Read::Item(Box::new(CatchUpItem {
+            key: (key > 0).then_some(key),
+            project_id: project,
+            stored,
+        }))
+    }))
+}
+
+/// The catch-up of `owner` in `value`.
+#[must_use]
+pub fn catch_up(owner: &OwnerId, value: &Value) -> Option<CatchUp> {
+    let Value::Array(flat) = value else {
+        return None;
+    };
+    let [status, rest @ ..] = flat.as_slice() else {
+        return None;
+    };
+    match integer(status)? {
+        0 if rest.is_empty() => {
+            return Some(CatchUp {
+                outcome: CatchUpOutcome::CursorUnknown,
+                invalid: 0,
+            });
+        }
+        1 => {}
+        _ => return None,
+    }
+    let [epoch_value, more, gap, entries @ ..] = rest else {
+        return None;
+    };
+    let epoch = match text(epoch_value)? {
+        "" => None,
+        digits => Some(Epoch::new(u64::from_str_radix(digits, 16).ok()?)),
+    };
+    let (sixes, left) = entries.as_chunks::<6>();
+    if !left.is_empty() {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut invalid = 0_usize;
+    for six in sixes {
+        match catch_up_item(owner, six)? {
+            Read::Item(item) => items.push(*item),
+            Read::Refused => invalid = invalid.saturating_add(1),
+        }
+    }
+    Some(CatchUp {
+        outcome: CatchUpOutcome::Page(CatchUpPage {
+            items,
+            more: flag(more)?,
+            retention_gap: flag(gap)?,
+            epoch,
+        }),
+        invalid,
+    })
+}
+
+/// A flag the script writes as 0 or 1.
+fn flag(value: &Value) -> Option<bool> {
+    match integer(value)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

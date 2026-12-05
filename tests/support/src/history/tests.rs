@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use history_domain::{
-    EventSource as _, HistoryCursor, HistoryError, HistoryMetrics as _, HistoryProgress as _,
-    HistoryState, HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
+    CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Epoch, EventSource as _,
+    HistoryCursor, HistoryError, HistoryMetrics as _, HistoryProgress as _, HistoryState,
+    HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
     NotificationRepository as _, OccurredAt, OwnerId, ParameterValue, Parameters, PublishOutcome,
     SkipReason, SourceRecord, StoreOutcome, TypeCode, UnreadCount, UnreadPublisher as _,
     WarningBound as _,
@@ -460,4 +461,403 @@ fn a_failing_mark_fails_both_calls_and_records_nothing() {
 
     assert_eq!(block_on(progress.processed()), Ok(Some(5)));
     assert_eq!(progress.recorded(), Vec::<u64>::new());
+}
+
+// ---- the catch-up -------------------------------------------------------------------------------
+
+fn keyed(owner_name: &str, id: u128, at: &str, key: u64, project: Option<&str>) -> Notification {
+    let mut item = notification(owner_name, id, at);
+    item.event_id = Some(key).filter(|key| *key > 0);
+    item.project_id = project.map(owner);
+    item
+}
+
+fn q(
+    start: Option<CatchUpStart>,
+    since: Option<OccurredAt>,
+    limit: u32,
+    ensure_epoch: bool,
+) -> CatchUpQuery {
+    CatchUpQuery {
+        start,
+        since,
+        limit,
+        ensure_epoch,
+    }
+}
+
+fn page_of(outcome: Result<CatchUpOutcome, HistoryError>) -> CatchUpPage {
+    match outcome.unwrap() {
+        CatchUpOutcome::Page(page) => page,
+        CatchUpOutcome::CursorUnknown => panic!("a page was expected"),
+    }
+}
+
+fn keys(page: &CatchUpPage) -> Vec<Option<u64>> {
+    page.items.iter().map(|item| item.key).collect()
+}
+
+fn cursor(epoch: Epoch, key: u64) -> CatchUpStart {
+    CatchUpStart::parse(&format!("n1.{epoch}.{key}")).unwrap()
+}
+
+fn clocked(cap: usize, hours: u64) -> (FakeNotificationRepository, crate::clock::SettableClock) {
+    let clock = crate::clock::SettableClock::at(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516))
+            .unwrap(),
+    );
+    let repository = FakeNotificationRepository::new().with_policy(
+        cap,
+        Duration::from_hours(hours),
+        std::sync::Arc::new(clock.clone()),
+    );
+    (repository, clock)
+}
+
+#[test]
+fn a_catch_up_walks_the_live_keys_oldest_first_in_pages() {
+    let repository = FakeNotificationRepository::new();
+    let batch: Vec<Notification> = (1..=20)
+        .map(|n| keyed("u1", u128::from(n), NOW, n * 10, (n == 3).then_some("p1")))
+        .collect();
+    block_on(repository.store(&batch, long_ago())).unwrap();
+    block_on(repository.delete(&owner("u1"), NotificationId::new(uuid::Uuid::from_u128(2))))
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut start = Some(CatchUpStart::Origin);
+    let mut pages = 0;
+    loop {
+        let page = page_of(block_on(
+            repository.catch_up(&owner("u1"), q(start, None, 7, false)),
+        ));
+        pages += 1;
+        seen.extend(keys(&page).into_iter().flatten());
+        if !page.more {
+            break;
+        }
+        let epoch = page.epoch.unwrap();
+        start = Some(cursor(epoch, *seen.last().unwrap()));
+        assert_eq!(page.items.len(), 7);
+    }
+
+    let expected: Vec<u64> = (1..=20).filter(|n| *n != 2).map(|n| n * 10).collect();
+    assert_eq!(seen, expected);
+    assert_eq!(pages, 3);
+    let first = page_of(block_on(
+        repository.catch_up(&owner("u1"), q(None, None, 100, false)),
+    ));
+    let second = &first.items[1];
+    assert_eq!(second.project_id, Some(owner("p1")));
+    assert_eq!(second.stored.notification.id.as_uuid().as_u128(), 3);
+    assert_eq!(first.items[0].project_id, None);
+    assert!(!first.more);
+    assert!(!first.retention_gap);
+}
+
+#[test]
+fn a_notification_without_a_key_is_listed_only_without_a_start_and_sets_the_gap() {
+    let repository = FakeNotificationRepository::new();
+    let user = owner("u1");
+    let batch = [
+        keyed("u1", 1, NOW, 0, None),
+        keyed("u1", 2, NOW, 5, None),
+        keyed("u1", 3, NOW, 0, None),
+    ];
+    block_on(repository.store(&batch, long_ago())).unwrap();
+
+    let none = page_of(block_on(
+        repository.catch_up(&user, q(None, None, 10, false)),
+    ));
+    let origin = page_of(block_on(
+        repository.catch_up(&user, q(Some(CatchUpStart::Origin), None, 10, false)),
+    ));
+    let after = page_of(block_on(repository.catch_up(
+        &user,
+        q(Some(cursor(origin.epoch.unwrap(), 4)), None, 10, false),
+    )));
+
+    assert_eq!(keys(&none), [None, None, Some(5)]);
+    assert_eq!(keys(&origin), [Some(5)]);
+    assert_eq!(keys(&after), [Some(5)]);
+    assert!(none.retention_gap && origin.retention_gap && after.retention_gap);
+    for id in [1, 3] {
+        block_on(repository.delete(&user, NotificationId::new(uuid::Uuid::from_u128(id)))).unwrap();
+    }
+    let healed = page_of(block_on(
+        repository.catch_up(&user, q(Some(CatchUpStart::Origin), None, 10, false)),
+    ));
+    assert!(!healed.retention_gap);
+}
+
+#[test]
+fn a_cursor_of_another_owner_a_forged_one_and_an_old_epoch_are_unknown() {
+    let repository = FakeNotificationRepository::new();
+    block_on(repository.store(
+        &[keyed("u1", 1, NOW, 5, None), keyed("u2", 2, NOW, 6, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    let mine = page_of(block_on(
+        repository.catch_up(&owner("u1"), q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+    let theirs = page_of(block_on(
+        repository.catch_up(&owner("u2"), q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+    assert_ne!(mine, theirs);
+
+    for stranger in [theirs, Epoch::new(1)] {
+        assert_eq!(
+            block_on(
+                repository.catch_up(&owner("u1"), q(Some(cursor(stranger, 5)), None, 10, false))
+            ),
+            Ok(CatchUpOutcome::CursorUnknown)
+        );
+    }
+    let above = page_of(block_on(
+        repository.catch_up(&owner("u1"), q(Some(cursor(mine, 900)), None, 10, false)),
+    ));
+    assert_eq!(keys(&above), []);
+    repository.expire_epoch(&owner("u1"));
+    assert_eq!(
+        block_on(repository.catch_up(&owner("u1"), q(Some(cursor(mine, 5)), None, 10, false))),
+        Ok(CatchUpOutcome::CursorUnknown)
+    );
+    let renewed = page_of(block_on(
+        repository.catch_up(&owner("u1"), q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+    assert_ne!(renewed, mine);
+}
+
+#[test]
+fn ensure_epoch_makes_the_epoch_of_an_owner_with_none_and_a_read_does_not() {
+    let repository = FakeNotificationRepository::new();
+    let user = owner("u1");
+
+    let plain = page_of(block_on(
+        repository.catch_up(&user, q(Some(CatchUpStart::Origin), None, 10, false)),
+    ));
+    let unknown =
+        block_on(repository.catch_up(&user, q(Some(cursor(Epoch::new(9), 0)), None, 10, false)));
+    let made = page_of(block_on(
+        repository.catch_up(&user, q(Some(CatchUpStart::Origin), None, 10, true)),
+    ));
+    let again = page_of(block_on(
+        repository.catch_up(&user, q(None, None, 10, false)),
+    ));
+
+    assert_eq!(plain.epoch, None);
+    assert_eq!(unknown, Ok(CatchUpOutcome::CursorUnknown));
+    assert!(made.epoch.is_some());
+    assert_eq!(again.epoch, made.epoch);
+    assert!(!made.retention_gap && !made.more && made.items.is_empty());
+}
+
+#[test]
+fn since_keeps_only_events_at_or_after_it_and_a_future_time_is_empty() {
+    let repository = FakeNotificationRepository::new();
+    let batch = [
+        keyed("u1", 1, "2026-11-14T10:00:00Z", 1, None),
+        keyed("u1", 2, "2026-11-14T10:00:05Z", 2, None),
+        keyed("u1", 3, "2026-11-14T09:59:00Z", 3, None),
+    ];
+    block_on(repository.store(&batch, long_ago())).unwrap();
+    let user = owner("u1");
+    let since = |text: &str| Some(OccurredAt::parse(text.to_owned()).unwrap());
+
+    let from = page_of(block_on(
+        repository.catch_up(&user, q(None, since("2026-11-14T10:00:00Z"), 10, false)),
+    ));
+    let combined = page_of(block_on(repository.catch_up(
+        &user,
+        q(
+            Some(CatchUpStart::Origin),
+            since("2026-11-14T10:00:01Z"),
+            10,
+            false,
+        ),
+    )));
+    let future = page_of(block_on(
+        repository.catch_up(&user, q(None, since("2099-01-01T00:00:00Z"), 10, false)),
+    ));
+    let continued = page_of(block_on(repository.catch_up(
+        &user,
+        q(
+            Some(cursor(from.epoch.unwrap(), 1)),
+            since("2026-11-14T10:00:00Z"),
+            10,
+            false,
+        ),
+    )));
+
+    assert_eq!(keys(&from), [Some(1), Some(2)]);
+    assert_eq!(keys(&combined), [Some(2)]);
+    assert_eq!(keys(&future), []);
+    assert_eq!(keys(&continued), [Some(2)]);
+}
+
+#[test]
+fn a_late_event_has_a_later_key_and_is_caught_up_while_the_list_keeps_the_score_order() {
+    let repository = FakeNotificationRepository::new();
+    let user = owner("u1");
+    block_on(repository.store(
+        &[keyed("u1", 1, "2026-11-14T10:00:10Z", 10, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    let epoch = page_of(block_on(
+        repository.catch_up(&user, q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+
+    block_on(repository.store(
+        &[keyed("u1", 2, "2026-11-14T10:00:01Z", 11, None)],
+        long_ago(),
+    ))
+    .unwrap();
+
+    let after = page_of(block_on(
+        repository.catch_up(&user, q(Some(cursor(epoch, 10)), None, 10, false)),
+    ));
+    let listed = block_on(repository.list(&user, None, 10)).unwrap();
+    assert_eq!(keys(&after), [Some(11)]);
+    let ids: Vec<u128> = listed
+        .iter()
+        .map(|item| item.notification.id.as_uuid().as_u128())
+        .collect();
+    assert_eq!(ids, [1, 2]);
+}
+
+#[test]
+fn the_floor_follows_removals_of_live_keyed_notifications_only() {
+    let (repository, clock) = clocked(2, 24);
+    let user = owner("u1");
+    block_on(repository.store(
+        &[
+            keyed("u1", 1, "2026-11-14T11:00:00Z", 10, None),
+            keyed("u1", 2, "2026-11-14T11:00:01Z", 11, None),
+            keyed("u1", 3, "2026-11-14T11:00:02Z", 12, None),
+        ],
+        long_ago(),
+    ))
+    .unwrap();
+    let epoch = page_of(block_on(
+        repository.catch_up(&user, q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+    let gap = |key: u64| {
+        page_of(block_on(
+            repository.catch_up(&user, q(Some(cursor(epoch, key)), None, 10, false)),
+        ))
+        .retention_gap
+    };
+
+    assert!(gap(9));
+    assert!(!gap(10));
+    block_on(repository.delete(&user, NotificationId::new(uuid::Uuid::from_u128(2)))).unwrap();
+    block_on(repository.store(
+        &[keyed("u1", 4, "2026-11-14T11:00:03Z", 13, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    assert!(!gap(10), "the trimmed tombstone raised nothing");
+    clock.set(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516 + 24))
+            .unwrap(),
+    );
+    block_on(repository.unread_count(&user)).unwrap();
+    assert!(
+        gap(12),
+        "the expiry of a live notification raised the floor"
+    );
+}
+
+#[test]
+fn since_reports_a_gap_below_the_cutoff_and_at_or_below_the_trim_watermark() {
+    let (repository, _clock) = clocked(1, 24);
+    let user = owner("u1");
+    let since = |text: &str| Some(OccurredAt::parse(text.to_owned()).unwrap());
+    block_on(repository.store(
+        &[keyed("u1", 1, "2026-11-14T11:00:00Z", 1, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    let gap = |text: &str| {
+        page_of(block_on(
+            repository.catch_up(&user, q(None, since(text), 10, false)),
+        ))
+        .retention_gap
+    };
+
+    assert!(!gap("2026-11-14T11:00:00Z"));
+    assert!(gap("2026-11-12T00:00:00Z"));
+    block_on(repository.store(
+        &[keyed("u1", 2, "2026-11-14T11:00:05Z", 2, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    assert!(gap("2026-11-14T11:00:00Z"), "the trim watermark reaches it");
+    assert!(!gap("2026-11-14T11:00:01Z"));
+}
+
+#[test]
+fn a_key_below_the_highest_stored_moves_the_floor_above_it() {
+    let repository = FakeNotificationRepository::new();
+    let user = owner("u1");
+    block_on(repository.store(&[keyed("u1", 1, NOW, 20, None)], long_ago())).unwrap();
+    let epoch = page_of(block_on(
+        repository.catch_up(&user, q(None, None, 10, false)),
+    ))
+    .epoch
+    .unwrap();
+    block_on(repository.store(&[keyed("u1", 2, NOW, 30, None)], long_ago())).unwrap();
+    assert!(
+        !page_of(block_on(
+            repository.catch_up(&user, q(Some(cursor(epoch, 30)), None, 10, false))
+        ))
+        .retention_gap
+    );
+
+    block_on(repository.store(&[keyed("u1", 3, NOW, 25, None)], long_ago())).unwrap();
+
+    assert!(
+        page_of(block_on(
+            repository.catch_up(&user, q(Some(cursor(epoch, 30)), None, 10, false))
+        ))
+        .retention_gap
+    );
+    assert!(
+        !page_of(block_on(
+            repository.catch_up(&user, q(Some(cursor(epoch, 31)), None, 10, false))
+        ))
+        .retention_gap
+    );
+}
+
+#[test]
+fn a_seeded_notification_counts_for_the_highest_key_and_catch_up_is_counted_and_logged() {
+    let log = CallLog::new();
+    let repository = FakeNotificationRepository::new().with_log(log.clone());
+    repository.seed(keyed("u1", 1, NOW, 40, None));
+
+    let page = page_of(block_on(
+        repository.catch_up(&owner("u1"), q(None, None, 10, false)),
+    ));
+    repository.set_unavailable(true);
+
+    assert_eq!(keys(&page), [Some(40)]);
+    assert_eq!(
+        block_on(repository.catch_up(&owner("u1"), q(None, None, 10, false))),
+        Err(HistoryError::Unavailable)
+    );
+    assert_eq!(log.entries(), ["catch_up", "catch_up"]);
 }
