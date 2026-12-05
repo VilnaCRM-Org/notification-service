@@ -382,3 +382,12 @@ Contract and docs: the bound 9007199254740991 is stated in the OpenAPI descripti
 Nodes A and B (started for this round) were stopped before the integration and e2e suites; no service process of this round is left. No `docker pause` or Valkey loop was used; the keys deleted on purpose belong to the test owners `qa18-ep-*` only. The f17 stack is up. This section is left uncommitted.
 
 QA-R2: defects=2 (blockers=0 majors=0 minors=2)
+
+### QA-2/QA-3 resolution
+
+Fix commit `2121538` (`fix(#18): accept a lower-case t and z in since and read every If-None-Match line`) closes both defects.
+
+- **QA-2:** `since_of` makes a lower-case `t` and `z` upper case before `OccurredAt::parse`; the envelope parser is not loosened. Tests: unit cases in `http/dto/tests.rs` (lower-case equals upper-case; non-RFC values still `Since`) and a REST = GraphQL parity test in `parity.rs` for `2026-12-01t10:00:00z`.
+- **QA-3:** the state route reads every `If-None-Match` line with `get_all` and joins them with commas; a line that is not header text still makes the header no match (200). Tests in `state_routes.rs`: two lines `"x"` then the current tag give 304 (also in the other order), two stale lines give 200, a binary line gives 200.
+
+Gates: lint-code, complexity, architecture, format-check, docs-check, `mutation-tests-diff base_ref=HEAD` (6 mutants: 4 caught, 2 unviable, 0 missed, 0 timeout); on the final tree unit-tests (4 649), integration-tests (365), e2e-tests (90 scenarios), tests-with-coverage, validate-contract-snapshots and openapi-diff pass.
