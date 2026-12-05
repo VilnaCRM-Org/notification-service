@@ -2,8 +2,8 @@
 //! not shaped as the script writes it, which the repository reports as a failed call.
 
 use history_domain::{
-    CatchUpItem, CatchUpOutcome, CatchUpPage, Epoch, HistoryCursor, Notification, NotificationId,
-    OwnerId, StoreOutcome, StoredNotification,
+    CatchUpItem, CatchUpOutcome, CatchUpPage, Digest, Epoch, HistoryCursor, Notification,
+    NotificationId, OwnerId, StoreOutcome, StoredNotification, SyncCursor, UnreadCount,
 };
 use redis::Value;
 
@@ -21,6 +21,9 @@ pub struct Page {
     /// The score of the last entry that the script answered, the refused bodies included: the
     /// cursor from which the walk goes on. `None` for no entry or a score that is no integer.
     pub last_score: Option<i64>,
+    /// The cursor of the highest key stored when the script read the page; `None` for an owner
+    /// without an epoch.
+    pub newest: Option<SyncCursor>,
 }
 
 /// An integer answer.
@@ -138,19 +141,33 @@ fn raw_score(quad: &[Value; 4]) -> Option<i64> {
     std::str::from_utf8(bytes(&quad[0])?).ok()?.parse().ok()
 }
 
+/// The epoch that 16 hexadecimal digits write.
+fn epoch_of(digits: &str) -> Option<Epoch> {
+    u64::from_str_radix(digits, 16).ok().map(Epoch::new)
+}
+
 /// The page of `owner` in `value`.
 #[must_use]
 pub fn page(owner: &OwnerId, value: &Value) -> Option<Page> {
     let Value::Array(flat) = value else {
         return None;
     };
-    let (quads, rest) = flat.as_chunks::<4>();
+    let [epoch_value, high_value, entries @ ..] = flat.as_slice() else {
+        return None;
+    };
+    let (quads, rest) = entries.as_chunks::<4>();
     if !rest.is_empty() {
         return None;
     }
     let mut page = Page {
         raw: quads.len(),
         last_score: quads.last().and_then(raw_score),
+        newest: match text(epoch_value)? {
+            "" => None,
+            digits => {
+                Some(SyncCursor::new(epoch_of(digits)?, text(high_value)?.parse().ok()?).ok()?)
+            }
+        },
         ..Page::default()
     };
     for quad in quads {
@@ -232,7 +249,7 @@ pub fn catch_up(owner: &OwnerId, value: &Value) -> Option<CatchUp> {
     };
     let epoch = match text(epoch_value)? {
         "" => None,
-        digits => Some(Epoch::new(u64::from_str_radix(digits, 16).ok()?)),
+        digits => Some(epoch_of(digits)?),
     };
     let (sixes, left) = entries.as_chunks::<6>();
     if !left.is_empty() {
@@ -264,6 +281,29 @@ fn flag(value: &Value) -> Option<bool> {
         1 => Some(true),
         _ => None,
     }
+}
+
+/// The digest in `value`: the epoch, the highest key, the floor and the revision as texts and the
+/// unread count as an integer.
+#[must_use]
+pub fn digest(value: &Value) -> Option<Digest> {
+    let Value::Array(flat) = value else {
+        return None;
+    };
+    let [epoch_value, high, floor, revision, unread] = flat.as_slice() else {
+        return None;
+    };
+    let number = |value: &Value| text(value)?.parse::<u64>().ok();
+    Some(Digest {
+        epoch: match text(epoch_value)? {
+            "" => None,
+            digits => Some(epoch_of(digits)?),
+        },
+        high: number(high)?,
+        floor: number(floor)?,
+        revision: number(revision)?,
+        unread: UnreadCount::from_signed(integer(unread)?),
+    })
 }
 
 #[cfg(test)]

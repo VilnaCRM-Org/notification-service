@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use history_domain::{CatchUpOutcome, Epoch};
 
-use super::{Mark, catch_up, integer, mark, outcomes, page};
+use super::{Mark, catch_up, digest, integer, mark, outcomes, page};
 use crate::valkey::codec;
 
 fn owner() -> OwnerId {
@@ -26,6 +26,12 @@ fn body(at: &str) -> Vec<u8> {
         event_id: None,
         project_id: None,
     })
+}
+
+fn headed(entries: Vec<Value>) -> Value {
+    let mut flat = vec![bulk(""), bulk("0")];
+    flat.extend(entries);
+    Value::Array(flat)
 }
 
 fn bulk(text: &str) -> Value {
@@ -72,7 +78,7 @@ fn outcomes_of_another_count_code_or_shape_are_refused() {
 fn a_page_holds_the_notifications_newest_first_with_their_scores() {
     let first = quad("3678452121600001", ID, body("2026-12-01T10:00:00Z"), "1");
     let second = quad("3675444019200003", ID, body("2026-11-14T10:00:00Z"), "0");
-    let value = Value::Array([first, second].concat());
+    let value = headed([first, second].concat());
 
     let page = page(&owner(), &value).unwrap();
 
@@ -86,7 +92,7 @@ fn a_page_holds_the_notifications_newest_first_with_their_scores() {
 
 #[test]
 fn a_body_that_does_not_read_back_is_counted_and_left_out() {
-    let value = Value::Array(
+    let value = headed(
         [
             quad("3678452121600001", ID, b"garbage".to_vec(), "1"),
             quad("3678452121600000", ID, body("2026-12-01T10:00:00Z"), "1"),
@@ -109,7 +115,7 @@ fn a_body_that_does_not_read_back_is_counted_and_left_out() {
 
 #[test]
 fn an_empty_page_is_a_page() {
-    let page = page(&owner(), &Value::Array(Vec::new())).unwrap();
+    let page = page(&owner(), &headed(Vec::new())).unwrap();
 
     assert_eq!(page.items.len(), 0);
     assert_eq!(page.raw, 0);
@@ -118,7 +124,7 @@ fn an_empty_page_is_a_page() {
 
 #[test]
 fn a_page_counts_every_entry_and_names_the_score_of_the_last_one_whatever_its_body() {
-    let value = Value::Array(
+    let value = headed(
         [
             quad("3678452121600001", ID, body("2026-12-01T10:00:00Z"), "1"),
             quad("3678452121600000", ID, b"garbage".to_vec(), "1"),
@@ -136,7 +142,7 @@ fn a_page_counts_every_entry_and_names_the_score_of_the_last_one_whatever_its_bo
 
 #[test]
 fn a_last_score_that_is_no_integer_is_none_and_the_page_still_reads() {
-    let value = Value::Array(quad("x", ID, body("2026-12-01T10:00:00Z"), "1"));
+    let value = headed(quad("x", ID, body("2026-12-01T10:00:00Z"), "1"));
 
     let page = page(&owner(), &value).unwrap();
 
@@ -155,14 +161,108 @@ fn a_page_of_another_shape_is_refused() {
     for position in 1..4 {
         let mut broken = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
         broken[position] = Value::Nil;
-        assert_eq!(page(&owner(), &Value::Array(broken)), None);
+        assert_eq!(page(&owner(), &headed(broken)), None);
     }
     let mut not_utf8 = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
     not_utf8[0] = Value::BulkString(vec![0xff]);
-    assert_eq!(page(&owner(), &Value::Array(not_utf8)), None);
+    assert_eq!(page(&owner(), &headed(not_utf8)), None);
     let mut not_utf8 = quad("1", ID, body("2026-12-01T10:00:00Z"), "1");
     not_utf8[1] = Value::BulkString(vec![0xff]);
-    assert_eq!(page(&owner(), &Value::Array(not_utf8)), None);
+    assert_eq!(page(&owner(), &headed(not_utf8)), None);
+}
+
+#[test]
+fn the_head_of_a_page_names_the_newest_cursor_or_none() {
+    let none = page(&owner(), &headed(Vec::new())).unwrap();
+    let some = page(
+        &owner(),
+        &Value::Array(vec![bulk("00000000000000ff"), bulk("42")]),
+    )
+    .unwrap();
+
+    assert_eq!(none.newest, None);
+    assert_eq!(some.newest.unwrap().to_string(), "n1.00000000000000ff.42");
+}
+
+#[test]
+fn a_head_that_the_script_never_writes_is_refused() {
+    let heads = [
+        vec![bulk("00000000000000ff"), bulk("x")],
+        vec![bulk("00000000000000ff"), Value::Int(1)],
+        vec![bulk("00000000000000ff"), bulk("9007199254740992")],
+        vec![bulk("zz"), bulk("1")],
+        vec![Value::Nil, bulk("1")],
+        vec![bulk("00000000000000ff")],
+        Vec::new(),
+    ];
+
+    for head in heads {
+        assert_eq!(page(&owner(), &Value::Array(head)), None);
+    }
+}
+
+fn digest_value(epoch: &str, numbers: [&str; 3], unread: Value) -> Value {
+    Value::Array(vec![
+        bulk(epoch),
+        bulk(numbers[0]),
+        bulk(numbers[1]),
+        bulk(numbers[2]),
+        unread,
+    ])
+}
+
+#[test]
+fn a_digest_is_read_with_or_without_an_epoch() {
+    let with = digest(&digest_value(
+        "00000000000000ff",
+        ["7", "3", "9"],
+        Value::Int(2),
+    ))
+    .unwrap();
+    let without = digest(&digest_value("", ["0", "0", "0"], Value::Int(0))).unwrap();
+
+    assert_eq!(with.epoch, Some(Epoch::new(255)));
+    assert_eq!((with.high, with.floor, with.revision), (7, 3, 9));
+    assert_eq!(with.unread.value(), 2);
+    assert_eq!(without.epoch, None);
+    assert_eq!(
+        (
+            without.high,
+            without.floor,
+            without.revision,
+            without.unread.value()
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a_digest_of_another_shape_is_refused() {
+    let good = || digest_value("00000000000000ff", ["7", "3", "9"], Value::Int(2));
+    let mut cases = vec![
+        Value::Nil,
+        Value::Array(Vec::new()),
+        digest_value("zz", ["7", "3", "9"], Value::Int(2)),
+        digest_value("", ["x", "3", "9"], Value::Int(2)),
+        digest_value("", ["7", "x", "9"], Value::Int(2)),
+        digest_value("", ["7", "3", "x"], Value::Int(2)),
+        digest_value("", ["7", "3", "-1"], Value::Int(2)),
+        digest_value("", ["7", "3", "9"], bulk("2")),
+    ];
+    let mut extra = good();
+    if let Value::Array(flat) = &mut extra {
+        flat.push(Value::Int(0));
+    }
+    cases.push(extra);
+    let mut nil_epoch = good();
+    if let Value::Array(flat) = &mut nil_epoch {
+        flat[0] = Value::Nil;
+    }
+    cases.push(nil_epoch);
+
+    for case in cases {
+        assert_eq!(digest(&case), None, "{case:?}");
+    }
 }
 
 #[test]

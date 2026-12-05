@@ -165,7 +165,10 @@ async fn an_item_carries_its_key_its_project_its_list_position_and_its_read_stat
     assert_eq!(answer.items[1].project_id, None);
     assert!(!answer.items[0].stored.notification.read);
     assert!(answer.items[1].stored.notification.read);
-    let listed = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let listed = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(listed[1].cursor, answer.items[0].stored.cursor);
     assert!(!answer.more);
     assert!(!answer.retention_gap);
@@ -411,7 +414,10 @@ async fn a_late_event_is_caught_up_after_the_cursor_and_the_list_keeps_the_score
 
     let next = page(call(&store, &user, q(Some(after(EPOCH, 10)), None, 10, false)).await);
     assert_eq!(keys(&next), [Some(11)]);
-    let listed = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let listed = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
     let listed_ids: Vec<u128> = listed
         .iter()
         .map(|item| item.notification.id.as_uuid().as_u128())

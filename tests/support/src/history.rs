@@ -12,11 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
 use history_domain::{
-    CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Epoch, EventSource,
-    HistoryCursor, HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus,
-    HistoryStatusSource, Notification, NotificationId, NotificationRepository, OccurredAt, OwnerId,
-    Parameters, PublishOutcome, SkipReason, SourceRecord, StoreOutcome, StoredNotification,
-    UnreadCount, UnreadPublisher, WarningBound,
+    CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Digest, Epoch,
+    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus,
+    HistoryStatusSource, Listing, Notification, NotificationId, NotificationRepository, OccurredAt,
+    OwnerId, Parameters, PublishOutcome, SkipReason, SourceRecord, StoreOutcome,
+    StoredNotification, SyncCursor, UnreadCount, UnreadPublisher, WarningBound,
 };
 use shared_domain::Clock;
 
@@ -80,6 +80,7 @@ struct Index {
     high: u64,
     floor: u64,
     watermark: Option<i64>,
+    revision: u64,
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +158,7 @@ impl FakeNotificationRepository {
         index.epoch = None;
         index.high = 0;
         index.floor = 0;
+        index.revision = 0;
         drop(state);
     }
 
@@ -252,10 +254,20 @@ impl NotificationRepository for FakeNotificationRepository {
         self.wait_if_hung("store").await;
         self.with("store", |state| {
             state.last_not_before = Some(not_before);
-            batch
+            let outcomes: Vec<StoreOutcome> = batch
                 .iter()
                 .map(|notification| state.store_one(notification, not_before))
-                .collect()
+                .collect();
+            let mut changed: Vec<&OwnerId> = Vec::new();
+            for (notification, outcome) in batch.iter().zip(&outcomes) {
+                if *outcome == StoreOutcome::Stored && !changed.contains(&&notification.owner) {
+                    changed.push(&notification.owner);
+                }
+            }
+            for owner in changed {
+                state.bump(owner);
+            }
+            outcomes
         })
     }
 
@@ -264,8 +276,9 @@ impl NotificationRepository for FakeNotificationRepository {
         owner: &OwnerId,
         before: Option<HistoryCursor>,
         limit: u32,
-    ) -> Result<Vec<StoredNotification>, HistoryError> {
+    ) -> Result<Listing, HistoryError> {
         self.with("list", |state| {
+            let newest = state.newest(owner);
             let mut rows: Vec<&Row> = state
                 .rows
                 .iter()
@@ -273,7 +286,8 @@ impl NotificationRepository for FakeNotificationRepository {
                 .filter(|row| before.is_none_or(|cursor| row.score < cursor.value()))
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.score));
-            rows.into_iter()
+            let items = rows
+                .into_iter()
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .filter_map(|row| {
                     Some(StoredNotification {
@@ -281,7 +295,8 @@ impl NotificationRepository for FakeNotificationRepository {
                         notification: row.notification.clone(),
                     })
                 })
-                .collect()
+                .collect();
+            Listing { items, newest }
         })
     }
 
@@ -300,37 +315,55 @@ impl NotificationRepository for FakeNotificationRepository {
 
     async fn mark_read(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         self.with("mark_read", |state| {
-            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+            let flipped = match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
                 Some(row) => {
+                    let was_unread = !row.notification.read;
                     row.notification.read = true;
-                    1
+                    (1, was_unread)
                 }
-                None => 0,
+                None => (0, false),
+            };
+            if flipped.1 {
+                state.bump(owner);
             }
+            flipped.0
         })
     }
 
     async fn mark_all_read(&self, owner: &OwnerId) -> Result<(), HistoryError> {
         self.with("mark_all_read", |state| {
+            let mut cleared = false;
             for row in &mut state.rows {
                 if !row.deleted && row.notification.owner == *owner {
+                    cleared = cleared || !row.notification.read;
                     row.notification.read = true;
                 }
+            }
+            if cleared {
+                state.bump(owner);
             }
         })
     }
 
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         self.with("delete", |state| {
-            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+            let matched = match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
                 Some(row) => {
                     row.deleted = true;
                     row.notification.parameters = Parameters::default();
                     1
                 }
                 None => 0,
+            };
+            if matched == 1 {
+                state.bump(owner);
             }
+            matched
         })
+    }
+
+    async fn digest(&self, owner: &OwnerId) -> Result<Digest, HistoryError> {
+        self.with("digest", |state| state.digest(owner))
     }
 
     async fn catch_up(
@@ -354,6 +387,47 @@ impl StoreState {
                 self.indexes.len().saturating_sub(1)
             });
         &mut self.indexes[place].1
+    }
+
+    /// Raises the revision of the owner by one, giving it an epoch first when it has none.
+    fn bump(&mut self, owner: &OwnerId) {
+        self.ensure_epoch(owner);
+        let index = self.index_mut(owner);
+        index.revision = index.revision.saturating_add(1);
+    }
+
+    /// The cursor of the highest key of the owner, read as a call reads the meta hash.
+    fn newest(&mut self, owner: &OwnerId) -> Option<SyncCursor> {
+        let index = self.read_index(owner);
+        SyncCursor::new(index.epoch?, index.high).ok()
+    }
+
+    /// The index as the prelude of a call leaves it: an owner with rows has an epoch.
+    fn read_index(&mut self, owner: &OwnerId) -> Index {
+        if self.rows.iter().any(|row| row.notification.owner == *owner) {
+            self.ensure_epoch(owner)
+        } else {
+            *self.index_mut(owner)
+        }
+    }
+
+    /// The digest of the owner.
+    fn digest(&mut self, owner: &OwnerId) -> Digest {
+        let index = self.read_index(owner);
+        let unread = self
+            .rows
+            .iter()
+            .filter(|row| {
+                !row.deleted && !row.notification.read && row.notification.owner == *owner
+            })
+            .count();
+        Digest {
+            epoch: index.epoch,
+            high: index.high,
+            floor: index.floor,
+            revision: index.revision,
+            unread: UnreadCount::new(u64::try_from(unread).unwrap_or(u64::MAX)),
+        }
     }
 
     /// The highest key that the owner holds in its rows or its index.
@@ -391,6 +465,9 @@ impl StoreState {
     /// with a key raises the floor, and the score raises the watermark.
     fn removed(&mut self, row: &Row) {
         let owner = row.notification.owner.clone();
+        if !row.deleted {
+            self.bump(&owner);
+        }
         let live_key = row
             .notification
             .event_id
@@ -487,11 +564,10 @@ impl StoreState {
             limit,
             ensure_epoch,
         } = query;
-        let has_rows = self.rows.iter().any(|row| row.notification.owner == *owner);
-        let index = if ensure_epoch || has_rows {
+        let index = if ensure_epoch {
             self.ensure_epoch(owner)
         } else {
-            *self.index_mut(owner)
+            self.read_index(owner)
         };
         if let Some(CatchUpStart::After(cursor)) = start
             && index.epoch != Some(cursor.epoch())

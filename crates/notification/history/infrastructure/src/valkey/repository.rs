@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use history_domain::{
-    CatchUpOutcome, CatchUpQuery, Epoch, HistoryCursor, HistoryError, HistoryMetrics, Notification,
-    NotificationId, NotificationRepository, OwnerId, SkipReason, StoreOutcome, StoredNotification,
-    UnreadCount,
+    CatchUpOutcome, CatchUpQuery, Digest, Epoch, HistoryCursor, HistoryError, HistoryMetrics,
+    Listing, Notification, NotificationId, NotificationRepository, OwnerId, SkipReason,
+    StoreOutcome, StoredNotification, UnreadCount,
 };
 use redis::Value;
 use shared_domain::port::clock::Clock;
@@ -292,9 +292,11 @@ impl NotificationRepository for ValkeyNotificationRepository {
         owner: &OwnerId,
         before: Option<HistoryCursor>,
         limit: u32,
-    ) -> Result<Vec<StoredNotification>, HistoryError> {
+    ) -> Result<Listing, HistoryError> {
         let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut items: Vec<StoredNotification> = Vec::new();
+        let mut newest = None;
+        let mut snapshot_taken = false;
         let mut after = before.map(HistoryCursor::value);
         let mut asked = limit;
         loop {
@@ -303,13 +305,20 @@ impl NotificationRepository for ValkeyNotificationRepository {
                 .fetch_page(owner, after, asked, (self.epochs)())
                 .await?;
             let (raw, last_score) = (page.raw, page.last_score);
+            if !snapshot_taken {
+                // The newest cursor of the first call goes with the page: a later call of the
+                // refill may see a higher key, and a client that resumes from the older one only
+                // gets a notification twice, never loses one.
+                newest = page.newest;
+                snapshot_taken = true;
+            }
             items.extend(page.items);
             // A body that was left out must not hide an older notification: the walk goes on behind
             // the last entry that the script answered until the page is full or the history ends.
             let ended = raw < usize::try_from(asked).unwrap_or(usize::MAX);
             if ended || items.len() >= wanted {
                 items.truncate(wanted);
-                return Ok(items);
+                return Ok(Listing { items, newest });
             }
             let Some(last) = last_score else {
                 return Err(self.core.malformed("list"));
@@ -358,6 +367,12 @@ impl NotificationRepository for ValkeyNotificationRepository {
         self.core
             .count_of("delete", &value)
             .map(|matched| u64::try_from(matched).unwrap_or_default())
+    }
+
+    async fn digest(&self, owner: &OwnerId) -> Result<Digest, HistoryError> {
+        let request = script::digest(&OwnerKeys::of(owner), self.core.window((self.epochs)()));
+        let value = self.core.run("digest", &request).await?;
+        reply::digest(&value).ok_or_else(|| self.core.malformed("digest"))
     }
 
     async fn catch_up(

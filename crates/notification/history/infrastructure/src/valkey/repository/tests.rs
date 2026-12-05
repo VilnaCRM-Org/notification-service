@@ -438,6 +438,8 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
     let good = codec::encode(&notification("o", 1, "2026-12-01T12:00:00Z"));
     let id = "00000000-0000-0000-0000-000000000001";
     let page = redis::Value::Array(vec![
+        bulk(""),
+        bulk("0"),
         bulk("3678452121600001"),
         bulk(id),
         redis::Value::BulkString(b"garbage".to_vec()),
@@ -449,7 +451,7 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
     ]);
     let (repository, metrics) = answering([Ok(page)]);
 
-    let listed = repository.list(&owner("o"), None, 10).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 10).await.unwrap().items;
 
     assert_eq!(listed.len(), 1);
     assert!(listed[0].notification.read);
@@ -462,6 +464,13 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
             .count(),
         1
     );
+}
+
+fn headed(entries: Vec<redis::Value>, epoch: &str, high: &str) -> redis::Value {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let mut flat = vec![bulk(epoch), bulk(high)];
+    flat.extend(entries);
+    redis::Value::Array(flat)
 }
 
 fn entry_of(score: &str, id: u128, body: &[u8]) -> Vec<redis::Value> {
@@ -485,11 +494,11 @@ async fn a_page_that_lost_a_body_goes_on_behind_the_last_entry_until_it_is_full(
     .concat();
     let second = [entry_of("9", 4, &good(4)), entry_of("8", 5, &good(5))].concat();
     let (repository, metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(second)),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(second, "00000000000000ff", "9")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 3).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 3).await.unwrap().items;
 
     let ids: Vec<u128> = listed
         .iter()
@@ -512,28 +521,30 @@ async fn a_refill_that_reads_more_than_the_page_needs_is_cut_to_the_limit() {
     ]
     .concat();
     let (repository, _metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(second)),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(second, "00000000000000ff", "9")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+    let listing = repository.list(&owner("o"), None, 2).await.unwrap();
 
-    let ids: Vec<u128> = listed
+    let ids: Vec<u128> = listing
+        .items
         .iter()
         .map(|stored| stored.notification.id.as_uuid().as_u128())
         .collect();
     assert_eq!(ids, [2, 3]);
+    assert_eq!(listing.newest.unwrap().to_string(), "n1.00000000000000ff.5");
 }
 
 #[tokio::test]
 async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
     let first = [entry_of("30", 1, b"garbage"), entry_of("20", 2, b"garbage")].concat();
     let (repository, _metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(Vec::new())),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(Vec::new(), "", "0")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 2).await.unwrap().items;
 
     assert_eq!(listed.len(), 0);
 }
@@ -541,7 +552,7 @@ async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
 #[tokio::test]
 async fn a_full_page_of_lost_bodies_with_no_readable_last_score_fails_the_list() {
     let first = [entry_of("30", 1, b"garbage"), entry_of("x", 2, b"garbage")].concat();
-    let (repository, metrics) = answering([Ok(redis::Value::Array(first))]);
+    let (repository, metrics) = answering([Ok(headed(first, "00000000000000ff", "5"))]);
 
     let outcome = repository.list(&owner("o"), None, 2).await;
 
@@ -564,4 +575,39 @@ async fn an_integer_is_the_count_the_mark_and_the_delete() {
     );
     assert_eq!(repository.mark_read(&owner("o"), id).await, Ok(1));
     assert_eq!(repository.delete(&owner("o"), id).await, Ok(1));
+}
+
+#[tokio::test]
+async fn a_digest_is_what_the_script_answers() {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Array(vec![
+            bulk("00000000000000ff"),
+            bulk("7"),
+            bulk("3"),
+            bulk("9"),
+            redis::Value::Int(2),
+        ])),
+        Ok(redis::Value::Okay),
+        Err(Failure::Timeout),
+    ]);
+
+    let digest = repository.digest(&owner("o")).await.unwrap();
+
+    assert_eq!(digest.epoch, Some(Epoch::new(255)));
+    assert_eq!(
+        (
+            digest.high,
+            digest.floor,
+            digest.revision,
+            digest.unread.value()
+        ),
+        (7, 3, 9, 2)
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            repository.digest(&owner("o")).await,
+            Err(HistoryError::Unavailable)
+        );
+    }
 }

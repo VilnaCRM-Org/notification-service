@@ -49,7 +49,8 @@ impl ListNotifications {
         let mut rows = self
             .repository
             .list(owner, cursor, limit.get().saturating_add(1))
-            .await?;
+            .await?
+            .items;
         let more = rows.len() > size;
         rows.truncate(size);
         let next_cursor = rows.last().filter(|_last| more).map(|last| last.cursor);

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use history_domain::{
-    CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Epoch, EventSource as _,
+    CatchUpOutcome, CatchUpPage, CatchUpQuery, CatchUpStart, Digest, Epoch, EventSource as _,
     HistoryCursor, HistoryError, HistoryMetrics as _, HistoryProgress as _, HistoryState,
     HistoryStatus, HistoryStatusSource as _, Notification, NotificationId,
     NotificationRepository as _, OccurredAt, OwnerId, ParameterValue, Parameters, PublishOutcome,
@@ -77,10 +77,16 @@ fn a_page_is_newest_first_owner_scoped_and_ends_below_the_cursor() {
     repository.seed(notification("u1", 3, NOW));
     let c = repository.last_score();
 
-    let page = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
+    let page = block_on(repository.list(&owner("u1"), None, 10))
+        .unwrap()
+        .items;
     let cursors: Vec<i64> = page.iter().map(|item| item.cursor.value()).collect();
-    let older = block_on(repository.list(&owner("u1"), HistoryCursor::new(c).ok(), 10)).unwrap();
-    let limited = block_on(repository.list(&owner("u1"), None, 1)).unwrap();
+    let older = block_on(repository.list(&owner("u1"), HistoryCursor::new(c).ok(), 10))
+        .unwrap()
+        .items;
+    let limited = block_on(repository.list(&owner("u1"), None, 1))
+        .unwrap()
+        .items;
 
     assert_eq!(cursors, [c, a]);
     assert_eq!(c, a + 1, "the same millisecond keeps the arrival order");
@@ -147,8 +153,12 @@ fn a_store_numbers_scores_by_millisecond_then_arrival() {
         long_ago(),
     ))
     .unwrap();
-    let u1 = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
-    let u2 = block_on(repository.list(&owner("u2"), None, 10)).unwrap();
+    let u1 = block_on(repository.list(&owner("u1"), None, 10))
+        .unwrap()
+        .items;
+    let u2 = block_on(repository.list(&owner("u2"), None, 10))
+        .unwrap()
+        .items;
 
     let scores: Vec<i64> = u1.iter().map(|item| item.cursor.value()).collect();
     assert_eq!(scores, [base + 1, base]);
@@ -184,6 +194,7 @@ fn the_cap_keeps_the_newest_and_trims_a_new_one_that_ranks_below_them() {
     );
     let kept: Vec<_> = block_on(repository.list(&owner("u1"), None, 10))
         .unwrap()
+        .items
         .into_iter()
         .map(|item| item.notification.id)
         .collect();
@@ -726,7 +737,7 @@ fn a_late_event_has_a_later_key_and_is_caught_up_while_the_list_keeps_the_score_
     let after = page_of(block_on(
         repository.catch_up(&user, q(Some(cursor(epoch, 10)), None, 10, false)),
     ));
-    let listed = block_on(repository.list(&user, None, 10)).unwrap();
+    let listed = block_on(repository.list(&user, None, 10)).unwrap().items;
     assert_eq!(keys(&after), [Some(11)]);
     let ids: Vec<u128> = listed
         .iter()
@@ -860,4 +871,139 @@ fn a_seeded_notification_counts_for_the_highest_key_and_catch_up_is_counted_and_
         Err(HistoryError::Unavailable)
     );
     assert_eq!(log.entries(), ["catch_up", "catch_up"]);
+}
+
+// ---- the digest ---------------------------------------------------------------------------------
+
+fn digest_of(repository: &FakeNotificationRepository, user: &str) -> Digest {
+    block_on(repository.digest(&owner(user))).unwrap()
+}
+
+#[test]
+fn an_owner_without_an_epoch_has_the_zero_digest_and_no_newest_cursor() {
+    let repository = FakeNotificationRepository::new();
+
+    let digest = digest_of(&repository, "u1");
+    let listing = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
+
+    assert_eq!(digest.epoch, None);
+    assert_eq!(
+        (digest.high, digest.floor, digest.revision, digest.unread),
+        (0, 0, 0, UnreadCount::ZERO)
+    );
+    assert_eq!(listing.newest, None);
+}
+
+#[test]
+fn every_visible_change_moves_the_digest_and_a_no_op_does_not() {
+    let repository = FakeNotificationRepository::new();
+    let user = owner("u1");
+    let mut seen = vec![digest_of(&repository, "u1")];
+    let mut step = |repository: &FakeNotificationRepository, same: bool| {
+        let digest = digest_of(repository, "u1");
+        let last = *seen.last().unwrap();
+        assert_eq!(digest == last, same);
+        if !same {
+            seen.push(digest);
+        }
+    };
+    let id = |n: u128| NotificationId::new(uuid::Uuid::from_u128(n));
+
+    block_on(repository.store(&[keyed("u1", 1, NOW, 10, None)], long_ago())).unwrap();
+    step(&repository, false);
+    block_on(repository.store(&[keyed("u1", 1, NOW, 10, None)], long_ago())).unwrap();
+    step(&repository, true);
+    block_on(repository.store(
+        &[keyed("u1", 2, NOW, 11, None), keyed("u1", 3, NOW, 12, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    step(&repository, false);
+    assert_eq!(block_on(repository.mark_read(&user, id(1))), Ok(1));
+    step(&repository, false);
+    assert_eq!(block_on(repository.mark_read(&user, id(1))), Ok(1));
+    step(&repository, true);
+    block_on(repository.mark_all_read(&user)).unwrap();
+    step(&repository, false);
+    block_on(repository.mark_all_read(&user)).unwrap();
+    step(&repository, true);
+    assert_eq!(block_on(repository.delete(&user, id(2))), Ok(1));
+    step(&repository, false);
+    assert_eq!(block_on(repository.delete(&user, id(2))), Ok(0));
+    step(&repository, true);
+    assert_eq!(block_on(repository.mark_read(&user, id(2))), Ok(0));
+    step(&repository, true);
+
+    let last = digest_of(&repository, "u1");
+    assert_eq!(last.revision, 5);
+    assert_eq!(last.unread, UnreadCount::ZERO);
+}
+
+#[test]
+fn a_trim_and_an_expiry_of_a_live_notification_move_the_revision_and_a_tombstone_does_not() {
+    let (repository, clock) = clocked(2, 24);
+    let user = owner("u1");
+    let id = |n: u128| NotificationId::new(uuid::Uuid::from_u128(n));
+    block_on(repository.store(
+        &[
+            keyed("u1", 1, "2026-11-14T11:00:00Z", 10, None),
+            keyed("u1", 2, "2026-11-14T11:00:01Z", 11, None),
+        ],
+        long_ago(),
+    ))
+    .unwrap();
+    let stored = digest_of(&repository, "u1");
+
+    block_on(repository.store(
+        &[keyed("u1", 3, "2026-11-14T11:00:02Z", 12, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    let trimmed = digest_of(&repository, "u1");
+    block_on(repository.delete(&user, id(2))).unwrap();
+    let deleted = digest_of(&repository, "u1");
+    block_on(repository.store(
+        &[keyed("u1", 4, "2026-11-14T11:00:03Z", 13, None)],
+        long_ago(),
+    ))
+    .unwrap();
+    let tombstone_trimmed = digest_of(&repository, "u1");
+    clock.set(
+        UNIX_EPOCH
+            .checked_add(Duration::from_hours(498_516 + 24))
+            .unwrap(),
+    );
+    let expired = digest_of(&repository, "u1");
+
+    assert_eq!(
+        trimmed.revision,
+        stored.revision + 2,
+        "a store and a trim of a live one"
+    );
+    assert_eq!(deleted.revision, trimmed.revision + 1);
+    assert_eq!(
+        tombstone_trimmed.revision,
+        deleted.revision + 1,
+        "a store only: the trimmed tombstone raised nothing"
+    );
+    assert_eq!(expired.revision, tombstone_trimmed.revision + 2);
+    assert_eq!(expired.floor, 13);
+}
+
+#[test]
+fn the_list_carries_the_newest_cursor_and_an_expired_epoch_resets_the_digest() {
+    let repository = FakeNotificationRepository::new();
+    block_on(repository.store(&[keyed("u1", 1, NOW, 10, None)], long_ago())).unwrap();
+
+    let listing = block_on(repository.list(&owner("u1"), None, 10)).unwrap();
+    let digest = digest_of(&repository, "u1");
+    repository.expire_epoch(&owner("u1"));
+    let renewed = digest_of(&repository, "u1");
+
+    let newest = listing.newest.unwrap();
+    assert_eq!(newest.epoch(), digest.epoch.unwrap());
+    assert_eq!(newest.key(), 10);
+    assert_ne!(renewed.epoch, digest.epoch);
+    assert_eq!(renewed.revision, 0);
+    assert_eq!(renewed.high, 10, "the new index starts from the rows");
 }

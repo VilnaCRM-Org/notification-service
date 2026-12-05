@@ -244,13 +244,16 @@ for k = 1, 6 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
 return outcomes
 ";
 
-/// Page: `ARGV[5]` is the cursor (empty for none) and `ARGV[6]` the limit. The answer is the
-/// quadruples score, id, body and unread flag of the live notifications, newest first.
+/// Page: `ARGV[5]` is the cursor (empty for none) and `ARGV[6]` the limit. The answer starts with
+/// the epoch (empty for none) and the highest key `h` of the meta hash, read after the prune and
+/// the reconcile of the same call, and goes on with the quadruples score, id, body and unread flag
+/// of the live notifications, newest first.
 const PAGE_BODY: &str = "
+local meta = redis.call('HMGET', KEYS[7], 'e', 'h')
 local limit = tonumber(ARGV[6])
 local high = '+inf'
 if ARGV[5] ~= '' then high = '(' .. ARGV[5] end
-local page = {}
+local page = {meta[1] or '', meta[2] or '0'}
 local found = 0
 local offset = 0
 while found < limit do
@@ -270,6 +273,13 @@ while found < limit do
   if #chunk < 200 then break end
 end
 return page
+";
+
+/// Digest: the epoch (empty for none), the highest key, the floor and the revision of the meta hash
+/// as texts, then the number of unread live notifications; an owner without a meta hash is all zero.
+const DIGEST_BODY: &str = "
+local meta = redis.call('HMGET', KEYS[7], 'e', 'h', 'f', 'r')
+return {meta[1] or '', meta[2] or '0', meta[3] or '0', meta[4] or '0', redis.call('SCARD', KEYS[3])}
 ";
 
 /// Count: the number of unread live notifications.
@@ -410,6 +420,7 @@ impl Program {
 
 static INGEST: LazyLock<Program> = LazyLock::new(|| Program::new(INGEST_BODY));
 static PAGE: LazyLock<Program> = LazyLock::new(|| Program::new(PAGE_BODY));
+static DIGEST: LazyLock<Program> = LazyLock::new(|| Program::new(DIGEST_BODY));
 static COUNT: LazyLock<Program> = LazyLock::new(|| Program::new(COUNT_BODY));
 static MARK: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_BODY));
 static MARK_ALL: LazyLock<Program> = LazyLock::new(|| Program::new(MARK_ALL_BODY));
@@ -555,6 +566,12 @@ pub fn page(keys: &OwnerKeys, window: Window, before: Option<i64>, limit: u32) -
 #[must_use]
 pub fn count(keys: &OwnerKeys, window: Window) -> Request {
     Request::Eval(invocation(&COUNT, keys, window))
+}
+
+/// The digest of the owner.
+#[must_use]
+pub fn digest(keys: &OwnerKeys, window: Window) -> Request {
+    Request::Eval(invocation(&DIGEST, keys, window))
 }
 
 /// Marks `id` read.

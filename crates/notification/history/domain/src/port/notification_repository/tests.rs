@@ -4,9 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
-use super::{CatchUpOutcome, CatchUpPage, CatchUpQuery, NotificationRepository, StoreOutcome};
+use super::{
+    CatchUpOutcome, CatchUpPage, CatchUpQuery, Digest, Listing, NotificationRepository,
+    StoreOutcome,
+};
 use crate::error::HistoryError;
-use crate::notification::{Notification, StoredNotification};
+use crate::notification::Notification;
 use crate::value_object::catch_up_start::CatchUpStart;
 use crate::value_object::epoch::Epoch;
 use crate::value_object::history_cursor::HistoryCursor;
@@ -44,8 +47,21 @@ impl NotificationRepository for Fixed {
         _owner: &OwnerId,
         _before: Option<HistoryCursor>,
         _limit: u32,
-    ) -> Result<Vec<StoredNotification>, HistoryError> {
-        Ok(Vec::new())
+    ) -> Result<Listing, HistoryError> {
+        Ok(Listing {
+            items: Vec::new(),
+            newest: None,
+        })
+    }
+
+    async fn digest(&self, _owner: &OwnerId) -> Result<Digest, HistoryError> {
+        Ok(Digest {
+            epoch: Some(Epoch::new(3)),
+            high: 4,
+            floor: 1,
+            revision: 9,
+            unread: UnreadCount::new(2),
+        })
     }
 
     async fn unread_count(&self, _owner: &OwnerId) -> Result<UnreadCount, HistoryError> {
@@ -97,7 +113,23 @@ fn the_repository_is_used_as_a_shared_trait_object() {
     let id = NotificationId::new(uuid::Uuid::from_u128(1));
 
     assert_eq!(block_on(repository.store(&[], UNIX_EPOCH)), Ok(Vec::new()));
-    assert_eq!(block_on(repository.list(&owner, None, 5)), Ok(Vec::new()));
+    assert_eq!(
+        block_on(repository.list(&owner, None, 5)),
+        Ok(Listing {
+            items: Vec::new(),
+            newest: None,
+        })
+    );
+    assert_eq!(
+        block_on(repository.digest(&owner)),
+        Ok(Digest {
+            epoch: Some(Epoch::new(3)),
+            high: 4,
+            floor: 1,
+            revision: 9,
+            unread: UnreadCount::new(2),
+        })
+    );
     assert_eq!(
         block_on(repository.unread_count(&owner)),
         Ok(UnreadCount::new(3))

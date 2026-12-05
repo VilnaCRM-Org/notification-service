@@ -63,7 +63,7 @@ async fn a_stored_notification_is_listed_counted_marked_and_deleted() {
     let owner = owner(&user);
 
     let outcomes = bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor())).await;
-    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap().items;
     let unread = bounded(store.unread_count(&owner)).await.unwrap();
 
     assert_eq!(outcomes.unwrap(), [StoreOutcome::Stored]);
@@ -85,13 +85,17 @@ async fn a_stored_notification_is_listed_counted_marked_and_deleted() {
         bounded(store.unread_count(&owner)).await,
         Ok(UnreadCount::ZERO)
     );
-    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap().items;
     assert!(page[0].notification.read);
     assert_eq!(bounded(store.delete(&owner, id(1))).await, Ok(1));
     assert_eq!(bounded(store.delete(&owner, id(1))).await, Ok(0));
     assert_eq!(bounded(store.mark_read(&owner, id(1))).await, Ok(0));
     assert_eq!(
-        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        bounded(store.list(&owner, None, 10))
+            .await
+            .unwrap()
+            .items
+            .len(),
         0
     );
     assert!(metrics.count(HistoryMetricCall::DatabaseUp(true)) >= 10);
@@ -106,7 +110,10 @@ async fn the_parameters_of_a_notification_read_back() {
     bounded(store.store(&[notification(&user, 5, NOON)], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     let parameters = &page[0].notification.parameters;
     let (name, value) = parameters.members().next().unwrap();
@@ -132,7 +139,11 @@ async fn a_replayed_notification_is_a_duplicate_even_after_a_delete() {
     assert_eq!(again, [StoreOutcome::Duplicate]);
     assert_eq!(after_delete, [StoreOutcome::Duplicate]);
     assert_eq!(
-        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        bounded(store.list(&owner, None, 10))
+            .await
+            .unwrap()
+            .items
+            .len(),
         0
     );
 }
@@ -161,6 +172,7 @@ async fn a_pair_twice_in_a_batch_is_stored_once_and_other_owners_do_not_collide(
         bounded(store.list(&owner(&first), None, 10))
             .await
             .unwrap()
+            .items
             .len(),
         1
     );
@@ -168,6 +180,7 @@ async fn a_pair_twice_in_a_batch_is_stored_once_and_other_owners_do_not_collide(
         bounded(store.list(&owner(&second), None, 10))
             .await
             .unwrap()
+            .items
             .len(),
         1
     );
@@ -185,6 +198,7 @@ async fn an_owner_never_reads_or_changes_another_owners_notifications() {
         bounded(store.list(&owner(&other), None, 10))
             .await
             .unwrap()
+            .items
             .len(),
         0
     );
@@ -211,7 +225,10 @@ async fn mark_all_read_clears_the_unread_count_and_keeps_the_notifications() {
         bounded(store.unread_count(&owner(&user))).await,
         Ok(UnreadCount::ZERO)
     );
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
     assert_eq!(page.len(), 3);
     assert!(page.iter().all(|stored| stored.notification.read));
 }
@@ -245,7 +262,10 @@ async fn the_list_is_newest_first_by_the_time_of_the_event_and_arrival_order_bre
     ];
 
     bounded(store.store(&batch, valkey_floor())).await.unwrap();
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     assert_eq!(ids(&page), [3, 2, 1, 4]);
 }
@@ -257,7 +277,10 @@ async fn the_score_is_the_millisecond_times_2048_plus_the_tie_break() {
     let batch = [notification(&user, 1, NOON), notification(&user, 2, NOON)];
 
     bounded(store.store(&batch, valkey_floor())).await.unwrap();
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     let base = 1_796_126_400_000_i64.saturating_mul(2048);
     assert_eq!(page[0].cursor.value(), base.saturating_add(1));
@@ -277,7 +300,7 @@ async fn a_walk_by_cursor_visits_every_notification_once() {
     let mut seen = Vec::new();
     let mut before: Option<HistoryCursor> = None;
     loop {
-        let page = bounded(store.list(&owner, before, 10)).await.unwrap();
+        let page = bounded(store.list(&owner, before, 10)).await.unwrap().items;
         if page.is_empty() {
             break;
         }
@@ -297,7 +320,10 @@ async fn walk(
     let mut seen = Vec::new();
     let mut before: Option<HistoryCursor> = None;
     loop {
-        let page = bounded(store.list(owner, before, size)).await.unwrap();
+        let page = bounded(store.list(owner, before, size))
+            .await
+            .unwrap()
+            .items;
         if page.is_empty() {
             return seen;
         }
@@ -335,7 +361,7 @@ async fn deleted_notifications_are_skipped_without_shortening_a_page() {
         bounded(store.delete(&owner, id(gone))).await.unwrap();
     }
 
-    let page = bounded(store.list(&owner, None, 2)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 2)).await.unwrap().items;
 
     assert_eq!(ids(&page), [3, 2]);
 }
@@ -355,7 +381,7 @@ async fn an_owner_keeps_the_newest_cap_and_an_older_arrival_is_over_the_cap() {
     let older = bounded(store.store(&[notification(&user, 99, &at(100))], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(outcomes[..2], [StoreOutcome::OverCap; 2]);
     assert!(
@@ -384,7 +410,7 @@ async fn a_replayed_notification_that_was_trimmed_stays_over_the_cap() {
     let again = bounded(store.store(&batch[..1], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(again, [StoreOutcome::OverCap]);
     assert_eq!(ids(&page), (2..=11).rev().collect::<Vec<u128>>());
@@ -415,7 +441,7 @@ async fn a_replay_never_revives_a_trimmed_tombstone_or_evicts_a_live_notificatio
     let replay = bounded(store.store(&same_millisecond[..1], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(replay, [StoreOutcome::OverCap]);
     assert_eq!(ids(&page), (2..=11).rev().collect::<Vec<u128>>());
@@ -433,7 +459,7 @@ async fn a_burst_of_one_millisecond_over_the_cap_keeps_the_newest_and_refuses_on
     let burst: Vec<_> = (1..=12).map(|n| notification(&user, n, NOON)).collect();
 
     let outcomes = bounded(store.store(&burst, valkey_floor())).await.unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
     let replay_trimmed = bounded(store.store(&burst[..2], valkey_floor()))
         .await
         .unwrap();
@@ -527,7 +553,7 @@ async fn a_notification_trimmed_later_in_its_own_batch_is_over_the_cap() {
     ];
 
     let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(
         outcomes,
@@ -579,7 +605,7 @@ async fn a_tombstone_counts_toward_the_cap() {
     let outcomes = bounded(store.store(&[notification(&user, 11, &at(41_000))], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(outcomes, [StoreOutcome::Stored]);
     assert_eq!(ids(&page), [11, 9, 8, 7, 6, 5, 4, 3, 2]);
@@ -597,7 +623,7 @@ async fn nothing_older_than_the_time_to_live_is_read_or_counted() {
     bounded(store.store(&batch, valkey_floor())).await.unwrap();
 
     clock.set(valkey_later(14));
-    let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 10)).await.unwrap().items;
 
     assert_eq!(ids(&page), [2]);
     assert_eq!(
@@ -606,7 +632,11 @@ async fn nothing_older_than_the_time_to_live_is_read_or_counted() {
     );
     clock.set(valkey_later(36));
     assert_eq!(
-        bounded(store.list(&owner, None, 10)).await.unwrap().len(),
+        bounded(store.list(&owner, None, 10))
+            .await
+            .unwrap()
+            .items
+            .len(),
         0
     );
     assert_eq!(
@@ -679,7 +709,10 @@ async fn a_body_that_does_not_read_back_is_left_out_and_counted() {
         .await
         .unwrap();
 
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     assert_eq!(ids(&page), [1]);
     assert_eq!(
@@ -718,10 +751,11 @@ async fn a_body_that_does_not_read_back_never_hides_an_older_notification_from_a
     plant_garbage(&user, 40_040, "00000000-0000-0000-0000-0000000000f1").await;
     plant_garbage(&user, 40_030, "00000000-0000-0000-0000-0000000000f2").await;
 
-    let middle = bounded(store.list(&owner, None, 3)).await.unwrap();
+    let middle = bounded(store.list(&owner, None, 3)).await.unwrap().items;
     let after = bounded(store.list(&owner, middle.last().map(|stored| stored.cursor), 3))
         .await
-        .unwrap();
+        .unwrap()
+        .items;
 
     assert_eq!(ids(&middle), [5, 4, 3]);
     assert_eq!(ids(&after), [2, 1]);
@@ -764,7 +798,7 @@ async fn the_watermark_holds_at_most_the_cap_of_ids_and_closes_the_millisecond_p
 
     bounded(store.store(&burst, valkey_floor())).await.unwrap();
     let (mark, fields) = watermark(&user).await;
-    let kept = ids(&bounded(store.list(&owner, None, 100)).await.unwrap());
+    let kept = ids(&bounded(store.list(&owner, None, 100)).await.unwrap().items);
     let replay = bounded(store.store(&burst, valkey_floor())).await.unwrap();
 
     assert_eq!(mark, NOON_BASE + 2047);
@@ -794,7 +828,7 @@ async fn the_watermark_keeps_exactly_the_cap_of_ids_and_does_not_close_the_milli
     let newer = bounded(store.store(&[notification(&user, 5, NOON)], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!((mark, fields), (NOON_BASE + 1, 3));
     assert_eq!(
@@ -826,7 +860,7 @@ async fn a_newcomer_of_a_millisecond_whose_tie_break_is_used_up_is_over_the_cap(
     let later = bounded(store.store(&[notification(&user, 4, &at(43_201))], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner, None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(outcomes, [StoreOutcome::OverCap]);
     assert_eq!(later, [StoreOutcome::Stored]);
@@ -843,7 +877,7 @@ async fn a_cursor_held_across_the_last_tie_break_of_a_millisecond_sees_no_item_t
         .unwrap();
     plant_copy(&user, 1, 2, NOON_BASE + 2045).await;
     plant_copy(&user, 1, 3, NOON_BASE + 2046).await;
-    let first = bounded(store.list(&owner, None, 2)).await.unwrap();
+    let first = bounded(store.list(&owner, None, 2)).await.unwrap().items;
 
     let last_slot = bounded(store.store(&[notification(&user, 4, NOON)], valkey_floor()))
         .await
@@ -853,8 +887,9 @@ async fn a_cursor_held_across_the_last_tie_break_of_a_millisecond_sees_no_item_t
         .unwrap();
     let rest = bounded(store.list(&owner, first.last().map(|stored| stored.cursor), 100))
         .await
-        .unwrap();
-    let all = bounded(store.list(&owner, None, 100)).await.unwrap();
+        .unwrap()
+        .items;
+    let all = bounded(store.list(&owner, None, 100)).await.unwrap().items;
 
     assert_eq!(ids(&first), [3, 2]);
     assert_eq!(last_slot, [StoreOutcome::Stored]);
@@ -879,7 +914,7 @@ async fn a_page_over_a_history_of_lost_bodies_takes_two_round_trips_at_most() {
     }
     let before = metrics.count(HistoryMetricCall::DatabaseUp(true));
 
-    let page = bounded(store.list(&owner, None, 1)).await.unwrap();
+    let page = bounded(store.list(&owner, None, 1)).await.unwrap().items;
 
     let trips = metrics.count(HistoryMetricCall::DatabaseUp(true)) - before;
     assert_eq!(ids(&page), [1]);
@@ -961,7 +996,7 @@ async fn every_operation_runs_on_every_node_without_a_crossslot_error() {
             let owner = owner(user);
             let batch = [notification(user, 1, NOON), notification(user, 2, NOON)];
             let stored = bounded(store.store(&batch, valkey_floor())).await.unwrap();
-            let page = bounded(store.list(&owner, None, 10)).await.unwrap();
+            let page = bounded(store.list(&owner, None, 10)).await.unwrap().items;
             let unread = bounded(store.unread_count(&owner)).await.unwrap();
             let marked = bounded(store.mark_read(&owner, id(1))).await.unwrap();
             let removed = bounded(store.delete(&owner, id(2))).await.unwrap();
@@ -1007,7 +1042,10 @@ async fn a_node_that_does_not_own_the_slot_answers_moved_and_the_client_follows_
     let outcomes = bounded(store.store(&[notification(&user, 1, NOON)], valkey_floor()))
         .await
         .unwrap();
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     assert!(
         first_node_answer.starts_with("-MOVED "),
@@ -1047,7 +1085,10 @@ async fn a_batch_of_more_owners_than_the_limit_answers_in_the_order_of_the_batch
         .collect();
     assert_eq!(outcomes, expected);
     for user in [&users[0], &users[75], &users[149]] {
-        let page = bounded(store.list(&owner(user), None, 10)).await.unwrap();
+        let page = bounded(store.list(&owner(user), None, 10))
+            .await
+            .unwrap()
+            .items;
         assert_eq!(ids(&page), [2, 1]);
     }
     assert_eq!(metrics.count(HistoryMetricCall::DatabaseUp(false)), 0);
@@ -1070,7 +1111,10 @@ async fn concurrent_stores_of_one_owner_keep_the_cap_and_lose_nothing() {
         assert_eq!(done.unwrap().unwrap(), [StoreOutcome::Stored]);
     }
 
-    let page = bounded(store.list(&owner(&user), None, 100)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 100))
+        .await
+        .unwrap()
+        .items;
 
     assert_eq!(page.len(), 32);
     assert_eq!(
@@ -1751,7 +1795,14 @@ async fn the_page_the_count_and_the_mark_are_those_of_17_when_only_the_meta_hash
         let _: i64 = raw().await.del(key_of(&user, suffix)).await.unwrap();
     }
 
-    assert_eq!(bounded(store.list(&who, None, 10)).await.unwrap().len(), 0);
+    assert_eq!(
+        bounded(store.list(&who, None, 10))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        0
+    );
     assert_eq!(
         bounded(store.unread_count(&who)).await,
         Ok(UnreadCount::ZERO)
@@ -1813,7 +1864,7 @@ async fn keys_written_by_the_scripts_of_17_get_an_epoch_and_score_0_in_the_arriv
     let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
     let who = owner(&user);
 
-    let page = bounded(store.list(&who, None, 10)).await.unwrap();
+    let page = bounded(store.list(&who, None, 10)).await.unwrap().items;
     let count = bounded(store.unread_count(&who)).await;
 
     assert_eq!(ids(&page), [3, 2, 1]);
@@ -1827,7 +1878,14 @@ async fn keys_written_by_the_scripts_of_17_get_an_epoch_and_score_0_in_the_arriv
         scores(&arrival(&user).await),
         (1..=3_u128).map(|n| (id_text(n), 0)).collect::<Vec<_>>()
     );
-    assert_eq!(bounded(store.list(&who, None, 10)).await.unwrap().len(), 3);
+    assert_eq!(
+        bounded(store.list(&who, None, 10))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        3
+    );
     assert_eq!(
         meta_of(&user).await["r"],
         "3",
@@ -1881,7 +1939,10 @@ async fn a_swap_by_the_trim_of_17_is_reconciled_as_a_removal_and_an_addition() {
     assert_eq!(meta(&user).await["r"], "1");
     legacy_store(&user, &notification(&user, 4, &at(43_203)), 3).await;
 
-    let page = bounded(store.list(&owner(&user), None, 10)).await.unwrap();
+    let page = bounded(store.list(&owner(&user), None, 10))
+        .await
+        .unwrap()
+        .items;
 
     assert_eq!(ids(&page), [4, 3, 2]);
     let meta = meta(&user).await;
@@ -2044,6 +2105,7 @@ async fn a_key_below_the_highest_stored_is_stored_and_moves_the_floor_above_it()
         bounded(store.list(&owner(&user), None, 10))
             .await
             .unwrap()
+            .items
             .len(),
         3
     );

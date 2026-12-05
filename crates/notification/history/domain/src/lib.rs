@@ -16,7 +16,8 @@ pub use port::event_source::{EventSource, SourceRecord};
 pub use port::history_progress::HistoryProgress;
 pub use port::metrics::{HistoryMetrics, NoMetrics, PublishOutcome, SkipReason};
 pub use port::notification_repository::{
-    CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, NotificationRepository, StoreOutcome,
+    CatchUpItem, CatchUpOutcome, CatchUpPage, CatchUpQuery, Digest, Listing,
+    NotificationRepository, StoreOutcome,
 };
 pub use port::status::{HistoryState, HistoryStatus, HistoryStatusSource};
 pub use port::unread_publisher::UnreadPublisher;

@@ -38,6 +38,7 @@ use crate::value_object::history_cursor::HistoryCursor;
 use crate::value_object::notification_id::NotificationId;
 use crate::value_object::occurred_at::OccurredAt;
 use crate::value_object::owner_id::OwnerId;
+use crate::value_object::sync_cursor::SyncCursor;
 use crate::value_object::unread_count::UnreadCount;
 
 /// What became of one notification of a stored batch.
@@ -52,6 +53,33 @@ pub enum StoreOutcome {
     /// The owner already keeps the cap of newer notifications, so the new one ranks below them, or
     /// it is a replay of one that the cap trimmed; nothing was stored.
     OverCap,
+}
+
+/// A page of the list with the newest arrival cursor of the owner, read in the same call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The notifications, newest first by score.
+    pub items: Vec<StoredNotification>,
+    /// The cursor `n1.<epoch>.<h>` of the highest key stored when the page was read; `None` for an
+    /// owner without an epoch. A client that stores it with the page loses nothing by resuming
+    /// from it: what arrived after the read has a higher key.
+    pub newest: Option<SyncCursor>,
+}
+
+/// The digest of what a client can see of an owner (decision D12), read after the prune and the
+/// reconcile of the call. The all-zero digest with no epoch is the digest of an owner with nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Digest {
+    /// The epoch of the owner's index, if it has one.
+    pub epoch: Option<Epoch>,
+    /// The highest arrival key stored.
+    pub high: u64,
+    /// The retention floor.
+    pub floor: u64,
+    /// The revision: it changes whenever what a client can see changes.
+    pub revision: u64,
+    /// The number of unread notifications that are not deleted.
+    pub unread: UnreadCount,
 }
 
 /// What a catch-up asks (the arguments of [`NotificationRepository::catch_up`] besides the owner,
@@ -129,7 +157,8 @@ pub trait NotificationRepository: Debug + Send + Sync {
     ) -> Result<Vec<StoreOutcome>, HistoryError>;
 
     /// At most `limit` notifications of the owner, newest first, that are not deleted and, when
-    /// `before` is given, whose cursor is below it.
+    /// `before` is given, whose cursor is below it, with the newest arrival cursor of the owner as
+    /// the first call of the read saw it.
     ///
     /// # Errors
     ///
@@ -139,7 +168,7 @@ pub trait NotificationRepository: Debug + Send + Sync {
         owner: &OwnerId,
         before: Option<HistoryCursor>,
         limit: u32,
-    ) -> Result<Vec<StoredNotification>, HistoryError>;
+    ) -> Result<Listing, HistoryError>;
 
     /// The exact number of unread notifications of the owner that are not deleted.
     ///
@@ -171,6 +200,15 @@ pub trait NotificationRepository: Debug + Send + Sync {
     ///
     /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError>;
+
+    /// The digest of the owner (decision D12): epoch, highest key, floor, revision and unread
+    /// count, in one call after the prune and the reconcile. Every change that a client can see
+    /// changes it, and a duplicate, a repeated mark or an empty mark-all does not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistoryError::Unavailable`] when the store cannot be reached.
+    async fn digest(&self, owner: &OwnerId) -> Result<Digest, HistoryError>;
 
     /// At most `query.limit` live notifications of the owner in arrival order, oldest key first, after
     /// `query.start` (rule 7): `Some(Origin)` and `Some(After(..))` return keyed notifications above the
