@@ -67,16 +67,22 @@ impl Frame {
 
     /// The frame of a stored notification that a replay returned, written for the stream of
     /// `owner`: its event object is `{"id":..,"type":..,"occurredAt":..,"data":<stored
-    /// parameters>,"cursor":..}` (decision D11) and its wire id is the arrival key.
+    /// parameters>,"cursor":..}` (decision D11) and its wire id is the arrival key. A stream whose
+    /// view changed (decision D10) takes it with `with_cursor` false: the last member is left out.
     #[must_use]
-    pub fn replayed(event: &ReplayedEvent, owner: &ScopeId) -> Self {
+    pub fn replayed(event: &ReplayedEvent, owner: &ScopeId, with_cursor: bool) -> Self {
+        let cursor = if with_cursor {
+            format!(r#","cursor":"{}""#, event.cursor)
+        } else {
+            String::new()
+        };
         let json = format!(
-            r#"{{"id":"{}","type":"{}","occurredAt":"{}","data":{},"cursor":"{}"}}"#,
+            r#"{{"id":"{}","type":"{}","occurredAt":"{}","data":{}{}}}"#,
             event.id.hyphenated(),
             event.event_type.as_str(),
             event.occurred_at,
             event.parameters,
-            event.cursor
+            cursor
         );
         Self::encode(&StoredEvent {
             sequence: event.wire_id,

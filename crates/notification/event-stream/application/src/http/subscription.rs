@@ -429,6 +429,25 @@ impl Subscription {
         self.window.start()
     }
 
+    /// The lowest cursor from which a resume is served completely: the floor of the window, or the
+    /// position `max_events` below the hub position when that is higher, because a replay never
+    /// reaches further back than the cap. The catch-up feed compares the history progress with it
+    /// (decision D8).
+    #[must_use]
+    pub fn resume_floor(&self) -> Cursor {
+        self.window.start().max(
+            self.subscriber
+                .position()
+                .rewound_by(self.settings.max_events),
+        )
+    }
+
+    /// True when the connection holds the type.
+    #[must_use]
+    pub fn holds(&self, event_type: &EventType) -> bool {
+        self.types.contains_key(event_type)
+    }
+
     /// The error chain of the read that ended the replay, once a step returned
     /// [`EndReason::TopicFailed`]; the transports write it in `replay failed` (NFR-15).
     #[must_use]

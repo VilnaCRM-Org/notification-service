@@ -6,7 +6,8 @@
 //!
 //! 1. **Wait**: it reads the progress mark `W` of the history until `W >= P`, the hub position at
 //!    the start, or until the store wait has passed.
-//! 2. **Check**: a missing mark, or `B = min(W, P)` below the floor of the window, means the store is
+//! 2. **Check**: a missing mark, or `B = min(W, P)` below the floor of the window (the cap of a
+//!    replay included, see [`Subscription::resume_floor`]), means the store is
 //!    behind: the feed yields [`Signal::Behind`] with the given cursor and goes on live from `P`
 //!    without cursors.
 //! 3. **Replay**: pages of [`ReplayRequest::MAX_LIMIT`] notifications; it yields the frames whose
@@ -24,7 +25,8 @@ use std::time::Duration;
 
 use event_stream_domain::{
     CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpMetrics, CatchUpOutcome, Cursor, EventType,
-    NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, Scope, ScopeId,
+    NotificationsError, OwnerNotifications, Replay, ReplayPage, ReplayRequest, ReplayedEvent,
+    Scope, ScopeId,
 };
 use tokio::task::coop::consume_budget;
 use tokio::time::{sleep, timeout};
@@ -230,8 +232,6 @@ enum Phase {
 /// The state of a replay between two pages.
 #[derive(Debug)]
 struct Walk {
-    /// The hub position at the start.
-    position: Cursor,
     /// The settled bound: `min(W, P)`.
     bound: Cursor,
     /// The cursor the next page starts after.
@@ -254,7 +254,18 @@ pub struct CatchUpFeed {
     metrics: Arc<dyn CatchUpMetrics>,
     phase: Phase,
     walk: Walk,
-    queue: VecDeque<FeedItem>,
+    queue: VecDeque<Queued>,
+    /// Set when the view of the connection changed, in any phase (decision D10): from then on no
+    /// frame the feed writes carries a cursor.
+    view_changed: bool,
+}
+
+/// What waits in the queue of the feed: an item that is ready, or a replayed notification that is
+/// encoded when it is taken, so that a view that changed in between is applied to it.
+#[derive(Debug)]
+enum Queued {
+    Item(FeedItem),
+    Replayed(ReplayedEvent),
 }
 
 impl CatchUpFeed {
@@ -269,7 +280,6 @@ impl CatchUpFeed {
         metrics: Arc<dyn CatchUpMetrics>,
     ) -> Self {
         let walk = Walk {
-            position: Cursor::START,
             bound: Cursor::START,
             after: request.cursor.clone(),
             epoch: None,
@@ -285,6 +295,7 @@ impl CatchUpFeed {
             phase: Phase::Start,
             walk,
             queue: VecDeque::new(),
+            view_changed: false,
         }
     }
 
@@ -300,7 +311,12 @@ impl CatchUpFeed {
     }
 
     /// Stops attaching cursors to live frames: the view of the connection changed (decision D10).
+    ///
+    /// It acts in every phase: the replay frames that are still to be written are filtered by the
+    /// types the connection holds then and lose their cursor, and the live phase starts without
+    /// cursors.
     pub fn disable_cursors(&mut self) {
+        self.view_changed = true;
         if let Phase::Live { epoch } = &mut self.phase {
             *epoch = None;
         }
@@ -319,7 +335,7 @@ impl CatchUpFeed {
 
     /// One step: the queued items first, then the work of the phase.
     pub async fn step(&mut self) -> FeedStep {
-        if let Some(item) = self.queue.pop_front() {
+        if let Some(item) = self.queued() {
             return FeedStep::Item(item);
         }
         match self.phase {
@@ -350,7 +366,7 @@ impl CatchUpFeed {
     /// One step that never reads the store or Kafka, for a turn that inbound frames may cancel:
     /// the queued items, then a live step of the subscription (see `Subscription::step_live`).
     pub async fn live_step(&mut self) -> FeedStep {
-        if let Some(item) = self.queue.pop_front() {
+        if let Some(item) = self.queued() {
             return FeedStep::Item(item);
         }
         match self.phase {
@@ -366,7 +382,7 @@ impl CatchUpFeed {
 
     /// The next item that is ready without awaiting anything, or `None`.
     pub fn try_next(&mut self) -> Option<FeedItem> {
-        if let Some(item) = self.queue.pop_front() {
+        if let Some(item) = self.queued() {
             return Some(item);
         }
         if !matches!(self.phase, Phase::Live { .. }) {
@@ -374,6 +390,21 @@ impl CatchUpFeed {
         }
         let frame = self.subscription.try_next()?;
         Some(FeedItem::Frame(self.decorate(frame)))
+    }
+
+    /// The next queued item: a replayed notification is encoded now, for the view of the
+    /// connection now, and left out when its type is no longer held.
+    fn queued(&mut self) -> Option<FeedItem> {
+        loop {
+            match self.queue.pop_front()? {
+                Queued::Item(item) => return Some(item),
+                Queued::Replayed(event) if self.subscription.holds(&event.event_type) => {
+                    let frame = Frame::replayed(&event, &self.request.owner, !self.view_changed);
+                    return Some(FeedItem::Frame(Arc::new(frame)));
+                }
+                Queued::Replayed(_removed) => {}
+            }
+        }
     }
 
     /// Phases 1 and 2: waits for the store, then replays or goes on behind; the phase to go on in.
@@ -385,8 +416,7 @@ impl CatchUpFeed {
         };
         let bound = mark.map(|mark| mark.min(position));
         match bound {
-            Some(bound) if bound >= self.subscription.window_start() => {
-                self.walk.position = position;
+            Some(bound) if bound >= self.subscription.resume_floor() => {
                 self.walk.bound = bound;
                 Phase::Replay
             }
@@ -423,22 +453,24 @@ impl CatchUpFeed {
         match self.store.replay(request).await {
             Err(NotificationsError::Unavailable) => self.finish(FeedEnd::Unavailable),
             Ok(Replay::Unknown) => {
-                self.queue.push_back(FeedItem::Signal(Signal::Reset));
+                self.queue
+                    .push_back(Queued::Item(FeedItem::Signal(Signal::Reset)));
                 self.finish(FeedEnd::Reset)
             }
-            Ok(Replay::Page(page)) => self.write_page(&page),
+            Ok(Replay::Page(page)) => self.write_page(page),
         }
     }
 
     /// Writes the frames of `page` that are in range and goes on with the next page or the live
     /// phase; the phase to go on in.
-    fn write_page(&mut self, page: &ReplayPage) -> Phase {
+    fn write_page(&mut self, page: ReplayPage) -> Phase {
         let walk = &mut self.walk;
-        walk.epoch.get_or_insert_with(|| page.epoch.clone());
+        walk.epoch.get_or_insert(page.epoch);
         walk.retention_gap |= page.retention_gap;
         let floor = self.request.floor.value();
         let (mut written, mut dropped, mut stopped) = (0_u64, 0_u64, false);
-        for event in &page.events {
+        let (more, empty) = (page.more, page.events.is_empty());
+        for event in page.events {
             let key = event.wire_id.value();
             if key > walk.bound.value() {
                 stopped = true;
@@ -450,16 +482,12 @@ impl CatchUpFeed {
                 dropped = dropped.saturating_add(1);
             } else {
                 written = written.saturating_add(1);
-                self.queue
-                    .push_back(FeedItem::Frame(Arc::new(Frame::replayed(
-                        event,
-                        &self.request.owner,
-                    ))));
+                self.queue.push_back(Queued::Replayed(event));
             }
         }
         self.metrics.frames(CatchUpFrame::Replayed, written);
         self.metrics.frames(CatchUpFrame::FloorDropped, dropped);
-        if stopped || !page.more || page.events.is_empty() {
+        if stopped || !more || empty {
             self.resume()
         } else {
             Phase::Replay
@@ -467,28 +495,23 @@ impl CatchUpFeed {
     }
 
     /// Phase 4: moves the subscription behind the replay and yields the signal; the phase to go
-    /// on in.
+    /// on in. A view that changed during the replay goes live without cursors.
     fn resume(&mut self) -> Phase {
         let cursor = self.signal_cursor();
         let retention_gap = self.walk.retention_gap;
-        let epoch = self.walk.epoch.clone();
-        let (position, bound) = (self.walk.position, self.walk.bound);
-        let settled = bound.max(self.request.floor);
+        let epoch = self.walk.epoch.clone().filter(|_epoch| !self.view_changed);
+        let settled = self.walk.bound.max(self.request.floor);
         if self.subscription.rewind(settled).is_ok() {
             self.metrics.stream(CatchUpOutcome::Live);
-            self.queue.push_back(FeedItem::Signal(Signal::Live {
-                retention_gap,
-                cursor,
-            }));
+            self.queue
+                .push_back(Queued::Item(FeedItem::Signal(Signal::Live {
+                    retention_gap,
+                    cursor,
+                })));
             Phase::Live { epoch }
         } else {
-            // A resume that needs Kafka found no free permit: the stream is behind. Moving to the
-            // hub position always succeeds.
-            let moved = self.subscription.rewind(position);
-            debug_assert!(
-                moved.is_ok(),
-                "a rewind to the hub position needs no permit"
-            );
+            // A resume that needs Kafka found no free permit and changed nothing: the stream is
+            // behind and the subscription is still at the hub position.
             self.behind(cursor)
         }
     }
@@ -507,11 +530,17 @@ impl CatchUpFeed {
             .unwrap_or_else(|| self.request.cursor.clone())
     }
 
-    /// Goes on live without cursors and yields [`Signal::Behind`]; the phase to go on in.
+    /// Goes on live without cursors and yields [`Signal::Behind`]; the phase to go on in. The
+    /// subscription is at the hub position `P`; it moves on to the floor `L` of the connection
+    /// when that is higher, which needs no permit, so that no frame at or below `L` is written
+    /// (decision D10).
     fn behind(&mut self, cursor: CatchUpCursor) -> Phase {
         self.metrics.stream(CatchUpOutcome::Behind);
+        // A cursor at or above the hub position needs no permit, so the result is always Ok.
+        let settled = self.request.floor.max(self.subscription.position());
+        let _no_permit_needed = self.subscription.rewind(settled);
         self.queue
-            .push_back(FeedItem::Signal(Signal::Behind { cursor }));
+            .push_back(Queued::Item(FeedItem::Signal(Signal::Behind { cursor })));
         Phase::Live { epoch: None }
     }
 

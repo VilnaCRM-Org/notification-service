@@ -346,7 +346,7 @@ fn a_replayed_frame_is_built_like_any_frame_with_the_stored_parameters() {
     };
     let owner = event_stream_domain::ScopeId::new("u1".to_owned()).unwrap();
 
-    let frame = Frame::replayed(&event, &owner);
+    let frame = Frame::replayed(&event, &owner, true);
 
     let expected = r#"{"id":"00000000-0000-0000-0000-000000000009","type":"order.paid","occurredAt":"2026-12-05T10:00:00.250Z","data":{"orderNumber":5},"cursor":"n1.0123456789abcdef.12"}"#;
     assert_eq!(
@@ -360,4 +360,30 @@ fn a_replayed_frame_is_built_like_any_frame_with_the_stored_parameters() {
     );
     let parsed: Value = serde_json::from_str(expected).unwrap();
     assert_eq!(parsed["data"]["orderNumber"], 5);
+}
+
+#[test]
+fn a_replayed_frame_of_a_changed_view_has_no_cursor_member() {
+    let event = event_stream_domain::ReplayedEvent {
+        wire_id: Sequence::new(12).unwrap(),
+        id: uuid::Uuid::from_u128(9),
+        event_type: EventType::new("order.paid".to_owned()).unwrap(),
+        occurred_at: "2026-12-05T10:00:00.250Z".to_owned(),
+        parameters: r#"{"orderNumber":5}"#.to_owned(),
+        project: None,
+        cursor: cursor(12),
+    };
+    let owner = event_stream_domain::ScopeId::new("u1".to_owned()).unwrap();
+
+    let frame = Frame::replayed(&event, &owner, false);
+
+    let expected = r#"{"id":"00000000-0000-0000-0000-000000000009","type":"order.paid","occurredAt":"2026-12-05T10:00:00.250Z","data":{"orderNumber":5}}"#;
+    assert_eq!(
+        frame.sse().as_ref(),
+        format!("id: 12\nevent: order.paid\ndata: {expected}\n\n").as_bytes()
+    );
+    assert_eq!(
+        frame.json().as_str(),
+        format!(r#"{{"id":"12","type":"order.paid","data":{expected}}}"#)
+    );
 }

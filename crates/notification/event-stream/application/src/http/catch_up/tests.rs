@@ -645,6 +645,161 @@ async fn disabled_cursors_leave_the_live_frames_shared() {
     assert!(!frame.json().as_str().contains("cursor"));
 }
 
+// ----- a view that changes, the cap and the floor --------------------------------------------------
+
+/// The frames of the feed up to and including its first signal, as (type, has a cursor).
+async fn typed_until_signal(feed: &mut CatchUpFeed) -> Vec<(String, bool)> {
+    let mut items = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(60), feed.next())
+            .await
+            .expect("the feed must answer")
+            .expect("the feed must not end")
+        {
+            FeedItem::Frame(frame) => items.push((
+                frame.event_type().as_str().to_owned(),
+                frame.json().as_str().contains("cursor"),
+            )),
+            FeedItem::Signal(_signal) => return items,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_view_that_changes_during_a_replay_filters_and_uncursors_the_frames_still_to_come() {
+    let h = harness(230);
+    h.store.keep(&["order.paid", "order.refunded"]);
+    for key in 1..=150 {
+        let name = if key % 2 == 0 {
+            "order.refunded"
+        } else {
+            "order.paid"
+        };
+        h.store.insert(FakeNotification::new(key, name));
+    }
+    let mut request = request(CatchUpCursor::origin(), 0, None);
+    request.types.push(event_type("order.refunded"));
+    let mut feed = h.feed_for(request, Duration::from_millis(200));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    feed.subscription_mut()
+        .unsubscribe(&[event_type("order.refunded")].into());
+    feed.disable_cursors();
+
+    let written = typed_until_signal(&mut feed).await;
+    h.live(231);
+    let Some(FeedItem::Frame(live)) = feed.next().await else {
+        panic!("a live frame");
+    };
+
+    assert_eq!(written.len(), 75, "only the odd keys of the held type");
+    assert!(written.iter().all(|(name, _)| name == "order.paid"));
+    assert!(written.iter().all(|(_, cursor)| !cursor));
+    assert!(!live.json().as_str().contains("cursor"));
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 1);
+}
+
+#[tokio::test]
+async fn a_view_that_did_not_change_keeps_the_cursor_of_every_replayed_frame() {
+    let h = harness(230);
+    h.store_keys(1..=3);
+    let mut feed = h.feed();
+
+    let written = typed_until_signal(&mut feed).await;
+
+    assert_eq!(written.len(), 3);
+    assert!(written.iter().all(|(_, cursor)| *cursor));
+}
+
+#[rstest]
+#[case::below_the_cap(1_003, "behind")]
+#[case::at_the_cap(1_005, "live")]
+#[tokio::test(start_paused = true)]
+async fn a_bound_below_what_the_capped_replay_reaches_is_behind(
+    #[case] mark: u64,
+    #[case] status: &str,
+) {
+    let settings = ReplaySettings {
+        max_events: 5,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 100, settings);
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    h.store.set_mark(Some(Cursor::new(mark)));
+    h.store_keys([1_002]);
+    let mut feed = h.feed_for(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_millis(100),
+    );
+
+    let items = until_signal(&mut feed).await;
+
+    assert!(items.last().unwrap().starts_with(status), "{items:?}");
+    assert_eq!(h.store.replay_calls(), usize::from(status == "live"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_is_behind_writes_no_live_frame_at_or_below_its_floor() {
+    let h = harness(1_000);
+    h.store.set_mark(None);
+    let mut feed = h.feed_for(
+        request(CatchUpCursor::origin(), 1_005, None),
+        Duration::from_millis(100),
+    );
+
+    let items = until_signal(&mut feed).await;
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    let tail = h.node.tail.clone();
+    tokio::spawn(async move {
+        for _observation in 0..2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tail.send_modify(|state| {
+                state.observations = state.observations.saturating_add(1);
+                state.end = Some(Cursor::new(1_010));
+            });
+        }
+    });
+    let live = take(&mut feed, 5).await;
+
+    assert_eq!(items, ["behind:0"]);
+    assert_eq!(live, frames(1_006..=1_010));
+}
+
+#[tokio::test]
+async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_writes_nothing_below_it() {
+    let settings = ReplaySettings {
+        permits: 0,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 10, settings);
+    for id in 1_001..=1_010 {
+        h.live(id);
+    }
+    h.store.set_mark(Some(Cursor::new(1_005)));
+    h.store_keys(1..=150);
+    let mut feed = h.feed_for(
+        request(CatchUpCursor::origin(), 1_005, None),
+        Duration::from_millis(200),
+    );
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(feed.step().await, FeedStep::Idle));
+    for id in 1_011..=1_020 {
+        h.live(id);
+    }
+
+    let items = until_signal(&mut feed).await;
+    let live = take(&mut feed, 1).await;
+
+    assert_eq!(items, [format!("behind:{}", cursor_text(1_005))]);
+    assert_eq!(live, frames([1_011]));
+    assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
+    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 150);
+}
+
 // ----- unknown cursor and store failures ----------------------------------------------------------
 
 #[tokio::test]

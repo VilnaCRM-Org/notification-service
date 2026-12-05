@@ -24,7 +24,8 @@ use super::{CLOSE_TIMEOUT, Connection, MAX_BATCH_BYTES, MAX_BATCH_FRAMES, serve}
 use crate::http::catch_up::{CatchUpFeed, CatchUpRequest};
 use crate::http::frame::Frame;
 use crate::http::handler::{MAX_FRAME_BYTES, MAX_WRITE_BUFFER_BYTES, WRITE_BUFFER_BYTES};
-use crate::http::session::Session;
+use crate::http::session::{Inbound, Session};
+use crate::http::subscription::Step;
 use crate::http::test_node::{Node, POSITION, event_json, node, node_with};
 
 /// The ping period and write deadline of these tests; not the default of 15 s, so a lost setting
@@ -1379,4 +1380,56 @@ async fn an_unsubscribe_command_stops_the_cursors_too_and_an_invalid_one_does_no
     assert_eq!(before[1], serde_json::json!({"error": "invalid command"}));
     assert!(before[2]["data"].get("cursor").is_some());
     assert!(after[3]["data"].get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsubscribe_during_a_multi_page_replay_leaves_no_frame_of_the_type_and_no_cursor() {
+    let node = node();
+    let store = stored_store();
+    store.keep(&["user.created", "user.deleted"]);
+    for key in 1..=150 {
+        let name = if key % 2 == 0 {
+            "user.deleted"
+        } else {
+            "user.created"
+        };
+        store.insert(FakeNotification::new(key, name));
+    }
+    let mut session = catching_up(
+        &node,
+        &store,
+        &["user.created", "user.deleted"],
+        CatchUpCursor::origin(),
+    );
+    assert!(matches!(session.step().await, Step::Idle));
+    assert!(matches!(session.step().await, Step::Idle));
+
+    let answer = session.on_message(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"unsubscribe","types":["user.deleted"]}"#,
+    )));
+    let mut written = Vec::new();
+    while written.len() < 76 {
+        match session.step().await {
+            Step::Frame(frame) => written.push(frame),
+            Step::Idle => {}
+            Step::End(reason) => panic!("the session ended: {reason:?}"),
+        }
+    }
+
+    assert!(matches!(answer, Inbound::Continue));
+    let (signals, events): (Vec<_>, Vec<_>) = written
+        .iter()
+        .partition(|frame| frame.event_type() == &EventType::signal());
+    assert_eq!(signals.len(), 1);
+    assert_eq!(events.len(), 75);
+    assert!(
+        events
+            .iter()
+            .all(|frame| frame.event_type().as_str() == "user.created")
+    );
+    assert!(
+        events
+            .iter()
+            .all(|frame| !frame.json().as_str().contains("\"cursor\""))
+    );
 }
