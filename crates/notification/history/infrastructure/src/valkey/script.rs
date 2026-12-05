@@ -1,6 +1,6 @@
 //! The Lua scripts of the store (decision D20) and the requests that run them.
 //!
-//! Every script names the four keys of one owner, so it runs on one node and never meets a
+//! Every script names the seven keys of one owner, so it runs on one node and never meets a
 //! `CROSSSLOT` error. Every script starts with the same prelude: it removes the entries older than
 //! `now - ttl`, with their bodies and unread marks. There is no sweep; a key that nobody touches
 //! expires through the `PEXPIRE` of the last write. A score is an integer below 2^53, so it is exact
@@ -8,13 +8,21 @@
 
 use std::sync::LazyLock;
 
+use history_domain::Epoch;
 use redis::Script;
 
 use super::key::OwnerKeys;
 use super::link::Request;
 
-/// The prelude: `KEYS` are the ranking, the bodies, the unread set and the trim watermark; `ARGV[1]`
-/// is now and `ARGV[2]` the time to live, both in milliseconds, and `ARGV[3]` the cap.
+/// The prelude: `KEYS` are the ranking, the bodies, the unread set, the trim watermark, the arrival
+/// keys, the projects and the meta hash; `ARGV[1]` is now and `ARGV[2]` the time to live, both in
+/// milliseconds, `ARGV[3]` the cap and `ARGV[4]` the epoch candidate, 16 hexadecimal digits.
+///
+/// The meta hash `n` holds the epoch `e` of the arrival index, the highest key `h` ever stored, the
+/// floor `f` and the revision `r`. It is created when the ranking or the arrival keys exist and it
+/// does not, with `e` from the candidate and `h` from the top of the arrival keys, and it lives
+/// `max(7 days, ttl + 1 day)`. When the arrival keys are gone while `h` is above `f`, the floor
+/// takes `h`: what was there is not replayable any more.
 ///
 /// The watermark is a hash that takes the `PEXPIRE` of the other keys. Its field `m` is the highest
 /// score that was ever removed, by the cap or by this prune; its other fields are the ids that were
@@ -29,6 +37,20 @@ local floor = (now - tonumber(ARGV[2])) * 2048
 if floor < 0 then floor = 0 end
 local below = '(' .. string.format('%d', floor)
 local cap = tonumber(ARGV[3])
+local life = math.max(604800000, tonumber(ARGV[2]) + 86400000)
+local function ensure_epoch()
+  if redis.call('EXISTS', KEYS[7]) == 1 then return end
+  local top = redis.call('ZREVRANGE', KEYS[5], 0, 0, 'WITHSCORES')
+  local high = 0
+  if #top > 0 then high = tonumber(top[2]) end
+  redis.call('HSET', KEYS[7], 'e', ARGV[4], 'h', string.format('%d', high), 'f', '0', 'r', '0')
+  redis.call('PEXPIRE', KEYS[7], life)
+end
+if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[5]) == 1 then ensure_epoch() end
+if redis.call('EXISTS', KEYS[5]) == 0 and redis.call('EXISTS', KEYS[7]) == 1 then
+  local meta = redis.call('HMGET', KEYS[7], 'h', 'f')
+  if tonumber(meta[1]) > tonumber(meta[2]) then redis.call('HSET', KEYS[7], 'f', meta[1]) end
+end
 local function raise(removed)
   local top = tonumber(removed[#removed])
   local current = tonumber(redis.call('HGET', KEYS[4], 'm'))
@@ -57,6 +79,8 @@ local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', below, 'WITHSCORES')
 for i = 1, #stale, 2 do
   redis.call('HDEL', KEYS[2], stale[i])
   redis.call('SREM', KEYS[3], stale[i])
+  redis.call('ZREM', KEYS[5], stale[i])
+  redis.call('HDEL', KEYS[6], stale[i])
 end
 if #stale > 0 then
   redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', below)
@@ -64,8 +88,8 @@ if #stale > 0 then
 end
 ";
 
-/// Ingest: `ARGV[4..]` are quadruples of id, base score, body and read flag. One outcome per
-/// quadruple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored is over the
+/// Ingest: `ARGV[5..]` are sextuples of id, base score, body, read flag, arrival key (0 for none)
+/// and project (empty for none). One outcome per sextuple: 0 stored, 1 duplicate, 2 over the cap, 3 expired. An id that is not stored is over the
 /// cap when its millisecond is before that of the watermark, or is that millisecond and the id was
 /// removed there or the millisecond is closed: it is a replay of a trimmed notification. A stored one
 /// that a later notification of the batch trimmed is over the cap too. A score is never moved once
@@ -95,19 +119,23 @@ local function trim()
     redis.call('ZREM', KEYS[1], trimmed[t])
     redis.call('HDEL', KEYS[2], trimmed[t])
     redis.call('SREM', KEYS[3], trimmed[t])
+    redis.call('ZREM', KEYS[5], trimmed[t])
+    redis.call('HDEL', KEYS[6], trimmed[t])
   end
   raise(trimmed)
 end
-local function store(id, base, body, read)
+local function store(id, base, body, read, key, project)
   local score = place(base)
   if score > base + 2047 then return 2 end
   redis.call('ZADD', KEYS[1], string.format('%d', score), id)
   redis.call('HSET', KEYS[2], id, body)
+  redis.call('ZADD', KEYS[5], key, id)
+  if project ~= '' then redis.call('HSET', KEYS[6], id, project) end
   if read == '0' then redis.call('SADD', KEYS[3], id) end
   trim()
   return 0
 end
-for i = 4, #ARGV, 4 do
+for i = 5, #ARGV, 6 do
   local id, base, body, read = ARGV[i], tonumber(ARGV[i + 1]), ARGV[i + 2], ARGV[i + 3]
   local outcome
   if base < floor then
@@ -117,23 +145,39 @@ for i = 4, #ARGV, 4 do
   elseif refused(id, base) then
     outcome = 2
   else
-    outcome = store(id, base, body, read)
+    outcome = store(id, base, body, read, ARGV[i + 4], ARGV[i + 5])
   end
   outcomes[#outcomes + 1] = outcome
 end
+local stored = false
+local highest = 0
 for i, outcome in ipairs(outcomes) do
-  if outcome == 0 and not redis.call('ZSCORE', KEYS[1], ARGV[4 * i]) then outcomes[i] = 2 end
+  local at = 6 * i - 1
+  if outcome == 0 and not redis.call('ZSCORE', KEYS[1], ARGV[at]) then
+    outcomes[i] = 2
+  elseif outcome == 0 then
+    stored = true
+    highest = math.max(highest, tonumber(ARGV[at + 4]))
+  end
 end
-for k = 1, 4 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
+if stored then
+  ensure_epoch()
+  if highest > tonumber(redis.call('HGET', KEYS[7], 'h')) then
+    redis.call('HSET', KEYS[7], 'h', string.format('%d', highest))
+  end
+  redis.call('HINCRBY', KEYS[7], 'r', 1)
+  redis.call('PEXPIRE', KEYS[7], life)
+end
+for k = 1, 6 do redis.call('PEXPIRE', KEYS[k], ARGV[2]) end
 return outcomes
 ";
 
-/// Page: `ARGV[4]` is the cursor (empty for none) and `ARGV[5]` the limit. The answer is the
+/// Page: `ARGV[5]` is the cursor (empty for none) and `ARGV[6]` the limit. The answer is the
 /// quadruples score, id, body and unread flag of the live notifications, newest first.
 const PAGE_BODY: &str = "
-local limit = tonumber(ARGV[5])
+local limit = tonumber(ARGV[6])
 local high = '+inf'
-if ARGV[4] ~= '' then high = '(' .. ARGV[4] end
+if ARGV[5] ~= '' then high = '(' .. ARGV[5] end
 local page = {}
 local found = 0
 local offset = 0
@@ -159,20 +203,20 @@ return page
 /// Count: the number of unread live notifications.
 const COUNT_BODY: &str = "return redis.call('SCARD', KEYS[3])";
 
-/// Mark: `ARGV[4]` is the id; 1 when the notification is live, else 0.
+/// Mark: `ARGV[5]` is the id; 1 when the notification is live, else 0.
 const MARK_BODY: &str = "
-local body = redis.call('HGET', KEYS[2], ARGV[4])
+local body = redis.call('HGET', KEYS[2], ARGV[5])
 if not body or body == '' then return 0 end
-redis.call('SREM', KEYS[3], ARGV[4])
+redis.call('SREM', KEYS[3], ARGV[5])
 return 1
 ";
 
-/// Delete: `ARGV[4]` is the id; leaves the tombstone and answers 1, or 0 when it is not live.
+/// Delete: `ARGV[5]` is the id; leaves the tombstone and answers 1, or 0 when it is not live.
 const DELETE_BODY: &str = "
-local body = redis.call('HGET', KEYS[2], ARGV[4])
+local body = redis.call('HGET', KEYS[2], ARGV[5])
 if not body or body == '' then return 0 end
-redis.call('HSET', KEYS[2], ARGV[4], '')
-redis.call('SREM', KEYS[3], ARGV[4])
+redis.call('HSET', KEYS[2], ARGV[5], '')
+redis.call('SREM', KEYS[3], ARGV[5])
 return 1
 ";
 
@@ -291,6 +335,10 @@ pub struct Item {
     pub body: Vec<u8>,
     /// Whether the notification is read already.
     pub read: bool,
+    /// The arrival key (the Kafka id), 0 when the notification has none.
+    pub key: u64,
+    /// The `projectId` of the notification, empty when it has none.
+    pub project: String,
 }
 
 /// The clock and the policy that every script gets.
@@ -302,6 +350,8 @@ pub struct Window {
     pub ttl_ms: u64,
     /// The most notifications an owner keeps.
     pub cap: u32,
+    /// The epoch the script creates for the owner when it has none.
+    pub epoch: Epoch,
 }
 
 fn invocation(program: &'static Program, keys: &OwnerKeys, window: Window) -> Eval {
@@ -311,9 +361,13 @@ fn invocation(program: &'static Program, keys: &OwnerKeys, window: Window) -> Ev
         .key(&keys.bodies)
         .key(&keys.unread)
         .key(&keys.watermark)
+        .key(&keys.arrival)
+        .key(&keys.projects)
+        .key(&keys.meta)
         .arg(window.now_ms)
         .arg(window.ttl_ms)
-        .arg(window.cap);
+        .arg(window.cap)
+        .arg(window.epoch.to_string());
     invocation
 }
 
@@ -325,7 +379,9 @@ pub fn ingest(keys: &OwnerKeys, window: Window, items: &[Item]) -> Request {
         call.arg(&item.id)
             .arg(item.base_score)
             .arg(item.body.as_slice())
-            .arg(if item.read { "1" } else { "0" });
+            .arg(if item.read { "1" } else { "0" })
+            .arg(item.key)
+            .arg(&item.project);
     }
     Request::Eval(call)
 }

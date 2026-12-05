@@ -3,15 +3,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history_domain::{
-    HistoryError, Notification, NotificationId, NotificationRepository as _, OccurredAt, OwnerId,
-    Parameters, StoreOutcome, TypeCode,
+    Epoch, HistoryError, Notification, NotificationId, NotificationRepository as _, OccurredAt,
+    OwnerId, Parameters, StoreOutcome, TypeCode,
 };
 use test_support::clock::SettableClock;
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
 use test_support::log::LogRecorder;
 use uuid::Uuid;
 
-use super::{ValkeyNotificationRepository, millis};
+use super::{ValkeyNotificationRepository, millis, random_epoch};
 use crate::valkey::codec;
 use crate::valkey::link::{Failure, ValkeyLink};
 
@@ -113,6 +113,44 @@ fn the_score_base_of_an_item_is_the_millisecond_times_2048() {
         groups[0].items[0].id,
         "00000000-0000-0000-0000-000000000001"
     );
+}
+
+#[test]
+fn the_kafka_id_and_the_project_become_the_key_and_the_project_of_the_item() {
+    let mut keyed = notification("a", 1, "2026-12-01T10:00:00Z");
+    keyed.event_id = Some(42);
+    keyed.project_id = Some(OwnerId::new("project-7".to_owned()).unwrap());
+    let plain = notification("a", 2, "2026-12-01T10:00:00Z");
+    let mut outcomes = BTreeMap::new();
+
+    let groups = ValkeyNotificationRepository::groups(&[keyed, plain], UNIX_EPOCH, &mut outcomes);
+
+    let items = &groups[0].items;
+    assert_eq!((items[0].key, items[0].project.as_str()), (42, "project-7"));
+    assert_eq!((items[1].key, items[1].project.as_str()), (0, ""));
+}
+
+#[test]
+fn a_random_epoch_is_never_zero_and_differs_between_calls() {
+    let epochs: Vec<_> = (0..8).map(|_| random_epoch()).collect();
+
+    assert!(epochs.iter().all(|epoch| epoch.value() != 0));
+    assert!(epochs.iter().any(|epoch| *epoch != epochs[0]));
+}
+
+#[test]
+fn a_chosen_epoch_source_replaces_the_random_one() {
+    let link = ValkeyLink::new(&["redis://127.0.0.1:1".to_owned()], LIMIT, LIMIT).unwrap();
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        Duration::from_hours(24),
+        100,
+        Arc::new(SettableClock::at(UNIX_EPOCH)),
+        Arc::new(RecordingHistoryMetrics::new()),
+    )
+    .with_epochs(Arc::new(|| Epoch::new(77)));
+
+    assert_eq!((repository.epochs)(), Epoch::new(77));
 }
 
 #[tokio::test]

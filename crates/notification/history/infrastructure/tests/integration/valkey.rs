@@ -5,19 +5,19 @@
 use std::time::Duration;
 
 use history_domain::{
-    HistoryCursor, HistoryError, HistoryProgress as _, MAX_SYNC_KEY, NotificationRepository as _,
-    ParameterKind, StoreOutcome, UnreadCount,
+    Epoch, HistoryCursor, HistoryError, HistoryProgress as _, MAX_SYNC_KEY,
+    NotificationRepository as _, ParameterKind, StoreOutcome, UnreadCount,
 };
 use history_infrastructure::kafka::ConsumerGroup;
-use history_infrastructure::valkey::ValkeyProgress;
 use history_infrastructure::valkey::link::{Failure, Request, ValkeyLink};
+use history_infrastructure::valkey::{ValkeyProgress, codec};
 use redis::cluster::ClusterClient;
 use redis::{AsyncCommands as _, Value};
 use test_support::history::HistoryMetricCall;
 
 use crate::support::{
-    TEST_LIMIT, fresh, id, notification, owner, valkey_floor, valkey_later, valkey_repository,
-    valkey_urls,
+    TEST_LIMIT, fresh, id, keyed, notification, owner, valkey_floor, valkey_later,
+    valkey_repository, valkey_repository_with_epoch, valkey_urls,
 };
 
 const DAY: Duration = Duration::from_hours(24);
@@ -923,15 +923,13 @@ async fn owners_across_the_cluster(per_range: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_four_keys_of_an_owner_share_one_slot() {
+async fn the_seven_keys_of_an_owner_share_one_slot() {
     let mut connection = raw().await;
     for user in owners_across_the_cluster(4).await {
-        let slots = [
-            slot_of(&mut connection, &format!("nh:{{{user}}}:z")).await,
-            slot_of(&mut connection, &format!("nh:{{{user}}}:b")).await,
-            slot_of(&mut connection, &format!("nh:{{{user}}}:u")).await,
-            slot_of(&mut connection, &format!("nh:{{{user}}}:w")).await,
-        ];
+        let mut slots = Vec::new();
+        for suffix in ["z", "b", "u", "w", "s", "k", "n"] {
+            slots.push(slot_of(&mut connection, &format!("nh:{{{user}}}:{suffix}")).await);
+        }
         assert!(slots.iter().all(|slot| *slot == slots[0]), "{slots:?}");
     }
 }
@@ -1245,4 +1243,296 @@ async fn the_progress_mark_is_written_and_read_on_every_node_without_a_crossslot
             assert_eq!(bounded(progress.processed()).await, Ok(Some(8)));
         }
     }
+}
+
+// ---- the arrival index (story 2.3) -------------------------------------------------------------
+
+const EPOCH: Epoch = Epoch::new(0x0123_4567_89ab_cdef);
+
+fn key_of(user: &str, suffix: &str) -> String {
+    format!("nh:{{{user}}}:{suffix}")
+}
+
+async fn meta(user: &str) -> std::collections::HashMap<String, String> {
+    raw().await.hgetall(key_of(user, "n")).await.unwrap()
+}
+
+async fn arrival(user: &str) -> Vec<(String, u64)> {
+    let scored: Vec<(String, f64)> = raw()
+        .await
+        .zrange_withscores(key_of(user, "s"), 0, -1)
+        .await
+        .unwrap();
+    scored
+        .into_iter()
+        .map(|(id, score)| (id, format!("{score}").parse().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_ingest_gives_every_key_of_the_owner_an_expiry() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("expiry");
+    let batch = [keyed(&user, 1, NOON, 7, Some("project-a"))];
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let mut connection = raw().await;
+    let ttl = u64::try_from(DAY.as_millis()).unwrap();
+    for suffix in ["z", "b", "u", "s", "k"] {
+        let left: i64 = connection.pttl(key_of(&user, suffix)).await.unwrap();
+        assert!(
+            (1..=i64::try_from(ttl).unwrap()).contains(&left),
+            "{suffix}: {left}"
+        );
+    }
+    let life: i64 = connection.pttl(key_of(&user, "n")).await.unwrap();
+    let week = i64::try_from(7 * ttl).unwrap();
+    assert!(life > week - 60_000 && life <= week, "{life}");
+}
+
+#[tokio::test]
+async fn the_meta_hash_outlives_the_ttl_by_a_day_when_that_is_longer_than_a_week() {
+    let ten_days = Duration::from_hours(240);
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), ten_days, 100, EPOCH);
+    let user = fresh("long-life");
+
+    bounded(store.store(
+        &[keyed(&user, 1, NOON, 7, None)],
+        valkey_now_floor(ten_days),
+    ))
+    .await
+    .unwrap();
+
+    let life: i64 = raw().await.pttl(key_of(&user, "n")).await.unwrap();
+    let eleven_days = i64::try_from(Duration::from_hours(264).as_millis()).unwrap();
+    assert!(life > eleven_days - 60_000 && life <= eleven_days, "{life}");
+}
+
+fn valkey_now_floor(ttl: Duration) -> std::time::SystemTime {
+    crate::support::valkey_now().checked_sub(ttl).unwrap()
+}
+
+#[tokio::test]
+async fn the_body_is_the_codec_version_1_body_whatever_the_key_and_the_project() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("body");
+    let batch = [keyed(&user, 1, NOON, 7, Some("project-a"))];
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    let body: Vec<u8> = raw()
+        .await
+        .hget(key_of(&user, "b"), id(1).as_uuid().to_string())
+        .await
+        .unwrap();
+    assert_eq!(body, codec::encode(&notification(&user, 1, NOON)));
+    assert_eq!(body[0], b'1');
+}
+
+#[tokio::test]
+async fn the_key_is_the_score_of_the_arrival_set_and_the_project_is_kept_only_when_there_is_one() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("arrival");
+    let batch = [
+        keyed(&user, 1, NOON, 7, Some("project-a")),
+        keyed(&user, 2, NOON, 9, None),
+        notification(&user, 3, NOON),
+    ];
+
+    let outcomes = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+
+    assert_eq!(outcomes, [StoreOutcome::Stored; 3]);
+    let scores: std::collections::BTreeMap<String, u64> =
+        arrival(&user).await.into_iter().collect();
+    assert_eq!(scores[&id(1).as_uuid().to_string()], 7);
+    assert_eq!(scores[&id(2).as_uuid().to_string()], 9);
+    assert_eq!(scores[&id(3).as_uuid().to_string()], 0);
+    let projects: std::collections::HashMap<String, String> =
+        raw().await.hgetall(key_of(&user, "k")).await.unwrap();
+    assert_eq!(
+        projects,
+        std::collections::HashMap::from([(id(1).as_uuid().to_string(), "project-a".to_owned())])
+    );
+    let meta = meta(&user).await;
+    assert_eq!(meta["h"], "9");
+    assert_eq!(meta["f"], "0");
+}
+
+#[tokio::test]
+async fn a_duplicate_an_expired_and_an_over_cap_notification_change_neither_s_nor_h() {
+    let (store, clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 2, EPOCH);
+    let user = fresh("refused");
+    bounded(store.store(
+        &[
+            keyed(&user, 1, &at(43_200), 10, None),
+            keyed(&user, 2, &at(43_201), 11, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    // 1 is trimmed by the newcomer 3; 4 is older than the trim watermark; 5 is a replay of 2.
+    bounded(store.store(&[keyed(&user, 3, &at(43_300), 12, None)], valkey_floor()))
+        .await
+        .unwrap();
+    let before = (arrival(&user).await, meta(&user).await);
+
+    let outcomes = bounded(store.store(
+        &[
+            keyed(&user, 4, &at(43_000), 90, None),
+            keyed(&user, 2, &at(43_201), 91, None),
+            keyed(&user, 6, "2020-01-01T00:00:00Z", 92, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(
+        outcomes,
+        [
+            StoreOutcome::OverCap,
+            StoreOutcome::Duplicate,
+            StoreOutcome::Expired
+        ]
+    );
+    assert_eq!((arrival(&user).await, meta(&user).await), before);
+    drop(clock);
+}
+
+#[tokio::test]
+async fn the_first_ingest_takes_the_epoch_from_the_candidate_and_later_ones_keep_it() {
+    let user = fresh("epoch");
+    let (first, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let (second, _clock) =
+        valkey_repository_with_epoch(&valkey_urls(), DAY, 100, Epoch::new(0xfeed));
+
+    bounded(first.store(&[keyed(&user, 1, NOON, 5, None)], valkey_floor()))
+        .await
+        .unwrap();
+    bounded(second.store(&[keyed(&user, 2, NOON, 6, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(meta(&user).await["e"], "0123456789abcdef");
+}
+
+#[tokio::test]
+async fn a_replayed_batch_changes_nothing_and_the_revision_rises_once_per_storing_ingest() {
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let user = fresh("revision");
+    let batch = [
+        keyed(&user, 1, NOON, 5, None),
+        keyed(&user, 2, NOON, 6, None),
+    ];
+
+    bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let once = (arrival(&user).await, meta(&user).await);
+    let replay = bounded(store.store(&batch, valkey_floor())).await.unwrap();
+    let twice = (arrival(&user).await, meta(&user).await);
+    bounded(store.store(&[keyed(&user, 3, NOON, 7, None)], valkey_floor()))
+        .await
+        .unwrap();
+
+    assert_eq!(once.1["r"], "1");
+    assert_eq!(replay, [StoreOutcome::Duplicate; 2]);
+    assert_eq!(once, twice);
+    assert_eq!(meta(&user).await["r"], "2");
+    assert_eq!(meta(&user).await["h"], "7");
+}
+
+#[tokio::test]
+async fn two_tasks_that_ingest_for_one_owner_leave_every_stored_key_in_s_exactly_once() {
+    let user = fresh("concurrent");
+    let (one, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 200, EPOCH);
+    let (two, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 200, EPOCH);
+    let batches = |offset: u128| -> Vec<_> {
+        (0..100_u128)
+            .map(|n| {
+                let number = 2 * n + offset;
+                keyed(&user, number, NOON, u64::try_from(number).unwrap(), None)
+            })
+            .collect()
+    };
+    let (odd, even) = (batches(1), batches(2));
+
+    tokio::join!(
+        async {
+            for chunk in odd.chunks(1) {
+                bounded(one.store(chunk, valkey_floor())).await.unwrap();
+            }
+        },
+        async {
+            for chunk in even.chunks(1) {
+                bounded(two.store(chunk, valkey_floor())).await.unwrap();
+            }
+        }
+    );
+
+    let scores: std::collections::BTreeSet<u64> = arrival(&user)
+        .await
+        .into_iter()
+        .map(|(_, score)| score)
+        .collect();
+    assert_eq!(scores.len(), 200);
+    assert_eq!(scores.first(), Some(&1));
+    assert_eq!(scores.last(), Some(&200));
+    assert_eq!(meta(&user).await["h"], "200");
+    assert_eq!(meta(&user).await["r"], "200");
+}
+
+#[tokio::test]
+async fn a_meta_hash_that_expired_while_the_arrival_set_lives_gets_a_new_epoch() {
+    let user = fresh("new-epoch");
+    let (first, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    let (later, _clock) =
+        valkey_repository_with_epoch(&valkey_urls(), DAY, 100, Epoch::new(0xbeef));
+    bounded(first.store(&[keyed(&user, 1, NOON, 5, None)], valkey_floor()))
+        .await
+        .unwrap();
+    let _: i64 = raw().await.del(key_of(&user, "n")).await.unwrap();
+
+    bounded(later.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["e"], "000000000000beef");
+    assert_eq!(meta["h"], "5");
+    assert_eq!(meta["f"], "0");
+}
+
+#[tokio::test]
+async fn the_floor_takes_the_highest_key_when_the_arrival_set_is_gone_and_the_meta_hash_lives() {
+    let user = fresh("floor");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+    bounded(store.store(
+        &[
+            keyed(&user, 1, NOON, 5, None),
+            keyed(&user, 2, NOON, 8, None),
+        ],
+        valkey_floor(),
+    ))
+    .await
+    .unwrap();
+    for suffix in ["z", "b", "u", "s", "k", "w"] {
+        let _: i64 = raw().await.del(key_of(&user, suffix)).await.unwrap();
+    }
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let meta = meta(&user).await;
+    assert_eq!(meta["e"], "0123456789abcdef");
+    assert_eq!(meta["f"], "8");
+    assert_eq!(meta["h"], "8");
+}
+
+#[tokio::test]
+async fn an_owner_without_any_key_gets_no_meta_hash_from_a_read() {
+    let user = fresh("untouched");
+    let (store, _clock) = valkey_repository_with_epoch(&valkey_urls(), DAY, 100, EPOCH);
+
+    bounded(store.unread_count(&owner(&user))).await.unwrap();
+
+    let exists: bool = raw().await.exists(key_of(&user, "n")).await.unwrap();
+    assert!(!exists);
 }

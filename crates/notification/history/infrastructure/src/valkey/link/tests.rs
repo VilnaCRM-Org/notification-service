@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use history_domain::OwnerId;
+use history_domain::{Epoch, OwnerId};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -185,6 +185,7 @@ fn the_debug_text_of_a_request_and_a_link_names_no_argument_and_no_seed() {
         now_ms: 0,
         ttl_ms: 1,
         cap: 10,
+        epoch: Epoch::new(1),
     };
     let script = script::count(&keys, window);
     let command = Request::Command(redis::cmd("PING").arg("secret-argument").to_owned());
@@ -527,6 +528,7 @@ fn count_request() -> Request {
         now_ms: 5,
         ttl_ms: 7,
         cap: 9,
+        epoch: Epoch::new(1),
     };
     script::count(&keys, window)
 }
@@ -602,9 +604,9 @@ fn the_hash_and_the_body_calls_name_the_same_keys_and_arguments() {
     let by_body = packed(&eval.by_body());
 
     assert!(by_hash.contains("\r\nEVALSHA\r\n") && by_body.contains("\r\nEVAL\r\n"));
-    // After the script come the number of keys, the four keys and the three arguments.
+    // After the script come the number of keys, the seven keys and the four arguments.
     let tail = |text: &str| {
-        text.split_once("\r\n$1\r\n4\r\n")
+        text.split_once("\r\n$1\r\n7\r\n")
             .map(|(_, rest)| rest.to_owned())
     };
     assert!(tail(&by_hash).is_some_and(|rest| rest.starts_with("$8\r\nnh:{o}:z\r\n")));

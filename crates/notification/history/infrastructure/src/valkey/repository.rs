@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use history_domain::{
-    HistoryCursor, HistoryError, HistoryMetrics, Notification, NotificationId,
+    Epoch, HistoryCursor, HistoryError, HistoryMetrics, Notification, NotificationId,
     NotificationRepository, OwnerId, SkipReason, StoreOutcome, StoredNotification, UnreadCount,
 };
 use redis::Value;
@@ -31,9 +31,10 @@ use history_domain::WarningBound as _;
 /// The most owners of one batch whose ingest runs at the same time (decision D12, NFR-6).
 pub const OWNERS_IN_FLIGHT: usize = 64;
 
-/// The store of notifications in the keys `nh:{<owner>}:z|b|u|w`.
+/// The store of notifications in the keys `nh:{<owner>}:z|b|u|w|s|k|n`.
 pub struct ValkeyNotificationRepository {
     core: Arc<Core>,
+    epochs: EpochSource,
 }
 
 /// What the calls share, behind one `Arc` so that the ingests of several owners can run as tasks.
@@ -44,6 +45,21 @@ struct Core {
     clock: Arc<dyn Clock>,
     metrics: Arc<dyn HistoryMetrics>,
     warnings: Bound,
+}
+
+/// Where the candidate epoch of a call comes from.
+pub type EpochSource = Arc<dyn Fn() -> Epoch + Send + Sync>;
+
+/// A random epoch from the operating system, through a version 4 UUID.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the adapter that owns the random epoch of the arrival index (decision D3)"
+)]
+fn random_epoch() -> Epoch {
+    let bytes = *uuid::Uuid::new_v4().as_bytes();
+    let mut head = [0_u8; 8];
+    head.copy_from_slice(&bytes[..8]);
+    Epoch::random(head)
 }
 
 impl fmt::Debug for ValkeyNotificationRepository {
@@ -86,7 +102,15 @@ impl ValkeyNotificationRepository {
                 metrics,
                 warnings: Bound::default(),
             }),
+            epochs: Arc::new(random_epoch),
         }
+    }
+
+    /// The store with a chosen source of epoch candidates, for the tests of the epoch.
+    #[must_use]
+    pub fn with_epochs(mut self, epochs: EpochSource) -> Self {
+        self.epochs = epochs;
+        self
     }
 
     /// Checks that the cluster answers: a `PING`, which feeds the gauge like every call.
@@ -116,6 +140,11 @@ impl ValkeyNotificationRepository {
                 base_score: base,
                 body: codec::encode(notification),
                 read: notification.read,
+                key: notification.event_id.unwrap_or(0),
+                project: notification
+                    .project_id
+                    .as_ref()
+                    .map_or_else(String::new, |project| project.as_str().to_owned()),
             };
             let owner = &notification.owner;
             if let Some(group) = groups.iter_mut().find(|group| group.owner == *owner) {
@@ -144,11 +173,12 @@ impl ValkeyNotificationRepository {
 }
 
 impl Core {
-    fn window(&self) -> Window {
+    fn window(&self, epoch: Epoch) -> Window {
         Window {
             now_ms: millis(self.clock.now()),
             ttl_ms: u64::try_from(self.ttl.as_millis()).unwrap_or(u64::MAX),
             cap: self.cap,
+            epoch,
         }
     }
 
@@ -183,9 +213,9 @@ impl Core {
     }
 
     /// The ingest of the notifications of one owner: one outcome per notification.
-    async fn ingest(&self, group: &Group) -> Result<Vec<StoreOutcome>, HistoryError> {
+    async fn ingest(&self, group: &Group, epoch: Epoch) -> Result<Vec<StoreOutcome>, HistoryError> {
         let keys = OwnerKeys::of(&group.owner);
-        let request = script::ingest(&keys, self.window(), &group.items);
+        let request = script::ingest(&keys, self.window(epoch), &group.items);
         let value = self.run("store", &request).await?;
         let Some(outcomes) = reply::outcomes(&value, group.places.len()) else {
             return Err(self.malformed("store"));
@@ -199,8 +229,9 @@ impl Core {
         owner: &OwnerId,
         after: Option<i64>,
         wanted: u32,
+        epoch: Epoch,
     ) -> Result<reply::Page, HistoryError> {
-        let request = script::page(&OwnerKeys::of(owner), self.window(), after, wanted);
+        let request = script::page(&OwnerKeys::of(owner), self.window(epoch), after, wanted);
         let value = self.run("list", &request).await?;
         let Some(page) = reply::page(owner, &value) else {
             return Err(self.malformed("list"));
@@ -223,8 +254,9 @@ fn log_failure(operation: &'static str, reason: &'static str, suppressed: u64) {
 async fn ingest_owner(
     core: Arc<Core>,
     group: Group,
+    epoch: Epoch,
 ) -> Result<(Vec<usize>, Vec<StoreOutcome>), HistoryError> {
-    let outcomes = core.ingest(&group).await?;
+    let outcomes = core.ingest(&group, epoch).await?;
     Ok((group.places, outcomes))
 }
 
@@ -239,7 +271,7 @@ impl NotificationRepository for ValkeyNotificationRepository {
         let groups = Self::groups(batch, not_before, &mut results);
         let jobs: Vec<_> = groups
             .into_iter()
-            .map(|group| ingest_owner(Arc::clone(&self.core), group))
+            .map(|group| ingest_owner(Arc::clone(&self.core), group, (self.epochs)()))
             .collect();
         for (places, outcomes) in fanout::run(OWNERS_IN_FLIGHT, jobs).await? {
             results.extend(places.into_iter().zip(outcomes));
@@ -265,7 +297,10 @@ impl NotificationRepository for ValkeyNotificationRepository {
         let mut after = before.map(HistoryCursor::value);
         let mut asked = limit;
         loop {
-            let page = self.core.fetch_page(owner, after, asked).await?;
+            let page = self
+                .core
+                .fetch_page(owner, after, asked, (self.epochs)())
+                .await?;
             let (raw, last_score) = (page.raw, page.last_score);
             items.extend(page.items);
             // A body that was left out must not hide an older notification: the walk goes on behind
@@ -286,7 +321,7 @@ impl NotificationRepository for ValkeyNotificationRepository {
     }
 
     async fn unread_count(&self, owner: &OwnerId) -> Result<UnreadCount, HistoryError> {
-        let request = script::count(&OwnerKeys::of(owner), self.core.window());
+        let request = script::count(&OwnerKeys::of(owner), self.core.window((self.epochs)()));
         let value = self.core.run("unread_count", &request).await?;
         self.core
             .count_of("unread_count", &value)
@@ -295,7 +330,11 @@ impl NotificationRepository for ValkeyNotificationRepository {
 
     async fn mark_read(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         let text = id.as_uuid().to_string();
-        let request = script::mark(&OwnerKeys::of(owner), self.core.window(), &text);
+        let request = script::mark(
+            &OwnerKeys::of(owner),
+            self.core.window((self.epochs)()),
+            &text,
+        );
         let value = self.core.run("mark_read", &request).await?;
         self.core
             .count_of("mark_read", &value)
@@ -309,7 +348,11 @@ impl NotificationRepository for ValkeyNotificationRepository {
 
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         let text = id.as_uuid().to_string();
-        let request = script::delete(&OwnerKeys::of(owner), self.core.window(), &text);
+        let request = script::delete(
+            &OwnerKeys::of(owner),
+            self.core.window((self.epochs)()),
+            &text,
+        );
         let value = self.core.run("delete", &request).await?;
         self.core
             .count_of("delete", &value)

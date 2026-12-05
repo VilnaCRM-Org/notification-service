@@ -369,3 +369,39 @@ pub(crate) fn valkey_repository(
     );
     (repository, metrics, clock)
 }
+
+/// [`valkey_repository`] whose epoch candidate is always `epoch`.
+pub(crate) fn valkey_repository_with_epoch(
+    urls: &[String],
+    ttl: Duration,
+    cap: u32,
+    epoch: history_domain::Epoch,
+) -> (ValkeyNotificationRepository, SettableClock) {
+    let link = ValkeyLink::new(urls, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    let clock = SettableClock::at(valkey_now());
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        ttl,
+        cap,
+        Arc::new(clock.clone()),
+        Arc::new(RecordingHistoryMetrics::new()),
+    )
+    .with_epochs(Arc::new(move || epoch));
+    (repository, clock)
+}
+
+/// [`notification`] that arrived under the Kafka id `key` and, when `project` is given, belongs to
+/// that project.
+pub(crate) fn keyed(
+    owner_name: &str,
+    number: u128,
+    at: &str,
+    key: u64,
+    project: Option<&str>,
+) -> Notification {
+    Notification {
+        event_id: Some(key),
+        project_id: project.map(owner),
+        ..notification(owner_name, number, at)
+    }
+}

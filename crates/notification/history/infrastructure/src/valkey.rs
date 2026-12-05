@@ -2,7 +2,7 @@
 //!
 //! - [`codec`]: the body of a notification.
 //! - [`fanout`]: the bounded fan-out of the ingests of a batch.
-//! - [`key`]: the four keys of an owner, hash-tagged to one slot.
+//! - [`key`]: the seven keys of an owner, hash-tagged to one slot.
 //! - [`link`]: the cluster client, its connection and the time limits.
 //! - [`script`]: the Lua scripts and the requests that run them.
 //! - [`reply`]: the answers of the scripts.
