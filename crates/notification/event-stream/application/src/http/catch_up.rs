@@ -324,11 +324,11 @@ impl CatchUpFeed {
         }
         match self.phase {
             Phase::Start => {
-                self.start().await;
+                self.phase = self.start().await;
                 FeedStep::Idle
             }
             Phase::Replay => {
-                self.page().await;
+                self.phase = self.page().await;
                 FeedStep::Idle
             }
             Phase::Live { .. } => self.live().await,
@@ -376,8 +376,8 @@ impl CatchUpFeed {
         Some(FeedItem::Frame(self.decorate(frame)))
     }
 
-    /// Phases 1 and 2: waits for the store, then replays or goes on behind.
-    async fn start(&mut self) {
+    /// Phases 1 and 2: waits for the store, then replays or goes on behind; the phase to go on in.
+    async fn start(&mut self) -> Phase {
         let position = self.subscription.position();
         let mark = match self.wait_for_store(position).await {
             Ok(mark) => mark,
@@ -388,7 +388,7 @@ impl CatchUpFeed {
             Some(bound) if bound >= self.subscription.window_start() => {
                 self.walk.position = position;
                 self.walk.bound = bound;
-                self.phase = Phase::Replay;
+                Phase::Replay
             }
             _ => self.behind(self.request.cursor.clone()),
         }
@@ -411,8 +411,8 @@ impl CatchUpFeed {
         reached.unwrap_or(Ok(last))
     }
 
-    /// Phase 3: one page of the replay.
-    async fn page(&mut self) {
+    /// Phase 3: one page of the replay; the phase to go on in.
+    async fn page(&mut self) -> Phase {
         let request = ReplayRequest {
             owner: self.request.owner.clone(),
             types: self.request.types.clone(),
@@ -424,15 +424,15 @@ impl CatchUpFeed {
             Err(NotificationsError::Unavailable) => self.finish(FeedEnd::Unavailable),
             Ok(Replay::Unknown) => {
                 self.queue.push_back(FeedItem::Signal(Signal::Reset));
-                self.finish(FeedEnd::Reset);
+                self.finish(FeedEnd::Reset)
             }
             Ok(Replay::Page(page)) => self.write_page(&page),
         }
     }
 
     /// Writes the frames of `page` that are in range and goes on with the next page or the live
-    /// phase.
-    fn write_page(&mut self, page: &ReplayPage) {
+    /// phase; the phase to go on in.
+    fn write_page(&mut self, page: &ReplayPage) -> Phase {
         let walk = &mut self.walk;
         walk.epoch.get_or_insert_with(|| page.epoch.clone());
         walk.retention_gap |= page.retention_gap;
@@ -460,12 +460,15 @@ impl CatchUpFeed {
         self.metrics.frames(CatchUpFrame::Replayed, written);
         self.metrics.frames(CatchUpFrame::FloorDropped, dropped);
         if stopped || !page.more || page.events.is_empty() {
-            self.resume();
+            self.resume()
+        } else {
+            Phase::Replay
         }
     }
 
-    /// Phase 4: moves the subscription behind the replay and yields the signal.
-    fn resume(&mut self) {
+    /// Phase 4: moves the subscription behind the replay and yields the signal; the phase to go
+    /// on in.
+    fn resume(&mut self) -> Phase {
         let cursor = self.signal_cursor();
         let retention_gap = self.walk.retention_gap;
         let epoch = self.walk.epoch.clone();
@@ -477,7 +480,7 @@ impl CatchUpFeed {
                 retention_gap,
                 cursor,
             }));
-            self.phase = Phase::Live { epoch };
+            Phase::Live { epoch }
         } else {
             // A resume that needs Kafka found no free permit: the stream is behind. Moving to the
             // hub position always succeeds.
@@ -486,7 +489,7 @@ impl CatchUpFeed {
                 moved.is_ok(),
                 "a rewind to the hub position needs no permit"
             );
-            self.behind(cursor);
+            self.behind(cursor)
         }
     }
 
@@ -504,23 +507,23 @@ impl CatchUpFeed {
             .unwrap_or_else(|| self.request.cursor.clone())
     }
 
-    /// Goes on live without cursors and yields [`Signal::Behind`].
-    fn behind(&mut self, cursor: CatchUpCursor) {
+    /// Goes on live without cursors and yields [`Signal::Behind`]; the phase to go on in.
+    fn behind(&mut self, cursor: CatchUpCursor) -> Phase {
         self.metrics.stream(CatchUpOutcome::Behind);
         self.queue
             .push_back(FeedItem::Signal(Signal::Behind { cursor }));
-        self.phase = Phase::Live { epoch: None };
+        Phase::Live { epoch: None }
     }
 
-    /// Ends the feed; a store error is counted.
-    fn finish(&mut self, end: FeedEnd) {
+    /// Ends the feed; a store error is counted; the phase to go on in.
+    fn finish(&self, end: FeedEnd) -> Phase {
         if end == FeedEnd::Unavailable {
             self.metrics.stream(CatchUpOutcome::Unavailable);
         }
         if end == FeedEnd::Reset {
             self.metrics.stream(CatchUpOutcome::Reset);
         }
-        self.phase = Phase::Done(end);
+        Phase::Done(end)
     }
 
     /// One live step of the subscription.
