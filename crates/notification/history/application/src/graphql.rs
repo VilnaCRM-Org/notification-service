@@ -9,8 +9,16 @@
 //! or whose database cannot be reached is `SERVICE_UNAVAILABLE`; no message holds a value of the
 //! request.
 
+use std::borrow::Cow;
+
+use async_graphql::parser::types::Field;
+use async_graphql::registry::{Deprecation, MetaInputValue, MetaType, Registry};
+use async_graphql::resolver_utils::resolve_container;
 use async_graphql::types::Json;
-use async_graphql::{Context, Error, ErrorExtensions as _, ID, Object, SimpleObject};
+use async_graphql::{
+    ContainerType, Context, ContextSelectionSet, Error, ErrorExtensions as _, ID, Object,
+    ObjectType, OutputType, Positioned, ServerResult, SimpleObject, Value as GraphqlValue,
+};
 use history_domain::HistoryError;
 use serde_json::{Map, Value};
 use shared_application::graphql::problem_to_error;
@@ -125,39 +133,120 @@ fn coded(failure: HistoryFailure, code: &'static str) -> Error {
     })
 }
 
-/// Query root of the history.
+/// The name of the `notifications` field.
+const NOTIFICATIONS: &str = "notifications";
+/// The arguments of the `notifications` field with their GraphQL types, in the order of the REST
+/// query parameters. `limit` is the only one with a default.
+const NOTIFICATIONS_ARGUMENTS: [(&str, &str, Option<&str>); 8] = [
+    ("userId", "String!", None),
+    ("cursor", "String", None),
+    ("limit", "Int!", Some("30")),
+    ("after", "String", None),
+    ("since", "String", None),
+    ("types", "[String!]", None),
+    ("projectId", "String", None),
+    ("withoutProject", "Boolean", None),
+];
+
+/// The arguments of the `notifications` field.
+///
+/// The field has eight arguments and the `Object` macro passes each one as a parameter of the
+/// resolver, next to `self` and the context, which is more than the argument limit of the lint
+/// policy. The macro-declared field therefore has no argument: [`NotificationsQuery`] declares
+/// the eight in the schema ([`declare_arguments`]) and the resolver reads them here, from the
+/// same selection, with the same coercion as the macro.
+#[derive(Debug)]
+struct Arguments {
+    user_id: String,
+    cursor: Option<String>,
+    limit: i32,
+    after: Option<String>,
+    since: Option<String>,
+    types: Option<Vec<String>>,
+    project_id: Option<String>,
+    without_project: Option<bool>,
+}
+
+impl Arguments {
+    /// The arguments of the selected `notifications` field.
+    ///
+    /// # Errors
+    ///
+    /// The server error of an argument that does not coerce to its declared type; the validation
+    /// of the document rejects such a document before the field runs.
+    fn read(ctx: &Context<'_>) -> async_graphql::Result<Self> {
+        Ok(Self {
+            user_id: ctx.param_value::<String>("userId", None)?.1,
+            cursor: ctx.param_value::<Option<String>>("cursor", None)?.1,
+            limit: ctx.param_value::<i32>("limit", Some(|| 30))?.1,
+            after: ctx.param_value::<Option<String>>("after", None)?.1,
+            since: ctx.param_value::<Option<String>>("since", None)?.1,
+            types: ctx.param_value::<Option<Vec<String>>>("types", None)?.1,
+            project_id: ctx.param_value::<Option<String>>("projectId", None)?.1,
+            without_project: ctx.param_value::<Option<bool>>("withoutProject", None)?.1,
+        })
+    }
+}
+
+impl From<Arguments> for ListParams {
+    fn from(arguments: Arguments) -> Self {
+        Self {
+            user_id: Some(arguments.user_id),
+            cursor: arguments.cursor,
+            limit: Some(arguments.limit.to_string()),
+            after: arguments.after,
+            since: arguments.since,
+            types: arguments.types,
+            project_id: arguments.project_id,
+            without_project: arguments.without_project.map(|flag| flag.to_string()),
+        }
+    }
+}
+
+/// One argument of the field, without description or directive.
+fn argument(name: &str, ty: &str, default_value: Option<&str>) -> (String, MetaInputValue) {
+    let value = MetaInputValue {
+        name: name.to_owned(),
+        description: None,
+        ty: ty.to_owned(),
+        deprecation: Deprecation::NoDeprecated,
+        default_value: default_value.map(str::to_owned),
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        is_secret: false,
+        directive_invocations: Vec::new(),
+    };
+    (name.to_owned(), value)
+}
+
+/// Adds the eight arguments to the `notifications` field that the macro registered without any.
+fn declare_arguments(registry: &mut Registry) {
+    if let Some(MetaType::Object { fields, .. }) =
+        registry.types.get_mut(&*QueryFields::type_name())
+        && let Some(field) = fields.get_mut(NOTIFICATIONS)
+    {
+        field.args.extend(
+            NOTIFICATIONS_ARGUMENTS
+                .iter()
+                .map(|(name, ty, default)| argument(name, ty, *default)),
+        );
+    }
+}
+
+/// The fields of the query root, declared with the `Object` macro; `notifications` has no
+/// argument here.
 #[derive(Debug, Default)]
-pub struct NotificationsQuery;
+struct QueryFields;
 
 #[Object]
-impl NotificationsQuery {
+impl QueryFields {
     /// Retrieves one page of the notifications of a user, newest first; with `after` or `since` a catch-up. An `after` is `0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one GraphQL argument for each query parameter of the REST route"
-    )]
     async fn notifications(
         &self,
         ctx: &Context<'_>,
-        user_id: String,
-        cursor: Option<String>,
-        #[graphql(default = 30)] limit: i32,
-        after: Option<String>,
-        since: Option<String>,
-        types: Option<Vec<String>>,
-        project_id: Option<String>,
-        without_project: Option<bool>,
     ) -> async_graphql::Result<NotificationPageObject> {
-        let params = ListParams {
-            user_id: Some(user_id),
-            cursor,
-            limit: Some(limit.to_string()),
-            after,
-            since,
-            types,
-            project_id,
-            without_project: without_project.map(|flag| flag.to_string()),
-        };
+        let params = ListParams::from(Arguments::read(ctx)?);
         let page = list(state(ctx)?, params).await.map_err(failure_to_error)?;
         Ok(NotificationPageResponse::from(page).into())
     }
@@ -193,6 +282,38 @@ impl NotificationsQuery {
         Ok(i32::try_from(count.value()).unwrap_or(i32::MAX))
     }
 }
+
+/// Query root of the history: the fields of `QueryFields` with the arguments of `notifications`.
+#[derive(Debug, Default)]
+pub struct NotificationsQuery;
+
+impl ContainerType for NotificationsQuery {
+    async fn resolve_field(&self, ctx: &Context<'_>) -> ServerResult<Option<GraphqlValue>> {
+        QueryFields.resolve_field(ctx).await
+    }
+}
+
+impl OutputType for NotificationsQuery {
+    fn type_name() -> Cow<'static, str> {
+        QueryFields::type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> String {
+        let name = QueryFields::create_type_info(registry);
+        declare_arguments(registry);
+        name
+    }
+
+    async fn resolve(
+        &self,
+        ctx: &ContextSelectionSet<'_>,
+        _field: &Positioned<Field>,
+    ) -> ServerResult<GraphqlValue> {
+        resolve_container(ctx, self).await
+    }
+}
+
+impl ObjectType for NotificationsQuery {}
 
 /// Mutation root of the history.
 #[derive(Debug, Default)]

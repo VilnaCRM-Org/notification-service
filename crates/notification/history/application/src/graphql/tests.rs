@@ -551,3 +551,48 @@ fn the_objects_are_built_from_the_rest_responses() {
     assert_eq!(page.resume_cursor.as_deref(), Some("n1.00000000000000ff.5"));
     assert!(page.retention_gap);
 }
+
+/// A root that holds the query root as the type of one of its fields, so that the query root is
+/// resolved as an output type and not only as the root of a schema.
+struct Holder;
+
+#[async_graphql::Object]
+impl Holder {
+    async fn history(&self) -> NotificationsQuery {
+        NotificationsQuery
+    }
+}
+
+#[tokio::test]
+async fn the_query_root_resolves_as_the_type_of_a_field() {
+    let fixture = fixture(READY);
+    for number in 1..=2 {
+        fixture.repository.seed(notification(A, number));
+    }
+    let schema = Schema::build(Holder, async_graphql::EmptyMutation, EmptySubscription)
+        .data(fixture.api.clone())
+        .finish();
+
+    let answer = serde_json::to_value(
+        schema
+            .execute(Request::new(
+                r#"{ history { unreadNotificationCount(userId: "owner-a") } }"#,
+            ))
+            .await,
+    )
+    .unwrap();
+
+    assert_eq!(
+        answer,
+        json!({"data": {"history": {"unreadNotificationCount": 2}}})
+    );
+}
+
+#[test]
+fn a_registry_without_the_query_fields_gets_no_argument() {
+    let mut registry = async_graphql::registry::Registry::default();
+
+    super::declare_arguments(&mut registry);
+
+    assert!(registry.types.is_empty());
+}
