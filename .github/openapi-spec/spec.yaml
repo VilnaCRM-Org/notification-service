@@ -308,7 +308,7 @@ paths:
         example: '1043'
       - name: notificationCursor
         in: query
-        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
+        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
         required: false
         schema:
           type: string
@@ -444,7 +444,7 @@ paths:
         example: '1043'
       - name: notificationCursor
         in: query
-        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
+        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
         required: false
         schema:
           type: string
@@ -935,7 +935,7 @@ paths:
         example: 30
       - name: after
         in: query
-        description: 'Starts a catch-up: `0`, or the `resumeCursor`, `nextCursor` or `syncCursor` of an earlier answer or a stream, `n1.` and 16 hexadecimal digits and a key. The answer holds the notifications that arrived after it, oldest first. A cursor is valid for the view (`types`, `projectId`, `withoutProject`) that produced it. Not with `cursor`.'
+        description: 'Starts a catch-up: `0`, or the `resumeCursor`, `nextCursor` or `syncCursor` of an earlier answer or a stream, `n1.` and 16 hexadecimal digits and a key of at most 9007199254740991. The answer holds the notifications that arrived after it, oldest first. A cursor is valid for the view (`types`, `projectId`, `withoutProject`) that produced it. Not with `cursor`.'
         required: false
         schema:
           type: string
@@ -1026,7 +1026,7 @@ paths:
                 title: The cursor is unknown.
                 type: /problems/cursor-unknown
         '422':
-          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. Then the conflicts (`conflict`): `cursor` with `after` or `since` (on the later of the two), `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the first of them), `projectId` with `withoutProject=true` (on `withoutProject`). A violation never echoes a value of the request.'
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991 (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. Then the conflicts (`conflict`): `cursor` with `after` or `since` (on the later of the two), `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the first of them), `projectId` with `withoutProject=true` (on `withoutProject`). A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:

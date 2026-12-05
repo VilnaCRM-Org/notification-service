@@ -417,7 +417,8 @@ const EXAMPLE_NOTIFICATION_CURSOR: &str = "n1.0123456789abcdef.1043";
 
 /// The description of `notificationCursor`.
 const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds (the \
-    `resumeCursor` of the history, or `0` for the origin); it needs `userId`. The stream first \
+    `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most \
+    9007199254740991); it needs `userId`. The stream first \
     writes the stored notifications of the user that arrived after it and match `types` and \
     `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown \
     cursor writes the signal `reset` and ends the stream. While the history is disabled the \

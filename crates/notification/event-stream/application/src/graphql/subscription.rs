@@ -555,7 +555,7 @@ struct Events;
 
 #[async_graphql::Subscription(name = "EventStreamSubscription")]
 impl Events {
-    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (it needs userId), the notifications missed since that cursor come first, each with its cursor.
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor.
     async fn events(
         &self,
         ctx: &Context<'_>,

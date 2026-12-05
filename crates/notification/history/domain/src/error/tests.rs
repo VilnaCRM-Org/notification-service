@@ -115,7 +115,7 @@ fn a_missing_owner_has_its_own_fixed_text() {
 #[rstest]
 #[case::after_cursor(
     InvalidValue::AfterCursor,
-    "An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>."
+    "An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
 )]
 #[case::since(InvalidValue::Since, "A since time must be an RFC 3339 time in UTC.")]
 #[case::conflict_on_after(

@@ -35,7 +35,7 @@ const UNREADABLE_QUERY: &str = "The query string cannot be read: a parameter is 
 const LIST_INVALID: &str = "`userId` is missing (`required`) or is not a user id of 1 to 128 \
     characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII \
     digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number \
-    from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key \
+    from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991 \
     (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an \
     empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or \
     `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is \

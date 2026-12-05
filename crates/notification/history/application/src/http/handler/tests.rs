@@ -726,6 +726,33 @@ async fn a_repeated_catch_up_parameter_is_the_400_problem() {
 }
 
 #[tokio::test]
+async fn the_largest_after_key_is_two_to_the_53_minus_one_and_the_refusal_states_it() {
+    let app = app(fixture(READY).api);
+
+    let largest = get(
+        &app,
+        "/notifications?userId=u&after=n1.0123456789abcdef.9007199254740991",
+    )
+    .await;
+    let above = get(
+        &app,
+        "/notifications?userId=u&after=n1.0123456789abcdef.9007199254740992",
+    )
+    .await;
+
+    assert_eq!(largest.status, StatusCode::GONE);
+    assert_eq!(above.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        above.violations(),
+        vec![("after".to_owned(), "format".to_owned())]
+    );
+    assert_eq!(
+        above.json()["violations"][0]["message"],
+        "An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
+    );
+}
+
+#[tokio::test]
 async fn an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_catch_up_value() {
     let app = app(fixture(READY).api);
 

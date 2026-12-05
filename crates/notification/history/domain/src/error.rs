@@ -49,7 +49,9 @@ pub enum InvalidValue {
     PageSize,
     /// The `after` cursor does not match `^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$` or its key is 2^53
     /// or more.
-    #[error("An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>.")]
+    #[error(
+        "An after cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
+    )]
     AfterCursor,
     /// The `since` time is not an RFC 3339 time in UTC from 1970 to 9999.
     #[error("A since time must be an RFC 3339 time in UTC.")]

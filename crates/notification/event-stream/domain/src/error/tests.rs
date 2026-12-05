@@ -46,6 +46,6 @@ fn an_invalid_cursor_states_the_rule() {
 fn an_invalid_catch_up_cursor_states_the_rule_without_a_value() {
     assert_eq!(
         InvalidCatchUpCursor.to_string(),
-        "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>."
+        "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
     );
 }

@@ -131,7 +131,7 @@ pub struct NotificationsQuery;
 
 #[Object]
 impl NotificationsQuery {
-    /// Retrieves one page of the notifications of a user, newest first; with `after` or `since` a catch-up.
+    /// Retrieves one page of the notifications of a user, newest first; with `after` or `since` a catch-up. An `after` is `0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991.
     #[expect(
         clippy::too_many_arguments,
         reason = "one GraphQL argument for each query parameter of the REST route"

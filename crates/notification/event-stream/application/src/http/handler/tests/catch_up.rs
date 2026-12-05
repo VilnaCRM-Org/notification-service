@@ -242,6 +242,39 @@ async fn a_malformed_notification_cursor_is_the_422_problem_on_both_routes(
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_largest_notification_key_is_two_to_the_53_minus_one_and_the_refusal_states_it() {
+    let node = catching(1_000, &store_of([]));
+    let largest = cursor_of(9_007_199_254_740_991);
+    let above = cursor_of(9_007_199_254_740_992);
+
+    let (accepted, _body) = open(node.state.clone(), get(&stream_uri(&largest))).await;
+    let stream = send(
+        node.state.clone(),
+        &format!("/events/stream?types=a&userId=u1&notificationCursor={above}"),
+    )
+    .await;
+    let socket = send_request(
+        node.state.clone(),
+        handshake(&format!(
+            "/events/ws?types=a&userId=u1&notificationCursor={above}"
+        )),
+    )
+    .await;
+
+    assert_eq!(accepted.status, StatusCode::OK);
+    for reply in [stream, socket] {
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let violation = &reply.json()["violations"][0];
+        assert_eq!(violation["propertyPath"], "notificationCursor");
+        assert_eq!(violation["code"], "format");
+        assert_eq!(
+            violation["message"],
+            "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_notification_cursor_without_a_user_is_the_422_problem_on_the_user() {
     let node = catching(1_000, &store_of([]));
 

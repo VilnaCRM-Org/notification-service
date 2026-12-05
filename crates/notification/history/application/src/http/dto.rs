@@ -62,7 +62,7 @@ const LIMIT_TEXT: &str = "The most notifications of the page, 1 to 100 (default 
 
 /// What the `after` parameter says in the document.
 const AFTER_TEXT: &str = "Starts a catch-up: `0`, or the `resumeCursor`, `nextCursor` or \
-    `syncCursor` of an earlier answer or a stream, `n1.` and 16 hexadecimal digits and a key. The \
+    `syncCursor` of an earlier answer or a stream, `n1.` and 16 hexadecimal digits and a key of at most 9007199254740991. The \
     answer holds the notifications that arrived after it, oldest first. A cursor is valid for the \
     view (`types`, `projectId`, `withoutProject`) that produced it. Not with `cursor`.";
 
