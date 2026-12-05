@@ -636,6 +636,32 @@ async fn a_cursor_below_the_log_start_replays_from_the_earliest_retained_event()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_subscription_reports_a_skip_after_the_log_start_moved_its_floor_only() {
+    let topic = StaticTopic::new(records(101..=1_000), Cursor::new(100), Cursor::new(1_000));
+    let node = node(900, Arc::new(topic), REPLAY);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a", "b"], Some(50));
+
+    idle(&mut subscription).await;
+    assert!(!subscription.skipped());
+    idle(&mut subscription).await;
+
+    assert!(subscription.skipped());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replay_that_skips_nothing_is_not_reported_as_a_skip() {
+    let topic = StaticTopic::new(records(1..=1_000), Cursor::START, Cursor::new(1_000));
+    let node = node(900, Arc::new(topic), REPLAY);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = node.open(&["a", "b"], Some(800));
+
+    assert_eq!(ids(&mut subscription, 200).await, all(801..=1_000));
+
+    assert!(!subscription.skipped());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_log_start_above_the_window_floor_continues_from_the_window_floor() {
     let replay = ScriptedTopicReplay::new();
     replay.push_page(below_earliest(100));
@@ -728,6 +754,7 @@ async fn a_capped_replay_delivers_only_the_events_above_the_raised_floor() {
     assert_eq!(ids(&mut subscription, 1).await, [1_001]);
     assert_eq!(node.hub.replay_capped(), 1);
     assert_eq!(replay_capped_lines(&recorder).len(), 1);
+    assert!(subscription.skipped());
 }
 
 #[tokio::test(start_paused = true)]

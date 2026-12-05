@@ -598,12 +598,16 @@ impl CatchUpFeed {
         }
     }
 
-    /// The frame for this connection: with its cursor when the stream is not behind, the type is
-    /// kept and the event is for the owner; otherwise the shared frame.
+    /// The frame for this connection: with its cursor when the stream is not behind, the
+    /// subscription has skipped no event, the type is kept and the event is for the owner;
+    /// otherwise the shared frame. After a skip a cursor would claim events never written.
     fn decorate(&self, frame: Arc<Frame>) -> Arc<Frame> {
         let Phase::Live { epoch: Some(epoch) } = &self.phase else {
             return frame;
         };
+        if self.subscription.skipped() {
+            return frame;
+        }
         let for_owner = frame.user() == Some(&self.request.owner);
         if !for_owner || !self.store.keeps(frame.event_type()) {
             return frame;

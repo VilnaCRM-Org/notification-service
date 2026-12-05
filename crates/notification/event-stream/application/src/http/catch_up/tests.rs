@@ -4,7 +4,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use event_stream_domain::{
     CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpOutcome, Cursor, EventType,
-    NotificationsError, OwnerNotifications, Replay, ReplayRequest, Scope, ScopeId,
+    NotificationsError, Offset, OwnerNotifications, Replay, ReplayRequest, Scope, ScopeId,
+    TopicRecord, TopicReplay,
 };
 use rstest::rstest;
 use test_support::catch_up::metrics::RecordingCatchUpMetrics;
@@ -47,17 +48,31 @@ struct Harness {
 }
 
 fn harness_with(position: u64, window: usize, settings: ReplaySettings) -> Harness {
+    harness_on(position, window, settings, HUB)
+}
+
+fn harness_on(position: u64, window: usize, settings: ReplaySettings, hub: HubSettings) -> Harness {
+    harness_over(
+        position,
+        window,
+        settings,
+        hub,
+        Arc::new(StaticTopic::empty()),
+    )
+}
+
+fn harness_over(
+    position: u64,
+    window: usize,
+    settings: ReplaySettings,
+    hub: HubSettings,
+    topic: Arc<dyn TopicReplay>,
+) -> Harness {
     let store = FakeOwnerNotifications::new();
     store.keep(&["order.paid"]);
     store.set_mark(Some(Cursor::new(position)));
     Harness {
-        node: Node::started(
-            position,
-            Arc::new(StaticTopic::empty()),
-            settings,
-            HUB,
-            window,
-        ),
+        node: Node::started(position, topic, settings, hub, window),
         store,
         metrics: RecordingCatchUpMetrics::new(),
     }
@@ -988,6 +1003,107 @@ async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_writes_nothing_be
     assert_eq!(live, frames([1_011]));
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
     assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 150);
+}
+
+// ----- a subscription that skips events ------------------------------------------------------------
+
+/// The record of the event `id` of the owner `u1` and the type `order.paid`, at offset `id - 1`.
+fn kafka_record(id: u64) -> TopicRecord {
+    let value = format!(
+        r#"{{"id":"00000000-0000-0000-0000-{id:012x}","type":"order.paid","occurredAt":"2026-01-01T00:00:00Z","data":{{"n":{id}}},"userId":"u1"}}"#
+    );
+    TopicRecord {
+        offset: Offset::new(id.saturating_sub(1)),
+        value: Some(value.into_bytes()),
+        traceparent: None,
+    }
+}
+
+/// The frames of the feed, as (id, has a cursor), up to the one with id `last`.
+async fn typed_frames_until(feed: &mut CatchUpFeed, last: u64) -> Vec<(String, bool)> {
+    let mut written = Vec::new();
+    loop {
+        let item = tokio::time::timeout(Duration::from_secs(60), feed.next())
+            .await
+            .expect("the feed must answer")
+            .expect("the feed must not end");
+        if let FeedItem::Frame(frame) = item {
+            written.push((
+                frame.id().to_owned(),
+                frame.json().as_str().contains("cursor"),
+            ));
+            if frame.id() == last.to_string() {
+                return written;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_frames_carry_no_cursor_after_the_subscription_capped_its_replay() {
+    let settings = ReplaySettings {
+        max_events: 5,
+        ..REPLAY
+    };
+    let hub = HubSettings {
+        max_subscribers: 8,
+        buffer: 4,
+    };
+    let h = harness_on(230, 100, settings, hub);
+    h.store_keys(1..=3);
+    let mut feed = h.feed();
+    until_signal(&mut feed).await;
+    h.live(231);
+    let Some(FeedItem::Frame(before)) = feed.next().await else {
+        panic!("a live frame");
+    };
+    assert!(before.json().as_str().contains("cursor"));
+    assert!(!feed.subscription().skipped());
+    for id in 232..=245 {
+        h.live(id);
+    }
+
+    let written = typed_frames_until(&mut feed, 245).await;
+
+    assert!(feed.subscription().skipped());
+    let expected: Vec<(String, bool)> = (232..=235)
+        .map(|id| (id.to_string(), true))
+        .chain((241..=245).map(|id| (id.to_string(), false)))
+        .collect();
+    assert_eq!(
+        written, expected,
+        "the frames before the skip keep their cursors"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_frames_carry_no_cursor_after_the_log_start_moved_the_floor_of_the_subscription() {
+    let records = (239..=245).map(kafka_record).collect();
+    let topic = StaticTopic::new(records, Cursor::new(238), Cursor::new(245));
+    let hub = HubSettings {
+        max_subscribers: 8,
+        buffer: 4,
+    };
+    let h = harness_over(230, 3, REPLAY, hub, Arc::new(topic));
+    h.store_keys(1..=3);
+    let mut feed = h.feed();
+    until_signal(&mut feed).await;
+    for id in 231..=245 {
+        h.live(id);
+    }
+
+    let written = typed_frames_until(&mut feed, 245).await;
+
+    assert!(feed.subscription().skipped());
+    let after_the_skip: Vec<_> = written
+        .iter()
+        .filter(|(id, _)| id.parse::<u64>().is_ok_and(|id| id > 238))
+        .collect();
+    assert_eq!(after_the_skip.len(), 7, "the ids 239 to 245");
+    assert!(
+        after_the_skip.iter().all(|(_, cursor)| !cursor),
+        "{written:?}"
+    );
 }
 
 // ----- unknown cursor and store failures ----------------------------------------------------------

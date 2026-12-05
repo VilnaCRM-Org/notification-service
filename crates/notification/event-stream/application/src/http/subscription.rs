@@ -134,6 +134,7 @@ impl Subscriptions {
             pending: VecDeque::new(),
             stalls: 0,
             ahead_since: None,
+            skipped: false,
             failure: None,
         })
     }
@@ -259,6 +260,9 @@ pub struct Subscription {
     stalls: u8,
     /// `TailState::observations` when the wait of a cursor ahead began.
     ahead_since: Option<u64>,
+    /// Set when the subscription raised its floor over events it did not write: the cap of
+    /// `max_events` or the start of the log. From then on a cursor of the stream proves nothing.
+    skipped: bool,
     /// The error chain of the read that ended the replay with [`EndReason::TopicFailed`].
     failure: Option<String>,
 }
@@ -448,6 +452,14 @@ impl Subscription {
         self.types.contains_key(event_type)
     }
 
+    /// True once the subscription skipped events silently: it capped a replay at `max_events`
+    /// below the hub position, or continued from the start of the log. A catch-up stream stops
+    /// attaching cursors to its frames then (decisions D8 and D10).
+    #[must_use]
+    pub const fn skipped(&self) -> bool {
+        self.skipped
+    }
+
     /// The error chain of the read that ended the replay, once a step returned
     /// [`EndReason::TopicFailed`]; the transports write it in `replay failed` (NFR-15).
     #[must_use]
@@ -518,6 +530,7 @@ impl Subscription {
         if self.floor < capped {
             log_replay_capped(self.floor, capped);
             self.floor = capped;
+            self.skipped = true;
             self.subscriber.note_replay_capped();
         }
     }
@@ -634,6 +647,7 @@ impl Subscription {
     /// floor when that is lower (FR-14).
     fn skip_to(&mut self, earliest: Cursor) -> Step {
         self.floor = self.floor.max(earliest.min(self.window.start()));
+        self.skipped = true;
         self.stalls = 0;
         Step::Idle
     }
