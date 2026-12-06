@@ -14,12 +14,9 @@
 //!    key is above the cursor and at or below `B`, whatever the floor `L` of the connection is (a
 //!    reconnect may repeat a notification, which the envelope `id` removes, and never loses one),
 //!    and stops at the first key above `B`.
-//! 4. **Live**: it moves the subscription and yields [`Signal::Live`] with the cursor of the last
-//!    replayed notification, or the given one. The subscription moves to the floor `L` of the
-//!    connection when `L` is below `B`, so that the events in `(L, B]` that the store does not keep
-//!    are written, and the live frames that are stored notifications of the owner at or below `B`,
-//!    which the replay wrote, are left out; otherwise it moves to `B`. When no replay permit is
-//!    free for that, it moves the subscription to `P` and yields [`Signal::Behind`].
+//! 4. **Live**: it moves the subscription to `B` and yields [`Signal::Live`] with the cursor of the
+//!    last replayed notification, or the given one. When no replay
+//!    permit is free for that, it moves the subscription to `P` and yields [`Signal::Behind`].
 //!
 //! Every frame of the subscription of a kept type that is for the owner then gets its cursor, built
 //! for this connection; every other frame is the shared one. After `behind`, a view change or a
@@ -39,7 +36,7 @@ use tokio::task::coop::consume_budget;
 use tokio::time::{sleep, timeout};
 
 use crate::http::frame::Frame;
-use crate::http::subscription::{EndReason, NoReplayPermit, Step, Subscription};
+use crate::http::subscription::{EndReason, Step, Subscription};
 use crate::settings::StoreWait;
 
 /// How often the feed reads the progress mark while it waits for the store.
@@ -89,10 +86,8 @@ pub struct CatchUpRequest {
     pub project: Option<ScopeId>,
     /// The notification cursor the client holds.
     pub cursor: CatchUpCursor,
-    /// The floor `L` of the connection, or the start when it has none. The replay of the store
-    /// ignores it; a stream that is behind drops the live frames at or below it, and a stream that
-    /// is not resumes its live part after it when it is below the bound of the replay (decision
-    /// D10).
+    /// The floor `L` of the connection. Only a stream that is behind applies it, to the live
+    /// frames; the replay of the store ignores it (decision D10).
     pub floor: Cursor,
 }
 
@@ -387,7 +382,7 @@ impl CatchUpFeed {
         }
         match self.phase {
             Phase::Live { .. } => match self.subscription.step_live().await {
-                Step::Frame(frame) => self.item_of(frame),
+                Step::Frame(frame) => FeedStep::Item(FeedItem::Frame(self.decorate(frame))),
                 Step::Idle => FeedStep::Idle,
                 Step::End(reason) => FeedStep::End(FeedEnd::Subscription(reason)),
             },
@@ -404,12 +399,8 @@ impl CatchUpFeed {
         if !matches!(self.phase, Phase::Live { .. }) {
             return None;
         }
-        loop {
-            let frame = self.subscription.try_next()?;
-            if let Some(frame) = self.decorate(frame) {
-                return Some(FeedItem::Frame(frame));
-            }
-        }
+        let frame = self.subscription.try_next()?;
+        Some(FeedItem::Frame(self.decorate(frame)))
     }
 
     /// The next queued item: a replayed notification is encoded now, for the view of the
@@ -540,7 +531,10 @@ impl CatchUpFeed {
         let cursor = self.signal_cursor();
         let retention_gap = self.walk.retention_gap;
         let epoch = self.walk.epoch.clone().filter(|_epoch| !self.view_changed);
-        if self.rewind_live().is_ok() {
+        // The live part starts right after the last key the replay may have written, whatever the
+        // floor of the connection is: the replay writes every key after the cursor, so a reconnect
+        // may repeat what it held and never loses a notification (decision D10).
+        if self.subscription.rewind(self.walk.bound).is_ok() {
             self.metrics.stream(CatchUpOutcome::Live);
             self.queue.push_back(Queued::Live {
                 retention_gap,
@@ -552,28 +546,6 @@ impl CatchUpFeed {
             // behind and the subscription is still at the hub position.
             self.behind(cursor)
         }
-    }
-
-    /// Moves the subscription to where its live part starts. The replay writes every stored
-    /// notification of the owner after the cursor, up to the bound `B`, whatever the floor `L` of
-    /// the connection is, so a reconnect may repeat what it held and never loses a notification
-    /// (decision D10). The events that are not stored notifications, which the replay does not
-    /// write, resume after `L`: when `L` is below `B` the subscription moves to `L` and
-    /// [`Self::decorate`] leaves out the stored notifications of the owner at or below `B`. With
-    /// no `L`, an `L` at or above `B`, or an `L` that needs a replay permit when none is free, the
-    /// live part starts after `B`, so that events in `(L, B]` that are not stored notifications
-    /// are then not written (the normal rules of a resume).
-    fn rewind_live(&mut self) -> Result<(), NoReplayPermit> {
-        let bound = self.walk.bound;
-        let floor = self.request.floor;
-        let start = if floor > Cursor::START {
-            floor.min(bound)
-        } else {
-            bound
-        };
-        self.subscription
-            .rewind(start)
-            .or_else(|_no_permit| self.subscription.rewind(bound))
     }
 
     /// The cursor after the replay: the cursor of the last replayed notification, or the given
@@ -609,52 +581,33 @@ impl CatchUpFeed {
     /// One live step of the subscription.
     async fn live(&mut self) -> FeedStep {
         match self.subscription.step().await {
-            Step::Frame(frame) => self.item_of(frame),
+            Step::Frame(frame) => FeedStep::Item(FeedItem::Frame(self.decorate(frame))),
             Step::Idle => FeedStep::Idle,
             Step::End(reason) => FeedStep::End(FeedEnd::Subscription(reason)),
         }
     }
 
-    /// The step of a live frame: the frame for this connection, or an idle step when the replay
-    /// wrote it already.
-    fn item_of(&self, frame: Arc<Frame>) -> FeedStep {
-        self.decorate(frame).map_or(FeedStep::Idle, |frame| {
-            FeedStep::Item(FeedItem::Frame(frame))
-        })
-    }
-
-    /// The frame for this connection, or `None` when the replay wrote it already: a stored
-    /// notification of the owner at or below the bound `B` of the replay, which only a live part
-    /// that was rewound to a floor below `B` can reach (see [`Self::rewind_live`]). Its `Last-Event-ID` moves only over frames that follow
-    /// one another with nothing left out, so that a reconnect repeats at worst and never loses
+    /// The frame for this connection. Its `Last-Event-ID` moves only over frames that follow one
+    /// another with nothing left out, so that a reconnect repeats at worst and never loses
     /// (decision D10): while the stream is complete the frame gets its cursor when the type is
     /// kept and the event is for the owner, and otherwise it is the shared frame with its id;
     /// once the stream is behind, its view changed or the subscription has skipped an event,
     /// the frame has no `id` line and no cursor, because either would claim events never written.
-    fn decorate(&self, frame: Arc<Frame>) -> Option<Arc<Frame>> {
-        let stored = self.is_stored(&frame);
-        if stored && frame.sequence().value() <= self.walk.bound.value() {
-            return None;
-        }
+    fn decorate(&self, frame: Arc<Frame>) -> Arc<Frame> {
         let Phase::Live { epoch: Some(epoch) } = &self.phase else {
-            return Some(Arc::new(frame.without_id()));
+            return Arc::new(frame.without_id());
         };
         if self.subscription.skipped() {
-            return Some(Arc::new(frame.without_id()));
+            return Arc::new(frame.without_id());
         }
-        if !stored {
-            return Some(frame);
+        let for_owner = frame.user() == Some(&self.request.owner);
+        if !for_owner || !self.store.keeps(frame.event_type()) {
+            return frame;
         }
-        Some(match CatchUpCursor::at(epoch, frame.sequence().value()) {
+        match CatchUpCursor::at(epoch, frame.sequence().value()) {
             Ok(cursor) => Arc::new(frame.with_cursor(&cursor)),
             Err(_beyond_the_grammar) => frame,
-        })
-    }
-
-    /// True when the frame is a stored notification of the owner: an event for the owner of a
-    /// kept type.
-    fn is_stored(&self, frame: &Frame) -> bool {
-        frame.user() == Some(&self.request.owner) && self.store.keeps(frame.event_type())
+        }
     }
 }
 
