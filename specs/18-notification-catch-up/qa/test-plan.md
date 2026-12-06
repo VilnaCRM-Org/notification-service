@@ -4,7 +4,7 @@ The approach is in [test-strategy.md](test-strategy.md); the cases are in [test-
 
 ## Item under test
 
-- Branch `feat/18-notification-catch-up`, commit `082682e`, worktree `/home/user/ns-wt/f17b`.
+- Branch `feat/18-notification-catch-up`, worktree `/home/user/ns-wt/f17b`. Round 1 ran at commit `082682e`; rounds 2 to 5 ran at `3b3d65f`, `58b73c9`, `a4d2ac0` and `fb423ea`, and the behaviour of the reconnect rules (review 6, QA-R5-1) is covered by the automated cases listed in [test-cases.md](test-cases.md) from TC-SSE-14, TC-SSE-15, TC-WS-09 and TC-GQS-07 and by the live results of round 5.
 - Old version for the rolling deploy: the #17 release `8bdadf6` (merge base of the branch), built into a separate target directory.
 
 ## Environment

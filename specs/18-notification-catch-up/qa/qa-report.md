@@ -642,3 +642,80 @@ QA-R4: defects=1 (blockers=0 majors=0 minors=1)
 
 Resolution after round 4 (review 5 and the FR/NFR gate, same branch): R4-1 is fixed in `docs/notification-history.md` (409, title `Conflict`, on the later of the two); O-15 is fixed in row 6a of `docs/streaming-protocol.md` ("two when `userId` is also missing"); O-16 is fixed with the cursor-unknown example on the 409 response of `GET /api/notifications` in the OpenAPI snapshot. The round 1-3 rows above that say 410 or 422 for these cases are history: the 409 decision of 2026-12-06 supersedes them.
 
+## Round 5 (QA-R5)
+
+**Head:** fb423ea. **Changes under test:**
+- R5-1: no SSE `id:` line after `behind`, a skip or a view change, on the SSE route and the GraphQL GET form.
+- R5-2: the GraphQL `live` signal is now an `Event` of type `CatchUp`.
+- The k6 catch-up hold and the two OpenAPI 409 examples.
+
+**Environment:**
+- The f17 compose stack (Kafka plus a three-node Valkey Cluster). Debug-build nodes in group `qa18-A`:
+  - a default node;
+  - a cap node (`SUBSCRIBER_BUFFER=4`, `EVENT_REPLAY_MAX_EVENTS=5`);
+  - a log-start node (window of 5 events / 2 MiB);
+  - the round-4 nodes A, B and C.
+- **Client:** Node 22's built-in WHATWG `EventSource` (undici). It reconnects by itself with `Last-Event-ID`, and in page mode it reconnects with `lastEventId`, like the documented page.
+- **Connection drops:** a TCP proxy that kills or pauses sockets, and SIGKILL plus restart of a node.
+
+### Cases
+| Area | Checks | Pass | Fail |
+|---|---|---|---|
+| R5-1 `behind`, then drop and reconnect (SSE, GraphQL GET) | 23 | 23 | 0 |
+| R5-1 cap skip (SSE, GraphQL GET) | 14 | 14 | 0 |
+| R5-1 log-start skip (SSE, GraphQL GET) | 14 | 14 | 0 |
+| R5-1 node restart, reconnect without loss or repeat (SSE, GraphQL GET) | 4 | 4 | 0 |
+| R5-2 GraphQL `live` CatchUp (POST, GET; gap; no cursor; ids) | 22 | 22 | 0 |
+| `behind` then reconnect with the documented `lastEventId` (GraphQL POST, WebSocket) | 2 | 0 | 2 |
+| Regression of rounds 1-4 (SSE, WS, GQS, REST, state, behind, cap, 409 suite) | 271 | 268 | 3 (harness) |
+| **Total** | **350** | **345** | **5** |
+
+**R5-1 findings:**
+- On the SSE route and in the GraphQL GET form:
+  - the live frames after `behind`, a cap skip or a log-start skip have no `id:` line and no cursor;
+  - `lastEventId` stays at the last frame written in order;
+  - after a dropped socket or a node restart, every notification in (cursor, P1] arrived, repeats included, and none was lost.
+- In the contiguous case ids keep moving, and a reconnect with the held `Last-Event-ID` and the stale cursor replays nothing.
+
+**R5-2 findings:**
+- In POST and GET the `live` signal arrives after the replay as `CatchUp` `{"status":"live","retentionGap":false,"cursor":<last replayed>}`.
+- After a trim past `HISTORY_CAP` it carries `retentionGap` true, as REST `after=` reports.
+- Its block has no `id:` line. Its `Event.id` is the id of the last event written, `"0"`, or the `Last-Event-ID` floor.
+- A subscription without `notificationCursor` gets no `CatchUp`.
+- On every event block the `id:` line equals `Event.id`.
+
+**Regression:** the 3 failures are harness rows: the TC-WS-07 race (t_ws3 matches round 4), the R4-X row on `since` accepted in round 4, and fixture drift in TC-CON-02. TC-GQS-01 now expects one `CatchUp` `live` result (R5-2).
+
+### Gates
+- validate-contract-snapshots: pass.
+- validate-openapi-spec: pass.
+- openapi-diff: exit 2, only the approved `response-body-wrapped-in-one-of`.
+- schemathesis-validate against a local node: 589/589.
+- unit-tests: 4689/4689.
+- integration-tests: 365/365.
+- e2e-tests: 94 scenarios, 780 steps.
+- tests-with-coverage: 5054 tests, lines and functions 100%.
+- mutation-tests-diff `base_ref=a4d2ac0`: 14 mutants, 8 caught, 6 unviable, 0 missed.
+
+### Defects
+**QA-R5-1 (Major):** after `behind` or a skip, a WebSocket or GraphQL POST catch-up client that reconnects with its last id loses the missed notifications.
+- The fix of R5-1 removes only the SSE `id:` line. The WebSocket frame `id` and the GraphQL `Event.id` still carry the ids of live frames written after `behind` or a skip.
+- The documented clients (WebSocket: `lastEventId` = id of the last frame; graphql-sse, urql, Apollo: `Last-Event-ID` or `lastEventId` = `Event.id`) reconnect with that id and the stale `notificationCursor`. The floor then drops every missed notification.
+- The `live` signal reports `retentionGap:false` with a cursor at the floor (`signal_cursor` = `max(top, floor)`), so the loss is silent.
+- **Reproduced at fb423ea** with the GraphQL POST form and the WebSocket route: three notifications lost.
+- "Reconnecting a GraphQL subscription" in `docs/streaming-protocol.md` still says the `id:` line "is also `Event.id`".
+- **Fix options:**
+  - let `notificationCursor` win over the floor in the store replay (repeats are removed by the envelope id);
+  - or mark non-resumable ids on WebSocket and GraphQL too;
+  - or at least document which id these clients may resume from after `behind`, a skip or a view change.
+
+**Status:** open; it blocks the delivery guarantee for WebSocket and GraphQL POST catch-up clients. Every other R5-1 and R5-2 behaviour passed.
+
+### QA-R5 behaviour coverage
+
+The R5-1 and R5-2 behaviours of this round are covered by automated tests as well as by the live results above:
+- the missing `id:` line after `behind` or a skip, and the GraphQL GET `id:` rule: TC-SSE-14 and `ESA/http/catch_up/tests.rs::live_frames_carry_no_cursor_after_the_subscription_capped_its_replay` (and the log-start twin);
+- the GraphQL `live` signal as a `CatchUp` event: TC-GQS-01 and TC-GQS-06;
+- the reconnect of every transport after `behind`: TC-SSE-15, TC-WS-09 and TC-GQS-07 (added with the fix below).
+
+Resolution after round 5 (review 6, the FR/NFR gate and the same branch): QA-R5-1 is fixed by commit 0f6ff7c (`fix(#18): a catch-up reconnect replays every key after its cursor on every transport`), covered by the tests `a_client_that_reconnects_with_the_id_of_a_live_frame_written_after_behind_loses_nothing` (WebSocket), `a_client_that_reconnects_with_the_event_id_of_a_live_event_written_after_behind_loses_nothing` (GraphQL POST), `a_reconnect_with_the_last_event_id_of_a_stream_that_was_behind_and_went_live_loses_nothing` (SSE), `a_reconnect_with_the_id_of_a_live_frame_written_after_behind_still_receives_what_it_never_wrote` (feed), the contiguous cases `a_contiguous_reconnect_repeats_the_notifications_after_the_cursor_and_loses_none` (WebSocket and GraphQL) and `last_event_id_does_not_drop_a_notification_after_the_cursor_from_the_replay` (SSE), and the feed tests of the replay and of the signal cursor (`the_replay_ignores_the_floor_and_writes_every_key_after_the_cursor` and the tests next to it). The replay of the store ignores the floor, the signal cursor is the last replayed one, and the live part starts after the bound, so a reconnect may repeat a notification and never loses one on SSE, WebSocket and GraphQL. The tests were red before the fix. `docs/streaming-protocol.md`, ADR 0031, D10, D11, FR-15, FR-16, FR-21 and the stories 4.4 to 4.6 are updated; the SSE frame schema no longer requires `id` (R6-2), and the k6 scenario fails a run in which no stream goes live (R6-3).

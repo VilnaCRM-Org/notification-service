@@ -45,7 +45,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 6. **Replay must match like live.** A replay applies the opening request's types and the scope table; the store keeps the event's `projectId` outside the body (D3, D11).
 7. **Rolling deploy.** Old pods run the #17 scripts against keys that new pods extend. The body stays at codec version 1, the extra data lives in same-tag keys, and every script reconciles the index with the sorted set on every call (D3, D19).
 8. **Replay frames carry the stored parameters** (D11).
-9. **Browser `EventSource` reconnects with a stale URL.** A catch-up stream takes `Last-Event-ID` as its starting floor, so the stale `notificationCursor` causes no repeat (D10).
+9. **Browser `EventSource` reconnects with a stale URL.** A catch-up stream replays every notification after the stale `notificationCursor` whatever `Last-Event-ID` it holds, so the reconnect may repeat and never loses (D10, review 6).
 10. **Cursor scope leak.** Mitigated by an unguessable per-owner epoch validated against the owner's own keys, one answer for every refusal (D4).
 11. **Contract snapshots.** New members, parameters, a route and a GraphQL query must stay additive; `make.openapi_diff` and `make.graphql_diff` decide.
 12. **Notifications of old pods.** Notifications written without an offset are reachable by list and `since` without `after` only, never by `after` (the origin included) or a stream, set the retention gap while they live, and age out within `HISTORY_TTL` (D3, D5, D7).
@@ -64,7 +64,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor is valid for one view (`types`, `projectId`); REST and GraphQL catch-up accept the same optional `types`, `projectId` and `withoutProject` (absent `projectId` means every project; `withoutProject=true` is the stream's user-only view) and the same matcher, so a stream cursor works for REST `after` with the same view; a client that changes the view lists from scratch.
 
-> Assumption: on a catch-up stream `Last-Event-ID` or `lastEventId` is the starting floor of the connection: no frame with a wire id at or below it is written, replayed or live.
+> Assumption (changed in review 6, QA-R5-1): on a catch-up stream `Last-Event-ID` or `lastEventId` is validated, but it never limits the replay of the store: a reconnect repeats at worst and never loses a notification. It is the floor of the live frames of a stream that is behind only.
 
 > Assumption: the state digest is an `ETag` with `If-None-Match` and `304` on the new `GET /api/notifications/state` only, and the GraphQL query `notificationState` with `unchanged`; the list route carries no `ETag` and never answers `304`, because its page depends on query parameters the digest does not cover.
 

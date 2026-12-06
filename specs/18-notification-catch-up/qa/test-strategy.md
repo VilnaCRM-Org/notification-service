@@ -1,6 +1,6 @@
 # Test strategy: notification catch-up (issue #18)
 
-Scope: branch `feat/18-notification-catch-up` at `082682e`, against the plan in `prd.md` (FR-1 to FR-25, NFR-1 to NFR-14), `architecture.md` (D1 to D19) and the acceptance criteria of `epics.md` (AC1 to AC7 of the issue). Companion documents: [test plan](test-plan.md), [test cases](test-cases.md), [QA report](qa-report.md).
+Scope: branch `feat/18-notification-catch-up`, rounds 1 to 5 of the QA pass (the heads are `082682e`, `3b3d65f`, `58b73c9`, `a4d2ac0` and `fb423ea`; each round of the [QA report](qa-report.md) names its own), against the plan in `prd.md` (FR-1 to FR-25, NFR-1 to NFR-14), `architecture.md` (D1 to D19) and the acceptance criteria of `epics.md` (AC1 to AC7 of the issue). Companion documents: [test plan](test-plan.md), [test cases](test-cases.md), [QA report](qa-report.md).
 
 ## Quality risks the strategy targets
 
@@ -22,7 +22,7 @@ Scope: branch `feat/18-notification-catch-up` at `082682e`, against the plan in 
 1. **Unit** (`make -o ensure-deps unit-tests`, 4 636 tests): grammars (cursor, tag, `since`), the matcher table, the feed state machine of `event-stream-application` (`http::catch_up`), the socket pump, the use cases `CatchUpNotifications` and `NotificationState`, the DTOs, the settings and `check-config`, the CORS layer. In-memory fakes in `tests/support`.
 2. **Integration** (`make -o ensure-deps integration-tests`, 365 tests): the Lua scripts against the real Valkey Cluster of the f17 stack (index, epoch, floor, revision, reconcile with the verbatim #17 scripts in `legacy.rs`, CROSSSLOT proof, progress mark), the Kafka position on an idle transactional topic, the service runtime with two group members.
 3. **End to end** (`make -o ensure-deps e2e-tests`, 90 scenarios): `features/notification_catch_up.feature` drives AC1 to AC7 and the view scenario on two nodes and on each master of the cluster through HTTP, SSE and GraphQL.
-4. **Manual, against running nodes** (this QA pass): two new nodes (`target/debug/service` at `082682e`) in one consumer group, a node with the history disabled, and a pod built from the #17 commit `8bdadf6` for the rolling deploy; driven with `curl`, a Node WebSocket client and Python scripts. Every case without automated coverage is executed here, plus black-box repeats of the critical automated cases and exploratory charters.
+4. **Manual, against running nodes** (this QA pass): two new nodes (`target/debug/service` at the head of the round, `082682e` in round 1) in one consumer group, a node with the history disabled, and a pod built from the #17 commit `8bdadf6` for the rolling deploy; driven with `curl`, a Node WebSocket client and Python scripts. Every case without automated coverage is executed here, plus black-box repeats of the critical automated cases and exploratory charters.
 5. **Static and contract** (spot checks): `helm lint`/`helm unittest`/`helm template` of the chart, the OpenAPI and GraphQL snapshots under `.github/`, `docs-check`, `openapi-diff`, `graphql-diff`, `architecture`.
 
 ## Techniques
