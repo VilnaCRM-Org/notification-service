@@ -17,7 +17,9 @@
 //!    permit is free for that, it moves the subscription to `P` and yields [`Signal::Behind`].
 //!
 //! Every frame of the subscription of a kept type that is for the owner then gets its cursor, built
-//! for this connection; every other frame is the shared one.
+//! for this connection; every other frame is the shared one. After `behind`, a view change or a
+//! skip the frames have neither a cursor nor an SSE `id` line, so the `Last-Event-ID` of a browser
+//! stays at the last frame written in order.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -598,15 +600,18 @@ impl CatchUpFeed {
         }
     }
 
-    /// The frame for this connection: with its cursor when the stream is not behind, the
-    /// subscription has skipped no event, the type is kept and the event is for the owner;
-    /// otherwise the shared frame. After a skip a cursor would claim events never written.
+    /// The frame for this connection. Its `Last-Event-ID` moves only over frames that follow one
+    /// another with nothing left out, so that a reconnect repeats at worst and never loses
+    /// (decision D10): while the stream is complete the frame gets its cursor when the type is
+    /// kept and the event is for the owner, and otherwise it is the shared frame with its id;
+    /// once the stream is behind, its view changed or the subscription has skipped an event,
+    /// the frame has no `id` line and no cursor, because either would claim events never written.
     fn decorate(&self, frame: Arc<Frame>) -> Arc<Frame> {
         let Phase::Live { epoch: Some(epoch) } = &self.phase else {
-            return frame;
+            return Arc::new(frame.without_id());
         };
         if self.subscription.skipped() {
-            return frame;
+            return Arc::new(frame.without_id());
         }
         let for_owner = frame.user() == Some(&self.request.owner);
         if !for_owner || !self.store.keeps(frame.event_type()) {

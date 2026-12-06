@@ -164,8 +164,52 @@ async fn a_store_that_is_behind_signals_it_and_the_stream_goes_on_without_cursor
         data_of(&signal[0]),
         json!({"status": "behind", "cursor": cursor_of(2)})
     );
-    assert_eq!(id_of(&live[0]), Some("1001"));
+    assert_eq!(id_of(&live[0]), None, "no id line moves the browser's id");
     assert!(data_of(&live[0]).get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_browser_that_reconnects_after_a_stream_that_was_behind_receives_what_it_never_got() {
+    let store = store_of(3..=9);
+    let node = catching(1_000, &store);
+    store.set_mark(None);
+    let uri = stream_uri(&cursor_of(2));
+
+    // Connection 1: the store is behind, the stream goes live and writes frames above 1_000.
+    let (_head, mut first) = open(node.state.clone(), get(&uri)).await;
+    let (signal, ()) = tokio::join!(blocks(&mut first, 1), async {
+        tokio::time::advance(Duration::from_millis(250)).await;
+    });
+    node.pass(&scoped(1_001, "order.paid", Some("u1"), None));
+    node.pass(&scoped(1_002, "order.paid", Some("u1"), None));
+    let live = blocks(&mut first, 2).await;
+    let held: Option<&str> = live.iter().rev().find_map(|block| id_of(block));
+    assert_eq!(data_of(&signal[0])["status"], "behind");
+    assert_eq!(held, None, "the Last-Event-ID of the browser did not move");
+    drop(first);
+
+    // Connection 2: the browser repeats the URL and sends the Last-Event-ID it holds, if any; the
+    // store has caught up.
+    store.set_mark(Some(Cursor::new(1_002)));
+    let request = held.map_or_else(|| get(&uri), |id| get_after(&uri, id));
+    let (_head, mut second) = open(node.state.clone(), request).await;
+    let written = blocks(&mut second, 8).await;
+
+    let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
+    assert_eq!(
+        ids,
+        [
+            Some("3"),
+            Some("4"),
+            Some("5"),
+            Some("6"),
+            Some("7"),
+            Some("8"),
+            Some("9"),
+            None
+        ]
+    );
+    assert_eq!(data_of(&written[7])["status"], "live");
 }
 
 #[tokio::test(start_paused = true)]

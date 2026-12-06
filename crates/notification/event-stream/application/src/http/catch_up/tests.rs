@@ -13,6 +13,7 @@ use test_support::catch_up::{FakeNotification, FakeOwnerNotifications};
 use test_support::static_topic::StaticTopic;
 
 use super::{CatchUpFeed, CatchUpRequest, FeedEnd, FeedItem, FeedStep, Signal};
+use crate::http::frame::Frame;
 use crate::http::hub::HubSettings;
 use crate::http::subscription::{EndReason, ReplaySettings};
 use crate::http::test_node::{Node, REPLAY};
@@ -282,6 +283,10 @@ async fn a_missing_mark_is_behind_without_a_replay_and_the_live_frames_carry_no_
     };
     assert_eq!(frame.id(), "1001");
     assert!(!frame.json().as_str().contains("cursor"));
+    assert!(
+        !frame.carries_id(),
+        "a stream that is behind must not move the Last-Event-ID of the browser"
+    );
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 0);
 }
@@ -331,6 +336,7 @@ async fn a_replay_that_needs_kafka_after_the_window_moved_on_without_a_permit_is
         panic!("a live frame");
     };
     assert!(!frame.json().as_str().contains("cursor"));
+    assert!(!frame.carries_id());
 }
 
 // ----- the replay ---------------------------------------------------------------------------------
@@ -596,6 +602,7 @@ async fn a_live_frame_of_a_kept_type_for_the_owner_carries_its_cursor() {
             .windows(expected.len())
             .any(|w| w == expected.as_bytes())
     );
+    assert!(frame.carries_id());
     let parsed: serde_json::Value = serde_json::from_str(frame.json().as_str()).unwrap();
     assert_eq!(parsed["data"]["cursor"], cursor_text(231));
 }
@@ -682,6 +689,10 @@ async fn disabled_cursors_leave_the_live_frames_shared() {
     };
 
     assert!(!frame.json().as_str().contains("cursor"));
+    assert!(
+        !frame.carries_id(),
+        "a view that changed no longer moves the Last-Event-ID"
+    );
 }
 
 // ----- a view that changes, the cap and the floor --------------------------------------------------
@@ -1043,8 +1054,8 @@ fn kafka_record(id: u64) -> TopicRecord {
     }
 }
 
-/// The frames of the feed, as (id, has a cursor), up to the one with id `last`.
-async fn typed_frames_until(feed: &mut CatchUpFeed, last: u64) -> Vec<(String, bool)> {
+/// The frames of the feed, as (id, has a cursor, has an SSE `id` line), up to the one with id `last`.
+async fn typed_frames_until(feed: &mut CatchUpFeed, last: u64) -> Vec<(String, bool, bool)> {
     let mut written = Vec::new();
     loop {
         let item = tokio::time::timeout(FEED_DEADLINE, feed.next())
@@ -1055,6 +1066,7 @@ async fn typed_frames_until(feed: &mut CatchUpFeed, last: u64) -> Vec<(String, b
             written.push((
                 frame.id().to_owned(),
                 frame.json().as_str().contains("cursor"),
+                frame.carries_id(),
             ));
             if frame.id() == last.to_string() {
                 return written;
@@ -1090,13 +1102,13 @@ async fn live_frames_carry_no_cursor_after_the_subscription_capped_its_replay() 
     let written = typed_frames_until(&mut feed, 245).await;
 
     assert!(feed.subscription().skipped());
-    let expected: Vec<(String, bool)> = (232..=235)
-        .map(|id| (id.to_string(), true))
-        .chain((241..=245).map(|id| (id.to_string(), false)))
+    let expected: Vec<(String, bool, bool)> = (232..=235)
+        .map(|id| (id.to_string(), true, true))
+        .chain((241..=245).map(|id| (id.to_string(), false, false)))
         .collect();
     assert_eq!(
         written, expected,
-        "the frames before the skip keep their cursors"
+        "the frames before the skip keep their cursors and ids, the frames after it have neither"
     );
 }
 
@@ -1121,13 +1133,87 @@ async fn live_frames_carry_no_cursor_after_the_log_start_moved_the_floor_of_the_
     assert!(feed.subscription().skipped());
     let after_the_skip: Vec<_> = written
         .iter()
-        .filter(|(id, _)| id.parse::<u64>().is_ok_and(|id| id > 238))
+        .filter(|(id, _, _)| id.parse::<u64>().is_ok_and(|id| id > 238))
         .collect();
     assert_eq!(after_the_skip.len(), 7, "the ids 239 to 245");
     assert!(
-        after_the_skip.iter().all(|(_, cursor)| !cursor),
+        after_the_skip
+            .iter()
+            .all(|(_, cursor, id_line)| !cursor && !id_line),
         "{written:?}"
     );
+}
+
+// ----- the Last-Event-ID of a browser that reconnects ----------------------------------------------
+
+/// The `Last-Event-ID` an `EventSource` holds after `frames`: the id of the last frame that has an
+/// `id` line.
+fn last_event_id(frames: &[Arc<Frame>]) -> Option<u64> {
+    frames
+        .iter()
+        .rfind(|frame| frame.carries_id())
+        .map(|frame| frame.sequence().value())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_after_a_stream_that_was_behind_still_receives_what_it_never_wrote() {
+    // Connection 1: the store is behind, the stream goes live from P1 = 1_000 and writes the
+    // frames above it; the notifications 10 to 14 of the owner, stored below P1, are never written.
+    let h = harness(1_000);
+    h.store.set_mark(None);
+    h.store_keys(10..=14);
+    let given = cursor_at(5);
+    let mut first = h.feed_for(request(given.clone(), 0, None), Duration::from_millis(200));
+    assert_eq!(until_signal(&mut first).await, [format!("behind:{given}")]);
+    let mut written = Vec::new();
+    for id in 1_001..=1_003 {
+        h.live(id);
+        let Some(FeedItem::Frame(frame)) = next_item(&mut first).await else {
+            panic!("a live frame");
+        };
+        written.push(frame);
+    }
+    let held = last_event_id(&written);
+    assert_eq!(held, None, "no live frame moved the id of the browser");
+
+    // Connection 2: the browser repeats the URL with the Last-Event-ID it holds; the store is up
+    // to date now.
+    h.store.set_mark(Some(Cursor::new(1_003)));
+    let mut second = h.feed_for(
+        request(given, held.unwrap_or(0), None),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut second).await;
+
+    let mut expected = frames(10..=14);
+    expected.push(format!("live:false:{}", cursor_text(14)));
+    assert_eq!(items, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_id_of_a_browser_moves_over_the_replay_and_the_live_frames_that_follow_it() {
+    let h = harness(230);
+    h.store_keys(1..=3);
+    let mut feed = h.feed();
+    let mut written = Vec::new();
+    for _ in 0..3 {
+        let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
+            panic!("a replayed frame");
+        };
+        written.push(frame);
+    }
+    assert_eq!(last_event_id(&written), Some(3));
+    let FeedItem::Signal(_live) = next_item(&mut feed).await.unwrap() else {
+        panic!("the live signal");
+    };
+    h.live(231);
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
+        panic!("a live frame");
+    };
+    written.push(frame);
+
+    assert_eq!(last_event_id(&written), Some(231));
 }
 
 // ----- unknown cursor and store failures ----------------------------------------------------------

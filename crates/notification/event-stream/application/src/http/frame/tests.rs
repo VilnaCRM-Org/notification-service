@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use test_support::fixture::stored_event;
 
 use super::{Frame, decimal_len, error_json, sse_block, ws_json};
+use crate::http::catch_up::Signal;
 use crate::http::keep_alive::COMMENT;
 
 /// The WebSocket frame as `serde_json` writes it: the oracle of `ws_json`.
@@ -386,4 +387,57 @@ fn a_replayed_frame_of_a_changed_view_has_no_cursor_member() {
         frame.json().as_str(),
         format!(r#"{{"id":"12","type":"order.paid","data":{expected}}}"#)
     );
+}
+
+#[test]
+fn a_frame_without_its_id_keeps_everything_else() {
+    let frame = Frame::encode(&stored_event(1_043, "user.created", EVENT_JSON));
+
+    let bare = frame.without_id();
+
+    assert_eq!(
+        bare.sse().as_ref(),
+        format!("event: user.created\ndata: {EVENT_JSON}\n\n").as_bytes()
+    );
+    assert!(frame.carries_id());
+    assert!(!bare.carries_id());
+    assert_eq!(bare.json(), frame.json());
+    assert_eq!(bare.id(), "1043");
+    assert_eq!(bare.sequence(), frame.sequence());
+    assert_eq!(bare.event_type(), frame.event_type());
+    assert_eq!(bare.user(), frame.user());
+    assert_eq!(bare.graphql_data(), frame.graphql_data());
+}
+
+#[test]
+fn a_cursor_goes_into_a_frame_without_its_id() {
+    let frame = Frame::encode(&stored_event(7, "a", "{}")).without_id();
+
+    let with = frame.with_cursor(&cursor(7));
+
+    assert_eq!(
+        with.sse().as_ref(),
+        b"event: a\ndata: {\"cursor\":\"n1.0123456789abcdef.7\"}\n\n"
+    );
+}
+
+#[rstest]
+#[case::no_id_line(b"event: a\ndata: {}\n\n".as_slice())]
+#[case::an_id_line_without_its_end(b"id: 12".as_slice())]
+#[case::garbage(b"garbage".as_slice())]
+fn a_block_that_has_no_complete_id_line_is_left_as_it_is(#[case] block: &'static [u8]) {
+    let frame = Frame {
+        sse: axum::body::Bytes::from_static(block),
+        ..hand_built("x")
+    };
+
+    assert_eq!(frame.without_id().sse().as_ref(), block);
+}
+
+#[test]
+fn a_signal_frame_carries_no_id() {
+    let frame = Frame::signal(&Signal::Reset);
+
+    assert!(!frame.carries_id());
+    assert_eq!(frame.without_id().sse(), frame.sse());
 }

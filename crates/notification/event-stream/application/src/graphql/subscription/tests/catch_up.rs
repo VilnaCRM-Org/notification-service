@@ -186,7 +186,11 @@ async fn a_store_that_is_behind_is_a_catch_up_event_with_the_given_cursor_then_t
     );
     assert_eq!(event_of(&live)["id"], "1001");
     assert!(event_of(&live)["data"].get("cursor").is_none());
-    assert_eq!(link.take_delivered(), Some(sequence(1_001)));
+    assert_eq!(
+        link.take_delivered(),
+        None,
+        "a stream that is behind writes no id line, so the Last-Event-ID of a browser stays"
+    );
     assert!(!link.completes());
     assert_eq!(fixture.subscribers(), 1);
 }

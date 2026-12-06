@@ -145,6 +145,39 @@ impl Frame {
         }
     }
 
+    /// This frame for a connection whose `Last-Event-ID` must not move over it: the SSE block
+    /// without its `id` line (decision D10). The WebSocket text and the GraphQL object keep the
+    /// id, which a client reads as data. The shared frame stays as it is.
+    #[must_use]
+    pub fn without_id(&self) -> Self {
+        let block = self.sse.as_ref();
+        let sse = block
+            .strip_prefix(SSE_ID.as_bytes())
+            .and_then(|rest| rest.iter().position(|byte| *byte == b'\n'))
+            .map_or_else(
+                || self.sse.clone(),
+                |line| {
+                    self.sse
+                        .slice(SSE_ID.len().saturating_add(line).saturating_add(1)..)
+                },
+            );
+        Self {
+            sequence: self.sequence,
+            event_type: self.event_type.clone(),
+            user: self.user.clone(),
+            sse,
+            json: self.json.clone(),
+            graphql: OnceLock::new(),
+        }
+    }
+
+    /// True when the SSE block starts with an `id` line, so that a browser's `Last-Event-ID`
+    /// moves to this frame when it is written.
+    #[must_use]
+    pub fn carries_id(&self) -> bool {
+        self.sse.starts_with(SSE_ID.as_bytes())
+    }
+
     /// The user the event is for, if it names one.
     #[must_use]
     pub const fn user(&self) -> Option<&ScopeId> {

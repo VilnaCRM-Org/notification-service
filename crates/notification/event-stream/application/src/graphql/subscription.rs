@@ -367,7 +367,9 @@ impl LiveFeed {
     fn result_of(&mut self, item: FeedItem) -> Option<async_graphql::Result<EventObject>> {
         match item {
             FeedItem::Frame(frame) => {
-                self.link.delivered(frame.sequence());
+                if frame.carries_id() {
+                    self.link.delivered(frame.sequence());
+                }
                 self.written = Some(frame.sequence());
                 Some(Ok(EventObject::from(frame)))
             }
