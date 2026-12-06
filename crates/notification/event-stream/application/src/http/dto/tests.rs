@@ -1184,7 +1184,14 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
             .unwrap()
             .contains("keep-alive")
     );
-    assert_eq!(schema["required"], json!(["event", "id", "data"]));
+    assert_eq!(schema["required"], json!(["event", "data"]));
+    assert!(
+        schema["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("absent"),
+        "the id line is absent from a frame after behind, a skip or a view change"
+    );
     let properties = &schema["properties"];
     assert_eq!(
         properties.as_object().unwrap().keys().collect::<Vec<_>>(),

@@ -286,16 +286,17 @@ impl IntoParams for HandshakeHeaders {
 /// One event of the `text/event-stream` answer of the SSE route, as the fields of its frame.
 ///
 /// The frame is the lines `id: <id>`, `event: <type>` and `data: <event object>`, then an empty
-/// line; a comment line `:` followed by an empty line is the keep-alive and carries no event. A
-/// documentation type: the route writes the frame itself.
+/// line; the `id` line is absent from a frame of a catch-up stream after `behind`, a skip or a
+/// view change. A comment line `:` followed by an empty line is the keep-alive and carries no
+/// event. A documentation type: the route writes the frame itself.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SseFrame {
     /// The event type, an event type name.
     #[schema(schema_with = frame_event)]
     pub event: String,
-    /// The event id in decimal.
+    /// The event id in decimal; absent from a frame whose id must not move the client.
     #[schema(schema_with = frame_id)]
-    pub id: String,
+    pub id: Option<String>,
     /// The event object as one line of compact JSON.
     #[schema(schema_with = frame_data)]
     pub data: String,
@@ -391,8 +392,10 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one stream strictly increase and have gaps; a client resumes with the \
-    last one it received.";
+    every node. The ids of one stream strictly increase and have gaps. The `id` line is absent \
+    from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a \
+    skip of events or a change of the view, so that the id a client holds never claims a frame that \
+    was not written in order; a client keeps the last id it received and resumes with it.";
 
 /// The `Sec-WebSocket-Key` of the examples: sixteen zero bytes in base64.
 const EXAMPLE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA==";

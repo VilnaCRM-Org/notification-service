@@ -2067,11 +2067,11 @@ components:
         One event of the `text/event-stream` answer of the SSE route, as the fields of its frame.
 
         The frame is the lines `id: <id>`, `event: <type>` and `data: <event object>`, then an empty
-        line; a comment line `:` followed by an empty line is the keep-alive and carries no event. A
-        documentation type: the route writes the frame itself.
+        line; the `id` line is absent from a frame of a catch-up stream after `behind`, a skip or a
+        view change. A comment line `:` followed by an empty line is the keep-alive and carries no
+        event. A documentation type: the route writes the frame itself.
       required:
       - event
-      - id
       - data
       properties:
         data:
@@ -2120,7 +2120,7 @@ components:
           pattern: ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$
         id:
           type: string
-          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one stream strictly increase and have gaps; a client resumes with the last one it received.'
+          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one stream strictly increase and have gaps. The `id` line is absent from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a skip of events or a change of the view, so that the id a client holds never claims a frame that was not written in order; a client keeps the last id it received and resumes with it.'
           examples:
           - '1043'
           maxLength: 20

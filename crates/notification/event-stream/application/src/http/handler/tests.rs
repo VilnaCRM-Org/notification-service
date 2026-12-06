@@ -2559,7 +2559,6 @@ fn a_signal_the_route_never_writes_does_not_match_the_stream_frame_schema(#[case
 #[case::id_padded(json!({"id": "01", "event": "a", "data": event_json(1, "a")}))]
 #[case::event_not_a_name(json!({"id": "1", "event": "A", "data": event_json(1, "a")}))]
 #[case::no_event(json!({"id": "1", "data": event_json(1, "a")}))]
-#[case::no_id(json!({"event": "a", "data": event_json(1, "a")}))]
 #[case::no_data(json!({"id": "1", "event": "a"}))]
 #[case::data_not_json(json!({"id": "1", "event": "a", "data": "{"}))]
 #[case::data_without_a_member(json!({"id": "1", "event": "a", "data": r#"{"id":"00000000-0000-0000-0000-000000000001","type":"a","data":1}"#}))]

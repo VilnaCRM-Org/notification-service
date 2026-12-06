@@ -173,6 +173,35 @@ async fn a_store_that_is_behind_signals_it_and_the_stream_goes_on_without_cursor
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_frame_without_an_id_line_matches_the_frame_schema_of_the_contract() {
+    let store = store_of([]);
+    let node = catching(1_000, &store);
+    store.set_mark(None);
+    let (_head, mut body) = open(node.state.clone(), get(&stream_uri(&cursor_of(2)))).await;
+    let (_signal, ()) = tokio::join!(blocks(&mut body, 1), async {
+        tokio::time::advance(Duration::from_millis(250)).await;
+    });
+    node.pass(&scoped(1_001, "order.paid", Some("u1"), None));
+    let live = blocks(&mut body, 1).await;
+
+    let fields = frame_fields(&live[0]);
+
+    assert!(fields.get("id").is_none());
+    assert_eq!(fields["event"], "order.paid");
+    let document = document();
+    for schema in ["SseFrame", "SseStreamFrame"] {
+        assert!(
+            json_schema::admits(
+                &document,
+                &json!({"$ref": format!("#/components/schemas/{schema}")}),
+                &fields
+            ),
+            "{schema}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_browser_that_reconnects_after_a_stream_that_was_behind_receives_what_it_never_got() {
     let store = store_of(3..=9);
     let node = catching(1_000, &store);
