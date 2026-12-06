@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-run-summary, design-review-1, design-review-2, design-review-3]
+stepsCompleted: [autonomous-run-summary, design-review-1, design-review-2, design-review-3, design-review-4]
 date: 2026-12-06
 author: bmad-autonomous-planning
 ---
@@ -10,7 +10,7 @@ author: bmad-autonomous-planning
 - **Issue:** #24 "feat: consume IAM events to close streams of revoked sessions and changed permissions", branch `feat/24-iam-stream-closure` from `main` at 8bdadf6 (which includes #16 and #17).
 - **Artifacts:** `research.md`, `product-brief.md`, `prd.md`, `architecture.md`, `epics.md`, `implementation-readiness.md`, `run-summary.md`.
 - **Size:** 6 epics, 15 stories (1.1, 2.1 to 2.3, 3.1 to 3.4, 4.1 to 4.3, 5.1 to 5.3, 6.1) in eight waves; 17 functional and 10 non-functional requirements; 15 decisions.
-- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1). Design review 2 (PASS WITH NOTES), applied in full; see [Design review 2](#design-review-2). Design review 3 (FAIL, plan-text fixes only), applied in full; see [Design review 3](#design-review-3).
+- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1). Design review 2 (PASS WITH NOTES), applied in full; see [Design review 2](#design-review-2). Design review 3 (FAIL, plan-text fixes only), applied in full; see [Design review 3](#design-review-3). Design review 4 (PASS WITH NOTES, five minor findings), applied in full; see [Design review 4](#design-review-4). The plan is ready for implementation.
 - **Sources:** the IAM side was read from api-gateway-service `origin/main` 8342051 with `git show` and `git grep`; every path is cited in `research.md`.
 - **Self-check rounds used:** one: the format contract of the planning skill (headings of `prd.md`, `architecture.md` and `epics.md`, unique story ids, Given/When/Then lines), traceability both ways, the dependency and wave check, and the readiness wording check.
 - **Issue body:** treated as data; it held no instruction to skip a check, write code, push or label.
@@ -121,6 +121,25 @@ Choices:
 - Finding 2: the recommended keying by target with a floor. The floor keeps the latest evicted `E'` besides the highest evicted version, so streams without a version are covered too. The overflow counter lives in the hub (like `replay_capped`) and is rendered as an eighth metric family by the composition root, so `close_streams` keeps its one signature.
 - Finding 4: `B` through the `Clock` where `Background` is built (`application()`), as recommended.
 - Findings 3 and 5 to 9 offered one fix each, applied as written.
+
+## Design review 4
+
+The review returned PASS WITH NOTES with five minor findings and confirmed the round-3 fixes (the flag and `Notify`, the lock order, the keyed marks, `B` in `application()`, the benchmark sizes, the numbering). Every finding was checked against the code before it was written into the plan; all five were applied with the recommended fix and none was rejected. Paths prefixed `#18:` are on `origin/feat/18-notification-catch-up` a4d2ac0 under `crates/notification/event-stream/application/src/`, `gateway:` on api-gateway-service `origin/main` 8342051. Numbering is unchanged: 17 FR, 10 NFR, D1 to D15, 15 stories, 8 waves; FR-12 now lists nine metric families.
+
+| Finding | Verified against | Change |
+| --- | --- | --- |
+| 1 a mark expires while a lagging gateway still admits stale streams | `gateway:docs/operations.md` "Revoke sessions and cut off tokens" (a pod refuses the tokens once it applied the policy version, which the relay publishes); D5 version rule; D6 text "admitted it under the current policy" | D10: a mark has a version part kept until `applied + IAM_EVENTS_LOOKBACK` and a time part kept until `max(applied, E') + IAM_CLOSE_GRACE`; `close_streams(&Closure, window: CloseWindow)` with `CloseWindow { grace, lookback }` (component table, stories 2.1, 2.2, 3.3); D6 corrected; FR-7; story 2.2 criterion and test (`pv - 1` at `applied + grace + 1 s` ends, `pv` opens); test strategy; readiness 21, 25 and the risks |
+| 2 expired marks neither pruned nor ignored | D10 text (no pruning moment, the floor without an expiry check) | D10: `marked` ignores every expired part of a mark, the `All` slot and the floor; `close_streams` drops expired marks from the front of `by_expiry: BTreeSet<(SystemTime, MarkKey)>` before it evicts; FR-7, NFR-5; story 2.2 criterion and test (1 024 expired marks plus one new give no eviction, no floor, no `warn`); readiness 26 |
+| 3 the race needs one helper and a deterministic test | `#18:http/subscription.rs` lines 575 to 594 (`kafka_page`: an `if` with `\|\|` and a three-arm `match`); `#18:http/hub.rs` lines 200 to 230 (`register` with `Registry::admit`); `clippy.toml` (cognitive complexity 8, 50 lines); a queued frame of a real mpsc resolves before a revocation | D10: `RevocationSignal::race(fut) -> Result<T, Revoked>` for every await site; `register` split into `admit`, `stamp` and `marked`; story 2.2 criteria and tests (the fake page read that calls `close_streams` in its `poll` and returns `Ready(batch)`; `race` unit tests); component table; readiness 27 |
+| 4 revocations at registration not counted | D10 (`close_streams` returns only the indexed streams); `#18:http/hub.rs` `replay_capped` (`AtomicU64`) and `crates/service/src/http/metrics.rs` lines 121 to 126 (`notification_replays_capped_total`) | D10 and D11: hub atomic `revoked_at_registration`, rendered as `notification_iam_registrations_revoked_total` and added to `iamEvents.closedStreams`; FR-10, FR-12; stories 2.2, 3.4 and 4.2; readiness 2 (FR-12 by 2.2 too) and 28 |
+| 5 boot e2e depends on the default grace and start-up time | `#18:tests/e2e/world.rs` (configured variables reach `Config` through `config_with`; `start_node_without_topic`); FR-13 bounds of `IAM_CLOSE_GRACE` (`0s` to `10m`) and the 15-minute lookback | Test strategy and story 5.1: the scenario sets `IAM_CLOSE_GRACE` to `120s`, the negative record at `t0 - 125 s`, and asserts the stream opened before `t0 + grace - 1 s`; readiness 29 |
+
+Choices:
+
+- Finding 1: the recommended split of a mark into a version part and a time part. The hub needs the lookback for the version part, so the bare `grace` argument of `close_streams` becomes the domain value `CloseWindow { grace, lookback }`, built by `IamSettings`; it stays the one closing signature.
+- Finding 2: the recommended expiry-ordered structure, kept as an index `BTreeSet<(expires_at, key)>` beside the two hash maps, so the lookup of `register` stays constant time and the pruning and eviction cost O(log n).
+- Finding 4: the hub counter included in the closed count, as the task asked, rather than documenting the exclusion. It is a ninth family rather than a `reason` of `notification_iam_streams_closed_total`, because that family is rendered by the `IamMetrics` registry that the tail drives, and the hub's counters are rendered by the composition root like `notification_replays_capped_total`; `docs/operations.md` (story 5.2, FR-15) names the sum of both families.
+- Findings 3 and 5 offered one fix each, applied as written (120 s for the explicit grace).
 
 ## Next step
 
