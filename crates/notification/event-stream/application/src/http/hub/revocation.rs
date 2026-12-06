@@ -2,12 +2,15 @@
 //! wake-up for the awaits that must not outlive it (D10).
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 
 use tokio::sync::Notify;
+use tokio::sync::futures::Notified;
 
 /// The stream was revoked: the await it guarded, or the step that asked, ends the stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Revoked;
 
 /// The flag and the wake-up that the hub's entry of a connection and its [`Subscriber`] share.
@@ -66,14 +69,33 @@ impl RevocationSignal {
         if self.is_revoked() {
             return Err(Revoked);
         }
-        let value = tokio::select! {
-            () = &mut woken => return Err(Revoked),
-            value = await_ => value,
-        };
-        if self.is_revoked() {
-            return Err(Revoked);
+        let mut await_ = std::pin::pin!(await_);
+        let value = Raced {
+            woken: woken.as_mut(),
+            inner: await_.as_mut(),
         }
-        Ok(value)
+        .await;
+        match value {
+            Some(value) if !self.is_revoked() => Ok(value),
+            _ => Err(Revoked),
+        }
+    }
+}
+
+/// The wake-up and the guarded await, polled in that order: `None` when the wake-up came first.
+struct Raced<'a, 'b, F> {
+    woken: Pin<&'a mut Notified<'b>>,
+    inner: Pin<&'a mut F>,
+}
+
+impl<F: Future> Future for Raced<'_, '_, F> {
+    type Output = Option<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.woken.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        self.inner.as_mut().poll(cx).map(Some)
     }
 }
 

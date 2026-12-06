@@ -15,7 +15,7 @@ use test_support::metrics::{MetricCall, RecordingMetrics};
 use tokio::time::timeout;
 use tracing::Level;
 
-use super::{Delivery, Hub, HubError, HubSettings, StreamCloser as _, Subscriber};
+use super::{Delivery, Hub, HubError, HubSettings, Revoked, StreamCloser as _, Subscriber};
 use crate::http::frame::Frame;
 use crate::status::SubscriberCount;
 use crate::tail::EventPublisher;
@@ -1565,4 +1565,17 @@ fn a_hub_without_a_clock_uses_the_epoch_and_exposes_it() {
     assert_eq!(hub.clock().now(), SystemTime::UNIX_EPOCH);
     assert_eq!(hub.recent_closures_evicted(), 0);
     assert_eq!(hub.revoked_at_registration(), 0);
+}
+
+#[tokio::test]
+async fn a_subscriber_races_an_await_against_its_revocation() {
+    let (hub, clock) = clocked(SETTINGS);
+    let live = open(&hub, &clock, who(Some("u1"), Some("s1"), Some(5)));
+    let doomed = open(&hub, &clock, who(Some("u2"), Some("s2"), Some(5)));
+
+    assert_eq!(live.race(async { 7 }).await, Ok(7));
+    hub.close_streams(&closure(session_of("s2"), 1_000, Some(6)), window());
+
+    assert_eq!(doomed.race(async { 7 }).await, Err(Revoked));
+    assert_eq!(live.race(async { 8 }).await, Ok(8));
 }

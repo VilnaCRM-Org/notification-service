@@ -197,44 +197,36 @@ impl Registry {
     /// Revokes the connections `closure` ends: their flag is set and woken, their sender and routes
     /// go. Returns how many ended.
     fn revoke(&mut self, closure: &Closure, window: CloseWindow) -> usize {
-        let ended: BTreeSet<u64> = self
-            .candidates(&closure.target)
-            .into_iter()
-            .filter(|id| {
-                self.subscribers
-                    .get(id)
-                    .is_some_and(|entry| entry.ended_by(closure, window))
-            })
-            .collect();
-        for id in &ended {
-            if let Some(entry) = self.subscribers.get_mut(id) {
+        let all = matches!(closure.target, ClosureTarget::All);
+        let mut ended = BTreeSet::new();
+        let mut held = Vec::new();
+        for id in self.candidates(&closure.target) {
+            if let Some(entry) = self
+                .subscribers
+                .get_mut(&id)
+                .filter(|entry| entry.ended_by(closure, window))
+            {
                 entry.signal.revoke();
                 entry.sender = None;
+                ended.insert(id);
+                held.extend((!all).then(|| {
+                    (
+                        id,
+                        entry.types.clone(),
+                        entry.identity.clone(),
+                        Arc::clone(&entry.scope),
+                    )
+                }));
             }
         }
-        if matches!(closure.target, ClosureTarget::All) {
+        if all {
             self.unindex_ended(&ended);
-        } else {
-            for id in &ended {
-                self.unindex_entry(*id);
-            }
         }
-        ended.len()
-    }
-
-    /// Takes one connection from every index.
-    fn unindex_entry(&mut self, id: u64) {
-        let held = self.subscribers.get(&id).map(|entry| {
-            (
-                entry.types.clone(),
-                entry.identity.clone(),
-                Arc::clone(&entry.scope),
-            )
-        });
-        if let Some((types, identity, scope)) = held {
+        for (id, types, identity, scope) in held {
             self.unindex(id, &types);
             self.unindex_principals(id, &identity, &scope);
         }
+        ended.len()
     }
 
     /// Takes the ended connections from every index in one pass over each, not entry by entry; when

@@ -80,3 +80,55 @@ async fn a_value_returned_after_the_revocation_is_not_handed_on() {
 
     assert_eq!(answer, Err(Revoked));
 }
+
+#[test]
+fn a_signal_and_its_outcome_have_a_debug_form() {
+    assert!(format!("{:?}", RevocationSignal::new()).starts_with("RevocationSignal"));
+    assert_eq!(format!("{Revoked:?}"), "Revoked");
+}
+
+/// One await type for every way a race can end, so that a single instantiation of `race` runs
+/// every line of it.
+enum Probe {
+    Answers,
+    Waits,
+    RevokesFirst(Arc<RevocationSignal>),
+}
+
+impl Future for Probe {
+    type Output = u8;
+
+    fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<u8> {
+        match &*self {
+            Self::Answers => Poll::Ready(1),
+            Self::Waits => Poll::Pending,
+            Self::RevokesFirst(signal) => {
+                signal.revoke();
+                Poll::Ready(9)
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_instantiation_runs_every_way_a_race_can_end() {
+    let live = RevocationSignal::new();
+    assert_eq!(live.race(Probe::Answers).await, Ok(1));
+    assert_eq!(
+        RevocationSignal::fired().race(Probe::Answers).await,
+        Err(Revoked)
+    );
+
+    let late = Arc::new(RevocationSignal::new());
+    let raced = late.race(Probe::RevokesFirst(Arc::clone(&late))).await;
+    assert_eq!(raced, Err(Revoked));
+
+    let waiting = Arc::new(RevocationSignal::new());
+    let task = {
+        let waiting = Arc::clone(&waiting);
+        tokio::spawn(async move { waiting.race(Probe::Waits).await })
+    };
+    tokio::task::yield_now().await;
+    waiting.revoke();
+    assert_eq!(timeout(WAIT, task).await.unwrap().unwrap(), Err(Revoked));
+}
