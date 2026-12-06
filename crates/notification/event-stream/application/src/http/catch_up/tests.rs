@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -1064,6 +1064,7 @@ fn kafka_record(id: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }

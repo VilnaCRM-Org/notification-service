@@ -1,11 +1,13 @@
 //! The reader of the metadata and the watermarks of the topic.
 
+use std::time::SystemTime;
+
 use async_trait::async_trait;
-use event_stream_domain::{TopicError, TopicProbe, Watermarks};
+use event_stream_domain::{Cursor, TopicError, TopicProbe, Watermarks};
 
 use super::{Connector, Pool};
 
-/// Reads the partition count and the watermarks of the topic, each call within the request
+/// Reads the partition count, the watermarks and the offset of a time of the topic, each call within the request
 /// time-out, on a reader of its own that it keeps between calls.
 #[derive(Debug)]
 pub struct KafkaProbe {
@@ -32,6 +34,13 @@ impl KafkaProbe {
             .with_reader(async |reader| connector.watermarks(reader).await)
             .await
     }
+
+    async fn read_offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        let connector = &self.pool.connector;
+        self.pool
+            .with_reader(async |reader| connector.offset_at(reader, time).await)
+            .await
+    }
 }
 
 #[async_trait]
@@ -42,6 +51,10 @@ impl TopicProbe for KafkaProbe {
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
         self.read_watermarks().await
+    }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.read_offset_at(time).await
     }
 }
 

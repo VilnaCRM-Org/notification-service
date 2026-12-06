@@ -243,6 +243,24 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// Produces each `(value, timestamp)` as one record of partition 0 with the Kafka create time
+    /// `timestamp` in milliseconds since the Unix epoch, `acks` all.
+    pub(crate) async fn produce_at(&self, records: &[(String, i64)]) {
+        let producer = self.producer().await;
+        let mut deliveries = Vec::with_capacity(records.len());
+        for (value, timestamp) in records {
+            let record = Record::new(self.name.as_str(), value.clone().into_bytes())
+                .partition(0)
+                .timestamp(*timestamp);
+            deliveries.push(bounded(producer.enqueue(record)).await.unwrap());
+        }
+        for delivery in deliveries {
+            assert_eq!(bounded(delivery).await.unwrap().partition, 0);
+        }
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
     /// Produces `values` (at least one) in one transaction of id `id`, then commits it or aborts
     /// it, and waits until the end of partition 0 passes the transaction marker.
     pub(crate) async fn produce_in_transaction(&self, id: &str, values: &[&str], commit: bool) {

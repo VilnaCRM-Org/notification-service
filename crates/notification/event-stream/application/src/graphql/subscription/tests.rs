@@ -4,7 +4,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_graphql::registry::Registry;
 use async_graphql::{
@@ -758,6 +758,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(envelope(id, event_type).into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }

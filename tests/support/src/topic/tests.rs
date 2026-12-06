@@ -1,6 +1,7 @@
 use std::error::Error as _;
 use std::sync::Arc;
 use std::task::{Context, Waker};
+use std::time::SystemTime;
 
 use event_stream_domain::{
     Batch, Cursor, Offset, TopicError, TopicProbe, TopicRecord, TopicReplay, TopicTail, Watermarks,
@@ -28,6 +29,7 @@ fn batch(offsets: &[u64], next: u64) -> Batch {
             .map(|&offset| TopicRecord {
                 offset: Offset::new(offset),
                 value: Some(offset.to_string().into_bytes()),
+                timestamp: SystemTime::UNIX_EPOCH,
                 traceparent: None,
             })
             .collect(),
@@ -41,6 +43,20 @@ fn unavailable(reason: &str) -> TopicError {
 
 fn source_of(error: &TopicError) -> Option<String> {
     error.source().map(ToString::to_string)
+}
+
+#[test]
+#[should_panic(expected = "the round panics")]
+fn the_panicking_probe_panics_on_offset_at() {
+    drop(block_on(
+        PanickingTopicProbe.offset_at(SystemTime::UNIX_EPOCH),
+    ));
+}
+
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(seconds))
+        .unwrap()
 }
 
 const fn watermarks(earliest: u64, end: u64) -> Watermarks {
@@ -58,13 +74,22 @@ fn the_probe_answers_each_script_in_order() {
     probe.push_partition_count(Err(unavailable("metadata")));
     probe.push_watermarks(Ok(watermarks(0, 4)));
     probe.push_watermarks(Err(unavailable("watermarks")));
+    probe.push_offset_at(Ok(Some(Cursor::new(2))));
+    probe.push_offset_at(Ok(None));
+    probe.push_offset_at(Err(unavailable("offset at")));
 
     assert_eq!(block_on(probe.partition_count()).unwrap(), Some(1));
     assert_eq!(block_on(probe.watermarks()).unwrap(), watermarks(0, 4));
     assert_eq!(block_on(probe.partition_count()).unwrap(), None);
     let failed = block_on(probe.partition_count()).unwrap_err();
     let failed_watermarks = block_on(probe.watermarks()).unwrap_err();
+    let first = block_on(probe.offset_at(at(10))).unwrap();
+    let second = block_on(probe.offset_at(at(20))).unwrap();
+    let failed_offset = block_on(probe.offset_at(at(30))).unwrap_err();
 
+    assert_eq!(first, Some(Cursor::new(2)));
+    assert_eq!(second, None);
+    assert_eq!(source_of(&failed_offset).as_deref(), Some("offset at"));
     assert_eq!(source_of(&failed).as_deref(), Some("metadata"));
     assert_eq!(source_of(&failed_watermarks).as_deref(), Some("watermarks"));
     assert_eq!(
@@ -75,6 +100,9 @@ fn the_probe_answers_each_script_in_order() {
             ProbeCall::PartitionCount,
             ProbeCall::PartitionCount,
             ProbeCall::Watermarks,
+            ProbeCall::OffsetAt(at(10)),
+            ProbeCall::OffsetAt(at(20)),
+            ProbeCall::OffsetAt(at(30)),
         ]
     );
 }
@@ -86,9 +114,14 @@ fn the_probe_records_the_call_and_pends_once_its_script_is_empty() {
     assert_pends(probe.partition_count());
     assert_eq!(probe.calls(), vec![ProbeCall::PartitionCount]);
     assert_pends(probe.watermarks());
+    assert_pends(probe.offset_at(at(5)));
     assert_eq!(
         probe.calls(),
-        vec![ProbeCall::PartitionCount, ProbeCall::Watermarks]
+        vec![
+            ProbeCall::PartitionCount,
+            ProbeCall::Watermarks,
+            ProbeCall::OffsetAt(at(5))
+        ]
     );
 }
 
@@ -98,6 +131,7 @@ fn the_probe_scripts_are_separate() {
     probe.push_watermarks(Ok(watermarks(2, 3)));
 
     assert_pends(probe.partition_count());
+    assert_pends(probe.offset_at(at(1)));
     assert_eq!(block_on(probe.watermarks()).unwrap(), watermarks(2, 3));
 }
 

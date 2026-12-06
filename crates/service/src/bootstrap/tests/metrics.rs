@@ -3,6 +3,7 @@
 
 use super::history::{config_with_history, exporting_adapters};
 use super::*;
+use std::time::SystemTime;
 use test_support::history::ScriptedEventSource;
 
 /// A node with the history enabled, over the fakes, with the Prometheus registry of the history.
@@ -44,6 +45,7 @@ fn mixed_topic() -> StaticTopic {
     let record_at = |offset: u64, value: Option<Vec<u8>>| TopicRecord {
         offset: Offset::new(offset),
         value,
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     };
     StaticTopic::new(

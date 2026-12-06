@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{Batch, Cursor, Offset, TopicError, TopicRecord, TopicTail as _};
 use krafka::error::ErrorCode;
@@ -104,6 +104,7 @@ async fn a_record_without_a_value_is_handed_out_without_one() {
         vec![TopicRecord {
             offset: Offset::new(0),
             value: None,
+            timestamp: SystemTime::UNIX_EPOCH,
             traceparent: None,
         }]
     );
@@ -300,4 +301,26 @@ async fn a_dropped_connection_during_a_fetch_loses_no_record_and_repeats_none() 
 
     assert_eq!(records, vec![record(1, "b")]);
     assert_eq!(tail.position, Cursor::new(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fetch_carries_the_kafka_timestamp_of_each_record() {
+    let broker = Broker::start();
+    broker.produce_at(&[("a", 1_500), ("b", 2_500)]).await;
+    let mut tail = broker.topic().tail();
+
+    let batch = bounded_test(tail.fetch()).await.unwrap();
+    drop(tail);
+
+    let stamps: Vec<_> = batch
+        .records
+        .iter()
+        .map(|record| record.timestamp)
+        .collect();
+    let at = |milliseconds| {
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_millis(milliseconds))
+            .unwrap()
+    };
+    assert_eq!(stamps, vec![at(1_500), at(2_500)]);
 }

@@ -5,7 +5,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
@@ -773,6 +773,7 @@ fn multi_line_record() -> TopicRecord {
     TopicRecord {
         offset: Offset::new(0),
         value: Some(value.as_bytes().to_vec()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }

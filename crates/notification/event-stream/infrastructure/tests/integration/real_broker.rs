@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
     Batch, Cursor, Offset, TopicError, TopicProbe as _, TopicReplay as _, TopicTail as _,
@@ -309,4 +309,120 @@ async fn an_unreachable_broker_is_unavailable_within_the_connect_time_out() {
         elapsed <= CONNECT_TIMEOUT + Duration::from_secs(1),
         "{elapsed:?}"
     );
+}
+
+/// The time `milliseconds` after the Unix epoch.
+fn at_ms(milliseconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_millis(milliseconds))
+        .unwrap()
+}
+
+/// 2023-11-14 22:13:20 UTC, in milliseconds: an instant well in the past of every broker clock.
+const T0: i64 = 1_700_000_000_000;
+
+fn stamped() -> Vec<(String, i64)> {
+    vec![
+        ("a".to_owned(), T0),
+        ("b".to_owned(), T0 + 2_000),
+        ("c".to_owned(), T0 + 2_000),
+    ]
+}
+
+#[tokio::test]
+async fn the_offset_at_a_time_is_the_first_record_at_or_after_it() {
+    let topic = TestTopic::create("offset-at", 1).await;
+    topic.produce_at(&stamped()).await;
+    let probe = topic.readers().probe();
+    let t0 = u64::try_from(T0).unwrap();
+
+    let before_the_first = bounded(probe.offset_at(at_ms(t0 - 1))).await.unwrap();
+    let at_the_first = bounded(probe.offset_at(at_ms(t0))).await.unwrap();
+    let between = bounded(probe.offset_at(at_ms(t0 + 1))).await.unwrap();
+    let at_the_second = bounded(probe.offset_at(at_ms(t0 + 2_000))).await.unwrap();
+    let after_the_last = bounded(probe.offset_at(at_ms(t0 + 2_001))).await.unwrap();
+    let before_the_epoch = bounded(probe.offset_at(SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+
+    assert_eq!(before_the_first, Some(Cursor::new(0)));
+    assert_eq!(at_the_first, Some(Cursor::new(0)));
+    assert_eq!(between, Some(Cursor::new(1)));
+    assert_eq!(at_the_second, Some(Cursor::new(1)));
+    assert_eq!(after_the_last, None);
+    assert_eq!(before_the_epoch, Some(Cursor::new(0)));
+    drop(probe);
+    topic.delete().await;
+    drop(topic);
+}
+
+#[tokio::test]
+async fn the_offset_at_any_time_of_an_empty_topic_is_none() {
+    let topic = TestTopic::create("offset-at-empty", 1).await;
+    let probe = topic.readers().probe();
+
+    let offset = bounded(probe.offset_at(at_ms(0))).await.unwrap();
+
+    assert_eq!(offset, None);
+    drop(probe);
+    topic.delete().await;
+    drop(topic);
+}
+
+#[tokio::test]
+async fn the_offset_at_a_time_of_a_missing_topic_is_unavailable() {
+    let missing = unique_name("offset-at-missing");
+    let probe = KafkaTopic::new(settings(&missing)).probe();
+
+    let result = bounded(probe.offset_at(at_ms(0))).await;
+
+    assert!(
+        matches!(result, Err(TopicError::Unavailable(_))),
+        "{result:?}"
+    );
+    drop(probe);
+}
+
+#[tokio::test]
+async fn the_offset_at_a_time_on_an_unreachable_broker_is_unavailable() {
+    let settings = KafkaSettings {
+        bootstrap_servers: DEAD_BOOTSTRAP_SERVERS.to_owned(),
+        ..settings("unreachable")
+    };
+    let probe = KafkaTopic::new(settings).probe();
+
+    let result = bounded(probe.offset_at(at_ms(0))).await;
+
+    assert!(
+        matches!(result, Err(TopicError::Unavailable(_))),
+        "{result:?}"
+    );
+    drop(probe);
+}
+
+#[tokio::test]
+async fn the_records_of_a_fetch_and_of_a_page_carry_their_kafka_timestamp() {
+    let topic = TestTopic::create("timestamps", 1).await;
+    topic.produce_at(&stamped()).await;
+    let readers = topic.readers();
+    let mut tail = readers.tail();
+    let replay = readers.replay();
+    let t0 = u64::try_from(T0).unwrap();
+    let expected = vec![at_ms(t0), at_ms(t0 + 2_000), at_ms(t0 + 2_000)];
+
+    let fetched = fetch_records(&mut tail, 3).await;
+    let page = bounded(replay.page(Cursor::START)).await.unwrap();
+
+    let stamps = |batch: &Batch| -> Vec<SystemTime> {
+        batch
+            .records
+            .iter()
+            .map(|record| record.timestamp)
+            .collect()
+    };
+    assert_eq!(stamps(&fetched), expected);
+    assert_eq!(stamps(&page), expected);
+    drop((tail, replay));
+    topic.delete().await;
+    drop(topic);
 }

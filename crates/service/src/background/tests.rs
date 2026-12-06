@@ -90,6 +90,11 @@ impl TopicProbe for TimedProbe {
         self.timeline.note("watermarks".to_owned());
         self.inner.watermarks().await
     }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.timeline.note("offset_at".to_owned());
+        self.inner.offset_at(time).await
+    }
 }
 
 /// A scripted tail whose calls are noted on a timeline; a fetch first waits the next delay of
@@ -570,4 +575,19 @@ async fn a_stuck_history_task_is_aborted_when_its_wait_ends() {
     settle().await;
 
     assert_eq!(Arc::strong_count(&stuck), 1, "the stuck task was dropped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timed_probe_notes_a_lookup_by_time_and_answers_from_its_script() {
+    let fakes = Fakes::new();
+    fakes.probe.push_offset_at(Ok(Some(Cursor::new(3))));
+    let probe = TimedProbe {
+        inner: fakes.probe.clone(),
+        timeline: fakes.timeline.clone(),
+    };
+
+    let answer = probe.offset_at(SystemTime::UNIX_EPOCH).await;
+
+    assert_eq!(answer.unwrap(), Some(Cursor::new(3)));
+    assert_eq!(fakes.timeline.entries(), expected(&[("offset_at", 0)]));
 }

@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -72,6 +72,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -81,6 +82,7 @@ fn invalid(id: u64, value: Option<&str>) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: value.map(|text| text.as_bytes().to_vec()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -1333,6 +1335,7 @@ fn record_with(id: u64, event_type: &str, members: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(value.into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }

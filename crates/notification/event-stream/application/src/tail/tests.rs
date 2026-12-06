@@ -85,6 +85,11 @@ impl TopicProbe for JournaledProbe {
         self.journal.note("watermarks".to_owned());
         self.inner.watermarks().await
     }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.journal.note("offset at".to_owned());
+        self.inner.offset_at(time).await
+    }
 }
 
 /// A scripted tail whose calls enter the journal.
@@ -316,6 +321,7 @@ fn valid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, "{}")),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -328,6 +334,7 @@ fn invalid(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(b"not json".to_vec()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -336,6 +343,7 @@ fn without_value(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: None,
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -345,6 +353,7 @@ fn too_large(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(envelope(offset, &data)),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -357,6 +366,7 @@ fn with_members(offset: u64, members: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(value),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -2134,6 +2144,7 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c4902b7-01";
 /// A valid record that carries the trace context [`PARENT`].
 fn traced(offset: u64) -> TopicRecord {
     TopicRecord {
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: TraceParent::parse(PARENT.as_bytes()),
         ..valid(offset)
     }
@@ -2243,6 +2254,7 @@ async fn a_record_that_is_not_an_event_opens_no_delivery_span() {
     let mut harness = Harness::new(0);
     harness.start(0, 0).await;
     let record = TopicRecord {
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: TraceParent::parse(PARENT.as_bytes()),
         ..invalid(0)
     };
@@ -2251,4 +2263,20 @@ async fn a_record_that_is_not_an_event_opens_no_delivery_span() {
     assert_eq!(harness.round().await, Ok(()));
 
     assert_eq!(spans.spans().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_journaled_probe_notes_a_lookup_by_time_and_answers_from_its_script() {
+    let inner = ScriptedTopicProbe::new();
+    inner.push_offset_at(Ok(None));
+    let journal = Journal::default();
+    let probe = JournaledProbe {
+        inner,
+        journal: journal.clone(),
+    };
+
+    let answer = probe.offset_at(SystemTime::UNIX_EPOCH).await;
+
+    assert_eq!(answer.unwrap(), None);
+    assert_eq!(journal.take(), vec!["offset at".to_owned()]);
 }

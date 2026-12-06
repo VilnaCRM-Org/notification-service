@@ -16,6 +16,7 @@
 
 use std::error::Error;
 use std::fmt::Debug;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use shared_domain::BoxError;
@@ -90,6 +91,10 @@ pub struct TopicRecord {
     pub offset: Offset,
     /// The value; `None` for a record without a value.
     pub value: Option<Vec<u8>>,
+    /// The Kafka timestamp of the record: the create time the producer set, or the append time
+    /// of the broker, whichever the topic is configured with. A timestamp the client reports
+    /// before the Unix epoch is the epoch.
+    pub timestamp: SystemTime,
     /// The trace context the producer put in the `traceparent` header; `None` when the record has
     /// none or it is not a valid one of version `00`.
     pub traceparent: Option<TraceParent>,
@@ -121,6 +126,16 @@ pub trait TopicProbe: Debug + Send + Sync {
     ///
     /// Returns [`TopicError::Unavailable`] when the broker cannot be read.
     async fn watermarks(&self) -> Result<Watermarks, TopicError>;
+
+    /// The first offset of partition 0 whose Kafka timestamp is at or after `time`; `None` when
+    /// no record is that new (an empty topic included). A time before the Unix epoch is the
+    /// epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopicError::Unavailable`] when the broker cannot be read, the topic does not
+    /// exist or the connection is refused for its security.
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError>;
 }
 
 /// The reader of the tail of the topic, owned by one loop.
