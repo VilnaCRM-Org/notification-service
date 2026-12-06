@@ -123,6 +123,47 @@ async fn last_event_id_does_not_drop_a_notification_after_the_cursor_from_the_re
     assert_eq!(data_of(&written[4])["cursor"], cursor_of(9));
 }
 
+// The events 1_001 to 1_006 of a node at 1_000, of which 1_001, 1_004 and 1_006 are stored
+// notifications of `u1`: the others are an event of another type for the owner (1_002), an
+// unscoped event of a kept type (1_003) and an unscoped event of the other type (1_005).
+fn mixed_events(node: &Node, store: &FakeOwnerNotifications) {
+    node.pass(&scoped(1_001, "order.paid", Some("u1"), None));
+    node.pass(&scoped(1_002, "user.created", Some("u1"), None));
+    node.pass(&scoped(1_003, "order.paid", None, None));
+    node.pass(&scoped(1_004, "order.paid", Some("u1"), None));
+    node.pass(&scoped(1_005, "user.created", None, None));
+    node.pass(&scoped(1_006, "order.paid", Some("u1"), None));
+    for key in [1_001, 1_004, 1_006] {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    store.set_mark(Some(Cursor::new(1_006)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mixed_type_connection_with_an_id_below_the_bound_replays_the_stored_notifications_and_goes_live_after_it()
+ {
+    // The documented limit: the guarantee of a catch-up connection covers the stored
+    // notifications. The id 1_000 is below the replay bound 1_006: the replay writes the stored
+    // notifications 1_001, 1_004 and 1_006, the live part starts after the bound, and the events
+    // of (1_000, 1_006] that the store does not keep (1_002, 1_003 and 1_005) are not replayed.
+    let store = store_of([]);
+    let node = catching(1_000, &store);
+    mixed_events(&node, &store);
+    let uri = "/events/stream?types=order.paid,user.created&userId=u1&notificationCursor=0";
+
+    let (_head, mut body) = open(node.state.clone(), get_after(uri, "1000")).await;
+    let written = blocks(&mut body, 4).await;
+    node.pass(&scoped(1_007, "order.paid", Some("u1"), None));
+    let next = blocks(&mut body, 1).await;
+
+    let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
+    assert_eq!(ids, [Some("1001"), Some("1004"), Some("1006"), None]);
+    assert_eq!(data_of(&written[3])["status"], "live");
+    assert_eq!(data_of(&written[3])["cursor"], cursor_of(1_006));
+    assert_eq!(id_of(&next[0]), Some("1007"));
+    assert_eq!(data_of(&next[0])["cursor"], cursor_of(1_007));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_malformed_last_event_id_is_still_the_400_problem() {
     let node = catching(1_000, &store_of([]));

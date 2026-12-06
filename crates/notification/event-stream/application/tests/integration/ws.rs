@@ -456,6 +456,50 @@ async fn a_notification_cursor_writes_the_missed_notifications_then_the_signal_t
     assert_eq!(id_of(&live), 901);
 }
 
+/// The ids of the texts of a catch-up socket, `"catchUp"` for a signal.
+fn ids_of(texts: &[String]) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| {
+            let frame: Value = serde_json::from_str(text).unwrap();
+            frame["id"]
+                .as_str()
+                .map_or_else(|| "catchUp".to_owned(), str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_mixed_type_connection_with_an_id_below_the_bound_replays_the_stored_notifications_and_goes_live_after_it()
+ {
+    // The documented limit: `user.created` is not kept by the store and 903 has no user. The
+    // client holds the id 900 below the replay bound 906: the replay writes the stored
+    // notifications 901, 904 and 906, the live part starts after the bound, and the events of
+    // (900, 906] that the store does not keep (902, 903 and 905) are not replayed.
+    let store = FakeOwnerNotifications::new();
+    for key in [901, 904, 906] {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    let node = node_catching(Settings::default(), &store).await;
+    node.pass_scoped(901, "order.paid", Some("u1"), None);
+    node.pass_scoped(902, "user.created", Some("u1"), None);
+    node.pass_scoped(903, "order.paid", None, None);
+    node.pass_scoped(904, "order.paid", Some("u1"), None);
+    node.pass_scoped(905, "user.created", None, None);
+    node.pass_scoped(906, "order.paid", Some("u1"), None);
+    store.set_mark(Some(event_stream_domain::Cursor::new(906)));
+    let query = "?types=order.paid,user.created&userId=u1&notificationCursor=0&lastEventId=900";
+    let (mut client, status) = node.connect(query, None).await;
+
+    let written = texts(&mut client, 4).await;
+    node.pass_scoped(907, "order.paid", Some("u1"), None);
+    let live = text(&mut client).await;
+
+    assert_eq!(status, 101);
+    assert_eq!(ids_of(&written), ["901", "904", "906", "catchUp"]);
+    assert_eq!(id_of(&live), 907);
+}
+
 #[tokio::test]
 async fn a_notification_cursor_without_a_history_is_a_503_problem_and_opens_no_socket() {
     let node = node(Settings::default()).await;
