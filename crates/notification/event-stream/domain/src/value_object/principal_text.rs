@@ -18,8 +18,10 @@ impl PrincipalText {
     /// Returns [`InvalidPrincipalText`] when the text is empty, longer than [`Self::MAX_CHARS`],
     /// or holds a space, a control or a non-ASCII character.
     pub fn new(value: String) -> Result<Self, InvalidPrincipalText> {
-        let visible = value.bytes().all(|byte| byte.is_ascii_graphic());
-        if value.is_empty() || value.len() > Self::MAX_CHARS || !visible {
+        let invalid = value.is_empty()
+            || value.len() > Self::MAX_CHARS
+            || !value.bytes().all(|byte| byte.is_ascii_graphic());
+        if invalid {
             return Err(InvalidPrincipalText);
         }
         Ok(Self(value))

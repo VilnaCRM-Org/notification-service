@@ -6,7 +6,7 @@ use crate::value_object::principal_text::PrincipalText;
 /// The principal of a stream: its subject, its session and the gateway's policy version.
 ///
 /// Every member may be absent (development, tests, an older gateway, an invalid header value).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamIdentity {
     /// The user subject; kept only for the subject kind `user`.
     pub subject: Option<PrincipalText>,

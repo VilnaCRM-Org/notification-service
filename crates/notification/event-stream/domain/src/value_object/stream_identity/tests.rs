@@ -8,7 +8,7 @@ fn the_unknown_identity_has_no_member() {
     assert_eq!(identity.subject, None);
     assert_eq!(identity.session, None);
     assert_eq!(identity.policy_version, None);
-    assert_eq!(identity, StreamIdentity::default());
+    assert_eq!(identity, StreamIdentity::new(None, None, None));
 }
 
 #[test]

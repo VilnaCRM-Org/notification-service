@@ -92,8 +92,9 @@ pub struct TopicRecord {
     /// The value; `None` for a record without a value.
     pub value: Option<Vec<u8>>,
     /// The Kafka timestamp of the record: the create time the producer set, or the append time
-    /// of the broker, whichever the topic is configured with. A timestamp the client reports
-    /// before the Unix epoch is the epoch.
+    /// of the broker, whichever the topic is configured with. Kafka's `-1` ("no timestamp") and
+    /// any other timestamp before the Unix epoch is the epoch, so the effective time `E'` of a
+    /// closure then falls back to its own effective time `E`.
     pub timestamp: SystemTime,
     /// The trace context the producer put in the `traceparent` header; `None` when the record has
     /// none or it is not a valid one of version `00`.

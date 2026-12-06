@@ -357,6 +357,43 @@ async fn the_offset_at_a_time_is_the_first_record_at_or_after_it() {
 }
 
 #[tokio::test]
+async fn the_offset_at_a_time_whose_first_record_is_in_an_open_transaction_is_none() {
+    let topic = TestTopic::create("offset-at-open", 1).await;
+    topic.produce_at(&[("a".to_owned(), T0)]).await;
+    let open = topic.open_transaction("open", &["pending"]).await;
+    let probe = topic.readers().probe();
+    let t0 = u64::try_from(T0).unwrap();
+
+    let committed = bounded(probe.offset_at(at_ms(t0))).await.unwrap();
+    let in_the_transaction = bounded(probe.offset_at(at_ms(t0 + 1))).await.unwrap();
+
+    assert_eq!(committed, Some(Cursor::new(0)));
+    assert_eq!(in_the_transaction, None);
+    topic.abort_open_transaction(open).await;
+    drop(probe);
+    topic.delete().await;
+    drop(topic);
+}
+
+#[tokio::test]
+async fn the_offset_at_a_time_whose_first_record_is_in_an_aborted_transaction_is_that_record() {
+    let topic = TestTopic::create("offset-at-aborted", 1).await;
+    topic.produce_at(&[("a".to_owned(), T0)]).await;
+    topic
+        .produce_in_transaction("aborted", &["lost"], false)
+        .await;
+    let probe = topic.readers().probe();
+    let t0 = u64::try_from(T0).unwrap();
+
+    let offset = bounded(probe.offset_at(at_ms(t0 + 1))).await.unwrap();
+
+    assert_eq!(offset, Some(Cursor::new(1)));
+    drop(probe);
+    topic.delete().await;
+    drop(topic);
+}
+
+#[tokio::test]
 async fn the_offset_at_any_time_of_an_empty_topic_is_none() {
     let topic = TestTopic::create("offset-at-empty", 1).await;
     let probe = topic.readers().probe();

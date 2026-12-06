@@ -7,8 +7,8 @@ use event_stream_domain::{Cursor, TopicError, TopicProbe, Watermarks};
 
 use super::{Connector, Pool};
 
-/// Reads the partition count, the watermarks and the offset of a time of the topic, each call within the request
-/// time-out, on a reader of its own that it keeps between calls.
+/// Reads the partition count, the watermarks and the offset of a time of the topic, each call
+/// within the request time-out, on a reader of its own that it keeps between calls.
 #[derive(Debug)]
 pub struct KafkaProbe {
     pool: Pool,

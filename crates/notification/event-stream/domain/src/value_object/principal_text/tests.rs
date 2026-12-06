@@ -1,4 +1,4 @@
-use proptest::prelude::{Strategy as _, any};
+use proptest::prelude::any;
 use rstest::rstest;
 
 use super::PrincipalText;
@@ -45,7 +45,7 @@ fn counts_bytes_so_a_wide_character_never_slips_under_the_bound() {
 proptest::proptest! {
     #[test]
     fn every_visible_ascii_text_of_a_valid_length_is_accepted(
-        value in proptest::string::string_regex("[!-~]{1,255}").unwrap().prop_map(|v| v)
+        value in proptest::string::string_regex("[!-~]{1,255}").unwrap()
     ) {
         proptest::prop_assert_eq!(accepted(&value), Ok(value));
     }
