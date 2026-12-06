@@ -3,15 +3,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history_domain::{
-    HistoryError, Notification, NotificationId, NotificationRepository as _, OccurredAt, OwnerId,
-    Parameters, StoreOutcome, TypeCode,
+    CatchUpOutcome, CatchUpQuery, CatchUpStart, Epoch, HistoryError, Notification, NotificationId,
+    NotificationRepository as _, OccurredAt, OwnerId, Parameters, StoreOutcome, TypeCode,
 };
 use test_support::clock::SettableClock;
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
 use test_support::log::LogRecorder;
 use uuid::Uuid;
 
-use super::{ValkeyNotificationRepository, millis};
+use super::{ValkeyNotificationRepository, millis, random_epoch};
 use crate::valkey::codec;
 use crate::valkey::link::{Failure, ValkeyLink};
 
@@ -25,6 +25,8 @@ fn notification(owner: &str, id: u128, at: &str) -> Notification {
         occurred_at: OccurredAt::parse(at.to_owned()).unwrap(),
         parameters: Parameters::new(BTreeMap::new()).unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 
@@ -111,6 +113,44 @@ fn the_score_base_of_an_item_is_the_millisecond_times_2048() {
         groups[0].items[0].id,
         "00000000-0000-0000-0000-000000000001"
     );
+}
+
+#[test]
+fn the_kafka_id_and_the_project_become_the_key_and_the_project_of_the_item() {
+    let mut keyed = notification("a", 1, "2026-12-01T10:00:00Z");
+    keyed.event_id = Some(42);
+    keyed.project_id = Some(OwnerId::new("project-7".to_owned()).unwrap());
+    let plain = notification("a", 2, "2026-12-01T10:00:00Z");
+    let mut outcomes = BTreeMap::new();
+
+    let groups = ValkeyNotificationRepository::groups(&[keyed, plain], UNIX_EPOCH, &mut outcomes);
+
+    let items = &groups[0].items;
+    assert_eq!((items[0].key, items[0].project.as_str()), (42, "project-7"));
+    assert_eq!((items[1].key, items[1].project.as_str()), (0, ""));
+}
+
+#[test]
+fn a_random_epoch_is_never_zero_and_differs_between_calls() {
+    let epochs: Vec<_> = (0..8).map(|_| random_epoch()).collect();
+
+    assert!(epochs.iter().all(|epoch| epoch.value() != 0));
+    assert!(epochs.iter().any(|epoch| *epoch != epochs[0]));
+}
+
+#[test]
+fn a_chosen_epoch_source_replaces_the_random_one() {
+    let link = ValkeyLink::new(&["redis://127.0.0.1:1".to_owned()], LIMIT, LIMIT).unwrap();
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        Duration::from_hours(24),
+        100,
+        Arc::new(SettableClock::at(UNIX_EPOCH)),
+        Arc::new(RecordingHistoryMetrics::new()),
+    )
+    .with_epochs(Arc::new(|| Epoch::new(77)));
+
+    assert_eq!((repository.epochs)(), Epoch::new(77));
 }
 
 #[tokio::test]
@@ -270,6 +310,86 @@ async fn an_answer_that_is_no_page_fails_the_list() {
     );
 }
 
+fn query(start: Option<CatchUpStart>, ensure_epoch: bool) -> CatchUpQuery {
+    CatchUpQuery {
+        start,
+        since: None,
+        limit: 10,
+        ensure_epoch,
+    }
+}
+
+#[tokio::test]
+async fn a_catch_up_returns_its_page_and_counts_the_bodies_that_do_not_read_back() {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let good = codec::encode(&notification("o", 1, "2026-12-01T12:00:00Z"));
+    let id = "00000000-0000-0000-0000-000000000001";
+    let mut flat = vec![
+        redis::Value::Int(1),
+        bulk("00000000000000ff"),
+        redis::Value::Int(1),
+        redis::Value::Int(0),
+    ];
+    for (key, body) in [("8", b"garbage".to_vec()), ("9", good)] {
+        flat.extend([
+            bulk(key),
+            bulk(id),
+            redis::Value::BulkString(body),
+            bulk(""),
+            bulk("3678452121600000"),
+            bulk("0"),
+        ]);
+    }
+    let (repository, metrics) = answering([Ok(redis::Value::Array(flat))]);
+
+    let outcome = repository
+        .catch_up(&owner("o"), query(Some(CatchUpStart::Origin), false))
+        .await
+        .unwrap();
+
+    let CatchUpOutcome::Page(page) = outcome else {
+        panic!("a page was expected");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].key, Some(9));
+    assert!(page.more);
+    let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
+    assert_eq!(
+        metrics
+            .calls()
+            .iter()
+            .filter(|call| **call == skipped)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_cursor_is_the_answer_zero() {
+    let (repository, _metrics) = answering([Ok(redis::Value::Array(vec![redis::Value::Int(0)]))]);
+
+    let outcome = repository.catch_up(&owner("o"), query(None, true)).await;
+
+    assert_eq!(outcome, Ok(CatchUpOutcome::CursorUnknown));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_catch_up_and_a_failed_call_fail_it() {
+    let (repository, metrics) = answering([Ok(redis::Value::Okay), Err(Failure::Timeout)]);
+
+    for _ in 0..2 {
+        assert_eq!(
+            repository.catch_up(&owner("o"), query(None, false)).await,
+            Err(HistoryError::Unavailable)
+        );
+    }
+    assert!(
+        metrics
+            .calls()
+            .contains(&HistoryMetricCall::DatabaseUp(false))
+    );
+}
+
 #[tokio::test]
 async fn an_answer_that_is_no_integer_fails_the_count_the_mark_and_the_delete() {
     let (repository, _metrics) = answering([
@@ -318,21 +438,26 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
     let good = codec::encode(&notification("o", 1, "2026-12-01T12:00:00Z"));
     let id = "00000000-0000-0000-0000-000000000001";
     let page = redis::Value::Array(vec![
+        bulk(""),
+        bulk("0"),
         bulk("3678452121600001"),
         bulk(id),
         redis::Value::BulkString(b"garbage".to_vec()),
         bulk("1"),
+        bulk("0"),
         bulk("3678452121600000"),
         bulk(id),
         redis::Value::BulkString(good),
         bulk("0"),
+        bulk("9"),
     ]);
     let (repository, metrics) = answering([Ok(page)]);
 
-    let listed = repository.list(&owner("o"), None, 10).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 10).await.unwrap().items;
 
     assert_eq!(listed.len(), 1);
     assert!(listed[0].notification.read);
+    assert_eq!(listed[0].notification.event_id, Some(9));
     let skipped = HistoryMetricCall::Skipped(history_domain::SkipReason::Invalid);
     assert_eq!(
         metrics
@@ -344,6 +469,13 @@ async fn a_page_lists_what_reads_back_and_counts_the_bodies_that_do_not() {
     );
 }
 
+fn headed(entries: Vec<redis::Value>, epoch: &str, high: &str) -> redis::Value {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let mut flat = vec![bulk(epoch), bulk(high)];
+    flat.extend(entries);
+    redis::Value::Array(flat)
+}
+
 fn entry_of(score: &str, id: u128, body: &[u8]) -> Vec<redis::Value> {
     let bulk = |bytes: &[u8]| redis::Value::BulkString(bytes.to_vec());
     vec![
@@ -351,6 +483,7 @@ fn entry_of(score: &str, id: u128, body: &[u8]) -> Vec<redis::Value> {
         bulk(Uuid::from_u128(id).to_string().as_bytes()),
         bulk(body),
         bulk(b"1"),
+        bulk(b"0"),
     ]
 }
 
@@ -365,11 +498,11 @@ async fn a_page_that_lost_a_body_goes_on_behind_the_last_entry_until_it_is_full(
     .concat();
     let second = [entry_of("9", 4, &good(4)), entry_of("8", 5, &good(5))].concat();
     let (repository, metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(second)),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(second, "00000000000000ff", "9")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 3).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 3).await.unwrap().items;
 
     let ids: Vec<u128> = listed
         .iter()
@@ -392,28 +525,30 @@ async fn a_refill_that_reads_more_than_the_page_needs_is_cut_to_the_limit() {
     ]
     .concat();
     let (repository, _metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(second)),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(second, "00000000000000ff", "9")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+    let listing = repository.list(&owner("o"), None, 2).await.unwrap();
 
-    let ids: Vec<u128> = listed
+    let ids: Vec<u128> = listing
+        .items
         .iter()
         .map(|stored| stored.notification.id.as_uuid().as_u128())
         .collect();
     assert_eq!(ids, [2, 3]);
+    assert_eq!(listing.newest.unwrap().to_string(), "n1.00000000000000ff.5");
 }
 
 #[tokio::test]
 async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
     let first = [entry_of("30", 1, b"garbage"), entry_of("20", 2, b"garbage")].concat();
     let (repository, _metrics) = answering([
-        Ok(redis::Value::Array(first)),
-        Ok(redis::Value::Array(Vec::new())),
+        Ok(headed(first, "00000000000000ff", "5")),
+        Ok(headed(Vec::new(), "", "0")),
     ]);
 
-    let listed = repository.list(&owner("o"), None, 2).await.unwrap();
+    let listed = repository.list(&owner("o"), None, 2).await.unwrap().items;
 
     assert_eq!(listed.len(), 0);
 }
@@ -421,7 +556,7 @@ async fn a_page_that_ends_short_after_a_lost_body_ends_the_walk() {
 #[tokio::test]
 async fn a_full_page_of_lost_bodies_with_no_readable_last_score_fails_the_list() {
     let first = [entry_of("30", 1, b"garbage"), entry_of("x", 2, b"garbage")].concat();
-    let (repository, metrics) = answering([Ok(redis::Value::Array(first))]);
+    let (repository, metrics) = answering([Ok(headed(first, "00000000000000ff", "5"))]);
 
     let outcome = repository.list(&owner("o"), None, 2).await;
 
@@ -444,4 +579,39 @@ async fn an_integer_is_the_count_the_mark_and_the_delete() {
     );
     assert_eq!(repository.mark_read(&owner("o"), id).await, Ok(1));
     assert_eq!(repository.delete(&owner("o"), id).await, Ok(1));
+}
+
+#[tokio::test]
+async fn a_digest_is_what_the_script_answers() {
+    let bulk = |text: &str| redis::Value::BulkString(text.as_bytes().to_vec());
+    let (repository, _metrics) = answering([
+        Ok(redis::Value::Array(vec![
+            bulk("00000000000000ff"),
+            bulk("7"),
+            bulk("3"),
+            bulk("9"),
+            redis::Value::Int(2),
+        ])),
+        Ok(redis::Value::Okay),
+        Err(Failure::Timeout),
+    ]);
+
+    let digest = repository.digest(&owner("o")).await.unwrap();
+
+    assert_eq!(digest.epoch, Some(Epoch::new(255)));
+    assert_eq!(
+        (
+            digest.high,
+            digest.floor,
+            digest.revision,
+            digest.unread.value()
+        ),
+        (7, 3, 9, 2)
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            repository.digest(&owner("o")).await,
+            Err(HistoryError::Unavailable)
+        );
+    }
 }

@@ -9,6 +9,7 @@ use crate::cli::Cli;
 
 pub mod background;
 pub mod bootstrap;
+pub mod catch_up;
 pub mod cli;
 pub mod command;
 pub mod config;

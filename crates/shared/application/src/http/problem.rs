@@ -103,6 +103,19 @@ impl Problem {
         }
     }
 
+    /// The 409 problem of a request whose parameters are valid one by one but refused together: the
+    /// same document as [`Self::validation_failed`] with the status 409 and the title `Conflict`.
+    #[must_use]
+    pub fn conflict(violations: Vec<Violation>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT.as_u16(),
+            title: StatusCode::CONFLICT
+                .canonical_reason()
+                .unwrap_or("Conflict"),
+            ..Self::validation_failed(violations)
+        }
+    }
+
     /// The 500 problem that lists the failed probes; the detail joins their messages with `; `.
     #[must_use]
     pub fn dependency_unavailable(failures: Vec<DependencyFailure>) -> Self {

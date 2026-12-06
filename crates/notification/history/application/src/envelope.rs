@@ -12,7 +12,7 @@ use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor}
 use serde_json::Value;
 
 /// A valid envelope of a scoped record. `Debug` shows no member that a producer fills with
-/// personal data: not the owner and not `data`.
+/// personal data: not the owner, not the project and not `data`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Envelope {
     /// The id the publisher gave the event.
@@ -23,6 +23,8 @@ pub struct Envelope {
     pub occurred_at: OccurredAt,
     /// The user the event is for.
     pub owner: OwnerId,
+    /// The project the event is for, when it names one.
+    pub project: Option<OwnerId>,
     /// The `data` member.
     pub data: Value,
 }
@@ -79,12 +81,13 @@ impl Raw {
         let occurred_at =
             OccurredAt::parse(self.occurred_at).map_err(|_error| SkipReason::Invalid)?;
         let owner = scope_id(self.user_id)?;
-        scope_id(self.project_id)?;
+        let project = scope_id(self.project_id)?;
         Ok(Envelope {
             id,
             type_code,
             occurred_at,
             owner: owner.ok_or(SkipReason::NotScoped)?,
+            project,
             data: self.data,
         })
     }

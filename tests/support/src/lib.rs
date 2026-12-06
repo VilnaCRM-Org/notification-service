@@ -3,6 +3,7 @@
 
 pub mod bus;
 pub mod cache;
+pub mod catch_up;
 pub mod clock;
 pub mod fixture;
 pub mod history;

@@ -75,3 +75,28 @@ fn every_other_status_is_an_internal_server_error(#[case] status: StatusCode) {
     );
     assert_eq!(extension(&error, "violations"), None);
 }
+
+#[test]
+fn a_409_validation_problem_is_the_same_error_as_the_422_one() {
+    let violations = vec![violation("after", "conflict")];
+
+    let conflict = problem_to_error(Problem::conflict(violations.clone()));
+    let invalid = problem_to_error(Problem::validation_failed(violations));
+
+    assert_eq!(conflict.message, invalid.message);
+    assert_eq!(extension(&conflict, "code"), extension(&invalid, "code"));
+    assert_eq!(
+        extension(&conflict, "violations"),
+        extension(&invalid, "violations")
+    );
+}
+
+#[test]
+fn a_409_problem_of_another_type_is_the_internal_error() {
+    let error = problem_to_error(Problem::new(StatusCode::CONFLICT));
+
+    assert_eq!(
+        extension(&error, "code"),
+        Some(Value::String("INTERNAL_SERVER_ERROR".to_owned()))
+    );
+}

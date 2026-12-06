@@ -188,3 +188,14 @@ proptest::proptest! {
         proptest::prop_assert_eq!(accepted(&value), expected(&value));
     }
 }
+
+#[test]
+fn the_type_of_a_signal_is_no_event_type() {
+    let signal = EventType::signal();
+
+    assert_eq!(signal.as_str(), "CatchUp");
+    assert_eq!(
+        EventType::new(signal.as_str().to_owned()),
+        Err(InvalidEvent::TypePattern)
+    );
+}

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
+use event_stream_application::StoreWait;
+use event_stream_application::http::catch_up::CatchUpState;
 use event_stream_application::http::{EventStreamState, StreamSettings, router};
 use event_stream_application::{
     EventPublisher as _, Hub, HubSettings, ReplaySettings, StatusSource, Subscriptions, TailState,
@@ -14,6 +16,8 @@ use event_stream_application::{
 use event_stream_domain::{Cursor, TopicReplay};
 use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
+use test_support::catch_up::FakeOwnerNotifications;
+use test_support::catch_up::metrics::RecordingCatchUpMetrics;
 use test_support::fixture::{scoped_event, stored_event};
 use test_support::static_topic::StaticTopic;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -76,6 +80,27 @@ pub(crate) async fn node(settings: Settings) -> Node {
 
 /// Serves a started node with `settings` whose replays read `replay`.
 pub(crate) async fn node_with(settings: Settings, replay: Arc<dyn TopicReplay>) -> Node {
+    node_serving(settings, replay, None).await
+}
+
+/// Serves a started node with an empty topic whose notification history is the fake `store`,
+/// which keeps `order.paid` and whose progress mark is at [`START`].
+pub(crate) async fn node_catching(settings: Settings, store: &FakeOwnerNotifications) -> Node {
+    store.keep(&["order.paid"]);
+    store.set_mark(Some(Cursor::new(START)));
+    let catch_up = CatchUpState {
+        store: Arc::new(store.clone()),
+        wait: StoreWait::new(Duration::from_millis(200)).unwrap(),
+        metrics: Arc::new(RecordingCatchUpMetrics::new()),
+    };
+    node_serving(settings, Arc::new(StaticTopic::empty()), Some(catch_up)).await
+}
+
+async fn node_serving(
+    settings: Settings,
+    replay: Arc<dyn TopicReplay>,
+    catch_up: Option<CatchUpState>,
+) -> Node {
     let hub = Hub::new(HubSettings {
         max_subscribers: 16,
         buffer: settings.buffer,
@@ -107,6 +132,7 @@ pub(crate) async fn node_with(settings: Settings, replay: Arc<dyn TopicReplay>) 
             Arc::<Hub>::clone(&hub),
         )),
         hub: Arc::clone(&hub),
+        catch_up,
         settings: StreamSettings {
             keep_alive: settings.keep_alive,
         },

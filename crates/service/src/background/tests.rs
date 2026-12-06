@@ -502,6 +502,7 @@ fn dying_history() -> HistoryBackground {
     let adapters = HistoryAdapters {
         repository: Arc::new(FakeNotificationRepository::new()),
         publisher: Arc::new(RecordingUnreadPublisher::new()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(|| panic!("the consumer dies")),
         metrics: Arc::new(NoMetrics),
         registry: Arc::new(PrometheusHistoryMetrics::new()),

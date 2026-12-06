@@ -41,3 +41,10 @@ fn orders_by_the_number() {
     assert!(Sequence::new(2).unwrap() > Sequence::new(1).unwrap());
     assert!(Sequence::new(9).unwrap() < Sequence::new(10).unwrap());
 }
+
+#[test]
+fn the_sequence_of_a_signal_is_below_every_event_id() {
+    assert_eq!(Sequence::SIGNAL.value(), 0);
+    assert!(Sequence::SIGNAL < Sequence::new(1).unwrap());
+    assert_eq!(Sequence::new(0), Err(InvalidEvent::SequenceZero));
+}

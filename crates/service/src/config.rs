@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 use axum::http::uri::Authority;
-use event_stream_application::EventCatalog;
+use event_stream_application::{EventCatalog, StoreWait};
 use event_stream_domain::EventType;
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
+use history_application::ProgressRefresh;
 use jiff::fmt::friendly::SpanParser;
 use tracing_subscriber::EnvFilter;
 
@@ -133,6 +134,8 @@ pub struct StreamConfig {
     pub max_subscribers: usize,
     /// Keep-alive, ping, send bound and write deadline of the streams (`STREAM_KEEP_ALIVE`).
     pub keep_alive: Duration,
+    /// How long a catch-up stream waits for the notification store (`CATCH_UP_STORE_WAIT`).
+    pub store_wait: StoreWait,
 }
 
 /// The browser origins whose pages may use the service.
@@ -185,6 +188,10 @@ impl Config {
         collector.grace_above_keep_alive(
             limits.as_ref().map(|limits| limits.shutdown_grace_period),
             streams.as_ref().map(|streams| streams.keep_alive),
+        );
+        collector.store_wait_above_refresh(
+            streams.as_ref().map(|streams| streams.store_wait),
+            history.as_ref().map(|history| history.progress_refresh),
         );
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
@@ -287,6 +294,26 @@ impl Collector {
                 variable: "SHUTDOWN_GRACE_PERIOD",
                 reason: "must be longer than STREAM_KEEP_ALIVE, so that a stalled stream ends \
                          before the grace period does and the shutdown exits with status 0"
+                    .to_owned(),
+            });
+        }
+    }
+
+    /// `CATCH_UP_STORE_WAIT` must be above `HISTORY_PROGRESS_REFRESH`: the progress mark that a
+    /// catch-up stream waits for is rewritten once per refresh, so a shorter wait could end
+    /// before the mark had a chance to move. Skipped when either is invalid.
+    fn store_wait_above_refresh(
+        &mut self,
+        wait: Option<StoreWait>,
+        refresh: Option<ProgressRefresh>,
+    ) {
+        if let (Some(wait), Some(refresh)) = (wait, refresh)
+            && wait.get() <= refresh.get()
+        {
+            self.problems.push(ConfigProblem {
+                variable: StoreWait::VARIABLE,
+                reason: "must be longer than HISTORY_PROGRESS_REFRESH, so that the progress mark \
+                         can move while a catch-up stream waits for it"
                     .to_owned(),
             });
         }
@@ -575,6 +602,10 @@ fn stream_settings(collector: &mut Collector, args: &ServeArgs) -> Option<Stream
     let catalog = collector.collect("EVENT_TYPES", event_catalog(args.event_types.as_deref()));
     let events = event_limits(collector, &args.streams);
     let subscribers = subscriber_limits(collector, &args.streams);
+    let store_wait = collector.collect(
+        StoreWait::VARIABLE,
+        store_wait(args.streams.catch_up_store_wait.as_deref()),
+    );
     let (events, subscribers) = (events?, subscribers?);
     Some(StreamConfig {
         catalog: catalog?,
@@ -589,7 +620,15 @@ fn stream_settings(collector: &mut Collector, args: &ServeArgs) -> Option<Stream
         buffer: subscribers.buffer,
         max_subscribers: subscribers.max_subscribers,
         keep_alive: subscribers.keep_alive,
+        store_wait: store_wait?,
     })
+}
+
+/// `CATCH_UP_STORE_WAIT`: a duration from 100 milliseconds to 30 seconds.
+fn store_wait(raw: Option<&str>) -> Parsed<StoreWait> {
+    let reason = || "must be a duration from 100ms to 30s".to_owned();
+    let period: Option<Duration> = raw.map_or(Some(StoreWait::DEFAULT.get()), parse_duration);
+    StoreWait::new(period.ok_or_else(reason)?).map_err(|_invalid| reason())
 }
 
 struct EventLimits {

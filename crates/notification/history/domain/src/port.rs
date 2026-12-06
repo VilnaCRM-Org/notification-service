@@ -2,6 +2,7 @@
 //! implemented by the infrastructure layer and by the doubles of `test-support`.
 
 pub mod event_source;
+pub mod history_progress;
 pub mod metrics;
 pub mod notification_repository;
 pub mod status;

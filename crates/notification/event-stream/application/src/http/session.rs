@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
 use event_stream_domain::{Cursor, EventType};
 
+use super::catch_up::{CatchUpFeed, FeedItem, FeedStep};
 use super::dto::{Command, TypesError, parse_names};
 use super::frame::{Frame, error_json};
 use super::subscription::{EndReason, Step, Subscription, TooManyTypes};
@@ -35,10 +36,19 @@ pub(crate) enum Inbound {
     Close,
 }
 
-/// One WebSocket connection: its subscription and the commands that change it.
+/// Where the frames of a connection come from.
+#[derive(Debug)]
+enum Source {
+    /// The subscription alone.
+    Plain(Box<Subscription>),
+    /// The feed of a catch-up in front of the subscription.
+    CatchUp(Box<CatchUpFeed>),
+}
+
+/// One WebSocket connection: its frames and the commands that change them.
 #[derive(Debug)]
 pub(crate) struct Session {
-    subscription: Subscription,
+    source: Source,
 }
 
 impl Session {
@@ -47,8 +57,33 @@ impl Session {
     pub(crate) const MAX_COMMAND_BYTES: usize = 16_384;
 
     /// The session of a subscription that the hub registered.
-    pub(crate) const fn new(subscription: Subscription) -> Self {
-        Self { subscription }
+    pub(crate) fn new(subscription: Subscription) -> Self {
+        Self {
+            source: Source::Plain(Box::new(subscription)),
+        }
+    }
+
+    /// The session of a catch-up whose subscription the hub registered.
+    pub(crate) fn catching_up(feed: CatchUpFeed) -> Self {
+        Self {
+            source: Source::CatchUp(Box::new(feed)),
+        }
+    }
+
+    /// The subscription of the connection.
+    const fn subscription(&self) -> &Subscription {
+        match &self.source {
+            Source::Plain(subscription) => subscription,
+            Source::CatchUp(feed) => feed.subscription(),
+        }
+    }
+
+    /// The subscription of the connection, for the commands.
+    fn subscription_mut(&mut self) -> &mut Subscription {
+        match &mut self.source {
+            Source::Plain(subscription) => subscription,
+            Source::CatchUp(feed) => feed.subscription_mut(),
+        }
     }
 
     /// Handles one inbound message: a text is a command, a binary frame is answered with an
@@ -69,25 +104,37 @@ impl Session {
     /// One step of the subscription, which may wait for a permit and read a Kafka page: for a
     /// turn that polls it to its end.
     pub(crate) async fn step(&mut self) -> Step {
-        self.subscription.step().await
+        match &mut self.source {
+            Source::Plain(subscription) => subscription.step().await,
+            Source::CatchUp(feed) => step_of(feed.step().await),
+        }
     }
 
     /// One step of the subscription that never reads Kafka, for a turn that inbound frames and
     /// pings may cancel (see [`Subscription::step_live`]).
     pub(crate) async fn live_step(&mut self) -> Step {
-        self.subscription.step_live().await
+        match &mut self.source {
+            Source::Plain(subscription) => subscription.step_live().await,
+            Source::CatchUp(feed) => step_of(feed.live_step().await),
+        }
     }
 
     /// The next frame that is ready without awaiting (see [`Subscription::try_next`]), for the
     /// write batch that follows a frame.
     pub(crate) fn try_next(&mut self) -> Option<Arc<Frame>> {
-        self.subscription.try_next()
+        match &mut self.source {
+            Source::Plain(subscription) => subscription.try_next(),
+            Source::CatchUp(feed) => feed.try_next().map(FeedItem::into_frame),
+        }
     }
 
     /// True when the next step reads Kafka: a permit wait and one page read, which no inbound
     /// frame may interrupt.
     pub(crate) fn replaying(&self) -> bool {
-        self.subscription.replaying()
+        match &self.source {
+            Source::Plain(subscription) => subscription.replaying(),
+            Source::CatchUp(feed) => feed.replaying(),
+        }
     }
 
     /// The close frame of an ended subscription: 1001 when the hub closed, 1011 when a replay
@@ -96,6 +143,7 @@ impl Session {
         let code = match reason {
             EndReason::HubClosed => close_code::AWAY,
             EndReason::TopicFailed => close_code::ERROR,
+            EndReason::CatchUpReset => close_code::NORMAL,
         };
         Message::Close(Some(CloseFrame {
             code,
@@ -105,23 +153,23 @@ impl Session {
 
     /// Counts the connection as closed because the client did not take its data in time.
     pub(crate) fn note_slow_disconnect(&self) {
-        self.subscription.note_slow_disconnect();
+        self.subscription().note_slow_disconnect();
     }
 
     /// The number of event types the connection holds.
     pub(crate) fn type_count(&self) -> usize {
-        self.subscription.type_count()
+        self.subscription().type_count()
     }
 
     /// The highest id settled for the connection.
     pub(crate) const fn position(&self) -> Cursor {
-        self.subscription.position()
+        self.subscription().position()
     }
 
     /// The error chain of the read that ended the replay, once a step ended with
     /// [`EndReason::TopicFailed`].
     pub(crate) fn failure(&self) -> Option<&str> {
-        self.subscription.failure()
+        self.subscription().failure()
     }
 
     /// Applies one command; the error is the reason of its error frame.
@@ -131,15 +179,37 @@ impl Session {
         }
         let command = serde_json::from_str::<Command>(text).map_err(|_invalid| INVALID_COMMAND)?;
         match command {
-            Command::Subscribe { types } => self
-                .subscription
-                .subscribe(event_types(&types)?)
-                .map_err(|_limit| TooManyTypes::MESSAGE),
+            Command::Subscribe { types } => {
+                let types = event_types(&types)?;
+                self.subscription_mut()
+                    .subscribe(types)
+                    .map_err(|_limit| TooManyTypes::MESSAGE)?;
+            }
             Command::Unsubscribe { types } => {
-                self.subscription.unsubscribe(&event_types(&types)?);
-                Ok(())
+                let types = event_types(&types)?;
+                self.subscription_mut().unsubscribe(&types);
             }
         }
+        // Only a command that was applied changes the view: a refused one changes nothing.
+        self.view_changes();
+        Ok(())
+    }
+
+    /// The view of the connection changes, so its frames stop carrying a cursor (decision D10).
+    fn view_changes(&mut self) {
+        if let Source::CatchUp(feed) = &mut self.source {
+            feed.disable_cursors();
+        }
+    }
+}
+
+/// The step of the session for a step of the feed: a signal is a frame of its own kind and an
+/// ended feed ends for the reason of its end.
+fn step_of(step: FeedStep) -> Step {
+    match step {
+        FeedStep::Item(item) => Step::Frame(item.into_frame()),
+        FeedStep::Idle => Step::Idle,
+        FeedStep::End(end) => Step::End(end.reason()),
     }
 }
 

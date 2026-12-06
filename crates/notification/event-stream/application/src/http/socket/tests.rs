@@ -6,7 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
-use event_stream_domain::{Batch, Cursor, TopicError, TopicReplay, Transport};
+use event_stream_domain::{
+    Batch, CatchUpCursor, Cursor, EventType, Scope, ScopeId, TopicError, TopicReplay, Transport,
+};
+use test_support::catch_up::metrics::RecordingCatchUpMetrics;
+use test_support::catch_up::{FakeNotification, FakeOwnerNotifications};
 use test_support::fixture::stored_event;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::metrics::MetricCall;
@@ -17,9 +21,11 @@ use tokio::time::{advance, timeout};
 use tracing::Level;
 
 use super::{CLOSE_TIMEOUT, Connection, MAX_BATCH_BYTES, MAX_BATCH_FRAMES, serve};
+use crate::http::catch_up::{CatchUpFeed, CatchUpRequest};
 use crate::http::frame::Frame;
 use crate::http::handler::{MAX_FRAME_BYTES, MAX_WRITE_BUFFER_BYTES, WRITE_BUFFER_BYTES};
-use crate::http::session::Session;
+use crate::http::session::{Inbound, Session};
+use crate::http::subscription::Step;
 use crate::http::test_node::{Node, POSITION, event_json, node, node_with};
 
 /// The ping period and write deadline of these tests; not the default of 15 s, so a lost setting
@@ -1164,5 +1170,465 @@ async fn a_client_that_leaves_by_itself_is_not_counted_as_a_slow_client() {
         node.metrics
             .count(&MetricCall::ConnectionClosed(Transport::Ws)),
         1
+    );
+}
+
+// ----- a connection that catches up ----------------------------------------------------------------
+
+/// The session of a connection of the user `u1` for `types` that catches up from `cursor`.
+fn catching_up(
+    node: &Node,
+    store: &FakeOwnerNotifications,
+    types: &[&str],
+    cursor: CatchUpCursor,
+) -> Session {
+    catching_up_from(node, store, types, cursor, Cursor::START)
+}
+
+/// The session of a connection that also sent `lastEventId`: the floor `floor`.
+fn catching_up_from(
+    node: &Node,
+    store: &FakeOwnerNotifications,
+    types: &[&str],
+    cursor: CatchUpCursor,
+    floor: Cursor,
+) -> Session {
+    let owner = ScopeId::new("u1".to_owned()).unwrap();
+    let scope = Scope::new(Some(owner.clone()), None);
+    let subscription = node.open_scoped(types, scope, None);
+    let request = CatchUpRequest {
+        owner,
+        types: types
+            .iter()
+            .map(|name| EventType::new((*name).to_owned()).unwrap())
+            .collect(),
+        project: None,
+        cursor,
+        floor,
+    };
+    Session::catching_up(CatchUpFeed::new(
+        subscription,
+        Arc::new(store.clone()),
+        request,
+        crate::settings::StoreWait::new(Duration::from_millis(200)).unwrap(),
+        Arc::new(RecordingCatchUpMetrics::new()),
+    ))
+}
+
+fn stored_store() -> FakeOwnerNotifications {
+    let store = FakeOwnerNotifications::new();
+    store.keep(&["user.created"]);
+    store.set_mark(Some(Cursor::new(POSITION)));
+    store
+}
+
+/// The texts the pump wrote, read as JSON; a close frame is its code.
+fn written_json(messages: &[Message]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|message| match message {
+            Message::Text(text) => serde_json::from_str(text.as_str()).unwrap(),
+            Message::Close(Some(frame)) => serde_json::json!({"close": frame.code}),
+            other @ (Message::Binary(_)
+            | Message::Ping(_)
+            | Message::Pong(_)
+            | Message::Close(None)) => {
+                panic!("unexpected message {other:?}")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_catches_up_writes_the_replay_the_signal_then_live_frames_with_cursors() {
+    let node = node();
+    let store = stored_store();
+    store.insert(FakeNotification::new(6, "user.created"));
+    store.insert(FakeNotification::new(7, "user.created"));
+    let pump = spawn(catching_up(
+        &node,
+        &store,
+        &["user.created"],
+        CatchUpCursor::origin(),
+    ))
+    .await;
+
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    let ids: Vec<&str> = written
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["6", "7", "1001"]);
+    assert_eq!(written[2]["catchUp"]["status"], "live");
+    assert_eq!(written[2]["catchUp"]["retentionGap"], false);
+    assert_eq!(
+        written[2]["catchUp"]["cursor"],
+        format!("n1.{}.7", store.epoch().as_str())
+    );
+    assert_eq!(
+        written[3]["data"]["cursor"],
+        format!("n1.{}.1001", store.epoch().as_str())
+    );
+    assert!(!pump.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_cursor_writes_the_reset_signal_and_closes_with_1000() {
+    let node = node();
+    let store = stored_store();
+    store.set_unknown(true);
+    let mut pump = spawn(catching_up(
+        &node,
+        &store,
+        &["user.created"],
+        CatchUpCursor::origin(),
+    ))
+    .await;
+
+    let written = written_json(&pump.written().await);
+
+    assert_eq!(
+        written,
+        [
+            serde_json::json!({"catchUp": {"status": "reset"}}),
+            serde_json::json!({"close": 1000})
+        ]
+    );
+    pump.hang_up();
+    pump.join().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_is_down_closes_with_1011_and_no_frame() {
+    let node = node();
+    let store = stored_store();
+    store.set_failing(true);
+    let mut pump = spawn(catching_up(
+        &node,
+        &store,
+        &["user.created"],
+        CatchUpCursor::origin(),
+    ))
+    .await;
+
+    let written = written_json(&pump.written().await);
+
+    assert_eq!(written, [serde_json::json!({"close": 1011})]);
+    pump.hang_up();
+    pump.join().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_is_behind_signals_it_and_goes_on_live_without_cursors() {
+    let node = node();
+    let store = stored_store();
+    store.set_mark(None);
+    let given = CatchUpCursor::origin();
+    let pump = spawn(catching_up(&node, &store, &["user.created"], given)).await;
+    pass_time(Duration::from_millis(250)).await;
+
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    assert_eq!(
+        written[0],
+        serde_json::json!({"catchUp": {"status": "behind", "cursor": "0"}})
+    );
+    assert_eq!(written[1]["id"], "1001");
+    assert!(written[1]["data"].get("cursor").is_none());
+    assert!(!pump.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reconnects_with_the_id_of_a_live_frame_written_after_behind_loses_nothing() {
+    // QA-R5-1: connection 1 is behind, then writes the live frames 1_001 to 1_003 with their ids.
+    // The client resumes with `lastEventId` = 1_003 and the stale cursor: the notifications 6 to 9
+    // of the store, below the floor, are replayed all the same.
+    let node = node();
+    let store = stored_store();
+    store.set_mark(None);
+    for key in 6..=9 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let mut first = spawn(catching_up(&node, &store, &["user.created"], given.clone())).await;
+    pass_time(Duration::from_millis(250)).await;
+    for id in 1_001..=1_003 {
+        node.pass_scoped(id, "user.created", Some("u1"), None);
+    }
+    let written = written_json(&first.written().await);
+    assert_eq!(written[0]["catchUp"]["status"], "behind");
+    let last_id = written.last().unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(last_id, "1003");
+    first.hang_up();
+    first.join().await;
+
+    for key in 1_001..=1_003 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    store.set_mark(Some(Cursor::new(1_003)));
+    let mut second = spawn(catching_up_from(
+        &node,
+        &store,
+        &["user.created"],
+        given,
+        Cursor::new(1_003),
+    ))
+    .await;
+    let written = written_json(&second.written().await);
+
+    let ids: Vec<&str> = written
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["6", "7", "8", "9", "1001", "1002", "1003"]);
+    assert_eq!(written[7]["catchUp"]["status"], "live");
+    assert_eq!(written[7]["catchUp"]["retentionGap"], false);
+    assert_eq!(
+        written[7]["catchUp"]["cursor"],
+        format!("n1.{}.1003", store.epoch().as_str())
+    );
+    second.hang_up();
+    second.join().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contiguous_reconnect_repeats_the_notifications_after_the_cursor_and_loses_none() {
+    // The stream was complete: the client holds the cursor 5 and the id 8 of the last frame. The
+    // replay repeats 6 to 8 (the envelope id removes them) and writes 9, and `retentionGap` stays
+    // false.
+    let node = node();
+    let store = stored_store();
+    for key in 6..=9 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let mut pump = spawn(catching_up_from(
+        &node,
+        &store,
+        &["user.created"],
+        given,
+        Cursor::new(8),
+    ))
+    .await;
+    let written = written_json(&pump.written().await);
+
+    let ids: Vec<&str> = written
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["6", "7", "8", "9"]);
+    assert_eq!(written[4]["catchUp"]["retentionGap"], false);
+    assert_eq!(
+        written[4]["catchUp"]["cursor"],
+        format!("n1.{}.9", store.epoch().as_str())
+    );
+    pump.hang_up();
+    pump.join().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_command_stops_the_cursors_of_the_live_frames() {
+    let node = node();
+    let store = stored_store();
+    let pump = spawn(catching_up(
+        &node,
+        &store,
+        &["user.created"],
+        CatchUpCursor::origin(),
+    ))
+    .await;
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    pump.written().await;
+
+    pump.send(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"subscribe","types":["order.paid"]}"#,
+    )));
+    node.pass_scoped(1_002, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    assert_eq!(written[1]["id"], "1001");
+    assert!(written[1]["data"].get("cursor").is_some());
+    assert_eq!(written[2]["id"], "1002");
+    assert!(written[2]["data"].get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_during_the_batch_of_a_single_page_replay_signals_the_given_cursor() {
+    let node = node();
+    let store = stored_store();
+    for key in 6..=8 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let pump = spawn_with(
+        catching_up(&node, &store, &["user.created"], given),
+        &[Write::Slow],
+    )
+    .await;
+    pass_time(Duration::from_millis(10)).await;
+
+    pump.send(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"subscribe","types":["order.paid"]}"#,
+    )));
+    pass_time(SLOW).await;
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    let signal = written
+        .iter()
+        .find(|item| item.get("catchUp").is_some())
+        .expect("the signal is written");
+    assert_eq!(signal["catchUp"]["status"], "live");
+    assert_eq!(
+        signal["catchUp"]["cursor"],
+        format!("n1.{}.5", store.epoch().as_str())
+    );
+    let live = written
+        .iter()
+        .find(|item| item["id"] == "1001")
+        .expect("the live frame is written");
+    assert!(live["data"].get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_subscribe_leaves_the_cursors_and_the_signal_on_the_replay_cursor() {
+    let node = node();
+    let store = stored_store();
+    for key in 6..=8 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let pump = spawn_with(
+        catching_up(&node, &store, &["user.created"], given),
+        &[Write::Slow],
+    )
+    .await;
+    pass_time(Duration::from_millis(10)).await;
+
+    let names: Vec<String> = (0..100).map(|index| format!("t{index}")).collect();
+    let refused = serde_json::json!({"action": "subscribe", "types": names}).to_string();
+    pump.send(Message::Text(Utf8Bytes::from(refused)));
+    pass_time(SLOW).await;
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let written = written_json(&pump.written().await);
+
+    assert!(written.contains(&serde_json::json!({
+        "error": "a connection subscribes to at most 100 event types"
+    })));
+    let signal = written
+        .iter()
+        .find(|item| item.get("catchUp").is_some())
+        .expect("the signal is written");
+    assert_eq!(
+        signal["catchUp"]["cursor"],
+        format!("n1.{}.8", store.epoch().as_str())
+    );
+    let replayed = written
+        .iter()
+        .find(|item| item["id"] == "6")
+        .expect("a replayed frame is written");
+    assert!(replayed["data"].get("cursor").is_some());
+    let live = written
+        .iter()
+        .find(|item| item["id"] == "1001")
+        .expect("the live frame is written");
+    assert!(live["data"].get("cursor").is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsubscribe_command_stops_the_cursors_too_and_an_invalid_one_does_not() {
+    let node = node();
+    let store = stored_store();
+    let pump = spawn(catching_up(
+        &node,
+        &store,
+        &["user.created"],
+        CatchUpCursor::origin(),
+    ))
+    .await;
+
+    pump.send(Message::Text(Utf8Bytes::from_static("nonsense")));
+    node.pass_scoped(1_001, "user.created", Some("u1"), None);
+    let before = written_json(&pump.written().await);
+    pump.send(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"unsubscribe","types":["order.paid"]}"#,
+    )));
+    node.pass_scoped(1_002, "user.created", Some("u1"), None);
+    let after = written_json(&pump.written().await);
+
+    assert_eq!(before[1], serde_json::json!({"error": "invalid command"}));
+    assert!(before[2]["data"].get("cursor").is_some());
+    assert!(after[3]["data"].get("cursor").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsubscribe_during_a_multi_page_replay_leaves_no_frame_of_the_type_and_no_cursor() {
+    let node = node();
+    let store = stored_store();
+    store.keep(&["user.created", "user.deleted"]);
+    for key in 1..=150 {
+        let name = if key % 2 == 0 {
+            "user.deleted"
+        } else {
+            "user.created"
+        };
+        store.insert(FakeNotification::new(key, name));
+    }
+    let mut session = catching_up(
+        &node,
+        &store,
+        &["user.created", "user.deleted"],
+        CatchUpCursor::origin(),
+    );
+    // The clock is paused: the deadline is virtual and fires once every task is idle, so a session
+    // that never answers fails the test instead of hanging it.
+    let deadline = Duration::from_secs(600);
+    assert!(matches!(
+        timeout(deadline, session.step())
+            .await
+            .expect("a step must complete"),
+        Step::Idle
+    ));
+    assert!(matches!(
+        timeout(deadline, session.step())
+            .await
+            .expect("a step must complete"),
+        Step::Idle
+    ));
+
+    let answer = session.on_message(Message::Text(Utf8Bytes::from_static(
+        r#"{"action":"unsubscribe","types":["user.deleted"]}"#,
+    )));
+    let mut written = Vec::new();
+    timeout(deadline, async {
+        while written.len() < 76 {
+            match session.step().await {
+                Step::Frame(frame) => written.push(frame),
+                Step::Idle => {}
+                Step::End(reason) => panic!("the session ended: {reason:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the session must write every frame");
+
+    assert!(matches!(answer, Inbound::Continue));
+    let (signals, events): (Vec<_>, Vec<_>) = written
+        .iter()
+        .partition(|frame| frame.event_type() == &EventType::signal());
+    assert_eq!(signals.len(), 1);
+    assert_eq!(events.len(), 75);
+    assert!(
+        events
+            .iter()
+            .all(|frame| frame.event_type().as_str() == "user.created")
+    );
+    assert!(
+        events
+            .iter()
+            .all(|frame| !frame.json().as_str().contains("\"cursor\""))
     );
 }

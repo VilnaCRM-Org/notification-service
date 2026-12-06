@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, ScopeId};
+use event_stream_domain::{CatchUpCursor, Cursor, EventType, InvalidEvent, Scope, ScopeId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shared_application::http::{Problem, Violation};
@@ -17,8 +17,8 @@ use shared_domain::PageRequest;
 use utoipa::openapi::Required;
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
-    AdditionalProperties, ArrayBuilder, KnownFormat, Object, ObjectBuilder, Schema, SchemaFormat,
-    SchemaType, Type,
+    AdditionalProperties, ArrayBuilder, KnownFormat, Object, ObjectBuilder, OneOfBuilder, Schema,
+    SchemaFormat, SchemaType, Type,
 };
 use utoipa::{IntoParams, ToSchema};
 use validator::Validate;
@@ -173,16 +173,19 @@ pub struct StreamParams {
     pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
+    /// The notification cursor of a catch-up; it needs `userId`.
+    pub notification_cursor: Option<String>,
 }
 
 impl IntoParams for StreamParams {
-    /// `types`, required, then `userId`, `projectId` and `lastEventId`.
+    /// `types`, required, then `userId`, `projectId`, `lastEventId` and `notificationCursor`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::True, STREAM_TYPES),
             scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
             scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
+            notification_cursor_parameter(),
         ]
     }
 }
@@ -204,16 +207,19 @@ pub struct WsParams {
     pub project_id: Option<String>,
     /// The cursor of a resume; checked also beside the `Last-Event-ID` header, which wins.
     pub last_event_id: Option<String>,
+    /// The notification cursor of a catch-up; it needs `userId`.
+    pub notification_cursor: Option<String>,
 }
 
 impl IntoParams for WsParams {
-    /// `types`, optional, then `userId`, `projectId` and `lastEventId`.
+    /// `types`, optional, then `userId`, `projectId`, `lastEventId` and `notificationCursor`.
     fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
         vec![
             types_parameter(Required::False, WS_TYPES),
             scope_parameter(USER_ID, USER_ID_TEXT, EXAMPLE_USER_ID),
             scope_parameter(PROJECT_ID, PROJECT_ID_TEXT, EXAMPLE_PROJECT_ID),
             cursor_parameter(),
+            notification_cursor_parameter(),
         ]
     }
 }
@@ -280,19 +286,49 @@ impl IntoParams for HandshakeHeaders {
 /// One event of the `text/event-stream` answer of the SSE route, as the fields of its frame.
 ///
 /// The frame is the lines `id: <id>`, `event: <type>` and `data: <event object>`, then an empty
-/// line; a comment line `:` followed by an empty line is the keep-alive and carries no event. A
-/// documentation type: the route writes the frame itself.
-#[derive(Debug, ToSchema)]
+/// line; the `id` line is absent from a frame of a catch-up stream after `behind`, a skip or a
+/// view change. A comment line `:` followed by an empty line is the keep-alive and carries no
+/// event. A documentation type: the route writes the frame itself.
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SseFrame {
     /// The event type, an event type name.
     #[schema(schema_with = frame_event)]
     pub event: String,
-    /// The event id in decimal.
+    /// The event id in decimal; absent from a frame whose id must not move the client.
     #[schema(schema_with = frame_id)]
-    pub id: String,
+    pub id: Option<String>,
     /// The event object as one line of compact JSON.
     #[schema(schema_with = frame_data)]
     pub data: String,
+}
+
+/// The `CatchUp` frame of the SSE route: `event: CatchUp` and the signal as `data`.
+///
+/// It has no `id` line, so that a client's last event id stays the id of an event. A documentation
+/// type: the route writes the frame itself.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SseCatchUpFrame {
+    /// The event name of every signal, `CatchUp`.
+    #[schema(schema_with = catch_up_event)]
+    pub event: String,
+    /// The signal as one line of compact JSON.
+    #[schema(schema_with = catch_up_data)]
+    pub data: String,
+}
+
+/// A frame of the `text/event-stream` answer of the SSE route: an event or a signal.
+///
+/// The signal is the `CatchUp` frame that follows the replay of `notificationCursor`. A
+/// documentation type.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = SseStreamFrame)]
+#[serde(untagged)]
+pub enum SseStreamFrame {
+    /// The frame of an event.
+    Event(SseFrame),
+    /// The signal of a catch-up.
+    CatchUp(SseCatchUpFrame),
 }
 
 /// The grammar of an event type name, the `pattern` of every schema of a name.
@@ -333,10 +369,37 @@ const FRAME_ID_DIGITS: usize = 20;
 const FRAME_EVENT_TEXT: &str = "The event type; a browser `EventSource` hands the frame to the \
     listener registered for this name, and its `onmessage` handler receives nothing.";
 
+/// The description of the optional `cursor` member of the event object.
+const EVENT_CURSOR_TEXT: &str = "The notification cursor after this event, the last member, on a \
+    frame of a stream opened with `notificationCursor` whose view is complete: a replayed frame, \
+    and a live frame of a kept type until the view changes or events were skipped.";
+
+/// The name of the event of every `CatchUp` frame.
+const CATCH_UP_EVENT: &str = "CatchUp";
+
+/// The description of the `event` field of [`SseCatchUpFrame`].
+const CATCH_UP_EVENT_TEXT: &str = "Always `CatchUp`; a frame of this name is a signal, never an \
+    event, and has no `id` line.";
+
+/// The description of the `data` field of [`SseCatchUpFrame`] and of its signal.
+const CATCH_UP_DATA_TEXT: &str = "The signal as one line of compact JSON: `status` `live` with \
+    `retentionGap` and `cursor` when the replay is complete, `behind` with the `cursor` to keep \
+    when the history is behind, or `reset` alone when the cursor is unknown, which ends the stream.";
+
+/// A signal of the examples.
+pub(crate) const EXAMPLE_SIGNAL: &str =
+    r#"{"status":"live","retentionGap":false,"cursor":"n1.0123456789abcdef.1043"}"#;
+
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one stream strictly increase and have gaps; a client resumes with the \
-    last one it received.";
+    every node. The ids of one connection strictly increase and have gaps. On a catch-up \
+    connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or \
+    `lastEventId` the client sent, because the replay ignores it; when that id is above the \
+    replay boundary the live part writes again the events between the boundary and the id, which \
+    repeats and never loses. The `id` line is absent from a frame of a catch-up stream written \
+    after a `behind` signal, a skip of events or a change of the view, so that the id a client \
+    holds never claims a frame that was not written in order; a client keeps the last id it \
+    received and resumes with it.";
 
 /// The `Sec-WebSocket-Key` of the examples: sixteen zero bytes in base64.
 const EXAMPLE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
@@ -396,15 +459,43 @@ const PROJECT_ID_TEXT: &str = "The project the subscription is for: 1 to 128 cha
 const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last event \
     received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, \
     leading zeros accepted). The stream first delivers the retained events of the types of the \
-    request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser \
+    request above it, then live events; a valid `Last-Event-ID` header wins over it. With a \
+    `notificationCursor` the stream replays the stored notifications of the user after that \
+    cursor whatever the id is, so a frame at or below the id may repeat, and the live part starts \
+    after the replay boundary: the events at or below it that the history does not keep are not \
+    replayed, so a client that needs them opens a stream without `notificationCursor`. The id `0` \
+    sets no floor, as no id. With a `notificationCursor` the id is a floor of the live frames only \
+    while the stream is `behind`; on a stream that goes `live` the live part resumes after the \
+    replay boundary, so when the id is above the boundary the frames between the boundary and the \
+    id repeat, which the envelope `id` removes, and none is lost. A browser \
     `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, \
     also beside a valid `Last-Event-ID` header.";
+
+/// The query parameter that carries the notification cursor of a catch-up.
+pub(crate) const NOTIFICATION_CURSOR: &str = "notificationCursor";
+
+/// The grammar of a notification cursor: the origin, or the cursor the history hands out.
+const NOTIFICATION_CURSOR_PATTERN: &str = r"^(0|n1\.[0-9a-f]{16}\.[0-9]{1,16})$";
+
+/// An example of a notification cursor.
+const EXAMPLE_NOTIFICATION_CURSOR: &str = "n1.0123456789abcdef.1043";
+
+/// The description of `notificationCursor`.
+const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds (the \
+    `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most \
+    9007199254740991); it needs `userId`. The stream first \
+    writes the stored notifications of the user that arrived after it and match `types` and \
+    `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown \
+    cursor writes the signal `reset` and ends the stream. While the history is disabled the \
+    request is the 503 problem. A malformed value is the 422 problem, a missing `userId` beside a valid value the 409 problem.";
 
 /// The description of the `Last-Event-ID` header.
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
     `lastEventId`; it wins over a valid `lastEventId`, and a malformed `lastEventId` beside it \
     is still the 400 problem of `lastEventId`. A browser `EventSource` sends it by itself when it \
-    reconnects. Any other value, a value that is not visible ASCII text included, is the 400 \
+    reconnects. With a `notificationCursor` it is a floor of the live frames only while the stream is \
+    `behind`, and on a stream that goes `live` the frames between the replay boundary and an id \
+    above it may repeat, as `lastEventId` describes. Any other value, a value that is not visible ASCII text included, is the 400 \
     problem.";
 
 /// The description of the `Connection` handshake header.
@@ -473,6 +564,18 @@ fn cursor_parameter() -> Parameter {
         .build()
 }
 
+/// The `notificationCursor` parameter.
+fn notification_cursor_parameter() -> Parameter {
+    ParameterBuilder::new()
+        .name(NOTIFICATION_CURSOR)
+        .parameter_in(ParameterIn::Query)
+        .required(Required::False)
+        .description(Some(NOTIFICATION_CURSOR_TEXT))
+        .schema(Some(text_schema(Some(NOTIFICATION_CURSOR_PATTERN))))
+        .example(Some(json!(EXAMPLE_NOTIFICATION_CURSOR)))
+        .build()
+}
+
 /// A required handshake header.
 fn handshake_header(name: &str, schema: Object, example: &str, description: &str) -> Parameter {
     ParameterBuilder::new()
@@ -521,6 +624,64 @@ fn frame_event() -> Object {
         .description(Some(FRAME_EVENT_TEXT))
         .examples([EXAMPLE_TYPE])
         .build()
+}
+
+/// The `event` field of [`SseCatchUpFrame`]: the name `CatchUp`, which no event type name equals
+/// because a type name is lower case.
+fn catch_up_event() -> Object {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .description(Some(CATCH_UP_EVENT_TEXT))
+        .enum_values(Some([CATCH_UP_EVENT]))
+        .examples([CATCH_UP_EVENT])
+        .build()
+}
+
+/// The `data` field of [`SseCatchUpFrame`]: a string of JSON whose content is a signal.
+fn catch_up_data() -> Object {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .description(Some(CATCH_UP_DATA_TEXT))
+        .content_media_type("application/json")
+        .content_schema(Some(signal_object()))
+        .examples([EXAMPLE_SIGNAL])
+        .build()
+}
+
+/// The signal of a catch-up, the same on every transport: `live` with `retentionGap` and the
+/// cursor, `behind` with the cursor to keep, or `reset` alone.
+fn signal_object() -> OneOfBuilder {
+    let cursor = || text_schema(Some(NOTIFICATION_CURSOR_PATTERN));
+    let signal = |status: &str| {
+        ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .property(
+                "status",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some([status.to_owned()])),
+            )
+            .required("status")
+            .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
+    };
+    OneOfBuilder::new()
+        .description(Some(CATCH_UP_DATA_TEXT))
+        .item(
+            signal("live")
+                .property(
+                    "retentionGap",
+                    ObjectBuilder::new().schema_type(Type::Boolean),
+                )
+                .required("retentionGap")
+                .property("cursor", cursor())
+                .required("cursor"),
+        )
+        .item(
+            signal("behind")
+                .property("cursor", cursor())
+                .required("cursor"),
+        )
+        .item(signal("reset"))
 }
 
 /// The `id` field of [`SseFrame`]: the decimal id of the event, which a cursor names.
@@ -591,6 +752,13 @@ fn event_object() -> Object {
                 .description(Some("The producer's data, any JSON value.")),
         )
         .required("data")
+        .property(
+            "cursor",
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .pattern(Some(NOTIFICATION_CURSOR_PATTERN))
+                .description(Some(EVENT_CURSOR_TEXT)),
+        )
         .additional_properties(Some(AdditionalProperties::<Schema>::FreeForm(false)))
         .build()
 }
@@ -704,6 +872,18 @@ pub(crate) fn types_problem(error: TypesError) -> Problem {
     }])
 }
 
+/// The message of the violation `required` on `userId` beside a notification cursor.
+const REQUIRED_WITH_CURSOR: &str = "userId is required with notificationCursor";
+
+/// The 409 problem of a notification cursor beside no user: the example of both streaming routes.
+pub(crate) fn cursor_conflict_problem() -> Problem {
+    Problem::conflict(vec![Violation {
+        property_path: USER_ID.to_owned(),
+        message: REQUIRED_WITH_CURSOR.to_owned(),
+        code: "required".to_owned(),
+    }])
+}
+
 /// The scope of a subscription from the `userId` and `projectId` parameters or arguments, each
 /// optional; an id is not trimmed or changed.
 ///
@@ -733,6 +913,41 @@ fn scope_member(name: &str, value: Option<&str>) -> Result<Option<ScopeId>, Viol
             message: reason.to_string(),
             code: reason.code().to_owned(),
         })
+}
+
+/// The notification cursor of a catch-up and its owner, from the `notificationCursor` parameter
+/// and the scope of the request.
+///
+/// # Errors
+///
+/// The 422 problem with one violation for each fault: `format` on `notificationCursor` for a value
+/// that is no cursor, and `required` on `userId` when the scope names no user. A cursor that is
+/// well formed beside no user is the 409 problem with the one violation `required` on `userId`: the
+/// parameters are valid one by one and refused together. A violation never echoes the value.
+pub(crate) fn parse_notification_cursor(
+    scope: &Scope,
+    raw: Option<&str>,
+) -> Result<Option<(ScopeId, CatchUpCursor)>, Problem> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let cursor = CatchUpCursor::parse(raw).map_err(|fault| Violation {
+        property_path: NOTIFICATION_CURSOR.to_owned(),
+        message: fault.to_string(),
+        code: "format".to_owned(),
+    });
+    let owner = scope.user.clone().ok_or_else(|| Violation {
+        property_path: USER_ID.to_owned(),
+        message: REQUIRED_WITH_CURSOR.to_owned(),
+        code: "required".to_owned(),
+    });
+    match (owner, cursor) {
+        (Ok(owner), Ok(cursor)) => Ok(Some((owner, cursor))),
+        (Err(owner), Ok(_cursor)) => Err(Problem::conflict(vec![owner])),
+        (owner, cursor) => Err(Problem::validation_failed(
+            [owner.err(), cursor.err()].into_iter().flatten().collect(),
+        )),
+    }
 }
 
 /// A cursor carrier whose value is not a decimal unsigned 64-bit integer.

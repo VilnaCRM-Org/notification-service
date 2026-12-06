@@ -15,7 +15,7 @@ use history_infrastructure::warning::{Bound, INTERVAL};
 use history_infrastructure::{ValkeyLink, ValkeyNotificationRepository};
 use test_support::clock::FixedClock;
 use test_support::history::{
-    FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
+    FakeHistoryProgress, FakeNotificationRepository, HistoryMetricCall, RecordingHistoryMetrics,
     RecordingUnreadPublisher, ScriptedEventSource, ScriptedWarningBound,
 };
 use test_support::log::LogRecorder;
@@ -28,6 +28,7 @@ use crate::history::{HistoryHealth, SourceFactory, StatusMetrics};
 
 const RETRY: Duration = Duration::from_secs(1);
 const BATCH: usize = 5;
+const PROGRESS_REFRESH: Duration = Duration::from_secs(1);
 const STORE_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// 2026-11-14T12:00:00Z.
@@ -43,12 +44,14 @@ struct Fixture {
     repository: FakeNotificationRepository,
     publisher: RecordingUnreadPublisher,
     health: Arc<HistoryHealth>,
+    progress: FakeHistoryProgress,
 }
 
 /// The background over the fakes, with `source` for the consumer.
 fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
     let repository = FakeNotificationRepository::new();
     let publisher = RecordingUnreadPublisher::new();
+    let progress = FakeHistoryProgress::new();
     let health = Arc::new(HistoryHealth::enabled());
     let metrics: Arc<dyn HistoryMetrics> = Arc::new(StatusMetrics::new(
         Arc::clone(&health),
@@ -78,6 +81,8 @@ fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
         source,
         store,
         batch_max: BATCH,
+        progress: Arc::new(progress.clone()),
+        progress_refresh: PROGRESS_REFRESH,
         retry_delay: RETRY,
         health: Arc::clone(&health),
         probe: None,
@@ -87,6 +92,7 @@ fn background(source: SourceFactory) -> (Fixture, HistoryBackground) {
             repository,
             publisher,
             health,
+            progress,
         },
         background,
     )
@@ -98,6 +104,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 
@@ -260,6 +267,33 @@ async fn a_dead_consumer_is_logged_counted_and_started_again_after_the_retry_del
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_consumer_publishes_its_position_and_a_restarted_one_does_so_at_its_first_round() {
+    let source = ScriptedEventSource::new();
+    source.set_position(Some(7));
+    source.push_poll(Ok(Vec::new()));
+    let made = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&made);
+    let inner = source.clone();
+    let factory = SourceFactory::new(move || {
+        assert!(
+            counter.fetch_add(1, Ordering::Relaxed) > 0,
+            "the first start panics"
+        );
+        Box::new(inner.clone())
+    });
+    let (fixture, background) = background(factory);
+
+    let (stopper, tasks) = start(background);
+    settle().await;
+    assert!(fixture.progress.recorded().is_empty(), "the dead start");
+    advance(RETRY).await;
+
+    assert_eq!(made.load(Ordering::Relaxed), 2);
+    assert_eq!(fixture.progress.recorded(), vec![7]);
+    stop(&stopper, tasks).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_round_in_flight_and_both_loops_at_once() {
     let source = ScriptedEventSource::new();
     let (fixture, background) = background(scripted(&source));
@@ -322,6 +356,10 @@ impl EventSource for Tracked {
 
     async fn commit(&mut self) -> Result<(), HistoryError> {
         self.inner.commit().await
+    }
+
+    fn position(&self) -> Option<u64> {
+        self.inner.position()
     }
 }
 

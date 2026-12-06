@@ -359,7 +359,7 @@ async fn every_family_the_route_serves_is_in_the_table_of_the_runbook() {
     shut_down(running).await;
     let (families, _series) = exposed(&body);
 
-    assert!(families.len() >= 23, "{families:?}");
+    assert!(families.len() >= 26, "{families:?}");
     for family in families {
         assert!(
             RUNBOOK.contains(&format!("| `{family}` |")),

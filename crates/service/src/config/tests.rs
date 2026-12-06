@@ -123,6 +123,7 @@ fn the_defaults_are_the_documented_ones() {
             buffer: 256,
             max_subscribers: 100_000,
             keep_alive: Duration::from_secs(15),
+            store_wait: StoreWait::DEFAULT,
         }
     );
     assert_eq!(config.allowed_origins, AllowedOrigins::NoOrigin);
@@ -171,6 +172,7 @@ fn every_variable_accepts_a_valid_value() {
             subscriber_buffer: some("16"),
             max_subscribers: some("50"),
             keep_alive: some("20s"),
+            catch_up_store_wait: some("5s"),
         },
         history: HistoryArgs {
             consumer_group: some("history-b"),
@@ -179,6 +181,7 @@ fn every_variable_accepts_a_valid_value() {
             types: some("order.paid:amount+orderNumber,user.registered"),
             ttl: some("10m"),
             cap: some("20"),
+            progress_refresh: some("2s"),
         },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
@@ -221,6 +224,10 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.history.ttl.get(), Duration::from_mins(10));
     assert_eq!(config.history.cap.get(), 20);
     assert_eq!(
+        config.history.progress_refresh.get(),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
         config.kafka,
         KafkaSettings {
             bootstrap_servers: "a:9092,b:9093".to_owned(),
@@ -248,6 +255,7 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.streams.buffer, 16);
     assert_eq!(config.streams.max_subscribers, 50);
     assert_eq!(config.streams.keep_alive, Duration::from_secs(20));
+    assert_eq!(config.streams.store_wait.get(), Duration::from_secs(5));
     assert_eq!(
         config.allowed_origins,
         AllowedOrigins::List(vec![HeaderValue::from_static("https://app.example.com")])
@@ -812,7 +820,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 43] = [
+const FIELDS: [(&str, Mutator, &str); 45] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -956,6 +964,11 @@ const FIELDS: [(&str, Mutator, &str); 43] = [
         "STREAM_KEEP_ALIVE",
     ),
     (
+        "CATCH_UP_STORE_WAIT",
+        |a| a.streams.catch_up_store_wait = some("x"),
+        "CATCH_UP_STORE_WAIT",
+    ),
+    (
         "HISTORY_CONSUMER_GROUP",
         |a| a.history.consumer_group = some(""),
         "HISTORY_CONSUMER_GROUP",
@@ -977,6 +990,11 @@ const FIELDS: [(&str, Mutator, &str); 43] = [
     ),
     ("HISTORY_TTL", |a| a.history.ttl = some("x"), "HISTORY_TTL"),
     ("HISTORY_CAP", |a| a.history.cap = some("x"), "HISTORY_CAP"),
+    (
+        "HISTORY_PROGRESS_REFRESH",
+        |a| a.history.progress_refresh = some("x"),
+        "HISTORY_PROGRESS_REFRESH",
+    ),
     (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),
@@ -1023,3 +1041,91 @@ mod origins;
 mod streams;
 mod tracing;
 mod valkey;
+
+/// `CATCH_UP_STORE_WAIT` of `wait` beside `HISTORY_PROGRESS_REFRESH` of `refresh`.
+fn wait_and_refresh(wait: &str, refresh: &str) -> ServeArgs {
+    let mut args = valid();
+    args.streams.catch_up_store_wait = some(wait);
+    args.history.progress_refresh = some(refresh);
+    args
+}
+
+const WAIT_RANGE: &str = "must be a duration from 100ms to 30s";
+
+const WAIT_BELOW_REFRESH: &str = "must be longer than HISTORY_PROGRESS_REFRESH, so that the \
+                                  progress mark can move while a catch-up stream waits for it";
+
+#[test]
+fn the_store_wait_defaults_to_three_seconds_above_the_default_refresh() {
+    let config = Config::from_args(ServeArgs {
+        streams: StreamArgs::default(),
+        history: HistoryArgs::default(),
+        ..valid()
+    })
+    .unwrap();
+
+    assert_eq!(config.streams.store_wait.get(), Duration::from_secs(3));
+    assert!(config.streams.store_wait.get() > config.history.progress_refresh.get());
+}
+
+#[rstest]
+#[case::above_the_minimum("101ms", "100ms", Duration::from_millis(101))]
+#[case::the_maximum("30s", "1s", Duration::from_secs(30))]
+fn a_store_wait_inside_its_range_and_above_the_refresh_is_accepted(
+    #[case] wait: &str,
+    #[case] refresh: &str,
+    #[case] expected: Duration,
+) {
+    let config = Config::from_args(wait_and_refresh(wait, refresh)).unwrap();
+
+    assert_eq!(config.streams.store_wait.get(), expected);
+}
+
+#[rstest]
+#[case::below_the_minimum("99ms")]
+#[case::above_the_maximum("30001ms")]
+#[case::text("soon")]
+fn a_store_wait_outside_its_range_is_refused_with_the_range(#[case] wait: &str) {
+    assert_eq!(
+        problems(wait_and_refresh(wait, "100ms")),
+        [("CATCH_UP_STORE_WAIT", WAIT_RANGE.to_owned())]
+    );
+}
+
+#[rstest]
+#[case::the_minimum_beside_the_least_refresh("100ms", "100ms")]
+#[case::equal("1s", "1s")]
+#[case::below("500ms", "1s")]
+#[case::the_minimum_beside_the_default_refresh("100ms", "1s")]
+#[case::the_default_beside_the_longest_refresh("3s", "10s")]
+fn a_store_wait_not_above_the_refresh_is_refused(#[case] wait: &str, #[case] refresh: &str) {
+    assert_eq!(
+        problems(wait_and_refresh(wait, refresh)),
+        [("CATCH_UP_STORE_WAIT", WAIT_BELOW_REFRESH.to_owned())]
+    );
+}
+
+#[test]
+fn a_store_wait_a_millisecond_above_the_refresh_is_accepted() {
+    assert!(Config::from_args(wait_and_refresh("1001ms", "1s")).is_ok());
+}
+
+#[test]
+fn the_store_wait_rule_is_skipped_when_either_variable_is_invalid() {
+    let unparsable_wait = wait_and_refresh("soon", "1s");
+    let unparsable_refresh = wait_and_refresh("3s", "often");
+
+    assert_eq!(variables(unparsable_wait), ["CATCH_UP_STORE_WAIT"]);
+    assert_eq!(variables(unparsable_refresh), ["HISTORY_PROGRESS_REFRESH"]);
+}
+
+#[test]
+fn an_invalid_store_wait_never_echoes_its_value() {
+    let problems = problems(wait_and_refresh("secret-wait", "1s"));
+
+    assert!(
+        problems
+            .iter()
+            .all(|(_, reason)| !reason.contains("secret"))
+    );
+}

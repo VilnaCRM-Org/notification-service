@@ -5,8 +5,12 @@ use std::sync::OnceLock;
 
 use axum::body::Bytes;
 use axum::extract::ws::Utf8Bytes;
-use event_stream_domain::{EventType, Sequence, StoredEvent};
+use event_stream_domain::{
+    CatchUpCursor, EventType, ReplayedEvent, Scope, ScopeId, Sequence, StoredEvent,
+};
 use serde::Deserialize;
+
+use crate::http::catch_up::Signal;
 
 /// What the WebSocket text holds before the sequence: `{"id":"`.
 const WS_ID: &str = r#"{"id":""#;
@@ -39,6 +43,7 @@ const SSE_END: &str = "\n\n";
 pub struct Frame {
     sequence: Sequence,
     event_type: EventType,
+    user: Option<ScopeId>,
     sse: Bytes,
     json: Utf8Bytes,
     graphql: OnceLock<async_graphql::Value>,
@@ -53,10 +58,131 @@ impl Frame {
         Self {
             sequence: event.sequence,
             event_type: event.event_type.clone(),
+            user: event.scope.user.clone(),
             sse: Bytes::from(sse_block(event)),
             json: Utf8Bytes::from(ws_json(event)),
             graphql: OnceLock::new(),
         }
+    }
+
+    /// The frame of a stored notification that a replay returned, written for the stream of
+    /// `owner`: its event object is `{"id":..,"type":..,"occurredAt":..,"data":<stored
+    /// parameters>,"cursor":..}` (decision D11) and its wire id is the arrival key. A stream whose
+    /// view changed (decision D10) takes it with `with_cursor` false: the last member is left out.
+    #[must_use]
+    pub fn replayed(event: &ReplayedEvent, owner: &ScopeId, with_cursor: bool) -> Self {
+        let cursor = if with_cursor {
+            format!(r#","cursor":"{}""#, event.cursor)
+        } else {
+            String::new()
+        };
+        let json = format!(
+            r#"{{"id":"{}","type":"{}","occurredAt":"{}","data":{}{}}}"#,
+            event.id.hyphenated(),
+            event.event_type.as_str(),
+            event.occurred_at,
+            event.parameters,
+            cursor
+        );
+        Self::encode(&StoredEvent {
+            sequence: event.wire_id,
+            id: event.id,
+            event_type: event.event_type.clone(),
+            scope: Scope::new(Some(owner.clone()), event.project.clone()),
+            json,
+        })
+    }
+
+    /// The frame of a `CatchUp` signal: not an event, so no subscriber shares it; its sequence is
+    /// [`Sequence::SIGNAL`] and its type [`EventType::signal`].
+    #[must_use]
+    pub fn signal(signal: &Signal) -> Self {
+        Self {
+            sequence: Sequence::SIGNAL,
+            event_type: EventType::signal(),
+            user: None,
+            sse: Bytes::from(signal.sse_block()),
+            json: Utf8Bytes::from(signal.ws_text()),
+            graphql: OnceLock::new(),
+        }
+    }
+
+    /// This frame for one connection, with `"cursor":"<cursor>"` as the last member of its event
+    /// object (decision D10). The shared frame stays as it is.
+    #[must_use]
+    pub fn with_cursor(&self, cursor: &CatchUpCursor) -> Self {
+        let member = format!(r#""cursor":"{cursor}""#);
+        let text = String::from_utf8_lossy(self.sse.as_ref());
+        let sse = text
+            .split_once(SSE_DATA)
+            .and_then(|(head, rest)| {
+                let object = rest.strip_suffix(SSE_END)?;
+                Some(format!(
+                    "{head}{SSE_DATA}{}{SSE_END}",
+                    with_member(object, &member)
+                ))
+            })
+            .unwrap_or_else(|| text.to_string());
+        let json = self
+            .json
+            .as_str()
+            .split_once(WS_DATA)
+            .and_then(|(head, rest)| {
+                let object = rest.strip_suffix(WS_END)?;
+                Some(format!(
+                    "{head}{WS_DATA}{}{WS_END}",
+                    with_member(object, &member)
+                ))
+            })
+            .unwrap_or_else(|| self.json.as_str().to_owned());
+        Self {
+            sequence: self.sequence,
+            event_type: self.event_type.clone(),
+            user: self.user.clone(),
+            sse: Bytes::from(sse),
+            json: Utf8Bytes::from(json),
+            graphql: OnceLock::new(),
+        }
+    }
+
+    /// This frame for a connection whose `Last-Event-ID` must not move over it: the SSE block
+    /// without its `id` line (decision D10). The WebSocket text and the GraphQL object keep the
+    /// id, which a client reads as data, and the GraphQL object that was already read is kept
+    /// (it does not depend on the id line). The shared frame stays as it is.
+    #[must_use]
+    pub fn without_id(&self) -> Self {
+        let block = self.sse.as_ref();
+        let sse = block
+            .strip_prefix(SSE_ID.as_bytes())
+            .and_then(|rest| rest.iter().position(|byte| *byte == b'\n'))
+            .map_or_else(
+                || self.sse.clone(),
+                |line| {
+                    self.sse
+                        .slice(SSE_ID.len().saturating_add(line).saturating_add(1)..)
+                },
+            );
+        Self {
+            sequence: self.sequence,
+            event_type: self.event_type.clone(),
+            user: self.user.clone(),
+            sse,
+            json: self.json.clone(),
+            graphql: self.graphql.clone(),
+        }
+    }
+
+    /// True when the SSE block starts with an `id` line, so that a browser's `Last-Event-ID`
+    /// moves to this frame when it is written.
+    #[must_use]
+    pub fn carries_id(&self) -> bool {
+        self.sse.starts_with(SSE_ID.as_bytes())
+    }
+
+    /// The user the event is for, if it names one.
+    #[must_use]
+    pub const fn user(&self) -> Option<&ScopeId> {
+        self.user.as_ref()
     }
 
     /// The wire id of the event.
@@ -112,6 +238,15 @@ struct FrameData {
     /// The event object, its members in the producer's order whatever the features of
     /// `serde_json`.
     data: async_graphql::Value,
+}
+
+/// The compact JSON object `object` with `member` appended before its closing brace.
+fn with_member(object: &str, member: &str) -> String {
+    let Some(open) = object.strip_suffix('}') else {
+        return object.to_owned();
+    };
+    let separator = if open.ends_with('{') { "" } else { "," };
+    format!("{open}{separator}{member}}}")
 }
 
 /// The number of decimal digits of `value`.

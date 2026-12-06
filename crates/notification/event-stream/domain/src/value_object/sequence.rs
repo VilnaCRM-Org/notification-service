@@ -9,6 +9,9 @@ use crate::error::InvalidEvent;
 pub struct Sequence(u64);
 
 impl Sequence {
+    /// The id of a frame that is a signal and no event: 0, below every event id.
+    pub const SIGNAL: Self = Self(0);
+
     /// Accepts any value of 1 or greater.
     ///
     /// # Errors

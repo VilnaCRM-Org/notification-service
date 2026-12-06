@@ -104,10 +104,17 @@ history:
   # before it takes the partitions away, so how long the history consumer waits for a partition after a restart of
   # the broker. Empty leaves the variable unset (10s).
   sessionTimeout: ''
+  # HISTORY_PROGRESS_REFRESH of docs/environment.md (100ms to 10s): how often the history consumer rewrites its unchanged
+  # progress mark in Valkey, which the catch-up of a stream reads. Empty leaves the variable unset (1s).
+  progressRefresh: ''
+  # CATCH_UP_STORE_WAIT of docs/environment.md (100ms to 30s): how long a catch-up stream waits for that progress mark to
+  # reach the position of the node before it replays or reports `behind`. It must be longer than progressRefresh, or the
+  # service refuses to start (exit status 2), so raise it together with progressRefresh. Empty leaves the variable unset (3s).
+  catchUpStoreWait: ''
 
 # Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are
 # strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE, VALKEY_* and
-# HISTORY_*, HISTORY_SESSION_TIMEOUT included) are refused here.
+# HISTORY_* and CATCH_UP_STORE_WAIT, HISTORY_SESSION_TIMEOUT and HISTORY_PROGRESS_REFRESH included) are refused here.
 config:
   LOG_LEVEL: info
   MAX_SUBSCRIBERS: '5000'

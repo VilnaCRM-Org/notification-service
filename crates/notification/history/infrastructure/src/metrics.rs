@@ -1,14 +1,18 @@
 //! The Prometheus adapter of the metrics port: lock-free counters and gauges, rendered in the text
 //! exposition format (version 0.0.4).
 //!
-//! Every series is declared when the registry is built: one per [`SkipReason`] and one per
-//! [`PublishOutcome`]. No series is ever created from a value of a notification, so an owner id, a
-//! type and a parameter are never a label, and the number of series is fixed by the code.
+//! Every series is declared when the registry is built: one per [`SkipReason`], one per
+//! [`PublishOutcome`] and one per value of the catch-up enums. No series is ever created from a
+//! value of a notification, so an owner id, a cursor, a type and a parameter are never a label, and
+//! the number of series is fixed by the code.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use history_domain::{HistoryMetrics, PublishOutcome, SkipReason};
+use history_domain::{
+    CatchUpFrameKind, CatchUpMode, CatchUpResult, CatchUpStreamOutcome, HistoryMetrics,
+    PublishOutcome, SkipReason,
+};
 
 /// The registry of the history: implements [`HistoryMetrics`] and renders what it recorded.
 #[derive(Debug)]
@@ -18,6 +22,9 @@ pub struct PrometheusHistoryMetrics {
     unread_published: BTreeMap<PublishOutcome, AtomicU64>,
     database_up: AtomicBool,
     consumer_lag: AtomicU64,
+    catch_up_requests: BTreeMap<(CatchUpMode, CatchUpResult), AtomicU64>,
+    catch_up_streams: BTreeMap<CatchUpStreamOutcome, AtomicU64>,
+    catch_up_frames: BTreeMap<CatchUpFrameKind, AtomicU64>,
 }
 
 impl Default for PrometheusHistoryMetrics {
@@ -42,6 +49,19 @@ impl PrometheusHistoryMetrics {
                 .collect(),
             database_up: AtomicBool::new(false),
             consumer_lag: AtomicU64::new(0),
+            catch_up_requests: CatchUpMode::ALL
+                .into_iter()
+                .flat_map(|mode| CatchUpResult::ALL.map(|result| (mode, result)))
+                .map(|key| (key, AtomicU64::new(0)))
+                .collect(),
+            catch_up_streams: CatchUpStreamOutcome::ALL
+                .into_iter()
+                .map(|outcome| (outcome, AtomicU64::new(0)))
+                .collect(),
+            catch_up_frames: CatchUpFrameKind::ALL
+                .into_iter()
+                .map(|kind| (kind, AtomicU64::new(0)))
+                .collect(),
         }
     }
 
@@ -63,7 +83,66 @@ impl PrometheusHistoryMetrics {
                 )
             })
             .collect();
-        [self.counters(&skipped, &published), self.gauges()].concat()
+        [
+            self.counters(&skipped, &published),
+            self.catch_up_counters(),
+            self.gauges(),
+        ]
+        .concat()
+    }
+
+    /// The three families of the catch-up (decision D14).
+    fn catch_up_counters(&self) -> String {
+        let requests: Vec<(String, u64)> = self
+            .catch_up_requests
+            .iter()
+            .map(|((mode, result), counter)| {
+                (
+                    format!(
+                        "{{mode=\"{}\",outcome=\"{}\"}}",
+                        mode.label(),
+                        result.label()
+                    ),
+                    load(counter),
+                )
+            })
+            .collect();
+        let streams: Vec<(String, u64)> = self
+            .catch_up_streams
+            .iter()
+            .map(|(outcome, counter)| {
+                (
+                    format!("{{outcome=\"{}\"}}", outcome.label()),
+                    load(counter),
+                )
+            })
+            .collect();
+        let frames: Vec<(String, u64)> = self
+            .catch_up_frames
+            .iter()
+            .map(|(kind, counter)| (format!("{{kind=\"{}\"}}", kind.label()), load(counter)))
+            .collect();
+        [
+            family(
+                "notification_catch_up_requests_total",
+                "Catch-up requests of the history, by mode and outcome.",
+                "counter",
+                &requests,
+            ),
+            family(
+                "notification_catch_up_streams_total",
+                "Catch-up streams that finished their check and replay, by outcome.",
+                "counter",
+                &streams,
+            ),
+            family(
+                "notification_catch_up_frames_total",
+                "Frames the replay of a catch-up stream counted, by kind.",
+                "counter",
+                &frames,
+            ),
+        ]
+        .concat()
     }
 
     fn counters(&self, skipped: &[(String, u64)], published: &[(String, u64)]) -> String {
@@ -155,6 +234,36 @@ impl HistoryMetrics for PrometheusHistoryMetrics {
 
     fn consumer_lag(&self, records: u64) {
         self.consumer_lag.store(records, Ordering::Relaxed);
+    }
+
+    fn catch_up_request(&self, mode: CatchUpMode, result: CatchUpResult) {
+        // Every pair is declared in `new`, so the lookup cannot miss.
+        self.catch_up_requests
+            .get(&(mode, result))
+            .into_iter()
+            .for_each(|counter| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+    }
+
+    fn catch_up_stream(&self, outcome: CatchUpStreamOutcome) {
+        // Every outcome is declared in `new`, so the lookup cannot miss.
+        self.catch_up_streams
+            .get(&outcome)
+            .into_iter()
+            .for_each(|counter| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+    }
+
+    fn catch_up_frames(&self, kind: CatchUpFrameKind, count: u64) {
+        // Every kind is declared in `new`, so the lookup cannot miss.
+        self.catch_up_frames
+            .get(&kind)
+            .into_iter()
+            .for_each(|counter| {
+                counter.fetch_add(count, Ordering::Relaxed);
+            });
     }
 }
 

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use axum::Router;
-use history_domain::{HistoryError, HistoryState, HistoryStatus, NotificationRepository, OwnerId};
+use history_domain::{
+    HistoryError, HistoryMetrics, HistoryState, HistoryStatus, NotificationRepository, OwnerId,
+};
 use test_support::history::{
     FakeNotificationRepository, RecordingHistoryMetrics, RecordingUnreadPublisher,
     ScriptedWarningBound, StaticHistoryStatus,
@@ -22,6 +24,7 @@ pub(crate) const READY: HistoryStatus = HistoryStatus {
 pub(crate) struct Fixture {
     pub(crate) repository: FakeNotificationRepository,
     pub(crate) publisher: RecordingUnreadPublisher,
+    pub(crate) metrics: RecordingHistoryMetrics,
     pub(crate) api: HistoryApi,
 }
 
@@ -30,19 +33,22 @@ pub(crate) fn fixture(status: HistoryStatus) -> Fixture {
     let repository = FakeNotificationRepository::new();
     let publisher = RecordingUnreadPublisher::new();
     let shared: Arc<dyn NotificationRepository> = Arc::new(repository.clone());
+    let metrics = RecordingHistoryMetrics::new();
+    let shared_metrics: Arc<dyn HistoryMetrics> = Arc::new(metrics.clone());
     let notifier = UnreadNotifier::new(
         Arc::clone(&shared),
         Arc::new(publisher.clone()),
-        Arc::new(RecordingHistoryMetrics::new()),
+        Arc::clone(&shared_metrics),
         Arc::new(ScriptedWarningBound::admitting()),
     );
     let api = HistoryApi {
-        operations: Some(HistoryOperations::new(&shared, &notifier)),
+        operations: Some(HistoryOperations::new(&shared, &notifier, &shared_metrics)),
         status: Arc::new(StaticHistoryStatus(status)),
     };
     Fixture {
         repository,
         publisher,
+        metrics,
         api,
     }
 }

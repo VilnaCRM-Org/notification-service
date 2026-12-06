@@ -117,6 +117,7 @@ fn adapters() -> HistoryAdapters {
     HistoryAdapters {
         repository: Arc::new(FakeNotificationRepository::new()),
         publisher: Arc::new(RecordingUnreadPublisher::new()),
+        progress: Arc::new(test_support::history::FakeHistoryProgress::new()),
         source: SourceFactory::new(|| Box::new(ScriptedEventSource::new())),
         metrics: Arc::new(StatusMetrics::new(
             Arc::clone(&health),
@@ -139,6 +140,7 @@ fn a_disabled_history_has_no_operations_no_background_and_a_degraded_status() {
 
     assert!(history.api.operations.is_none());
     assert!(history.background.is_none());
+    assert!(history.catch_up.is_none());
     let status = history.api.status.status();
     assert_eq!(status.state, HistoryState::Degraded);
     assert!(!status.database_reachable);
@@ -151,20 +153,24 @@ fn the_disabled_history_is_the_one_wire_builds_without_adapters() {
 
     assert!(disabled.api.operations.is_none());
     assert!(disabled.background.is_none());
+    assert!(disabled.catch_up.is_none());
 }
 
 #[test]
 fn an_enabled_history_has_operations_and_a_background_that_carry_the_settings() {
     let config = config(HistoryArgs {
         batch_max_records: Some("12".to_owned()),
+        progress_refresh: Some("250ms".to_owned()),
         ..HistoryArgs::default()
     });
 
     let history = wire(Some(adapters()), &config, &clock());
 
     assert!(history.api.operations.is_some());
+    assert!(history.catch_up.is_some());
     let background = history.background.unwrap();
     assert_eq!(background.batch_max, 12);
+    assert_eq!(background.progress_refresh, Duration::from_millis(250));
     assert_eq!(background.retry_delay, Duration::from_secs(3));
     assert_eq!(history.api.status.status().state, HistoryState::Starting);
 }
@@ -179,6 +185,7 @@ fn paid(number: u32) -> SourceRecord {
     );
     SourceRecord {
         value: Some(text.into_bytes()),
+        offset: u64::from(number),
     }
 }
 
@@ -312,6 +319,7 @@ async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
             )
             .into_bytes(),
         ),
+        offset: 0,
     };
 
     let background = wire(Some(adapters), &config, &clock()).background.unwrap();

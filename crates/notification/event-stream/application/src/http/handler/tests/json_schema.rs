@@ -9,7 +9,13 @@ use serde_json::Value;
 /// Whether `schema`, whose `$ref`s point into the components of `document`, admits `value`.
 pub(super) fn admits(document: &Value, schema: &Value, value: &Value) -> bool {
     let schema = resolve(document, schema);
-    type_admits(schema, value)
+    schema["oneOf"].as_array().is_none_or(|alternatives| {
+        alternatives
+            .iter()
+            .filter(|alternative| admits(document, alternative, value))
+            .count()
+            == 1
+    }) && type_admits(schema, value)
         && schema["enum"]
             .as_array()
             .is_none_or(|values| values.contains(value))

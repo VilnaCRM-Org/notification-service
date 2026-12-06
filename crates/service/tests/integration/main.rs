@@ -5,6 +5,8 @@ mod bootstrap;
 #[cfg(test)]
 mod broker;
 #[cfg(test)]
+mod catch_up_stream;
+#[cfg(test)]
 mod check_config;
 #[cfg(test)]
 mod client;
@@ -16,6 +18,8 @@ mod export;
 mod graphql_sse;
 #[cfg(test)]
 mod healthcheck;
+#[cfg(test)]
+mod history_group;
 #[cfg(test)]
 mod history_parity;
 #[cfg(test)]

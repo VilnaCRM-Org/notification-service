@@ -16,6 +16,8 @@ fn notification(parameters: BTreeMap<String, ParameterValue>, at: &str) -> Notif
         occurred_at: OccurredAt::parse(at.to_owned()).unwrap(),
         parameters: Parameters::new(parameters).unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 

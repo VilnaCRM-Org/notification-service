@@ -360,6 +360,14 @@ pub struct StreamArgs {
         hide_env_values = true
     )]
     pub keep_alive: Option<String>,
+    /// How long a catch-up stream waits for the notification store to reach the hub position,
+    /// `100ms` to `30s` (default 3s); it must be above `HISTORY_PROGRESS_REFRESH`.
+    #[arg(
+        long = "catch-up-store-wait",
+        env = "CATCH_UP_STORE_WAIT",
+        hide_env_values = true
+    )]
+    pub catch_up_store_wait: Option<String>,
 }
 
 /// Settings of the notification history. They only matter while `VALKEY_URLS` is set; they are
@@ -403,6 +411,14 @@ pub struct HistoryArgs {
     /// Most notifications an owner keeps, 10 to 100 (default 100).
     #[arg(long = "history-cap", env = "HISTORY_CAP", hide_env_values = true)]
     pub cap: Option<String>,
+    /// How often the history consumer rewrites an unchanged progress mark, `100ms` to `10s`
+    /// (default 1s).
+    #[arg(
+        long = "history-progress-refresh",
+        env = "HISTORY_PROGRESS_REFRESH",
+        hide_env_values = true
+    )]
+    pub progress_refresh: Option<String>,
 }
 
 /// Arguments of `openapi-export` and `graphql-export`.

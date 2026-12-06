@@ -2,7 +2,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use rstest::rstest;
 
-use super::{HistoryCap, HistoryTtl, InvalidSetting};
+use super::{HistoryCap, HistoryTtl, InvalidSetting, ProgressRefresh};
 
 #[rstest]
 #[case(Duration::from_secs(60))]
@@ -88,4 +88,40 @@ fn refuses_other_caps_naming_the_variable(#[case] notifications: u32) {
 fn the_default_cap_is_100() {
     assert_eq!(HistoryCap::default(), HistoryCap::DEFAULT);
     assert_eq!(HistoryCap::DEFAULT.get(), 100);
+}
+
+#[rstest]
+#[case(Duration::from_millis(100))]
+#[case(Duration::from_secs(1))]
+#[case(Duration::from_secs(10))]
+fn accepts_a_progress_refresh_of_100_milliseconds_to_10_seconds(#[case] period: Duration) {
+    assert_eq!(
+        ProgressRefresh::new(period).map(ProgressRefresh::get),
+        Ok(period)
+    );
+}
+
+#[rstest]
+#[case(Duration::ZERO)]
+#[case(Duration::from_millis(99))]
+#[case(Duration::from_millis(10_001))]
+fn refuses_other_progress_refreshes_naming_the_variable(#[case] period: Duration) {
+    let error = ProgressRefresh::new(period).unwrap_err();
+
+    assert_eq!(
+        error,
+        InvalidSetting {
+            variable: "HISTORY_PROGRESS_REFRESH"
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "HISTORY_PROGRESS_REFRESH is outside its bounds"
+    );
+}
+
+#[test]
+fn the_default_progress_refresh_is_one_second() {
+    assert_eq!(ProgressRefresh::default(), ProgressRefresh::DEFAULT);
+    assert_eq!(ProgressRefresh::DEFAULT.get(), Duration::from_secs(1));
 }

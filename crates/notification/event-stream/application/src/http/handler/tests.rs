@@ -35,9 +35,10 @@ use tracing::Level;
 
 use super::MAX_CHUNK_BYTES;
 use crate::catalog::EventCatalog;
+use crate::http::catch_up::Signal;
 use crate::http::dto::{
-    Command, EXAMPLE_CURSOR, EXAMPLE_TYPE, TypesError, parse_cursor, parse_types, read_cursor,
-    types_problem,
+    Command, EXAMPLE_CURSOR, EXAMPLE_SIGNAL, EXAMPLE_TYPE, TypesError, parse_cursor, parse_types,
+    read_cursor, types_problem,
 };
 use crate::http::frame::{Frame, error_json, ws_json};
 use crate::http::hub::{Hub, HubError, HubSettings};
@@ -49,6 +50,7 @@ use crate::status::StatusSource;
 use crate::tail::{EventPublisher as _, TailState, TopicFault};
 use crate::window::Window;
 
+mod catch_up;
 mod json_schema;
 
 const PROBLEM: &str = "application/problem+json";
@@ -130,6 +132,7 @@ fn state_on(
             Arc::<Hub>::clone(&hub),
         )),
         hub,
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: KEEP_ALIVE,
         },
@@ -1968,20 +1971,21 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
             ("userId", "query", false),
             ("projectId", "query", false),
             ("lastEventId", "query", false),
+            ("notificationCursor", "query", false),
             ("Last-Event-ID", "header", false),
         ])
     );
     let responses = &operation["responses"];
     assert_eq!(
         status_codes(operation),
-        ["200", "400", "422", "503", "default"]
+        ["200", "400", "409", "422", "503", "default"]
     );
     let opened = &responses["200"];
     assert_eq!(opened["description"], super::STREAM_OPENED);
     assert_eq!(
         opened["content"],
         json!({"text/event-stream": {
-            "schema": {"$ref": "#/components/schemas/SseFrame"},
+            "schema": {"$ref": "#/components/schemas/SseStreamFrame"},
             "example": {"event": "load.test", "id": "1043", "data": super::EXAMPLE_EVENT},
         }})
     );
@@ -2006,6 +2010,23 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
     assert_eq!(
         responses["422"],
         problem_with_example(super::TYPES_INVALID, &types_problem_example())
+    );
+    assert_eq!(
+        responses["409"],
+        problem_with_example(
+            super::CURSOR_CONFLICT,
+            &json!({
+                "type": "/problems/validation-failed",
+                "title": "Conflict",
+                "status": 409,
+                "detail": "The request failed validation.",
+                "violations": [{
+                    "propertyPath": "userId",
+                    "message": "userId is required with notificationCursor",
+                    "code": "required"
+                }]
+            })
+        )
     );
     assert_eq!(
         responses["503"],
@@ -2036,6 +2057,7 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
             ("userId", "query", false),
             ("projectId", "query", false),
             ("lastEventId", "query", false),
+            ("notificationCursor", "query", false),
             ("Connection", "header", true),
             ("Upgrade", "header", true),
             ("Sec-WebSocket-Version", "header", true),
@@ -2046,7 +2068,7 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
     let responses = &operation["responses"];
     assert_eq!(
         status_codes(operation),
-        ["101", "400", "403", "422", "426", "503", "default"]
+        ["101", "400", "403", "409", "422", "426", "503", "default"]
     );
     assert_eq!(
         responses["101"],
@@ -2092,6 +2114,23 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
     assert_eq!(
         responses["422"],
         problem_with_example(super::TYPES_INVALID, &types_problem_example())
+    );
+    assert_eq!(
+        responses["409"],
+        problem_with_example(
+            super::CURSOR_CONFLICT,
+            &json!({
+                "type": "/problems/validation-failed",
+                "title": "Conflict",
+                "status": 409,
+                "detail": "The request failed validation.",
+                "violations": [{
+                    "propertyPath": "userId",
+                    "message": "userId is required with notificationCursor",
+                    "code": "required"
+                }]
+            })
+        )
     );
     assert_eq!(
         responses["426"],
@@ -2468,11 +2507,58 @@ async fn an_event_frame_of_the_route_matches_the_frame_schema_and_its_data_the_e
 }
 
 #[rstest]
+#[case::live(Signal::Live { retention_gap: false, cursor: event_stream_domain::CatchUpCursor::origin() })]
+#[case::live_with_a_gap(Signal::Live { retention_gap: true, cursor: event_stream_domain::CatchUpCursor::parse("n1.0123456789abcdef.1043").unwrap() })]
+#[case::behind(Signal::Behind { cursor: event_stream_domain::CatchUpCursor::parse("n1.0123456789abcdef.1043").unwrap() })]
+#[case::reset(Signal::Reset)]
+fn every_catch_up_signal_of_the_route_matches_the_stream_frame_schema(#[case] signal: Signal) {
+    let document = document();
+    let frame_schema = json!({"$ref": "#/components/schemas/SseStreamFrame"});
+
+    let fields = frame_fields(&signal.sse_block());
+
+    assert_eq!(fields["event"], "CatchUp");
+    assert!(fields.get("id").is_none());
+    assert!(json_schema::admits(&document, &frame_schema, &fields));
+}
+
+#[test]
+fn the_example_signal_and_an_event_frame_with_a_cursor_match_the_stream_frame_schema() {
+    let document = document();
+    let frame_schema = json!({"$ref": "#/components/schemas/SseStreamFrame"});
+    let signal = json!({"event": "CatchUp", "data": EXAMPLE_SIGNAL});
+    let with_cursor = json!({
+        "id": "1001",
+        "event": "user.created",
+        "data": r#"{"id":"00000000-0000-0000-0000-000000000001","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{},"cursor":"n1.0123456789abcdef.1043"}"#,
+    });
+
+    assert!(json_schema::admits(&document, &frame_schema, &signal));
+    assert!(json_schema::admits(&document, &frame_schema, &with_cursor));
+}
+
+#[rstest]
+#[case::with_an_id(json!({"id": "1", "event": "CatchUp", "data": r#"{"status":"reset"}"#}))]
+#[case::unknown_status(json!({"event": "CatchUp", "data": r#"{"status":"done"}"#}))]
+#[case::live_without_the_gap(json!({"event": "CatchUp", "data": r#"{"status":"live","cursor":"0"}"#}))]
+#[case::reset_with_a_cursor(json!({"event": "CatchUp", "data": r#"{"status":"reset","cursor":"0"}"#}))]
+#[case::behind_with_a_bad_cursor(json!({"event": "CatchUp", "data": r#"{"status":"behind","cursor":"7"}"#}))]
+#[case::no_data(json!({"event": "CatchUp"}))]
+fn a_signal_the_route_never_writes_does_not_match_the_stream_frame_schema(#[case] fields: Value) {
+    let document = document();
+
+    assert!(!json_schema::admits(
+        &document,
+        &json!({"$ref": "#/components/schemas/SseStreamFrame"}),
+        &fields
+    ));
+}
+
+#[rstest]
 #[case::id_zero(json!({"id": "0", "event": "a", "data": event_json(1, "a")}))]
 #[case::id_padded(json!({"id": "01", "event": "a", "data": event_json(1, "a")}))]
 #[case::event_not_a_name(json!({"id": "1", "event": "A", "data": event_json(1, "a")}))]
 #[case::no_event(json!({"id": "1", "data": event_json(1, "a")}))]
-#[case::no_id(json!({"event": "a", "data": event_json(1, "a")}))]
 #[case::no_data(json!({"id": "1", "event": "a"}))]
 #[case::data_not_json(json!({"id": "1", "event": "a", "data": "{"}))]
 #[case::data_without_a_member(json!({"id": "1", "event": "a", "data": r#"{"id":"00000000-0000-0000-0000-000000000001","type":"a","data":1}"#}))]
@@ -2562,6 +2648,11 @@ async fn every_problem_example_is_the_answer_of_its_producer() {
         ),
         (
             "/events/stream",
+            "409",
+            send(three(), "/events/stream?types=a&notificationCursor=0").await,
+        ),
+        (
+            "/events/stream",
             "503",
             send(three(), "/events/stream?types=a").await,
         ),
@@ -2571,6 +2662,15 @@ async fn every_problem_example_is_the_answer_of_its_producer() {
             send_request(
                 node.state.clone(),
                 handshake_with("connection", Some("keep-alive")),
+            )
+            .await,
+        ),
+        (
+            "/events/ws",
+            "409",
+            send_request(
+                three(),
+                handshake("/events/ws?types=a&notificationCursor=0"),
             )
             .await,
         ),
@@ -2865,7 +2965,14 @@ fn the_document_carries_the_event_type_and_the_frame_schemas() {
     let document = document();
 
     let schemas = &document["components"]["schemas"];
-    for name in ["EventStreamStatus", "EventType", "Problem", "SseFrame"] {
+    for name in [
+        "EventStreamStatus",
+        "EventType",
+        "Problem",
+        "SseCatchUpFrame",
+        "SseFrame",
+        "SseStreamFrame",
+    ] {
         assert!(schemas.get(name).is_some(), "{name} is missing");
     }
 }

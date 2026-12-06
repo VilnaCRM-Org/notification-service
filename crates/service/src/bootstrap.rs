@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use event_stream_application::http::EventStreamState;
+use event_stream_application::http::catch_up::CatchUpState;
 use event_stream_application::tail::TailEvents;
 use event_stream_application::{
     EventCatalog, EventPublisher, Hub, HubSettings, ListEventTypesHandler, NoTraceLink,
@@ -29,6 +30,7 @@ use shared_infrastructure::id::UuidV7Generator;
 use tokio::sync::watch;
 
 use crate::background::Background;
+use crate::catch_up::CatchUp;
 use crate::config::{Config, StreamConfig};
 use crate::event_stream_probe::EventStreamProbe;
 use crate::graphql::handler::ExplorerPage;
@@ -250,6 +252,7 @@ fn event_stream(
         subscriptions,
         status,
         hub: Arc::clone(&hub),
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: streams.keep_alive,
         },
@@ -326,11 +329,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
             config.streams.max_subscribers,
         )),
     };
-    let states = States {
-        event_stream: stream.state,
-        history: history.api,
-        metrics,
-    };
+    let states = States::assemble(stream.state, history.catch_up, history.api, metrics);
     let router = assemble_router(states, adapters.probes, probe(), config);
     let mut background = stream.background;
     background.history = history.background;
@@ -342,6 +341,26 @@ struct States {
     event_stream: EventStreamState,
     history: HistoryApi,
     metrics: MetricsState,
+}
+
+impl States {
+    /// The states of the routes; the event stream gets the catch-up of the history, which is
+    /// absent while the history is disabled.
+    fn assemble(
+        event_stream: EventStreamState,
+        catch_up: Option<CatchUp>,
+        history: HistoryApi,
+        metrics: MetricsState,
+    ) -> Self {
+        Self {
+            event_stream: EventStreamState {
+                catch_up: catch_up.map(CatchUpState::from),
+                ..event_stream
+            },
+            history,
+            metrics,
+        }
+    }
 }
 
 /// The health service over `probes` and the probe of the event stream, the `GraphQL` schema and

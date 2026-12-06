@@ -16,6 +16,7 @@ const SESSION: Field = |a, v| a.session_timeout = some(v);
 const TYPES: Field = |a, v| a.types = some(v);
 const TTL: Field = |a, v| a.ttl = some(v);
 const CAP: Field = |a, v| a.cap = some(v);
+const REFRESH: Field = |a, v| a.progress_refresh = some(v);
 
 fn with_history(field: Field, raw: &str) -> ServeArgs {
     let mut args = valid();
@@ -33,6 +34,7 @@ fn the_defaults_are_the_documented_ones() {
     assert!(history.types.is_empty());
     assert_eq!(history.ttl.get(), Duration::from_hours(24));
     assert_eq!(history.cap.get(), 100);
+    assert_eq!(history.progress_refresh.get(), Duration::from_secs(1));
 }
 
 #[test]
@@ -121,6 +123,24 @@ fn the_cap_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
 #[case::ttl_below(TTL, "59s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
 #[case::ttl_above(TTL, "168h1s", "HISTORY_TTL", "must be a duration from 1m to 168h")]
 #[case::ttl_text(TTL, "soon", "HISTORY_TTL", "must be a duration from 1m to 168h")]
+#[case::refresh_below(
+    REFRESH,
+    "99ms",
+    "HISTORY_PROGRESS_REFRESH",
+    "must be a duration from 100ms to 10s"
+)]
+#[case::refresh_above(
+    REFRESH,
+    "10001ms",
+    "HISTORY_PROGRESS_REFRESH",
+    "must be a duration from 100ms to 10s"
+)]
+#[case::refresh_text(
+    REFRESH,
+    "soon",
+    "HISTORY_PROGRESS_REFRESH",
+    "must be a duration from 100ms to 10s"
+)]
 #[case::cap_below(CAP, "9", "HISTORY_CAP", "must be an integer from 10 to 100")]
 #[case::cap_above(CAP, "101", "HISTORY_CAP", "must be an integer from 10 to 100")]
 #[case::cap_text(CAP, "all", "HISTORY_CAP", "must be an integer from 10 to 100")]
@@ -212,6 +232,7 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
         types: some("Bad"),
         ttl: some("0"),
         cap: some("0"),
+        progress_refresh: some("0"),
     };
 
     assert_eq!(
@@ -223,6 +244,20 @@ fn every_problem_of_the_history_is_reported_in_one_run_in_the_order_of_the_table
             "HISTORY_EVENT_TYPES",
             "HISTORY_TTL",
             "HISTORY_CAP",
+            "HISTORY_PROGRESS_REFRESH",
         ]
     );
+}
+
+#[rstest]
+#[case::low("100ms", Duration::from_millis(100))]
+#[case::default("1s", Duration::from_secs(1))]
+#[case::high("10s", Duration::from_secs(10))]
+fn the_progress_refresh_accepts_its_bounds(#[case] raw: &str, #[case] expected: Duration) {
+    let mut args = with_history(REFRESH, raw);
+    // The store wait must stay above the refresh, so the longest refresh needs the longest wait.
+    args.streams.catch_up_store_wait = some("30s");
+    let config = Config::from_args(args).unwrap();
+
+    assert_eq!(config.history.progress_refresh.get(), expected);
 }

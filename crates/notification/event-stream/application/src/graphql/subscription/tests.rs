@@ -53,7 +53,7 @@ const MAX_COMPLEXITY: usize = 1_000;
 const EVENT_JSON: &str = r#"{"id":"0192f3a0-7b1c-7d2e-8f3a-4b5c6d7e8f90","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{"name":"x"}}"#;
 
 /// The `Event` type and the `JSON` scalar as the sorted SDL of FR-1 prints them.
-const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame."
+const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor`, one event has the type `CatchUp` (never an event type): after the missed notifications, with the data `{\"status\":\"live\",\"retentionGap\":false,\"cursor\":\"...\"}` (`retentionGap` is true when a notification the client has not seen was removed), or, when the store is behind, with the data `{\"status\":\"behind\",\"cursor\":\"...\"}`. Its `id` is the id of the last event written, the floor of the connection or `0`, and a client may send it back as `lastEventId` or `Last-Event-ID`: a catch-up reconnect repeats at worst and never drops a stored notification because of it."
 type Event {
   "The event object the producer wrote: envelope id, type, occurredAt and data."
   data: JSON!
@@ -262,9 +262,15 @@ async fn every_object_of_a_frame_resolves_the_one_shared_value() {
     let first = EventObject::from(Arc::clone(&frame));
     let second = EventObject::from(Arc::clone(&frame));
 
-    assert!(std::ptr::eq(first.frame.graphql_data(), read));
-    assert!(std::ptr::eq(second.frame.graphql_data(), read));
+    for object in [first, second] {
+        assert!(matches!(
+            &object.0,
+            super::Source::Frame(shared) if std::ptr::eq(shared.graphql_data(), read)
+        ));
+    }
 }
+
+mod catch_up;
 
 // ---- the Event type in a schema ----
 
@@ -368,8 +374,8 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first."
-  events(lastEventId: String, projectId: String, types: [String!]!, userId: String): Event!
+  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the live part starts after the replay boundary: the events at or below it that the history does not keep are not replayed, so a client that needs them subscribes without notificationCursor; the id is a floor of the live events only while the stream is behind, and when it is above the replay boundary the live events between the boundary and the id may repeat, which the envelope id removes; the id 0 sets no floor); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor."
+  events(lastEventId: String, notificationCursor: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 "#;
 
@@ -593,6 +599,7 @@ fn state_of(
             Arc::<Hub>::clone(hub),
         )),
         hub: Arc::clone(hub),
+        catch_up: None,
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },

@@ -21,6 +21,8 @@ fn notification() -> Notification {
         occurred_at: OccurredAt::parse("2026-11-14T10:00:00Z".to_owned()).unwrap(),
         parameters: Parameters::new(members).unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 

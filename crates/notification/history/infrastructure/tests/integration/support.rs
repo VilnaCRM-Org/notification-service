@@ -37,6 +37,8 @@ pub(crate) fn notification(owner_name: &str, number: u128, at: &str) -> Notifica
         )]))
         .unwrap(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 
@@ -255,6 +257,64 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// Writes `committed` in a transaction that is committed and then `aborted` in one that is
+    /// aborted, both to partition 0 through a transactional producer, so that the last offsets of
+    /// the topic are a commit marker, an aborted record and an abort marker.
+    pub(crate) async fn produce_transactions(&self, committed: &[String], aborted: &[String]) {
+        let producer = bounded(
+            self.kafka
+                .producer()
+                .linger(Duration::ZERO)
+                .transaction_timeout(Duration::from_secs(60))
+                .delivery_timeout(Duration::from_secs(45))
+                .build_transactional(self.name.as_str()),
+        )
+        .await
+        .unwrap();
+        for (values, commit) in [(committed, true), (aborted, false)] {
+            producer.begin().unwrap();
+            for value in values {
+                let record =
+                    Record::new(self.name.as_str(), value.clone().into_bytes()).partition(0);
+                assert_eq!(bounded(producer.send(record)).await.unwrap().partition, 0);
+            }
+            if commit {
+                bounded(producer.commit()).await.unwrap();
+            } else {
+                bounded(producer.abort()).await.unwrap();
+            }
+        }
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
+    /// The end of partition 0 once no transaction is open: the last stable offset, which is the
+    /// next offset after the last marker. A transaction's commit or abort returns before the
+    /// broker has written its marker, so the last stable offset is read until it equals the high
+    /// watermark; the wait ends at the limit of [`bounded`], never on a sleep that guesses.
+    pub(crate) async fn tail(&self) -> u64 {
+        loop {
+            let stable = self.end_offset(true).await;
+            if stable == self.end_offset(false).await {
+                return stable;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The end of partition 0 as the broker reports it, to the last stable offset or to the
+    /// high watermark.
+    async fn end_offset(&self, read_committed: bool) -> u64 {
+        let partition = krafka::admin::TopicPartition::new(self.name.as_str(), 0);
+        let listed = bounded(self.kafka.admin().list_offsets(
+            [(partition.clone(), krafka::admin::OffsetSpec::Latest)],
+            krafka::admin::ListOffsetsOptions::default().read_committed(read_committed),
+        ))
+        .await
+        .unwrap();
+        u64::try_from(listed[&partition].clone().unwrap().offset).unwrap()
+    }
+
     /// The values of the first `count` records of partition 0, read without a group.
     pub(crate) async fn read(&self, count: usize) -> Vec<String> {
         let consumer = bounded(self.kafka.consumer_without_group().build())
@@ -366,4 +426,40 @@ pub(crate) fn valkey_repository(
         Arc::new(metrics.clone()),
     );
     (repository, metrics, clock)
+}
+
+/// [`valkey_repository`] whose epoch candidate is always `epoch`.
+pub(crate) fn valkey_repository_with_epoch(
+    urls: &[String],
+    ttl: Duration,
+    cap: u32,
+    epoch: history_domain::Epoch,
+) -> (ValkeyNotificationRepository, SettableClock) {
+    let link = ValkeyLink::new(urls, Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    let clock = SettableClock::at(valkey_now());
+    let repository = ValkeyNotificationRepository::new(
+        link,
+        ttl,
+        cap,
+        Arc::new(clock.clone()),
+        Arc::new(RecordingHistoryMetrics::new()),
+    )
+    .with_epochs(Arc::new(move || epoch));
+    (repository, clock)
+}
+
+/// [`notification`] that arrived under the Kafka id `key` and, when `project` is given, belongs to
+/// that project.
+pub(crate) fn keyed(
+    owner_name: &str,
+    number: u128,
+    at: &str,
+    key: u64,
+    project: Option<&str>,
+) -> Notification {
+    Notification {
+        event_id: Some(key),
+        project_id: project.map(owner),
+        ..notification(owner_name, number, at)
+    }
 }

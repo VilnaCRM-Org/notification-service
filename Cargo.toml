@@ -96,7 +96,7 @@ tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 utoipa = { version = "6.0.0", features = ["axum_extras", "uuid", "yaml"] }
 utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0.2", features = ["vendored"] }
-uuid = { version = "1.29.2", default-features = false, features = ["std"] }
+uuid = { version = "1.29.2", default-features = false, features = ["std", "v4"] }
 validator = { version = "0.21.0", features = ["derive"] }
 
 # Tests
