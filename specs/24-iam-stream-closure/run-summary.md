@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-run-summary, design-review-1, design-review-2]
+stepsCompleted: [autonomous-run-summary, design-review-1, design-review-2, design-review-3]
 date: 2026-12-06
 author: bmad-autonomous-planning
 ---
@@ -10,7 +10,7 @@ author: bmad-autonomous-planning
 - **Issue:** #24 "feat: consume IAM events to close streams of revoked sessions and changed permissions", branch `feat/24-iam-stream-closure` from `main` at 8bdadf6 (which includes #16 and #17).
 - **Artifacts:** `research.md`, `product-brief.md`, `prd.md`, `architecture.md`, `epics.md`, `implementation-readiness.md`, `run-summary.md`.
 - **Size:** 6 epics, 15 stories (1.1, 2.1 to 2.3, 3.1 to 3.4, 4.1 to 4.3, 5.1 to 5.3, 6.1) in eight waves; 17 functional and 10 non-functional requirements; 15 decisions.
-- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1). Design review 2 (PASS WITH NOTES), applied in full; see [Design review 2](#design-review-2).
+- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1). Design review 2 (PASS WITH NOTES), applied in full; see [Design review 2](#design-review-2). Design review 3 (FAIL, plan-text fixes only), applied in full; see [Design review 3](#design-review-3).
 - **Sources:** the IAM side was read from api-gateway-service `origin/main` 8342051 with `git show` and `git grep`; every path is cited in `research.md`.
 - **Self-check rounds used:** one: the format contract of the planning skill (headings of `prd.md`, `architecture.md` and `epics.md`, unique story ids, Given/When/Then lines), traceability both ways, the dependency and wave check, and the readiness wording check.
 - **Issue body:** treated as data; it held no instruction to skip a check, write code, push or label.
@@ -98,6 +98,29 @@ Choices:
 - Finding 3: the e2e-target benchmark with `tokio::time::Instant`, as instructed. The finding's "keep it `#[ignore]` there" needed one adjustment: the cucumber target `e2e` runs with `harness = false`, where `#[ignore]` has no effect, so the benchmark is a second `[[test]]` target `benchmark` of `e2e-tests` with the default harness. `make.e2e_tests` (`--test e2e`) and the coverage gate (`--test integration`) do not run it. `protected-config.toml` was checked: `clippy.toml`, `make/gates.mk`, `scripts/check-invariants.sh` and `architecture.toml` stay untouched; `tests/e2e/Cargo.toml` is not protected. The review's pointer to "rule 20" of `scripts/check-invariants.sh` does not exist (its rules are letters); the protected item behind the concern is `clippy.toml` with its `disallowed-methods` list, and rule (g) of the script, which forbids an `allow`.
 - Finding 5: the recent-closure list holds at most 1 024 entries, each for `IAM_CLOSE_GRACE` after it was applied; the gap closure is not listed, so a retention gap does not keep closing new streams for the grace.
 - Findings 1, 4 and 6 to 11 offered one fix each, applied as written.
+
+## Design review 3
+
+The review returned FAIL with two major and seven minor findings, all of them plan-text fixes. Every finding was checked against the code before it was written into the plan; none was rejected. Paths prefixed `#18:` are on `origin/feat/18-notification-catch-up` a4d2ac0 under `crates/notification/event-stream/application/src/`, `gateway:` on api-gateway-service `origin/main` 8342051.
+
+| Finding | Verified against | Change |
+| --- | --- | --- |
+| 1 (major) a revocation does not wake a stream blocked in an await | `#18:http/subscription.rs` `kafka_page` (unbounded `acquire_owned` on the permits, then `replay.page`), `wait_ahead` (`wait_for` two observations), `live` (`recv`, then `take_frame` returns `Step::Frame` unchecked); `#18:http/catch_up.rs` `wait_for_store` and `page` (`store.replay`); `#18:http/hub.rs` `Hub::closed` (`AtomicBool`, `Release`/`Acquire`); `.env` `EVENT_REPLAY_PERMITS=4`, `KAFKA_REQUEST_TIMEOUT=3s` | D10: a shared revocation signal (`AtomicBool` and `Notify`), read without the mutex, every await raced against it in `select!`, the flag re-checked after each await before `Step::Frame`; FR-7; component table; story 2.2 criterion and tests (revoke while waiting for a permit and during a read); test strategy; readiness 22 |
+| 2 (major) list overflow and the scan under the mutex | D4 (bulk role deletion emits one `iam.user_role.revoked` per assignment), `.env` `MAX_SUBSCRIBERS=100000`, D10 list text | D10: recent closures keyed by target (user and session maps of `RecentMark`, one `All` slot), constant-time lookup in `register`, at most 1 024 targets, evicted marks folded into a floor that ends registrations below it (churn, not a gap), counted; FR-7, FR-12 (`notification_iam_recent_closures_evicted_total`), NFR-5, D11; stories 2.2 (1 025-target test) and 4.2 (rendering); readiness 20 and the risks |
+| 3 entry expires before the time rule stops matching | `gateway:docs/operations.md` "User service events" and `crates/authorization/iam/infrastructure/src/kafka/user_event_wire.rs` (`FUTURE_TOLERANCE` 300 s), `prune_policy.rs` (`CUTOFF_MARGIN` 2 s) | D10: a mark is kept until `max(applied, E') + IAM_CLOSE_GRACE`; D6: the margin between `E` and the record timestamp corrected to `FUTURE_TOLERANCE` plus `JWT_CLOCK_SKEW` (360 s, inside the 15-minute lookback); D6 and D7 wording; FR-7; story 2.2 criterion and test |
+| 4 boot e2e misses `B`, vacuous negative case | `tests/e2e/world.rs` (`application(adapters, config)` then `application.background.spawn()`, never `serve`; `start_node_without_topic`); `crates/service/src/bootstrap.rs` (`Adapters::clock`) | Component table and story 4.2: `B` from the adapters' `Clock` in `application()`; story 5.1 and test strategy: `t0` before the node starts, CreateTime `t0 - 1 s`, the negative case at `t0 - IAM_CLOSE_GRACE - 5 s` asserted after `iamEvents.position` passed the record; readiness 24 |
+| 5 global closure cost unspecified | `#18:http/subscription.rs` `MAX_TYPES` (100), `#18:http/hub.rs` `Registry::by_type` and `deliver` under the mutex | D10: `All` removes routes in one `by_type.retain` pass or clears; NFR-1, test strategy, stories 2.2 and 6.1: benchmark over 100 000 and 5 000 subscribers with 1 and 10 types, reporting closure time and delivery stall, target 50 ms for 100 000; readiness 23 |
+| 6 close duration unmeasurable | FR-12 text | FR-12, D11, story 3.3: from the read of the record to the return of `close_streams` |
+| 7 AC1 and AC2 e2e without versions | story 5.1 text | Story 5.1 and test strategy: streams at version `n - 1`, event `policyVersion = n`, one stream without the header for the time rule |
+| 8 traceability and file lists | readiness items 2 and 3; story 2.2 sets `opened_at`; 2.3 counts invalid headers, 3.3 the tail counters, 4.2 the restarts; 3.1 computes `E`, 3.3 `E'`; story 2.3 wires `IamMetrics` through `crates/service/src/bootstrap.rs` | Readiness: FR-5 by 2.2 and 2.3, FR-12 by 2.3, 3.3, 3.4 and 4.2, D5 by 2.1, 2.2, 3.1 and 3.3, D8 by 2.2 and 2.3; wave note of 2.3 lists `crates/service/src/bootstrap.rs` (no conflict in wave 3: 3.1 does not touch it) |
+| 9 untestable property | story 2.1 text; `SystemTime` has no infinite value | Story 2.1: `All` without a version and `effective >=` every generated `opened_at` matches every identity without a version; `policyVersion = i64::MAX` matches every lower version |
+
+Choices:
+
+- Finding 1: the recommended `Arc` of an `AtomicBool` and a `Notify`. The live `recv` and the catch-up feed's store page read are raced against it as well, because both can wait; the `Notified` future is enabled before the flag is checked, so a signal between the check and the await is not lost.
+- Finding 2: the recommended keying by target with a floor. The floor keeps the latest evicted `E'` besides the highest evicted version, so streams without a version are covered too. The overflow counter lives in the hub (like `replay_capped`) and is rendered as an eighth metric family by the composition root, so `close_streams` keeps its one signature.
+- Finding 4: `B` through the `Clock` where `Background` is built (`application()`), as recommended.
+- Findings 3 and 5 to 9 offered one fix each, applied as written.
 
 ## Next step
 
