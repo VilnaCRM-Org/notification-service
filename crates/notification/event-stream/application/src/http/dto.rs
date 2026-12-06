@@ -493,10 +493,10 @@ const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
     `lastEventId`; it wins over a valid `lastEventId`, and a malformed `lastEventId` beside it \
     is still the 400 problem of `lastEventId`. A browser `EventSource` sends it by itself when it \
-    reconnects. With a `notificationCursor` it is a floor of the live frames only while the stream is \
-    `behind`, and on a stream that goes `live` the frames between the replay boundary and an id \
-    above it may repeat, as `lastEventId` describes. Any other value, a value that is not visible ASCII text included, is the 400 \
-    problem.";
+    reconnects. With a `notificationCursor` it is a floor of the live frames only while the \
+    stream is `behind`, and on a stream that goes `live` the frames between the replay boundary \
+    and an id above it may repeat, as `lastEventId` describes. Any other value, a value that is \
+    not visible ASCII text included, is the 400 problem.";
 
 /// The description of the `Connection` handshake header.
 const CONNECTION_TEXT: &str = "Must hold `upgrade` in any letter case, as `Upgrade` \
