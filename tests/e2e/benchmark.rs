@@ -9,6 +9,13 @@
 //!
 //! It asserts nothing, runs neither in CI nor in the coverage run, and measures with
 //! `tokio::time::Instant`. The target is 50 ms of closure time for 100 000 subscribers.
+//!
+//! Every subscriber stays armed and in the route map while the closure runs: each queue is larger
+//! than the events delivered during a run, so no subscriber falls behind and no route is removed
+//! before the closure. In the `partial` runs one subscriber in ten carries the policy version of
+//! the closure and survives it, so the closure takes the single `retain` pass over every route
+//! while a delivery waits for the mutex; in the `all` runs every subscriber ends and the indices
+//! are cleared.
 
 #[cfg(test)]
 mod hub_closure {
@@ -25,8 +32,14 @@ mod hub_closure {
     use test_support::fixture::stored_event;
     use tokio::time::Instant;
 
-    /// The subscribers each run registers, with the types each of them holds.
+    /// The subscribers each run registers and the types each holds.
     const RUNS: [(usize, usize); 4] = [(100_000, 1), (100_000, 10), (5_000, 1), (5_000, 10)];
+
+    /// The frames each queue holds: more than the events one run delivers (`EVENT_BUDGET`).
+    const BUFFER: usize = 1_024;
+
+    /// The most events one run delivers, so that no queue (nobody reads them) ever fills.
+    const EVENT_BUDGET: u64 = 900;
 
     fn types(count: usize) -> std::collections::BTreeSet<EventType> {
         (0..count)
@@ -34,56 +47,69 @@ mod hub_closure {
             .collect()
     }
 
-    /// Registers `subscribers` connections of `held` types each, all with policy version 1.
+    /// Registers `subscribers` connections of `held` types each with policy version 1, except
+    /// every tenth one when `survivors` is set, which carries version 2 and survives the closure.
     fn register(
         hub: &Arc<Hub>,
-        clock: &SettableClock,
         subscribers: usize,
         held: usize,
+        survivors: bool,
     ) -> Vec<Subscriber> {
         let types = types(held);
         (0..subscribers)
-            .map(|_| {
-                let identity =
-                    StreamIdentity::new(None, None, Some(PolicyVersion::from_i64(1).unwrap()));
-                hub.register(&types, &Scope::default(), identity, clock)
-                    .unwrap()
+            .map(|index| {
+                let version = if survivors && index % 10 == 0 { 2 } else { 1 };
+                let identity = StreamIdentity::new(
+                    None,
+                    None,
+                    Some(PolicyVersion::from_i64(version).unwrap()),
+                );
+                hub.register(&types, &Scope::default(), identity).unwrap()
             })
             .collect()
     }
 
-    /// Delivers events of the first type until `stop`; returns the longest one `deliver` took.
-    fn deliver_until(hub: &Hub, stop: &AtomicBool) -> Duration {
+    /// Delivers events of the first type, at most `EVENT_BUDGET`, until `stop`; returns the longest
+    /// one `deliver` took and how many subscribers fell behind.
+    fn deliver_until(hub: &Hub, stop: &AtomicBool) -> (Duration, usize) {
         let mut longest = Duration::ZERO;
+        let mut behind = 0_usize;
         let mut sequence = 1_u64;
         while !stop.load(Ordering::Acquire) {
+            if sequence > EVENT_BUDGET {
+                std::thread::yield_now();
+                continue;
+            }
             let event = stored_event(sequence, "bench.t0", r#"{"n":1}"#);
             let started = Instant::now();
-            hub.deliver(&event);
+            if let Some(delivery) = hub.deliver(&event) {
+                behind = behind.saturating_add(delivery.behind);
+            }
             longest = longest.max(started.elapsed());
             sequence = sequence.saturating_add(1);
         }
-        longest
+        (longest, behind)
     }
 
-    async fn run(subscribers: usize, held: usize) {
+    async fn run(subscribers: usize, held: usize, survivors: bool) {
         let clock = SettableClock::at(SystemTime::UNIX_EPOCH);
-        let hub = Hub::with_clock(
+        let hub = Hub::with_metrics(
             HubSettings {
                 max_subscribers: subscribers,
-                buffer: 1,
+                buffer: BUFFER,
             },
             Arc::new(test_support::metrics::RecordingMetrics::new()),
-            Arc::new(clock.clone()),
+            Arc::new(clock),
         );
         hub.start(Cursor::new(0));
-        let streams = register(&hub, &clock, subscribers, held);
+        let streams = register(&hub, subscribers, held, survivors);
         let stop = Arc::new(AtomicBool::new(false));
         let delivering = {
             let (hub, stop) = (Arc::clone(&hub), Arc::clone(&stop));
             tokio::task::spawn_blocking(move || deliver_until(&hub, &stop))
         };
         tokio::time::sleep(Duration::from_millis(50)).await;
+        let types_before = hub.type_count();
         let closure = Closure::new(
             ClosureTarget::All,
             SystemTime::UNIX_EPOCH,
@@ -96,9 +122,10 @@ mod hub_closure {
         );
         let elapsed = started.elapsed();
         stop.store(true, Ordering::Release);
-        let stall = delivering.await.unwrap();
+        let (stall, behind) = delivering.await.unwrap();
+        let share = if survivors { "partial" } else { "all" };
         println!(
-            "{subscribers} subscribers, {held} types each: closed {ended} in {elapsed:?}, longest delivery {stall:?}"
+            "{subscribers} subscribers, {held} types each, {share}: {types_before} types routed before, closed {ended} in {elapsed:?}, longest delivery {stall:?}, {behind} fell behind"
         );
         drop(streams);
     }
@@ -107,7 +134,8 @@ mod hub_closure {
     #[ignore = "benchmark: run by hand, see the module documentation"]
     async fn a_global_closure_over_many_subscribers() {
         for (subscribers, held) in RUNS {
-            run(subscribers, held).await;
+            run(subscribers, held, true).await;
+            run(subscribers, held, false).await;
         }
     }
 }
