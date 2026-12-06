@@ -147,7 +147,8 @@ impl Frame {
 
     /// This frame for a connection whose `Last-Event-ID` must not move over it: the SSE block
     /// without its `id` line (decision D10). The WebSocket text and the GraphQL object keep the
-    /// id, which a client reads as data. The shared frame stays as it is.
+    /// id, which a client reads as data, and the GraphQL object that was already read is kept
+    /// (it does not depend on the id line). The shared frame stays as it is.
     #[must_use]
     pub fn without_id(&self) -> Self {
         let block = self.sse.as_ref();
@@ -167,7 +168,7 @@ impl Frame {
             user: self.user.clone(),
             sse,
             json: self.json.clone(),
-            graphql: OnceLock::new(),
+            graphql: self.graphql.clone(),
         }
     }
 

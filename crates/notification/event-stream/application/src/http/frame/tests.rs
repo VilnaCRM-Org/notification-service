@@ -390,6 +390,16 @@ fn a_replayed_frame_of_a_changed_view_has_no_cursor_member() {
 }
 
 #[test]
+fn a_frame_without_its_id_keeps_the_graphql_data_that_was_already_read() {
+    let frame = Frame::encode(&stored_event(1_043, "user.created", EVENT_JSON));
+    let shared = frame.graphql_data().clone();
+
+    let bare = frame.without_id();
+
+    assert_eq!(bare.graphql.get(), Some(&shared), "no second parse");
+}
+
+#[test]
 fn a_frame_without_its_id_keeps_everything_else() {
     let frame = Frame::encode(&stored_event(1_043, "user.created", EVENT_JSON));
 
