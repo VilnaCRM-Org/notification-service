@@ -123,6 +123,79 @@ async fn last_event_id_does_not_drop_a_notification_after_the_cursor_from_the_re
     assert_eq!(data_of(&written[4])["cursor"], cursor_of(9));
 }
 
+// The events 1_001 to 1_006 of a node at 1_000, of which 1_001, 1_004 and 1_006 are stored
+// notifications of `u1`: the others are an event of another type for the owner (1_002), an
+// unscoped event of a kept type (1_003) and an unscoped event of the other type (1_005).
+fn mixed_events(node: &Node, store: &FakeOwnerNotifications) {
+    node.pass(&scoped(1_001, "order.paid", Some("u1"), None));
+    node.pass(&scoped(1_002, "user.created", Some("u1"), None));
+    node.pass(&scoped(1_003, "order.paid", None, None));
+    node.pass(&scoped(1_004, "order.paid", Some("u1"), None));
+    node.pass(&scoped(1_005, "user.created", None, None));
+    node.pass(&scoped(1_006, "order.paid", Some("u1"), None));
+    for key in [1_001, 1_004, 1_006] {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    store.set_mark(Some(Cursor::new(1_006)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_last_event_id_below_the_replay_bound_delivers_the_events_that_are_not_stored_notifications()
+ {
+    // R7-1: the stream has two types, `user.created` is not kept by the store. The browser holds
+    // the id 1_000 only: the replay writes the stored notifications 1_001, 1_004 and 1_006, and
+    // the live part, which resumes after the id, writes 1_002, 1_003 and 1_005 and none of the
+    // notifications again.
+    let store = store_of([]);
+    let node = catching(1_000, &store);
+    mixed_events(&node, &store);
+    let uri = "/events/stream?types=order.paid,user.created&userId=u1&notificationCursor=0";
+
+    let (_head, mut body) = open(node.state.clone(), get_after(uri, "1000")).await;
+    let written = blocks(&mut body, 7).await;
+    node.pass(&scoped(1_007, "order.paid", Some("u1"), None));
+    let next = blocks(&mut body, 1).await;
+
+    let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
+    assert_eq!(
+        ids,
+        [
+            Some("1001"),
+            Some("1004"),
+            Some("1006"),
+            None,
+            Some("1002"),
+            Some("1003"),
+            Some("1005"),
+        ]
+    );
+    assert_eq!(data_of(&written[3])["status"], "live");
+    assert_eq!(data_of(&written[3])["cursor"], cursor_of(1_006));
+    assert_eq!(id_of(&next[0]), Some("1007"));
+    assert_eq!(data_of(&next[0])["cursor"], cursor_of(1_007));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_last_event_id_below_the_window_follows_the_rules_of_a_resume_and_writes_no_notification_twice()
+ {
+    // The id 500 is below the window of the node and the empty topic cannot serve the resume: as
+    // for a stream without a notification cursor the stream ends. The stored notifications were
+    // written once by the replay, before the signal, and the client resumes from the cursor of
+    // the signal.
+    let store = store_of([]);
+    let node = catching(1_000, &store);
+    mixed_events(&node, &store);
+    let uri = "/events/stream?types=order.paid,user.created&userId=u1&notificationCursor=0";
+
+    let (_head, mut body) = open(node.state.clone(), get_after(uri, "500")).await;
+    let written = blocks(&mut body, 4).await;
+
+    let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
+    assert_eq!(ids, [Some("1001"), Some("1004"), Some("1006"), None]);
+    assert_eq!(data_of(&written[3])["cursor"], cursor_of(1_006));
+    assert_eq!(chunk(&mut body).await, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_malformed_last_event_id_is_still_the_400_problem() {
     let node = catching(1_000, &store_of([]));

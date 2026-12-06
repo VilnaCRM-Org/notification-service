@@ -1054,6 +1054,224 @@ async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_keeps_the_replay_
     assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 0);
 }
 
+// ----- a floor below the bound: the live part resumes after the floor ------------------------------
+
+/// A request for the types `order.paid` and `user.created` of the owner `u1`.
+fn mixed_request(cursor: CatchUpCursor, floor: u64) -> CatchUpRequest {
+    let mut mixed = request(cursor, floor, None);
+    mixed.types.push(event_type("user.created"));
+    mixed
+}
+
+// The events 1_001 to 1_006 of a node at 1_000: stored notifications of the owner (1_001, 1_004,
+// 1_006), an event of another type for the owner (1_002), an unscoped event of a kept type
+// (1_003) and an unscoped event of the other type (1_005).
+fn mixed_events(h: &Harness) {
+    h.live(1_001);
+    h.node.pass_scoped(1_002, "user.created", Some("u1"), None);
+    h.node.pass_scoped(1_003, "order.paid", None, None);
+    h.live(1_004);
+    h.node.pass_scoped(1_005, "user.created", None, None);
+    h.live(1_006);
+    h.store_keys([1_001, 1_004, 1_006]);
+    h.store.set_mark(Some(Cursor::new(1_006)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_floor_below_the_bound_resumes_the_events_that_are_not_stored_and_writes_no_notification_twice()
+ {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_000),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut feed).await;
+    h.live(1_007);
+    let live = take(&mut feed, 4).await;
+
+    let mut expected = frames([1_001, 1_004, 1_006]);
+    expected.push(format!("live:false:{}", cursor_text(1_006)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_002, 1_003, 1_005, 1_007]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_floor_inside_the_events_resumes_after_the_floor_and_a_notification_it_repeats_is_written_once()
+ {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(cursor_at(1_001), 1_003),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut feed).await;
+    h.live(1_007);
+    let live = take(&mut feed, 2).await;
+
+    let mut expected = frames([1_004, 1_006]);
+    expected.push(format!("live:false:{}", cursor_text(1_006)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_005, 1_007]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_live_frames_after_the_bound_keep_their_cursors_when_the_floor_was_below_it() {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_000),
+        Duration::from_millis(200),
+    );
+    until_signal(&mut feed).await;
+    take(&mut feed, 3).await;
+    h.live(1_007);
+
+    let written = typed_frames_until(&mut feed, 1_007).await;
+
+    assert_eq!(written, [("1007".to_owned(), true, true)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_try_next_leaves_out_the_notifications_the_replay_wrote() {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_000),
+        Duration::from_millis(200),
+    );
+    until_signal(&mut feed).await;
+    // The first live step reads the window into the pending frames of the subscription.
+    let mut ready = Vec::new();
+    for _step in 0..8 {
+        match step_of(&mut feed).await {
+            FeedStep::Item(item) => {
+                ready.push(describe(&item));
+                break;
+            }
+            FeedStep::Idle | FeedStep::End(_) => {}
+        }
+    }
+    while let Some(item) = feed.try_next() {
+        ready.push(describe(&item));
+    }
+
+    assert_eq!(ready, frames([1_002, 1_003, 1_005]));
+    assert!(feed.try_next().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_step_leaves_out_the_notifications_the_replay_wrote() {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_003),
+        Duration::from_millis(200),
+    );
+    until_signal(&mut feed).await;
+
+    h.live(1_007);
+    let mut written = Vec::new();
+    for _step in 0..16 {
+        if let FeedStep::Item(item) = live_step_of(&mut feed).await {
+            written.push(describe(&item));
+            if written.len() == 2 {
+                break;
+            }
+        }
+    }
+
+    // The frames 1_004 and 1_006 are notifications of the owner at or below the bound.
+    assert_eq!(written, frames([1_005, 1_007]));
+}
+
+#[rstest]
+#[case::no_floor(0)]
+#[case::floor_at_the_bound(1_006)]
+#[case::floor_above_the_bound(1_100)]
+#[tokio::test(start_paused = true)]
+async fn without_a_floor_below_the_bound_the_live_part_starts_after_the_bound(#[case] floor: u64) {
+    let h = harness(1_000);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), floor),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut feed).await;
+    h.live(1_101);
+    h.live(1_102);
+    let live = take(&mut feed, 1).await;
+
+    let mut expected = frames([1_001, 1_004, 1_006]);
+    expected.push(format!("live:false:{}", cursor_text(1_006)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_101]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_floor_below_the_window_without_a_permit_resumes_after_the_bound() {
+    // The floor needs Kafka and no permit is free: the stream resumes after the bound and writes
+    // the events of `(floor, bound]` that are not stored notifications never (the normal rule of a
+    // resume); the stored notifications were written by the replay.
+    let settings = ReplaySettings {
+        permits: 0,
+        ..REPLAY
+    };
+    let h = harness_with(1_000, 3, settings);
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_001),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut feed).await;
+    h.live(1_007);
+    let live = take(&mut feed, 1).await;
+
+    let mut expected = frames([1_001, 1_004, 1_006]);
+    expected.push(format!("live:false:{}", cursor_text(1_006)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_007]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_floor_below_a_log_start_that_moved_skips_and_loses_no_notification() {
+    // The events 1_001 to 1_006 are outside the window of 3 and the log of the topic starts at
+    // 1_004: the resume at the floor 1_001 skips, so the frames after the skip have no id; every
+    // stored notification was written by the replay and none is written twice.
+    let records = (1_004..=1_006).map(kafka_record).collect();
+    let topic = StaticTopic::new(records, Cursor::new(1_003), Cursor::new(1_006));
+    let h = harness_over(1_000, 3, REPLAY, HUB, Arc::new(topic));
+    mixed_events(&h);
+    let mut feed = h.feed_for(
+        mixed_request(CatchUpCursor::origin(), 1_001),
+        Duration::from_millis(200),
+    );
+
+    let items = until_signal(&mut feed).await;
+    h.live(1_007);
+    let written = typed_frames_until(&mut feed, 1_007).await;
+
+    let mut expected = frames([1_001, 1_004, 1_006]);
+    expected.push(format!("live:false:{}", cursor_text(1_006)));
+    assert_eq!(items, expected);
+    assert!(feed.subscription().skipped());
+    let ids: Vec<&str> = written.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert!(
+        !ids.contains(&"1004") && !ids.contains(&"1006"),
+        "no stored notification is written twice: {ids:?}"
+    );
+    assert!(
+        written
+            .iter()
+            .all(|(_, cursor, id_line)| !cursor && !id_line),
+        "{written:?}"
+    );
+}
+
 // ----- a subscription that skips events ------------------------------------------------------------
 
 /// The record of the event `id` of the owner `u1` and the type `order.paid`, at offset `id - 1`.
