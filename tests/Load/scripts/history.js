@@ -87,6 +87,11 @@ const skippedOperations = new Counter('history_operations_skipped');
 // A mutation that the service applied (204, or `true`), tagged with its `op`; a threshold requires more than 0 per op,
 // so an endpoint that answered 404 for ids that exist cannot pass on not-found answers alone.
 const mutationApplied = new Counter('history_mutation_applied');
+// The catch-up streams that signalled `live` or `behind`, tagged with their `op`. A stream that is behind is correct, but a
+// run in which no stream signals `live` (a progress mark that is never written or always expired) must fail, so a threshold
+// requires `history_catch_up_stream_live` above 0 per profile, and the behind streams are counted to be visible.
+const streamLive = new Counter('history_catch_up_stream_live');
+const streamBehind = new Counter('history_catch_up_stream_behind');
 
 const utils = new Utils();
 const scenarioUtils = new ScenarioUtils(utils, scenarioName);
@@ -124,6 +129,7 @@ function addOperationThresholds(thresholds) {
     idOperations.forEach(op => {
       thresholds[`history_mutation_applied{op:${op},test_type:${profile}}`] = ['count>0'];
     });
+    thresholds[`history_catch_up_stream_live{op:${streamOp},test_type:${profile}}`] = ['count>0'];
   });
 }
 
@@ -424,7 +430,10 @@ function verifyCatchUpStream(res) {
     /event: CatchUp\ndata: \{"status":"behind","cursor":"(0|n1\.[0-9a-f]{16}\.\d+)"\}\n\n/.test(
       body
     );
-  // A store that is behind (the consumer lags by more than the store wait) writes no replay: the stream is correct.
+  // A store that is behind (the consumer lags by more than the store wait) writes no replay: the stream is correct, but it
+  // is counted apart, and the threshold of `history_catch_up_stream_live` fails a run in which no stream ever catches up.
+  streamLive.add(live ? 1 : 0, { op: streamOp });
+  streamBehind.add(behind ? 1 : 0, { op: streamOp });
   verify(res, streamOp, 'stream replays notifications with a cursor', () => {
     return behind || (signal > 0 && body.slice(0, signal).includes('"cursor":"n1.'));
   });
@@ -663,6 +672,8 @@ export function handleSummary(data) {
     'history_mark_read_not_found',
     'history_state_changed',
     'history_operations_skipped',
+    'history_catch_up_stream_live',
+    'history_catch_up_stream_behind',
   ].forEach(name => {
     lines.push(`${name}: ${data.metrics[name] ? data.metrics[name].values.count : 0}`);
   });
