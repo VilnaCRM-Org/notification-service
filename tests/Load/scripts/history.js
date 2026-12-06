@@ -417,7 +417,7 @@ function openCatchUpStream() {
 
 /**
  * The checks of the stream: the body holds notification frames that carry a cursor, then the `CatchUp` signal with the
- * status `live` and a cursor, and no signal comes before the first frame.
+ * status `live` (or `behind`, which is counted apart) and a cursor, and no signal comes before the first frame.
  */
 function verifyCatchUpStream(res) {
   const body = typeof res.body === 'string' ? res.body : '';

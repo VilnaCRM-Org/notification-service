@@ -303,7 +303,7 @@ As a CRM frontend, I want to open the SSE or WebSocket stream with my notificati
 - **Given** a stream that signalled `behind`, skipped events or changed its view, **When** it writes the next SSE frames, **Then** they have no `id:` line (the `Last-Event-ID` of a browser stays at the last frame written in order), and a stream that is complete keeps the `id:` line of every frame; the OpenAPI frame schema does not require `id`.
 - **Given** a store that is down, **When** the stream opens, **Then** SSE ends without a frame and WebSocket closes with 1011 while a plain stream on the same node still delivers and `GET /api/health` is ready.
 - **Given** a catch-up stream and a plain stream of the same owner, **When** a live notification is produced, **Then** the plain stream's frame is byte for byte what #16 writes and the catch-up stream's frame is the same with the `cursor` member.
-- **Given** the contract snapshots, **When** the parameter is added to both routes, **Then** both snapshots are regenerated and `make.openapi_diff` reports no breaking change.
+- **Given** the contract snapshots, **When** the parameter is added to both routes, **Then** both snapshots are regenerated and `make.openapi_diff` reports only the approved breaking changes (the `oneOf` of the 200 body and `SseFrame.id` no longer `required`, label `approved-breaking-change`).
 
 **Depends on:** 4.4
 

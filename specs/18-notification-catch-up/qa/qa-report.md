@@ -841,7 +841,171 @@ Resolution after round 5 (review 6, the FR/NFR gate and the same branch): QA-R5-
   - **Behaviour now.** As at 47aa064: the live part starts after `B`, which review 7 and QA round 6 found loss-free for stored notifications. The guarantee of a catch-up connection covers the stored notifications only; the events at or below `B` that the history does not keep are not replayed, and a client that needs them uses a separate stream without `notificationCursor`. Documented in `docs/streaming-protocol.md`, ADR 0031, D8, D10, FR-21, NFR-12, the `lastEventId` texts of the contract and the GraphQL `events` description.
   - **Review 8 findings 5 and 6.** The route descriptions carry the catch-up qualifier, and `lastEventId=0` is documented as no floor.
   - **Tests.** The R7-1 tests were removed with the revert. TC-SSE-16 and TC-WS-10 now pin the limit (a mixed-type connection with an id below the bound: the stored notifications all delivered, the live part after the bound, the non-stored events of `(L, B]` not replayed).
-  - **QA-R7** was stopped: the code under test was being reverted. A new QA round runs on the reverted code.
-- **R7-2 to R7-6** (the same text in other places, the `Event` description, the `floor_dropped` code docs, the stale test-strategy line; the rewind change for a high floor (R7-6) went away with the revert): documented in 77c9b65 and in the spec commit that follows it.
+  - **QA-R7** was stopped while the code was being reverted; it was run again on the reverted head 87b52b4 and is recorded as round 7 below.
+- **R7-2 to R7-6** (the same text in other places, the `Event` description, the `floor_dropped` code docs, the stale test-strategy line; the rewind change for a high floor (R7-6) still applies at the reverted head, which resumes at `rewind(B)`, so the live frames in `(B, L]` may repeat; it is documented again in D8 and in the protocol): documented in 77c9b65 and in the spec commit that follows it.
 
 **Status after the fixes:** QA-R6-1 and QA-R6-2 are closed; R7-1 is superseded by the documented limit (review 8); no defect of round 6 is open.
+
+## Round 7 (QA-R7)
+
+**Head:** 87b52b4. The binary was rebuilt at 87b52b4 (`cargo build --bin service`).
+
+**Changes under test (47aa064..87b52b4):**
+- The non-test code diff is description text only: OpenAPI, SDL and metric doc strings. The catch-up code is the same as at 47aa064.
+- New documentation: on a catch-up connection, only stored notifications are replayed; the non-stored events at or below the replay boundary B are not.
+- Two new tests pin that limit:
+  - `catch_up::a_mixed_type_connection_with_an_id_below_the_bound_...`;
+  - `ws::a_mixed_type_connection_with_an_id_below_the_bound_...`.
+- New in the docs: the `connectCatchUp` page recipe, the answer to QA-R6-2.
+
+**Environment:** the f17 compose stack. Debug nodes at 87b52b4, all in group `qa18-A`:
+- A, `:8191`, with `CORS_ALLOWED_ORIGINS=https://app.example.com`;
+- B, `:8192`;
+- C, `:8194`, with `VALKEY_URLS=`;
+- E, `:8291`;
+- F, `:8292`, with `SUBSCRIBER_BUFFER=4` and `EVENT_REPLAY_MAX_EVENTS=5`;
+- G, `:8293`, with `SUBSCRIBER_BUFFER=4` and a 5-event / 2 MiB window;
+- the #17 pod on `:8193` for the rolling-deploy scripts;
+- H, `:8295`, for k6: `HISTORY_EVENT_TYPES=load.test:owner`, in its own group.
+
+The clients and the drop methods are the same as in round 6. New in this round:
+- a literal Node 22 implementation of the `connectCatchUp` recipe (`recipe.mjs`);
+- a mixed-type limit script (`t_r7lim.py`).
+
+### Cases
+| Area | Checks | Pass | Fail |
+|---|---|---|---|
+| QA-R5-1 re-run (`t_r5other`, GraphQL POST and WS after `behind`) | 2 | 2 | 0 |
+| `behind`, then drop and reconnect (SSE, GET, WS, POST, WS-track, POST-track) | 53 | 53 | 0 |
+| Cap skip on node F (6 variants) | 53 | 53 | 0 |
+| Log-start skip on node G (6 variants) | 53 | 53 | 0 |
+| SIGKILL and restart of node E (6 variants) | 47 | 47 | 0 |
+| Contiguous reconnect (6 variants) | 47 | 47 | 0 |
+| Documented limit, mixed types, live on SSE and WS, with the workaround | 32 | 30 | 2 (harness) |
+| `connectCatchUp` recipe followed literally (5 scenarios, plus `behind` without a drop) | 40 | 38 | 2 (1 harness, 1 QA-R7-1) |
+| Regression, rounds 1-5 (36 scripts) | 640 | 615 | 25 (12 by design under D10, 13 harness or environment) |
+| **Total** | **967** | **938** | **29** |
+
+**Matrix (255 checks: 0 loss, 0 in-connection duplicates).** The cells check the same properties as round 6:
+- nothing is lost;
+- there is no duplicate in a connection;
+- `Event.id` strictly increases;
+- repeats across connections are removable by the envelope id;
+- the `behind` and `live` cursors are correct, and each connection has exactly one signal;
+- replayed frames carry cursors;
+- no cursor appears past a hole (`chk_cursor`: 12 runs, bad 0).
+
+Two cells failed on the first run and passed when re-run:
+- R6-BEHIND-POST-TRACK-01: the precondition was not met, because the progress-key delete loop did not make connection 1 `behind`.
+- R6-RESTART-SSE-02/07: E was the active history consumer, so killing it let the progress mark lapse and the reconnect got `behind`. A `behind` connection replays nothing (by design). The `EventSource` page of the harness does not retry the catch-up as rule 4 asks.
+
+**Repeats across connections** (repeated frames / owner frames):
+
+| Scenario | SSE | GET | WS | POST | WS-track | POST-track | Recipe (new) |
+|---|---|---|---|---|---|---|---|
+| `behind` | 3/10 | 3/10 | 3/10 | 3/10 | 3/10 | 3/10 | 3/10 |
+| Cap skip | 8/19 | 7/18 | 8/19 | 7/18 | 1/12 | 2/13 | 3/14 |
+| Log-start skip | 8/19 | 7/18 | 8/19 | 7/18 | 1/12 | 1/12 | 1/12 |
+| Restart | 4/12 | 4/12 | 4/12 | 4/12 | 0/8 | 0/8 | 3/11 |
+| Contiguous | 4/9 | 4/9 | 4/9 | 4/9 | 0/5 | 0/5 | 0/5 |
+
+The recipe brings the SSE repeats close to the cursor-tracking clients, so QA-R6-2 is addressed.
+
+**Documented limit (`t_r7lim.py`, node B):**
+- **Setup:** `types=order.paid,crm.broadcast`, where `order.paid` is a history type. Connection 1 ends at L.
+- **While the client is away:**
+  - S1, S2, S3: stored notifications;
+  - N1: `crm.broadcast` for the owner;
+  - N2: `order.paid` with no `userId`;
+  - N3: `crm.broadcast` with no `userId`;
+  - N5: `order.paid` for the owner with an `occurredAt` of 2 days ago, which the history refuses.
+- **Reconnect** with `lastEventId=L` (L < B), with the tracked cursor and with the stale cursor. On both SSE and WS:
+  - every stored notification after the cursor is replayed once, in order;
+  - one `live` signal carries the cursor of the last replayed notification;
+  - the live part starts above the bound (every live id > `position`);
+  - N1, N2, N3 and N5 are not replayed.
+- **Workaround:** a plain stream without `notificationCursor` and with `lastEventId=L`.
+  - With `types=order.paid,crm.broadcast` it gets S1, N1, N2, N3, N5, S2 and S3 in id order.
+  - With `types=crm.broadcast` only, it gets N1 and N3. N2 and N5 are of a kept type, so this stream does not get them (see QA-R7-4).
+- **Harness rows (2):** R7-LIM-SSE/WS-03stale. The expected list left out P1track. It was stored during the earlier track run, so the stale reconnect replays it correctly.
+
+**Regression:**
+- **By design under D10 (12, the same as round 6):** TC-SSE-05, TC-SSE-05b, TC-WS-06 ×2, TC-MET-05, X4-03, TC-EXP-04, R5-1-BEH-SSE-10, R5-1-BEH-GQL-10, R5-1-RST-SSE-02, R5-1-RST-GQL-02, R5-2-GET-07.
+- **Harness or environment (13):**
+  - Same as round 6: R4-X, R3-GQL, R3-Q, TC-WS-07, X5-01r, TC-FI-12c.
+  - R3-ST OPTIONS ×2: node A ran with CORS from the start, so the CORS layer answers OPTIONS with 200. The foreign origin gets no `Access-Control-Allow-Origin`, and node B, without CORS, gives the expected 405.
+  - TC-ROLL-01/02b/03/04/07: a new pod owned the partition in the mixed group. `nh` index keys exist, so the old-pod-writer precondition was not met. TC-ROLL-01 also counts 6 items, because `s_p0` now runs before `t_rest`.
+- **Re-run and passed:**
+  - R5-1-BEH-SSE-01..03: the `behind` precondition was not met on the first run.
+  - R5-2-GET-08: timing within the 5 s window; it passed 2 of 2 re-runs.
+
+### Gates (`make -o ensure-deps`)
+- validate-contract-snapshots: pass.
+- validate-openapi-spec: pass.
+- openapi-diff: exit 2, the same as rounds 5 and 6: only the approved `response-body-wrapped-in-one-of`, plus the `nextCursor` pattern warning.
+- schemathesis-validate against node A: 589/589.
+- unit-tests: 4698/4698. That is +1, the new `catch_up` test.
+- integration-tests: 366/366. That is +1, the new `ws` test.
+- e2e-tests: 12 features, 94 scenarios, 780 steps.
+- tests-with-coverage: 5064 tests, lines and functions 100%.
+- mutation-tests-diff `base_ref=47aa064`, run after `target/llvm-cov-target` was removed: "No mutants to filter". The diff is description strings and tests only.
+- **k6 `history` smoke:** node H, the publisher loop in `f17-kafka-1`, and `grafana/k6:2.3.0` with `--network host`.
+  - No threshold was crossed.
+  - 3489 checks passed, 0 failed.
+  - `history_catch_up_stream_live` = 6 and `history_catch_up_stream_behind` = 0.
+  - `dropped_iterations` = 0.
+
+### Docs review: following the recipes literally
+- In every measured drop scenario, no stored notification was lost by the recipe page (`connectCatchUp`), the WS client (stale and track), the graphql-sse-style POST client (stale) or the urql-style POST client (track).
+- The one gap is QA-R7-1: after a `behind` signal the recipe page never shows the notifications it missed until a later error happens to reconnect it. They stay in the store, and the kept cursor replays them on that next connection, so they are delayed, not lost.
+
+### Defects
+**QA-R7-1 (Minor, docs): the `connectCatchUp` recipe does not retry the catch-up after `behind`.**
+- **Where:** `docs/streaming-protocol.md` §Reconnecting, the `CatchUp` listener of `connectCatchUp`. It handles `reset` and the cursor, and nothing else.
+- **Reproduce:** `t_r7stay.py`.
+  1. Store miss0..2 after C0.
+  2. Delete the progress key for 1.5 s.
+  3. Open the recipe page with C0; it gets `behind`.
+  4. Let the mark recover and publish live0..1.
+  5. Wait 30 s.
+- **Observed:** one connection that got only live0 and live1. miss0..2 are never shown.
+- **Expected:** rule 4 of §Catching up a notification client says: "retry the catch-up with back-off".
+- **Fix:** on `status === 'behind'`, close the source and call `connectCatchUp` after the growing delay. The cursor is already kept.
+
+**QA-R7-2 (Minor, contract text): the `Last-Event-ID` text says the id is "the floor of the live part".**
+- **Where:**
+  - the new `CURSOR_HEADER_TEXT` in `crates/notification/event-stream/application/src/http/dto.rs`, about line 488;
+  - the two `Last-Event-ID` parameters in `.github/openapi-spec/spec.yaml`.
+- **Problem:** on a catch-up connection that goes `live`, `resume()` rewinds to the replay bound and does not look at the floor (`http/catch_up.rs:537`). Only `behind()` applies it (`catch_up.rs:564`). The protocol doc says the same: "The id only matters when the stream is `behind`". The `lastEventId` text says "the live part starts after the replay boundary".
+- **Effect:** with L above B (the history or the node is behind the id the client holds), the live part writes frames at or below L. These are repeats, not loss.
+- **Fix:** say "after `behind`, the floor of the live part".
+- Found by code review; not reproduced live.
+
+**QA-R7-3 (Minor, docs): the general guarantees do not mention the limit.**
+- **Where:**
+  - §Delivery guarantee, "At least once": "Every retained event of the subscription's types with an id above the cursor is delivered...";
+  - §Events, ids and cursors, the Cursor paragraph;
+  - §The cursor of a GraphQL subscription: "receives every retained event of its types with an id above `c` ... with no gap".
+- **Problem:** the catch-up exceptions there mention only repeats or ids at or below the cursor. None says that non-stored events at or below B are not delivered. This is the same class as QA-R6-1.
+- **Fix:** add a pointer to "The limit of a catch-up connection".
+
+**QA-R7-4 (Trivial, docs): the wording of the workaround.**
+- **Where:** the limit paragraph says "opens a second stream of those types without `notificationCursor`".
+- **Problem:** "those types" reads as the non-history types. Measured: a second stream of `crm.broadcast` alone misses N2 and N5, which are `order.paid` events (a kept type) without a user, or refused by the history. The same paragraph lists both kinds as not replayed.
+- **Fix:** say the second stream holds every type of the view, the kept types included, and the client removes repeats by the envelope id.
+
+**QA-R7-5 (Trivial, docs hardening): `connectCatchUp`'s `onerror` has no guard.**
+- **Observed:** Node 22's undici `EventSource` fires `error` twice for a failed connect: with `readyState` 0, then 2 after `close()`. Each call schedules a reconnect, so during the E restart the recipe opened 4 parallel sources, and post0 arrived 4 times.
+  - Seen in R7-RESTART-RECIPE-04, recorded as harness.
+  - Nothing was lost.
+  - Browsers fire `error` once by the spec.
+- **Fix:** `source.onerror = null` (or a flag) before the reconnect is scheduled, as the minimal client guards with `readyState`.
+
+**Status:** no Blocker and no Major, and no service defect. The catch-up behaviour at 87b52b4 matches round 6: 0 loss and 0 in-connection duplicates on 255 checks. QA-R6-1 is fixed in OpenAPI and the SDL (see QA-R7-2 and QA-R7-3 for what remains). QA-R6-2 is addressed by the recipe (see QA-R7-1).
+
+**Resolution of the round-7 defects (documentation and contract text only, no runtime change):**
+- **QA-R7-1:** the `connectCatchUp` recipe closes the source on `behind` and connects again after the growing delay, keeping its cursor.
+- **QA-R7-2:** the `Last-Event-ID`, `lastEventId`, SDL `events` and `SseFrame.id` texts say that the id is a floor of the live part only when the stream is `behind`, and that the live part repeats `(B, L]` when the id is above the bound; the snapshots are regenerated.
+- **QA-R7-3:** the At-least-once bullet, the Cursor paragraph and the GraphQL cursor section point to "The limit of a catch-up connection".
+- **QA-R7-4:** the workaround stream holds every type of the view, the kept types included, and the client removes repeats by the envelope `id`.
+- **QA-R7-5:** the recipe clears `onerror` before it schedules a reconnect.

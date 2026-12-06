@@ -1,6 +1,6 @@
 # Test strategy: notification catch-up (issue #18)
 
-Scope: branch `feat/18-notification-catch-up`, rounds 1 to 5 of the QA pass (the heads are `082682e`, `3b3d65f`, `58b73c9`, `a4d2ac0` and `fb423ea`; each round of the [QA report](qa-report.md) names its own), against the plan in `prd.md` (FR-1 to FR-25, NFR-1 to NFR-14), `architecture.md` (D1 to D19) and the acceptance criteria of `epics.md` (AC1 to AC7 of the issue). Companion documents: [test plan](test-plan.md), [test cases](test-cases.md), [QA report](qa-report.md).
+Scope: branch `feat/18-notification-catch-up`, rounds 1 to 7 of the QA pass (the heads are `082682e`, `3b3d65f`, `58b73c9`, `a4d2ac0`, `fb423ea`, `47aa064` and `87b52b4`; each round of the [QA report](qa-report.md) names its own), against the plan in `prd.md` (FR-1 to FR-25, NFR-1 to NFR-14), `architecture.md` (D1 to D19) and the acceptance criteria of `epics.md` (AC1 to AC7 of the issue). Companion documents: [test plan](test-plan.md), [test cases](test-cases.md), [QA report](qa-report.md).
 
 ## Quality risks the strategy targets
 

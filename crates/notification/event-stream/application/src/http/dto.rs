@@ -392,12 +392,14 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one stream strictly increase and have gaps; the replay of a catch-up \
-    stream (`notificationCursor`) is the exception: it may write ids at or below the cursor of the \
-    request, and the live part that follows starts after the replay boundary. The \
-    `id` line is absent from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a \
-    skip of events or a change of the view, so that the id a client holds never claims a frame that \
-    was not written in order; a client keeps the last id it received and resumes with it.";
+    every node. The ids of one connection strictly increase and have gaps. On a catch-up \
+    connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or \
+    `lastEventId` the client sent, because the replay ignores it; when that id is above the \
+    replay boundary the live part writes again the events between the boundary and the id, which \
+    repeats and never loses. The `id` line is absent from a frame of a catch-up stream written \
+    after a `behind` signal, a skip of events or a change of the view, so that the id a client \
+    holds never claims a frame that was not written in order; a client keeps the last id it \
+    received and resumes with it.";
 
 /// The `Sec-WebSocket-Key` of the examples: sixteen zero bytes in base64.
 const EXAMPLE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
@@ -462,7 +464,10 @@ const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last 
     cursor whatever the id is, so a frame at or below the id may repeat, and the live part starts \
     after the replay boundary: the events at or below it that the history does not keep are not \
     replayed, so a client that needs them opens a stream without `notificationCursor`. The id `0` \
-    sets no floor, as no id. A browser \
+    sets no floor, as no id. With a `notificationCursor` the id is a floor of the live frames only \
+    while the stream is `behind`; on a stream that goes `live` the live part resumes after the \
+    replay boundary, so when the id is above the boundary the frames between the boundary and the \
+    id repeat, which the envelope `id` removes, and none is lost. A browser \
     `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, \
     also beside a valid `Last-Event-ID` header.";
 
@@ -488,8 +493,9 @@ const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
     `lastEventId`; it wins over a valid `lastEventId`, and a malformed `lastEventId` beside it \
     is still the 400 problem of `lastEventId`. A browser `EventSource` sends it by itself when it \
-    reconnects. With a `notificationCursor` it is the floor of the live part, as `lastEventId` \
-    describes. Any other value, a value that is not visible ASCII text included, is the 400 \
+    reconnects. With a `notificationCursor` it is a floor of the live frames only while the stream is \
+    `behind`, and on a stream that goes `live` the frames between the replay boundary and an id \
+    above it may repeat, as `lastEventId` describes. Any other value, a value that is not visible ASCII text included, is the 400 \
     problem.";
 
 /// The description of the `Connection` handshake header.

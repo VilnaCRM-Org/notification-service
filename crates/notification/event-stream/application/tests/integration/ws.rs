@@ -497,6 +497,13 @@ async fn a_mixed_type_connection_with_an_id_below_the_bound_replays_the_stored_n
 
     assert_eq!(status, 101);
     assert_eq!(ids_of(&written), ["901", "904", "906", "catchUp"]);
+    let signal: Value = serde_json::from_str(&written[3]).unwrap();
+    assert_eq!(signal["catchUp"]["status"], "live");
+    assert!(
+        signal["catchUp"]["cursor"]
+            .as_str()
+            .is_some_and(|cursor| cursor.starts_with("n1.") && cursor.ends_with(".906"))
+    );
     assert_eq!(id_of(&live), 907);
 }
 
