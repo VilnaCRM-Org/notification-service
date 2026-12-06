@@ -11,11 +11,17 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use event_stream_domain::{EventType, ReadOperation, StreamMetrics, Transport};
+use event_stream_domain::{
+    EventType, IamClosureReason, IamHeader, IamMetrics, IamOutcome, ReadOperation, StreamMetrics,
+    Transport,
+};
+
+use self::iam::IamRegistry;
 
 pub use self::exposition::{CONTENT_TYPE, Exposition, Kind};
 
 mod exposition;
+mod iam;
 
 /// The label value of every event type that is not in the catalog.
 pub const OTHER_TYPE: &str = "(other)";
@@ -174,6 +180,7 @@ pub struct PrometheusMetrics {
     read_errors: Counters<ReadOperation>,
     connections: BTreeMap<Transport, AtomicI64>,
     replays_waiting: AtomicI64,
+    iam: IamRegistry,
 }
 
 impl PrometheusMetrics {
@@ -195,6 +202,7 @@ impl PrometheusMetrics {
                 .map(|transport| (transport, AtomicI64::new(0)))
                 .collect(),
             replays_waiting: AtomicI64::new(0),
+            iam: IamRegistry::new(),
         }
     }
 
@@ -249,6 +257,7 @@ impl PrometheusMetrics {
                 .map(|(operation, count)| (operation.label(), count.load(Ordering::Relaxed))),
         );
         self.write_gauges(out);
+        self.iam.write(out);
     }
 
     fn write_rejected(&self, out: &mut Exposition) {
@@ -360,6 +369,36 @@ impl StreamMetrics for PrometheusMetrics {
 
     fn replay_dequeued(&self) {
         self.replays_waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IamMetrics for PrometheusMetrics {
+    fn iam_event(&self, outcome: IamOutcome) {
+        self.iam.iam_event(outcome);
+    }
+
+    fn iam_streams_closed(&self, reason: IamClosureReason, count: usize) {
+        self.iam.iam_streams_closed(reason, count);
+    }
+
+    fn iam_tail_up(&self, up: bool) {
+        self.iam.iam_tail_up(up);
+    }
+
+    fn iam_lag(&self, records: u64) {
+        self.iam.iam_lag(records);
+    }
+
+    fn iam_close_duration(&self, elapsed: Duration) {
+        self.iam.iam_close_duration(elapsed);
+    }
+
+    fn iam_restarted(&self) {
+        self.iam.iam_restarted();
+    }
+
+    fn iam_header_invalid(&self, header: IamHeader) {
+        self.iam.iam_header_invalid(header);
     }
 }
 

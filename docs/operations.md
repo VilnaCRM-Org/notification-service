@@ -412,6 +412,13 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_kafka_read_errors_total` | counter | `operation` (`metadata`, `watermarks`, `fetch`, `seek`, `replay`) | failed reads of the topic |
 | `notification_replay_queue_depth` | gauge | none | replays waiting for one of the `EVENT_REPLAY_PERMITS` permits to read Kafka |
 | `notification_replays_capped_total` | counter | none | replays that started at the replay floor (`replayCapped`) |
+| `notification_iam_events_in_total` | counter | `outcome` (`applied`, `ignored`, `rejected`) | records of the IAM topic the tail handled |
+| `notification_iam_streams_closed_total` | counter | `reason` (`session`, `user`, `global`, `gap`) | streams closed by a record of the IAM topic |
+| `notification_iam_events_tail_up` | gauge | none | 1 while the IAM tail is reading its topic, 0 otherwise |
+| `notification_iam_events_lag` | gauge | none | records between the IAM tail and the end of its topic |
+| `notification_iam_close_duration_seconds` | histogram | `le` | time from the read of an IAM record to the return of the closing call for it, with the buckets of the fan-out histogram |
+| `notification_iam_events_restarts_total` | counter | none | restarts of the IAM task after a panic |
+| `notification_iam_identity_headers_invalid_total` | counter | `header` (`subject`, `subject_kind`, `session`, `policy_version`) | identity headers that were present but not valid |
 | `notification_tail_lag_offsets` | gauge | none | offsets between the position of the tail and the end of the topic at its last watermark read; absent before the first read |
 | `notification_tail_lag_seconds` | gauge | none | seconds since the tail was last at the end of the topic, read when the route is scraped; a tail that hangs makes it grow, and readiness fails when it passes `EVENT_TAIL_STALE_AFTER` |
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
