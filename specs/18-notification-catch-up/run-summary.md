@@ -38,7 +38,7 @@ Taken in iteration 3 (items N1 to N5 of the second review):
 
 Taken in iteration 4 (items X1 and X2 of the third review):
 
-12. X1 on REST and GraphQL an absent `projectId` means every project (view `all`); `withoutProject=true` is the user-only view of a stream without `projectId`; both together are the 422 `conflict` (D6, D11, 2.10, 3.1).
+12. X1 on REST and GraphQL an absent `projectId` means every project (view `all`); `withoutProject=true` is the user-only view of a stream without `projectId`; both together are the 422 `conflict` (superseded 2026-12-06: 409) (D6, D11, 2.10, 3.1).
 13. X2 on GraphQL the `behind` signal is an `Event` of type `CatchUp` with `data` `{"status":"behind","cursor":..}` and an `id` that is the last written wire id, the decimal of `L`, or `"0"` (D11, 4.6).
 14. Adopted: D5 wording on where `after` and `since` start, no WebSocket `cursor` after the first subscribe or unsubscribe command, operations note on re-listing for up to HISTORY_TTL after rollout, D10 `n` lifetime, empty filtered page `resumeCursor`.
 

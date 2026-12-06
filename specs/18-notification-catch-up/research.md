@@ -58,7 +58,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: a late event is delivered by `after` because its record has a higher offset than the cursor of the client; the #17 rules still decide whether it is stored (older than the TTL, below the trim watermark or over the cap it is refused and never caught up).
 
-> Assumption: `since` takes the grammar of `occurredAt` (an RFC 3339 time in UTC, `Z` or `+00:00`); `since` and `after` may be given together and then both filters hold; `cursor` of #17 and `after` or `since` exclude each other (422).
+> Assumption: `since` takes the grammar of `occurredAt` (an RFC 3339 time in UTC, `Z` or `+00:00`); `since` and `after` may be given together and then both filters hold; `cursor` of #17 and `after` or `since` exclude each other (422; superseded 2026-12-06: 409).
 
 > Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 409 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
 

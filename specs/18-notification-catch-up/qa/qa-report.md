@@ -2,7 +2,7 @@
 
 Item: branch `feat/18-notification-catch-up` at `082682e`. Date: 2026-12-05. Plan: [test-plan.md](test-plan.md); cases: [test-cases.md](test-cases.md).
 
-Raw evidence (scripts, per-check results, logs): `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/` — `results-final.tsv` holds one line per check (238 checks), `unit.log`, `int.log`, `e2e.log` the suites, `A.log` the debug log of node A used for the privacy scan, `checkconfig.txt`, `helm.log`, `g-*.log` the gates.
+Raw evidence (scripts, per-check results, logs): the local QA run logs — `results-final.tsv` holds one line per check (238 checks), `unit.log`, `int.log`, `e2e.log` the suites, `A.log` the debug log of node A used for the privacy scan, `checkconfig.txt`, `helm.log`, `g-*.log` the gates.
 
 ## Summary
 
@@ -77,13 +77,13 @@ Format: id — verdict — command or script — observed excerpt. Scripts are i
 | TC-REST-05 | pass | `(200, [], 'n1.b38f7e261aa74a64.80426', None, False)` |
 | TC-REST-06 | pass | `limit` 0 → 422, 101 → 422, 100 → 200, 1 → 200 |
 | TC-REST-07 | pass | ten malformed values each `(422, 'after', 'format')` |
-| TC-REST-08 | pass | `(410, 410, 410, True, True)` byte-equal; body `{"type":"/problems/cursor-unknown","title":"The cursor is unknown.","status":410,"detail":"The cursor does not belong to this user or is no longer valid; list the notifications from scratch."}`, no owner id or epoch |
+| TC-REST-08 | pass (superseded 2026-12-06 by 04fe768: 409) | `(410, 410, 410, True, True)` byte-equal; body `{"type":"/problems/cursor-unknown","title":"The cursor is unknown.","status":410,"detail":"The cursor does not belong to this user or is no longer valid; list the notifications from scratch."}`, no owner id or epoch |
 | TC-REST-09 | pass | `after=n1.<e>.9007199254740991` → `{'items': [], 'nextCursor': None, 'resumeCursor': 'n1.b38f7e261aa74a64.9007199254740991', 'retentionGap': False}` |
 | TC-REST-10 | pass | future `since` → `(200, [])`; `now-1h` → five ids oldest first; `+00:00` → 200 |
 | TC-REST-11 | pass | `+01:00`, date only, `yesterday`, no zone, year 10000, 1969 → each `(422, 'since')` |
 | TC-REST-12 | pass | `since=1970-01-01T00:00:00Z` → `(200, True, 5)` |
 | TC-REST-13 | pass | `after`+`since` → the three later ids |
-| TC-REST-14 | pass | six combinations → `(422, 'after'/'since'/'types'/'projectId'/'withoutProject'/'withoutProject', 'conflict')` |
+| TC-REST-14 | pass (superseded 2026-12-06 by 04fe768: 409, title `Conflict`) | six combinations → `(422, 'after'/'since'/'types'/'projectId'/'withoutProject'/'withoutProject', 'conflict')` |
 | TC-REST-15 | pass | `projectId=p1` → ids n0, n1, n2, n4; `withoutProject=true` → n0, n2, n4; `types=user.created` → `(200, [])` with `resumeCursor` `...80426`; bad type → `(422, 'types')`; `withoutProject=false` → 5; `=yes` → 422 |
 | TC-REST-16 | pass | `after=0&after=0` → 400 |
 | TC-REST-17 | pass | no `userId` → 422 |
@@ -123,12 +123,12 @@ Format: id — verdict — command or script — observed excerpt. Scripts are i
 | TC-SSE-06 | pass | `'event: CatchUp\ndata: {"status":"reset"}\n\n'`, response ended; forged epoch the same |
 | TC-SSE-07 | pass | four malformed values → `(422, 'notificationCursor', 'format')` |
 | TC-SSE-07b | **fail (QA-1)** | `notificationCursor=n1.<e>.9999999999999999` → `422 ... "propertyPath":"notificationCursor"` |
-| TC-SSE-08 | pass | `(422, 'userId', 'required')`; `(422, 'types')`; 400; 400 |
+| TC-SSE-08 | pass (superseded 2026-12-06 by 04fe768: 409) | `(422, 'userId', 'required')`; `(422, 'types')`; 400; 400 |
 | TC-SSE-09 | pass | plain stream `(False, 0, 1)`: no `"cursor"`, no `CatchUp`, the live frame delivered |
 | TC-WS-01 | pass | `t_ws2.py`: replay ids = REST `after=0&withoutProject=true&types=...`; `{'catchUp': {'status': 'live', 'retentionGap': False, 'cursor': 'n1.cedfd8e991d9484e.80454'}}`; ids are strings; each frame's cursor = `n1.<epoch>.<id>` |
 | TC-WS-02 | pass | `[('OPEN', ''), ('MSG', {'catchUp': {'status': 'reset'}}), ('CLOSE', '1000 ')]` |
 | TC-WS-03 | pass | `[{'catchUp': {'status': 'live', 'retentionGap': False, 'cursor': '0'}}]`, nothing replayed |
-| TC-WS-04 | pass | `(422, 'notificationCursor')`, `(422, 'userId')` before the upgrade |
+| TC-WS-04 | pass (superseded 2026-12-06 by 04fe768: 409) | `(422, 'notificationCursor')`, `(422, 'userId')` before the upgrade |
 | TC-WS-05 | pass | after `subscribe task.assigned`: live frame `('b3c3d59c-...', None)` (no cursor) |
 | TC-WS-06 | pass | `lastEventId=80443` → every frame above it only |
 | TC-WS-07 | pass | `t_ws3.py`: consumer lag 681 at open, `unsubscribe order.paid` sent at 68 ms → only `MSG {"catchUp":{"status":"live","retentionGap":false,"cursor":"0"}}` |
@@ -221,14 +221,14 @@ AUTO-01 to AUTO-13: pass (each named test passed in `unit.log`, `int.log` or `e2
 
 | Id | Verdict | Evidence |
 | --- | --- | --- |
-| TC-DOC-01 | pass with QA-1 | every observed shape matched: `CatchUp` table and WebSocket frames (`docs/streaming-protocol.md` 142, 247-249), rows 6a/6b, the client algorithm (226-236), the 410 text and the state route (`docs/notification-history.md` 95-105), the mark lifetime (`docs/environment.md` 54: observed `PTTL` 2 219 ms under a 3 s expiry with 1 s refresh), the metrics table (`docs/operations.md` 423-425), ADR 0031 and its index row; `make docs-check` exit 0. The undocumented key bound is QA-1 |
-| TC-DOC-02 | pass with QA-1 | OpenAPI: state route `If-None-Match`, `ETag`, `Cache-Control`, 304; list `after`, `since`, `types`, `projectId`, `withoutProject`, 410; streams `notificationCursor`. GraphQL: `notificationState(ifNoneMatch, userId)`, the new nullable arguments, `syncCursor`, `resumeCursor`, `retentionGap: Boolean!` |
+| TC-DOC-01 | pass with QA-1 (superseded 2026-12-06 by 04fe768: 409) | every observed shape matched: `CatchUp` table and WebSocket frames (`docs/streaming-protocol.md` 142, 247-249), rows 6a/6b, the client algorithm (226-236), the 410 text and the state route (`docs/notification-history.md` 95-105), the mark lifetime (`docs/environment.md` 54: observed `PTTL` 2 219 ms under a 3 s expiry with 1 s refresh), the metrics table (`docs/operations.md` 423-425), ADR 0031 and its index row; `make docs-check` exit 0. The undocumented key bound is QA-1 |
+| TC-DOC-02 | pass with QA-1 (superseded 2026-12-06 by 04fe768: 409) | OpenAPI: state route `If-None-Match`, `ETag`, `Cache-Control`, 304; list `after`, `since`, `types`, `projectId`, `withoutProject`, 410; streams `notificationCursor`. GraphQL: `notificationState(ifNoneMatch, userId)`, the new nullable arguments, `syncCursor`, `resumeCursor`, `retentionGap: Boolean!` |
 
 ### 10. Exploratory
 
 | Id | Verdict | Evidence |
 | --- | --- | --- |
-| TC-EXP-01 | pass | unknown cursor with `since` → 410 |
+| TC-EXP-01 | pass | unknown cursor with `since` → 410 (superseded 2026-12-06 by 04fe768: 409) |
 | TC-EXP-02 | pass | `after=0` for a new owner → `(200, [], '0', '0')` (no key created); `since=1970...` → `resumeCursor` null, `retentionGap` true (documented TTL-cutoff gap) |
 | TC-EXP-03 | pass | a stream creates the epoch (`PTTL` n 604 798 288), signal `live` with `0`; its first live frame `n1.7c851935e5234d08.98646` equals the stored `syncCursor`, and REST `after` with it → 200 empty |
 | TC-EXP-04 | pass | header `Last-Event-ID` 80424 over `lastEventId` 80422 → only `80426` written |
@@ -258,7 +258,7 @@ Fixed in commit 4796392 (`fix(#18): publish the 2^53-1 limit of the cursor key`)
 
 ## Round 2 (QA-R2)
 
-Item: branch `feat/18-notification-catch-up` at `3b3d65f` (QA-1 fix `4796392`). Date: 2026-12-05. The service binary was rebuilt at `3b3d65f` in the existing `target/` (`cargo build --bin service`, incremental). Nodes A (`localhost:8191`) and B (`localhost:8192`) ran against the f17 stack, as in round 1. Raw evidence: `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/r2/` — `results.tsv` (one line per check, 232 checks), `t_qa1.py` and `t_x1.py` to `t_x6.py` (the round-2 scripts), `t_*.out` (the round-1 script re-runs), `unit.log`, `int.log`, `e2e.log`, `g-snap.log`, `g-docs.log`.
+Item: branch `feat/18-notification-catch-up` at `3b3d65f` (QA-1 fix `4796392`). Date: 2026-12-05. The service binary was rebuilt at `3b3d65f` in the existing `target/` (`cargo build --bin service`, incremental). Nodes A (`localhost:8191`) and B (`localhost:8192`) ran against the f17 stack, as in round 1. Raw evidence: the local QA run logs — `results.tsv` (one line per check, 232 checks), `t_qa1.py` and `t_x1.py` to `t_x6.py` (the round-2 scripts), `t_*.out` (the round-1 script re-runs), `unit.log`, `int.log`, `e2e.log`, `g-snap.log`, `g-docs.log`.
 
 ### Summary of round 2
 
@@ -290,7 +290,7 @@ Owner `qa18-r-b8617703`, epoch `b38f7e261aa74a64` (script `t_qa1.py`). New messa
 | SSE `GET /api/events/stream?notificationCursor=` | 200, `event: CatchUp` `{"status":"live","retentionGap":false,"cursor":"n1.b38f7e261aa74a64.9007199254740991"}` | 422, `propertyPath` `notificationCursor`, `code` `format`, the new message | pass |
 | WebSocket `GET /api/events/ws?notificationCursor=` | 101, `{"catchUp":{"status":"live","retentionGap":false,"cursor":"n1.b38f7e261aa74a64.9007199254740991"}}` | 422 before the upgrade, same violation and message | pass |
 | GraphQL `notifications(after:)` | `resumeCursor` `n1.b38f7e261aa74a64.9007199254740991` | `VALIDATION_FAILED`, violation `after`/`format`, the new message | pass |
-| GraphQL `events(notificationCursor:)` over graphql-sse GET | stream held open, keep-alive `:` only, no error (no `live` result on GraphQL, as documented in `docs/streaming-protocol.md` 566) | `event: next` with `VALIDATION_FAILED`, `notificationCursor`, `format`, the new message, then `event: complete` | pass |
+| GraphQL `events(notificationCursor:)` over graphql-sse GET | stream held open, keep-alive `:` only, no error (round 1: no `live` result on GraphQL then; since review 5 the `live` signal is a `CatchUp` event, see `docs/streaming-protocol.md`) | `event: next` with `VALIDATION_FAILED`, `notificationCursor`, `format`, the new message, then `event: complete` | pass |
 
 Contract and docs: the bound 9007199254740991 is stated in the OpenAPI descriptions of `notificationCursor` (both stream routes, `spec.yaml` 311, 447), of `after` (938) and in the 422 description of the list (1029); in the GraphQL descriptions of `notifications` and `events` (`spec` 106, 114); in `docs/notification-history.md` 95 ("The cursor") and `docs/streaming-protocol.md` row 6a (93). The wording differs slightly between places ("a key of at most", "the key at most") but the number and its meaning agree everywhere. The response-side patterns of `syncCursor`, `nextCursor` and `resumeCursor` (`spec.yaml` 1825, 1876, 1886) still say `[0-9]{1,16}` without the bound; they describe values the service emits, so this is acceptable. ADR 0031 (line 13) gives the grammar without the bound; FR-23 does not ask for it. **QA-1: closed.**
 
@@ -320,7 +320,7 @@ Contract and docs: the bound 9007199254740991 is stated in the OpenAPI descripti
 | X2-03 | `If-None-Match` lists on `/state`: `"x", T`, `T, "x"`, `"x",T`, `W/"x", W/T`, `W/T`, `"x", *`, ` T `, `T,`, `,T`, `"x",,T` → 304; `"a","b"`, lower-case `w/T`, unterminated tag, `"D1..."`, `T T` (no comma) → 200 | pass | 15 checks |
 | X2-04 | GraphQL `ifNoneMatch` `"x", T`, `W/T`, `*` → `unchanged: true`; `"x"` → false | pass | parity with REST |
 | X2-05 | two `If-None-Match` header lines, `"x"` then the current tag | **fail (QA-3)** | 200 with the body; the reverse order → 304 |
-| X3-01..07 | the owner's hash `nh:{o}:n` deleted while a catch-up SSE stream is open, then a live event | pass | the ingest creates a new epoch (`90a1fd0a80f04ad5` → `c199f61b23f745ad`); the open stream's live frame still carries the old epoch (`n1.90a1fd0a80f04ad5.108905`, O-7); the old cursor → 410; `after=0` → all 3 entries with new-epoch cursors, old keys kept; a new-epoch cursor of the first entry → the other two; `newestCursor` of `/state` = `resumeCursor` of `after=0`; the ETag changed. A second `DEL` followed only by a read: the read creates a third epoch, the previous one → 410, the stream with the fresh `resumeCursor` → `live` |
+| X3-01..07 | the owner's hash `nh:{o}:n` deleted while a catch-up SSE stream is open, then a live event | pass | the ingest creates a new epoch (`90a1fd0a80f04ad5` → `c199f61b23f745ad`); the open stream's live frame still carries the old epoch (`n1.90a1fd0a80f04ad5.108905`, O-7); the old cursor → 410 (now 409); `after=0` → all 3 entries with new-epoch cursors, old keys kept; a new-epoch cursor of the first entry → the other two; `newestCursor` of `/state` = `resumeCursor` of `after=0`; the ETag changed. A second `DEL` followed only by a read: the read creates a third epoch, the previous one → 410, the stream with the fresh `resumeCursor` → `live` |
 | X4-01..03 | reconnect storm: 60 concurrent SSE reconnects, half with `Last-Event-ID` below the cursor, half above it, one live event during the storm | pass | all 200; one distinct frame sequence per variant; no frame at or below the floor; the live event written once per stream after `CatchUp live` |
 | X4-04..08 | live frames on a catch-up stream: `crm.broadcast` for the user, a broadcast without `userId`, `load.test` (none a history type) → no `cursor`; a stored `order.paid` → cursor | pass | an `order.paid` older than `HISTORY_TTL` (not stored) carries a cursor (O-6); `after` with it returns the later stored one |
 | X5-01..03 | GraphQL subscription `events(notificationCursor)` over graphql-sse POST (JSON body) and GET (`EventSource` form) | pass | replay of the user-only view, then the live event, every result with `cursor` `n1.<epoch>.<id>`; unknown cursor → `CURSOR_UNKNOWN` then `complete`; `lastEventId` above the cursor is the floor |
@@ -367,7 +367,7 @@ Contract and docs: the bound 9007199254740991 is stated in the OpenAPI descripti
 ### Observations (round 2, not defects)
 
 - **O-6:** on a catch-up stream, a live frame of a history type whose event is not stored (here `occurredAt` older than `HISTORY_TTL`) still carries a cursor. The cursor is a position in arrival order, so `after` with it is correct (it returned the later stored notification); FR-14 builds the live cursor from the frame id.
-- **O-7:** when the owner's hash `n` disappears while a catch-up stream is open, the stream keeps writing cursors of the old epoch; the client's next `after` gets 410 and lists from scratch. Safe (no silent loss) and consistent with `docs/notification-history.md` 134; in normal operation every write refreshes `n`.
+- **O-7:** when the owner's hash `n` disappears while a catch-up stream is open, the stream keeps writing cursors of the old epoch; the client's next `after` gets 410 (409 since 2026-12-06) and lists from scratch. Safe (no silent loss) and consistent with `docs/notification-history.md` 134; in normal operation every write refreshes `n`.
 - **O-8 (pre-existing, #17 list parsing):** `limit=01` and `limit=+1` are accepted as 1.
 - **O-9:** a floor (`Last-Event-ID`) above the cursor key bound leaves the `CatchUp` cursor at the given cursor, while a floor at most 2^53-1 moves it to the floor; both cursors are accepted again by REST and the stream.
 - **O-10:** GraphQL subscriptions are served over graphql-sse only (POST and GET); a graphql-ws or graphql-transport-ws upgrade is a 400, as documented. "Both transports" was therefore tested as graphql-sse POST and GET.
@@ -394,7 +394,7 @@ Gates: lint-code, complexity, architecture, format-check, docs-check, `mutation-
 
 ## Round 3 (QA-R3)
 
-Item: branch `feat/18-notification-catch-up` at `58b73c9` (QA-2/QA-3 fix `2121538`). Date: 2026-12-05. The service binary was rebuilt at `58b73c9` in the existing `target/` (`cargo build --bin service`, incremental, no new target directory). Nodes A (`localhost:8191`, group `qa18-A`) and B (`localhost:8192`, group `qa18-B`) ran against the f17 stack, as in rounds 1 and 2. Raw evidence: `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/r3/` — `results.tsv` (the new round-3 checks, 206 rows), `results-regression.tsv` (the re-runs of the round-1/2 scripts), `t_r3a.py` (QA-2/QA-3 re-test and the strict envelope), `t_r3ws.py` and `t_r3ws_raw.py` (WebSocket commands against the `CatchUp` signal), `t_r3x.py` (state headers, methods, GraphQL `ifNoneMatch`, query-string abuse, metric cardinality), `t_x5r.py` (X5-01 timing re-run), `t_*.out`, `unit.log`, `int.log`, `e2e.log`.
+Item: branch `feat/18-notification-catch-up` at `58b73c9` (QA-2/QA-3 fix `2121538`). Date: 2026-12-05. The service binary was rebuilt at `58b73c9` in the existing `target/` (`cargo build --bin service`, incremental, no new target directory). Nodes A (`localhost:8191`, group `qa18-A`) and B (`localhost:8192`, group `qa18-B`) ran against the f17 stack, as in rounds 1 and 2. Raw evidence: the local QA run logs — `results.tsv` (the new round-3 checks, 206 rows), `results-regression.tsv` (the re-runs of the round-1/2 scripts), `t_r3a.py` (QA-2/QA-3 re-test and the strict envelope), `t_r3ws.py` and `t_r3ws_raw.py` (WebSocket commands against the `CatchUp` signal), `t_r3x.py` (state headers, methods, GraphQL `ifNoneMatch`, query-string abuse, metric cardinality), `t_x5r.py` (X5-01 timing re-run), `t_*.out`, `unit.log`, `int.log`, `e2e.log`.
 
 ### Summary of round 3
 
@@ -518,4 +518,127 @@ QA-R3: defects=0 (blockers=0 majors=0 minors=0)
 
 ### Note of 2026-12-06: statuses changed to 409
 
-The rows above record what each round observed. Since the user decision of 2026-12-06 (Schemathesis), the `conflict` violations of `GET /api/notifications`, the `required` violation `userId` with a well-formed `notificationCursor` on the SSE and WebSocket routes, and the unknown cursor (`/problems/cursor-unknown`) answer 409 with the title `Conflict` where the rows say 422 or 410; the bodies and the GraphQL codes are unchanged, and single-parameter `format`, `range`, `length` and `pattern` violations stay 422.
+The rows above record what each round observed. Since the user decision of 2026-12-06 (Schemathesis), the `conflict` violations of `GET /api/notifications`, the `required` violation `userId` with a well-formed `notificationCursor` on the SSE and WebSocket routes, and the unknown cursor (`/problems/cursor-unknown`) answer 409 with the title `Conflict` where the rows say 422 or 410; the `type`, `detail` and `violations` of the bodies and the GraphQL codes are unchanged, `status` is 409 and `title` is `Conflict`, and single-parameter `format`, `range`, `length` and `pattern` violations stay 422.
+
+## Round 4 (QA-R4)
+
+Item: branch `feat/18-notification-catch-up` at `a4d2ac0` (the 409 change is `04fe768`; `a4d2ac0` only adds deadlines to the feed tests). Date: 2026-12-06. Binary rebuilt at `a4d2ac0` (`cargo build --bin service`).
+
+Nodes, all against the f17 stack:
+- A (`localhost:8191`) and B (`localhost:8192`) in one group `qa18-A`. From the rolling-deploy block on, A ran with `CORS_ALLOWED_ORIGINS=https://app.example.com` and `LOG_LEVEL=debug`.
+- C (`localhost:8194`) with `VALKEY_URLS=`.
+- The #17 pod (`8bdadf6`, `localhost:8193`) in group `qa18-A`.
+
+Raw evidence (scripts, per-check results, gate logs, the CI table of the head) is in the local QA run logs of round 4; it is not kept in the repository. The numbers below are the record.
+
+### Summary of round 4
+| | Count |
+|---|---|
+| checks recorded (last verdict per check) | 595: 584 pass, 1 fail (R4-1), 9 harness rows superseded by a corrected re-check, 1 not run locally (AUTO-17, green in CI) |
+| cases of test-cases.md re-executed | all 140, plus 26 new cases for the 409 change (TC-REST-20..25, TC-PAR-04/05, TC-SSE-10..13, TC-WS-08, TC-GQS-05, TC-CORS-02, TC-DIS-08, TC-MET-06, TC-EXP-10) |
+| new defects | 1 minor (documentation) |
+
+| Suite and gate (make, `-o ensure-deps`) | Result |
+|---|---|
+| unit-tests | 4 679 run, 4 679 passed; doc tests passed |
+| integration-tests | 365 run, 365 passed |
+| e2e-tests | 12 features, 94 scenarios, 780 steps, all passed |
+| tests-with-coverage | 5 044 tests; lines 100%, functions 100% |
+| mutation-tests-diff base_ref=b9828b5 | 12 mutants: 7 caught, 5 unviable, 0 missed |
+| format-check, lint-code, lint-rustdoc, complexity, architecture, docs-check, validate-configuration, validate-invariants, secrets-scan, validate-architecture-model, validate-manifest, check-security, unused-dependencies, check-requirements, check-event-types, validate-contract-snapshots, validate-openapi-spec | pass |
+| openapi-diff | exit 2 on the approved `oneOf` of the SSE response only |
+| schemathesis-validate (node A) | 589/589 passed |
+| lint-yaml, lint-prettier, lint-load-tests, graphql-diff, kubeconform | not conclusive: downloads fail TLS through the sandbox proxy |
+| CI on a4d2ac0 | every check green, including Schemathesis, OpenAPI and GraphQL breaking changes, 4 mutation shards, smoke load tests, crate isolation, Helm on kind, image scan |
+
+### The 409 change, end to end
+| Case | Observed |
+|---|---|
+| TC-REST-14: the six refused combinations | each 409 `application/problem+json`, title `Conflict`, type `/problems/validation-failed`, one violation `conflict` on `after`, `since`, `types`, `projectId`, `withoutProject`, `withoutProject` |
+| TC-REST-20: 409 against 422 bodies | the same members and the same detail `The request failed validation.` |
+| TC-REST-21: a single-parameter fault beside a conflict (8 combinations), or a missing `userId` | 422 on the faulty parameter, never 409 |
+| TC-REST-08 and 23: unknown `after` (another owner, forged epoch, unseen owner, with `limit`, `since` or a view) | 409, six bodies byte-equal, `/problems/cursor-unknown`, title `Conflict`, fixed detail, no `violations` and no owner data; `HEAD` 409 with no body |
+| TC-REST-22: unknown cursor plus a conflict; plus bad `types` | 409 validation body (no store read); 422 |
+| TC-REST-24: unknown cursor with every master paused | 503 history unavailable. A conflict stays 409. After unpause the cursor is 409 again |
+| TC-REST-25: 60 parallel requests on A and B | 409 with one body (unknown); 409 with one body (conflict); 200 empty (newest cursor) |
+| TC-SSE-08 and 10: cursor without `userId`; with `projectId` but no `userId` | 409, title `Conflict`, `userId`/`required` "userId is required with notificationCursor", cursor not echoed; 409 |
+| TC-SSE-11: malformed cursor without `userId` (SSE and WS) | 422 with two violations (`notificationCursor`/`format`, `userId`/`required`) |
+| TC-SSE-12: beside bad `Last-Event-ID`, bad `types`, bad `projectId`; repeated cursor; `userId=` empty; `HEAD` | 400; 422; 422; 400; 422 `length`; 409 with no body |
+| TC-SSE-13 and TC-DIS-08: store down; node C | 409 before the 503 on SSE and WS; a list conflict on node C is 409 |
+| TC-WS-04 and 08: upgrade headers / plain GET / allowed Origin / disallowed Origin / real client | 409 / 409 / 409 / 403 / never `OPEN` |
+| TC-PAR-05 | SSE and WS 409 bodies byte-equal |
+| TC-PAR-02/03/04: GraphQL conflicts and unknown cursor | HTTP 200, `VALIDATION_FAILED` with the REST 409 violation; `CURSOR_UNKNOWN` with the REST detail |
+| TC-GQS-04/05: subscription cursor without `userId`; malformed cursor without `userId` | HTTP 200, `VALIDATION_FAILED` then `complete` (one or two violations) |
+| TC-CORS-02 | a 409 carries `access-control-allow-origin` for the allowed origin |
+| TC-MET-06 | `requests_total{mode="after",outcome="cursor_unknown"}` +1; conflicts and 422s are not counted (unchanged) |
+| R4-X boundaries | see the list below |
+| Schemathesis (`--checks all`, examples and coverage) | 589/589; no ST202 case left |
+
+R4-X boundary results:
+- `withoutProject=TRUE`: 422. A repeated `withoutProject`: 400.
+- `withoutProject=false&projectId=p1`: 409 in list mode, 200 with `after`.
+- `types` with `projectId`: 409 on `types`, in either order.
+- `cursor`+`after`+`since`: 409, violation on `since`.
+- `cursor=` empty: 422 `format`. `limit=101` beside a conflict: 422 `limit`.
+- `%6Frder.paid` is decoded, so 409. `TYPES=` and `types[]=` are ignored (200).
+- GraphQL parity holds.
+
+### Re-execution of rounds 1-3
+| Script or case | Checks | Observed |
+|---|---|---|
+| `t_rest` | 62 | pass |
+| `t_sse` | 24 | pass |
+| `t_ws` | 10 | pass |
+| `t_ws2`, `t_ws3` | | pass (TC-WS-07 via `t_ws3`) |
+| `t_state` | 32 | pass; node B digest equals node A |
+| `t_behind` | 7 | pass |
+| `t_down` | 8 | stream ends after 1.0 s with no frame; WS 1011; REST and state 503; health 204; plain stream delivers |
+| TC-FI-13 (frozen master of the slot) | | REST, state and SSE end in 1.01 s |
+| `t_kafka` | | `behind`; REST 200; health 500 as in #16; `live` after unpause |
+| `t_lag` | 6 | pass |
+| `t_cap` | 7 | pass |
+| TC-CON-02 | | 40 SSE + 40 REST give one sequence |
+| `t_roll1`, `t_roll2` | 13 | pass; ROLL-09 digest unchanged, as documented |
+| TC-CFG-01..07 | | as expected; the value is never echoed |
+| Helm | | lint ×4, unittest 95/95, `helm template` HELM-02..06 |
+| TC-DIS-01..07 | | pass |
+| TC-SEC-01 | | 4 741 debug lines: no owner id, cursor, epoch or `d1.` tag |
+| TC-REST-19 (late event) | | REST and GraphQL pass |
+| TC-EXP-09 | | pass |
+| `t_qa1`, `t_x1`..`t_x6`, `t_x2b`, `t_x5r`, `t_r3a`, `t_r3ws`, `t_r3ws_raw`, `t_r3x` | | pass |
+
+Everything passes apart from the harness rows below, each of which passes when re-checked.
+
+### Defects found in round 4
+| Id | Severity | Title | Location |
+|---|---|---|---|
+| R4-1 | minor | notification-history.md says `cursor` with `after`/`since` "is the 422 violation `conflict`"; the service answers 409, and line 99, OpenAPI, requests.http and ADR 0031 say 409 | `docs/notification-history.md:97` |
+
+### Observations (not defects)
+- **O-15:** Row 6a of `docs/streaming-protocol.md:93` says "one entry in `violations`". Its own text, and the observed answer, add a second entry when `userId` is missing beside a malformed cursor.
+- **O-16:** The 409 of `GET /api/notifications` in the OpenAPI snapshot has only the conflict example. The cursor-unknown body (no `violations`) is described only in prose.
+- **O-17:** `notification_catch_up_requests_total` counts `cursor_unknown` but no refused request (422 or 409 conflict). This was not changed by 04fe768.
+- **O-18:** These are flaws in the QA scripts, not in the service:
+  - **H-1:** the round-1 `DEL` loop in `t_behind` raced the start of `docker exec`. It now runs detached as `valkey-cli -r -1 -i 0.001` with a 3.5 s warm-up and key `nh:{progress:qa18-A}`. The GraphQL case can still race about 1 run in 10.
+  - **H-2:** the `t_ws` expectation predated an extra frame; it now comes from REST.
+  - **H-3:** the TC-WS-07 race O-4; `t_ws3` is the definitive check.
+  - **H-4:** 4 s windows were too short for X4-01 and X5-01r. With 8 s windows: 8/8 and 6/6.
+  - **H-5:** TC-FI-12c expected 204/503, but #16 answers 500.
+  - **H-6:** node A answers the OPTIONS preflight because it has CORS set; node B answers 405 as before. Two round-3 rows also re-checked with their corrected expectations.
+
+### Not executed, and why
+- **Not run locally, green in CI:** smoke-load-tests, build-prod-image, image-scan, check-crate-isolation, bats. Reasons: a second compose stack, a release image and long builds on about 12 GB of free disk.
+- **Environment, green in CI:** lint-yaml, lint-prettier, lint-load-tests, graphql-diff, kubeconform. The downloads fail TLS through the proxy.
+- **Mutation:** the whole-branch run was scoped locally to b9828b5..a4d2ac0; the CI shards are green.
+
+### Clean-up
+- Nodes A, B, C and the #17 pod are stopped.
+- The Valkey `DEL` and `MONITOR` processes inside the containers were killed, and every paused container was unpaused.
+- `target/llvm-cov-target` (8.5 GB) was removed. `target/mutants.diff` was restored. `mutants.out/` holds the scoped run and is git-ignored.
+- `git status` is clean at a4d2ac0; no tracked file was edited.
+- dockerd was down at the start of the round. I started it, which brought the f17 stack back up. **Both are left running for the other sessions**; this is the one background process I did not stop.
+
+QA-R4: defects=1 (blockers=0 majors=0 minors=1)
+
+Resolution after round 4 (review 5 and the FR/NFR gate, same branch): R4-1 is fixed in `docs/notification-history.md` (409, title `Conflict`, on the later of the two); O-15 is fixed in row 6a of `docs/streaming-protocol.md` ("two when `userId` is also missing"); O-16 is fixed with the cursor-unknown example on the 409 response of `GET /api/notifications` in the OpenAPI snapshot. The round 1-3 rows above that say 410 or 422 for these cases are history: the 409 decision of 2026-12-06 supersedes them.
+

@@ -20,7 +20,7 @@ The approach is in [test-strategy.md](test-strategy.md); the cases are in [test-
 | #17 pod | binary of `8bdadf6`, port 8193 | group `qa18-g` |
 | Settings of all nodes | | `EVENT_TYPES=crm.broadcast,load.test,notification.unread-count,order.paid,user.created,task.assigned`, `HISTORY_EVENT_TYPES=order.paid:orderId+amount,user.created,task.assigned:taskId`, other values from `.env` (`HISTORY_CAP` 100, `HISTORY_TTL` 24h, `CATCH_UP_STORE_WAIT` 3s, `HISTORY_PROGRESS_REFRESH` 1s, `VALKEY_COMMAND_TIMEOUT` 1s) |
 
-The f17 stack is shared and stays up; no second compose project is started. Scripts and raw evidence: `/tmp/claude-0/-home-user/00a46455-edcd-5d05-bdac-1e5ecf464010/scratchpad/qa18/` (`h.py` helpers, `ws.mjs` WebSocket client, `svc.sh`/`svc_old.sh` node launchers, `t_*.py` case scripts, `results-final.tsv` per-check results, `*.log` suite and node logs).
+The f17 stack is shared and stays up; no second compose project is started. Scripts and raw evidence: the local QA run logs (`h.py` helpers, `ws.mjs` WebSocket client, `svc.sh`/`svc_old.sh` node launchers, `t_*.py` case scripts, `results-final.tsv` per-check results, `*.log` suite and node logs).
 
 ## Schedule (as executed)
 
@@ -32,7 +32,7 @@ The f17 stack is shared and stays up; no second compose project is started. Scri
 
 ## Responsibilities
 
-QA engineer (this pass): plan, execution, report. Fixes and commits: the implementing session. The QA documents are left uncommitted for the orchestrator.
+QA engineer (this pass): plan, execution, report. Fixes and commits: the implementing session. The QA documents are committed with the branch.
 
 ## Risks to the plan and mitigations
 

@@ -28,21 +28,29 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-REST-05 | FR-9 | P0 | `after=<newest>` | 200, empty, `resumeCursor` = the given cursor, `nextCursor` null, no gap | `HA/catch_up/tests.rs::an_empty_page_after_the_newest_cursor_resumes_from_the_given_cursor` |
 | TC-REST-06 | FR-3 | P0 | `after=0&limit=` 0, 1, 100, 101 | 422, 200, 200, 422 | manual (the limit grammar of #17 is unit-tested; its use with `after` is not) |
 | TC-REST-07 | FR-2, D4 | P0 | `after=` 15 hex digits, upper-case hex, 17-digit key, `00`, `n2.`, empty key, `-1`, empty, ` 0`, `1x` | each 422 with one violation `after`/`format` | `HD/value_object/sync_cursor/tests.rs::agrees_with_the_regular_expression_on_any_text`; `HD/value_object/catch_up_start/tests.rs::zero_is_the_origin` |
-| TC-REST-08 | FR-6, AC4, U2 | P0 | `after=<o's cursor>` as `o2`; a forged epoch as `o`; `o`'s cursor as an owner that never existed | each 409, three bodies byte-equal, type `/problems/cursor-unknown`, title `Conflict`, the fixed detail; no owner id or epoch in the body | `HI-it/catch_up.rs::a_cursor_of_another_owner_a_forged_one_and_an_old_epoch_are_unknown_alike`; `HA/http/handler/tests.rs::an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_catch_up_value`; `E2E/Another user's cursor and a forged one are refused alike, on REST and on a stream (AC4)` |
+| TC-REST-08 | FR-6, AC4, U2 | P0 | `after=<o's cursor>` as `o2`; a forged epoch as `o`; `o`'s cursor as an owner that never existed | each 409, three bodies byte-equal, type `/problems/cursor-unknown`, title `Conflict`, the fixed detail; no owner id or epoch in the body | `HI-it/catch_up.rs::a_cursor_of_another_owner_a_forged_one_and_an_old_epoch_are_unknown_alike`; `HA/http/handler/tests.rs::an_unknown_cursor_is_the_409_problem_and_a_violation_never_echoes_a_catch_up_value`; `E2E/Another user's cursor and a forged one are refused alike, on REST and on a stream (AC4)` |
 | TC-REST-09 | D4 | P0 | `after=n1.<epoch>.9007199254740991` (above the highest key) | 200, empty, `resumeCursor` = given | `HI-it/catch_up.rs::a_key_above_the_highest_stored_is_accepted_and_returns_what_is_stored_after_it` |
 | TC-REST-10 | FR-4, AC3 | P0 | `since=` now + 1 h; now - 1 h; `...+00:00` | empty; `n0..n4` oldest first; 200 | `HI-it/catch_up.rs::since_keeps_events_at_or_after_it_with_any_start_and_a_future_time_is_empty`; `E2E/A time older than the memory window of the stream still returns every stored notification (AC3)` |
 | TC-REST-11 | FR-4 | P0 | `since=` `+01:00` offset, date only, `yesterday`, no zone, year 10000, 1969 | each 422 on `since` | manual |
 | TC-REST-12 | FR-7, D7 | P0 | `since=1970-01-01T00:00:00Z` | 200, all five listed, `retentionGap` true (older than the TTL cutoff) | `HI-it/catch_up.rs::since_reports_a_gap_below_the_cutoff_and_at_or_below_the_trim_watermark` |
 | TC-REST-13 | FR-4 | P0 | `after=<n1>&since=<now-1h>` | `n2, n3, n4` | `HA/catch_up/tests.rs::since_with_after_narrows_the_catch_up` |
-| TC-REST-14 | D6 | P0 | `cursor`+`after`; `cursor`+`since`; `types`, `projectId`, `withoutProject` alone; `projectId`+`withoutProject=true` | each 409 `conflict` (changed to 409 per user decision 2026-12-06 (Schemathesis)) on the later parameter (`after`, `since`, `types`, `projectId`, `withoutProject`, `withoutProject`) | `HA/http/dto/tests.rs::a_fault_of_a_parameter_comes_before_any_conflict` (order); `HA/http/handler/tests.rs::a_conflict_between_valid_parameters_is_the_409_problem_of_the_validation_body` (status, title, body); the parity table; the e2e scenario `Parameters that are refused together answer the 409 problem` |
+| TC-REST-14 | D6 | P0 | `cursor`+`after`; `cursor`+`since`; `types`, `projectId`, `withoutProject` alone; `projectId`+`withoutProject=true` | each 409 (title `Conflict`, type `/problems/validation-failed`, one violation `conflict`; was 422 before the user decision of 2026-12-06) on `after`, `since`, `types`, `projectId`, `withoutProject`, `withoutProject` | `HA/http/dto/tests.rs::a_fault_of_a_parameter_comes_before_any_conflict` (order); `HA/http/handler/tests.rs::a_conflict_between_valid_parameters_is_the_409_problem_of_the_validation_body` (status, title, body); the parity table; `E2E/Parameters that are refused together answer the 409 problem, on REST and on a stream` |
 | TC-REST-15 | FR-3, D11 | P0 | `after=0` with `projectId=p1`; `withoutProject=true`; `types=user.created`; `types=Bad%20Type`; `withoutProject=false`; `withoutProject=yes` | `n0,n1,n2,n4`; `n0,n2,n4`; empty with `resumeCursor` = last examined; 422 `types`; all five; 422 | `HA/catch_up/tests.rs::the_view_selects_what_live_delivery_would_have_delivered`; `HA/catch_up/tests.rs::a_view_that_selects_nothing_still_moves_the_cursor_to_the_last_examined_item`; `HA/http/dto/tests.rs::without_project_false_is_the_same_as_an_absent_one` |
 | TC-REST-16 | D6 | P0 | `after=0&after=0` | 400 | `HA/http/handler/tests.rs::a_repeated_catch_up_parameter_is_the_400_problem` |
 | TC-REST-17 | D6 | none | `after=0` without `userId` | 422 on `userId` | manual |
 | TC-REST-18 | FR-2, NFR-7 | P0 | `after=n1.<epoch>.9007199254740992` and `...9999999999999999` (16 digits, match the published pattern `^(0\|n1\.[0-9a-f]{16}\.[0-9]{1,16})$`) | accepted like any key above the highest (200, empty) or the published contract states the bound | manual (the bound itself: `HD/value_object/sync_cursor/tests.rs::a_key_of_two_to_the_53_is_refused_and_the_one_below_is_not`) |
 | TC-REST-19 | FR-5, U4, D1 | owner with a cursor | produce a notification whose `occurredAt` is older than the newest one the client holds; `after=<cursor>` | the late notification is returned; the list keeps score order | `HI-it/catch_up.rs::a_late_event_is_caught_up_after_the_cursor_and_the_list_keeps_the_score_order`; `HA/catch_up/tests.rs::a_late_event_with_an_older_time_arrives_after_the_cursor_and_is_caught_up`; `E2E/REST and GraphQL answer alike for the same cursor and the same time, and a late notification is returned (AC7)` |
+| TC-REST-20 | D6, NFR-7 | P0 | `types=order.paid` without `after`/`since`; `after=zz` | the 409 and the 422 bodies have the same members (`type`, `title`, `status`, `detail`, `violations`), `application/problem+json`; the 409 has `title` `Conflict`, `status` 409, `type` `/problems/validation-failed` | `HA/http/handler/tests.rs::a_conflict_between_valid_parameters_is_the_409_problem_of_the_validation_body` |
+| TC-REST-21 | D6 | P0 | a single-parameter fault beside a conflict: `cursor=1&after=zz`, `types=Bad%20Type`, `projectId=bad%20id`, `withoutProject=yes`, `cursor=1&since=yesterday`, `limit=0&types=order.paid`, `projectId=p1&withoutProject=maybe`, `types=&after=0`; `types=order.paid` without `userId` | each 422 on the faulty parameter, never 409 | `HA/http/dto/tests.rs::a_fault_of_a_parameter_comes_before_any_conflict` |
+| TC-REST-22 | FR-6, D6 | P0 | an unknown `after` with `projectId=p1&withoutProject=true`; with `cursor=1`; with `types=Bad` | 409 validation body `conflict` (`withoutProject`; `after`), not `/problems/cursor-unknown`; 422 `types` | manual |
+| TC-REST-23 | FR-6, AC4 | P0 | an unknown `after` alone, with `limit=1`, with `since`, with a view, a forged epoch for `o`, an owner never seen; the same with `HEAD` | 409 `application/problem+json`, the six bodies byte-equal, members `type`, `title` `Conflict`, `status`, `detail` and no `violations`; `HEAD` 409 without a body | manual |
+| TC-REST-24 | FR-6, NFR-1 | Valkey masters paused | an unknown `after`; a conflict | 503 `The notification history is unavailable.` (the history is read before the cursor is judged); the conflict stays 409 (no store read); after recovery the unknown cursor is 409 again | manual |
+| TC-REST-25 | FR-6, D6 | P0 | 60 parallel requests on nodes A and B: unknown cursor, a conflict, a valid newest cursor | 409 one body, 409 one body, 200 empty | manual |
 | TC-PAR-01 | FR-8, AC7 | P0 | same arguments on REST and GraphQL `notifications`: `after=0&limit=2`, mid cursor, `since`, `projectId=p1`, `withoutProject`, list mode | identical `items` (id, `syncCursor`), `nextCursor`, `resumeCursor`, `retentionGap` | `E2E/REST and GraphQL answer alike for the same cursor and the same time, and a late notification is returned (AC7)`; `E2E/A cursor read from a stream with a view returns, on REST and GraphQL, what matches that view and was not seen` |
 | TC-PAR-02 | FR-6, FR-8 | P0 | GraphQL `notifications(after: <o's cursor>, userId: o2)` | error code `CURSOR_UNKNOWN`, message = the REST detail | `ESA/graphql/subscription/tests/catch_up.rs::the_behind_data_and_the_error_are_the_texts_of_the_other_transports`; `E2E/...(AC4)` |
-| TC-PAR-03 | FR-8, D6 | P0 | GraphQL with a malformed `after`; with `projectId` and no `after` | `VALIDATION_FAILED` with the same violation (`after`/`format`, `projectId`/`conflict`) as REST | manual |
+| TC-PAR-03 | FR-8, D6 | P0 | GraphQL with a malformed `after`; with `projectId` and no `after` | HTTP 200, `VALIDATION_FAILED` with the same violation (`after`/`format`, `projectId`/`conflict`) as REST, where REST answers 422 and 409 | manual |
+| TC-PAR-04 | FR-6, FR-8 | P0 | GraphQL `notifications` with each conflict of TC-REST-14; with an unknown `after` | HTTP 200 (never 409); `VALIDATION_FAILED` with the violation REST answers with 409; `CURSOR_UNKNOWN` with the REST detail | `HA/parity.rs` (the parity table); manual |
+| TC-PAR-05 | FR-17 | | SSE and WebSocket handshake with `notificationCursor=0` and no `userId` | the two 409 bodies are byte-equal | `ESA/http/handler/tests/catch_up.rs::a_notification_cursor_without_a_user_is_the_409_problem_on_the_user` |
 
 ## 2. State digest, `If-None-Match`, CORS
 
@@ -61,6 +69,7 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-ST-10 | FR-10 | | state without `userId`; `userId=bad id`; `userId` twice | 422, 422, 400 | manual |
 | TC-ST-11 | FR-10, NFR-2 | | the same owner's state on node B | same tag as node A | manual |
 | TC-CORS-01 | FR-24 | node A with `CORS_ALLOWED_ORIGINS` | preflight `Access-Control-Request-Headers: if-none-match` from the allowed origin; GET from it; GET from another origin; node without the setting | `if-none-match` allowed; `access-control-expose-headers: etag` and allow-origin; no allow-origin for the other origin; no CORS headers | `SVC/http/origin/tests.rs::a_preflight_may_ask_for_if_none_match_and_a_response_exposes_etag`; `SVC/http/origin/tests.rs::a_listed_origin_gets_the_cors_headers_and_another_does_not` |
+| TC-CORS-02 | FR-24 | node A with `CORS_ALLOWED_ORIGINS` | a request answered 409, from the allowed origin | the 409 carries `access-control-allow-origin` | manual |
 
 ## 3. Streams: SSE, WebSocket, GraphQL subscription
 
@@ -74,19 +83,27 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-SSE-06 | FR-16 | | cursor of `e` for another owner; forged epoch | `event: CatchUp`, `data {"status":"reset"}`, response ends | `ESA/http/handler/tests/catch_up.rs::an_unknown_cursor_writes_the_reset_signal_and_ends_the_stream` |
 | TC-SSE-07 | FR-17 | | `notificationCursor=` `n1.zz.1`, `abc`, `n1.<16>.9007199254740992`, empty | 422 `notificationCursor`/`format`, value not echoed | `ESA/http/handler/tests/catch_up.rs::a_malformed_notification_cursor_is_the_422_problem_on_both_routes`; `ESD/value_object/catch_up_cursor/tests.rs::agrees_with_the_grammar_on_any_text` |
 | TC-SSE-07b | FR-17, NFR-7 | | `notificationCursor=n1.<epoch>.9999999999999999` (matches the published pattern) | accepted, or the contract states the bound | manual |
-| TC-SSE-08 | FR-17 | | cursor without `userId`; bad `types` with bad cursor; bad `Last-Event-ID` with bad cursor; cursor twice | 409 `userId`/`required` (changed to 409 per user decision 2026-12-06 (Schemathesis)); 422 `types`; 400; 400 | `ESA/http/handler/tests/catch_up.rs::a_notification_cursor_without_a_user_is_the_409_problem_on_the_user`; `ESA/http/handler/tests/catch_up.rs::the_types_the_scope_and_the_kafka_cursor_are_checked_before_the_notification_cursor` |
+| TC-SSE-08 | FR-17 | | cursor without `userId`; bad `types` with bad cursor; bad `Last-Event-ID` with bad cursor; cursor twice | 409 `userId`/`required`, title `Conflict` (was 422 before 2026-12-06); 422 `types`; 400; 400 | `ESA/http/handler/tests/catch_up.rs::a_notification_cursor_without_a_user_is_the_409_problem_on_the_user`; `ESA/http/handler/tests/catch_up.rs::the_types_the_scope_and_the_kafka_cursor_are_checked_before_the_notification_cursor` |
 | TC-SSE-09 | FR-18, NFR-1 | | plain stream without `notificationCursor`, a live event | frames of #16, no `cursor`, no `CatchUp` | `ESA/http/handler/tests/catch_up.rs::a_catch_up_stream_and_a_plain_stream_get_the_same_frame_but_for_the_cursor` |
+| TC-SSE-10 | FR-17, NFR-4 | | `notificationCursor=0` and `n1.<epoch>.<key>` without `userId`; with `projectId=p1` and no `userId`; with `userId=` (empty) | 409, title `Conflict`, one violation `userId`/`required` `userId is required with notificationCursor`, the cursor not echoed; 409; 422 `userId`/`length` | manual |
+| TC-SSE-11 | FR-17 | | malformed `notificationCursor` without `userId` (SSE and WebSocket handshake) | 422 with two violations, `notificationCursor`/`format` and `userId`/`required` | manual |
+| TC-SSE-12 | FR-17 | | cursor without `userId` beside a bad `Last-Event-ID` / `lastEventId`; beside bad `types`; beside a bad `projectId`; the cursor twice; `HEAD` | 400; 422 `types`; 422; 400; 409 without a body | `ESA/http/handler/tests/catch_up.rs::the_types_the_scope_and_the_kafka_cursor_are_checked_before_the_notification_cursor` |
+| TC-SSE-13 | FR-17 | the store down; node C | cursor without `userId` on SSE and WebSocket | 409 before the 503 of the store or of the disabled history | manual |
+| TC-SSE-14 | FR-13, FR-14 | the store behind (no progress mark), then caught up | open the stream with a cursor, let live frames pass, reconnect with the same URL and the `Last-Event-ID` the browser holds | the live frames of the first connection carry no `id:` line, the browser holds no id, and the second connection replays every notification after the cursor (review 5, R5-1) | `ESA/http/handler/tests/catch_up.rs::a_browser_that_reconnects_after_a_stream_that_was_behind_receives_what_it_never_got`; `ESA/http/catch_up/tests.rs::a_reconnect_after_a_stream_that_was_behind_still_receives_what_it_never_wrote` |
 | TC-WS-01 | FR-13, FR-14 | TC-SSE-01 | `/api/events/ws?types=...&userId=e&notificationCursor=0` | replay = REST `after=0` with the stream's view; `{"catchUp":{"status":"live",...}}`; string ids; every frame with its cursor | `ESA/http/socket/tests.rs::a_connection_that_catches_up_writes_the_replay_the_signal_then_live_frames_with_cursors` |
 | TC-WS-02 | FR-16 | | unknown cursor | `{"catchUp":{"status":"reset"}}` then close 1000 | `ESA/http/socket/tests.rs::an_unknown_cursor_writes_the_reset_signal_and_closes_with_1000` |
 | TC-WS-03 | D11 | | WebSocket without `types`, `notificationCursor=0` | nothing replayed; `live` signal with cursor `0` | manual |
-| TC-WS-04 | FR-17 | | malformed cursor; cursor without `userId` | 422; 409 (changed to 409 per user decision 2026-12-06 (Schemathesis)), both before the upgrade | `ESA/http/handler/tests/catch_up.rs::a_malformed_notification_cursor_is_the_422_problem_on_both_routes` |
+| TC-WS-04 | FR-17 | | malformed cursor; cursor without `userId` | 422; 409 (was 422 before 2026-12-06), both before the upgrade | `ESA/http/handler/tests/catch_up.rs::a_malformed_notification_cursor_is_the_422_problem_on_both_routes`; `ESA/http/handler/tests/catch_up.rs::a_notification_cursor_without_a_user_is_the_409_problem_on_the_user` |
+| TC-WS-08 | FR-17, FR-24 | | cursor without `userId`: with the upgrade headers; as a plain GET; with a disallowed `Origin`; with the allowed `Origin`; from a real WebSocket client | 409; 409 (before the upgrade check); 403; 409; the client never gets `OPEN` | manual |
 | TC-WS-05 | D10 | live catch-up socket | send `subscribe`; produce a live event | the later live frame carries no `cursor` | `ESA/http/socket/tests.rs::the_first_command_stops_the_cursors_of_the_live_frames` |
 | TC-WS-06 | FR-21 | | `lastEventId=<key of e0>` | nothing at or below it | manual (the SSE floor is unit-tested) |
 | TC-WS-07 | FR-13, FR-14, D10, R2-1/R3-1 | consumer lag created with a burst | open a catch-up socket and send `unsubscribe order.paid` while the stream waits for the store | no `order.paid` frame; `live` signal carries the given cursor | `ESA/http/socket/tests.rs::a_command_during_the_batch_of_a_single_page_replay_signals_the_given_cursor`; `ESA/http/catch_up/tests.rs::an_unsubscribe_during_the_replay_signals_live_with_the_given_cursor` |
-| TC-GQS-01 | FR-13, FR-14 | | `POST /api/graphql`, `Accept: text/event-stream`, `events(types, userId, notificationCursor: "0")` | `next` results with `cursor` in `data`; `live` is no result | `ESA/graphql/subscription/tests/catch_up.rs::the_missed_notifications_come_first_with_their_cursors_then_the_live_events`; `ESA/graphql/subscription/tests/catch_up.rs::the_signal_live_is_no_result`; `SVC-it/catch_up_stream.rs::a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_with_complete_on_an_unknown_one` |
+| TC-GQS-01 | FR-13, FR-14 | | `POST /api/graphql`, `Accept: text/event-stream`, `events(types, userId, notificationCursor: "0")` | `next` results with `cursor` in `data`, then the `CatchUp` event with status `live`, `retentionGap` and the cursor (review 5, R5-2) | `ESA/graphql/subscription/tests/catch_up.rs::the_missed_notifications_come_first_with_their_cursors_then_the_live_events`; `ESA/graphql/subscription/tests/catch_up.rs::the_signal_live_is_a_catch_up_event_with_the_retention_gap_and_the_cursor`; `SVC-it/catch_up_stream.rs::a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_with_complete_on_an_unknown_one` |
 | TC-GQS-02 | FR-16 | | unknown cursor | error result `CURSOR_UNKNOWN` (REST text), then `complete` | `ESA/graphql/subscription/tests/catch_up.rs::an_unknown_cursor_is_the_error_result_cursor_unknown_then_the_stream_ends_with_complete` |
 | TC-GQS-03 | FR-17 | | malformed cursor | `VALIDATION_FAILED` `notificationCursor`/`format`, `complete` | `ESA/graphql/subscription/tests/catch_up.rs::a_malformed_cursor_is_the_validation_error_of_an_accepted_stream_with_no_subscriber` |
 | TC-GQS-04 | FR-17 | | cursor without `userId` | `VALIDATION_FAILED` `userId`/`required` | `ESA/graphql/subscription/tests/catch_up.rs::a_cursor_without_a_user_is_the_validation_error_on_the_user` |
+| TC-GQS-05 | FR-17 | | subscription with a malformed cursor and no `userId` | HTTP 200, one `VALIDATION_FAILED` result with `notificationCursor`/`format` and `userId`/`required`, then `complete` | manual |
+| TC-GQS-06 | FR-16 | the replay hit a retention gap | `events(notificationCursor:)` | after the replayed events an `Event` of the type `CatchUp` with `{"status":"live","retentionGap":true,"cursor":..}` (review 5, R5-2) | `ESA/graphql/subscription/tests/catch_up.rs::the_signal_live_carries_the_retention_gap_of_the_replay_and_the_id_of_the_last_event`; `SVC-it/catch_up_stream.rs::a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_with_complete_on_an_unknown_one` |
 
 ## 4. Failure injection, concurrency and the retention signal
 
@@ -148,12 +165,14 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-MET-02/03 | FR-25 | TC-FI-01, TC-FI-06 | streams | `..._streams_total{outcome="behind"}` and `{outcome="unavailable"}` rise | `ESA/http/catch_up/tests.rs::a_replay_that_fails_ends_the_stream_without_a_frame_and_counts_unavailable` |
 | TC-MET-04 | FR-25, NFR-4 | | scrape `/metrics` | exactly the 15 series of D14, fixed label values only | `SVC/bootstrap/tests/metrics.rs::every_family_the_route_serves_is_in_the_table_of_the_runbook` |
 | TC-MET-05 | FR-25 | TC-SSE-05 | replays and floor drops | `..._frames_total{kind="replayed"}` and `{kind="floor_dropped"}` rise | `ESA/http/catch_up/tests.rs::a_frame_at_or_below_the_floor_is_dropped_counted_and_still_moves_the_cursor` |
+| TC-MET-06 | FR-25 | | an unknown `after`; a conflict; a malformed `after` | `notification_catch_up_requests_total{mode="after",outcome="cursor_unknown"}` rises by one; a 409 conflict and a 422 are not counted | manual |
 | TC-DIS-01 | FR-17 | node C, `VALKEY_URLS=` | SSE with `notificationCursor=0` | 503 `the notification catch-up is unavailable` | `ESA/http/handler/tests/catch_up.rs::a_node_without_a_history_answers_the_503_problem_before_a_stream_opens` |
 | TC-DIS-02 | FR-17 | node C | malformed cursor | 422 before the 503 | manual |
 | TC-DIS-03 | FR-17 | node C | WebSocket catch-up | 503 before the upgrade | as TC-DIS-01 |
 | TC-DIS-04 | FR-17 | node C | GraphQL subscription catch-up | error `SERVICE_UNAVAILABLE`, `complete` | `ESA/graphql/subscription/tests/catch_up.rs::a_disabled_history_is_the_503_error_result_before_a_subscriber_registers` |
 | TC-DIS-05 | FR-18 | node C | plain stream | unchanged | `ESA/http/handler/tests/catch_up.rs::a_plain_request_of_a_node_without_a_history_is_unchanged` |
 | TC-DIS-06/07 | FR-10 | node C | state route; `after` | 503 history unavailable; no catch-up series in `/metrics` | manual |
+| TC-DIS-08 | FR-17, D6 | node C | SSE and WebSocket with a cursor and no `userId`; a list conflict | 409, 409, 409 (parameters are judged before the history) | manual |
 
 ## 7. Security and privacy
 
@@ -162,7 +181,7 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-SEC-01 | NFR-4 | node A at `LOG_LEVEL=debug` after the REST, SSE and state blocks | grep the log for owner ids, cursors, epochs, `d1.` tags | no match | manual (`ESD/value_object/catch_up_cursor/tests.rs::debug_prints_neither_the_cursor_nor_the_epoch`; `HD/value_object/sync_cursor/tests.rs::debug_does_not_print_the_epoch_or_the_key`) |
 | TC-SEC-02 | U2, D11 | P0 | owner `o2` with `projectId=p1`: REST `after=0` and a stream replay | none of `o`'s notifications | `HA/catch_up/tests.rs::keys_of_the_owner_only_are_walked` |
 | TC-SEC-03 | FR-24 | node A | WebSocket catch-up from a disallowed `Origin`, valid and malformed cursor | 403 before anything | `SVC/http/origin/tests.rs::a_handshake_passes_only_from_a_listed_origin` |
-| TC-SEC-04 | NFR-4 | | 422 on `after`/`since` and on `notificationCursor` with a marker value | the value is not echoed | `HA/http/handler/tests.rs::an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_catch_up_value` |
+| TC-SEC-04 | NFR-4 | | 422 on `after`/`since` and on `notificationCursor` with a marker value | the value is not echoed | `HA/http/handler/tests.rs::an_unknown_cursor_is_the_409_problem_and_a_violation_never_echoes_a_catch_up_value` |
 
 ## 8. Automated-only cases (not repeated by hand)
 
@@ -192,13 +211,13 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | Id | Req | Steps | Expected | Automated |
 | --- | --- | --- | --- | --- |
 | TC-DOC-01 | FR-22, FR-23 | compare `docs/streaming-protocol.md` (client algorithm, row 6a/6b, `CatchUp` table), `docs/notification-history.md`, `docs/environment.md`, `docs/operations.md` metrics table and ADR 0031 with the observed behaviour | every observed shape, text, status and bound is documented as observed | `make docs-check` (links and form only); content: manual |
-| TC-DOC-02 | NFR-7, FR-8 | inspect `.github/openapi-spec/spec.yaml` and `.github/graphql-spec/spec` | state route with `If-None-Match`, `ETag`, 304; list with `after`, `since`, `types`, `projectId`, `withoutProject`, 409; streams with `notificationCursor`; GraphQL `notificationState`, the new arguments and members | `make validate-contract-snapshots` |
+| TC-DOC-02 | NFR-7, FR-8 | inspect `.github/openapi-spec/spec.yaml` and `.github/graphql-spec/spec` | state route with `If-None-Match`, `ETag`, 304; list with `after`, `since`, `types`, `projectId`, `withoutProject`, 409 (conflict and `/problems/cursor-unknown`), no 410; streams with `notificationCursor` and 409 on SSE and WebSocket; GraphQL `notificationState`, the new arguments and members | `make validate-contract-snapshots` |
 
 ## 10. Exploratory charters
 
 | Id | Charter | Result location |
 | --- | --- | --- |
-| TC-EXP-01 | an unknown cursor together with `since` | qa-report |
+| TC-EXP-01 | an unknown cursor together with `since` (409 since 2026-12-06) | qa-report |
 | TC-EXP-02 | `after=0` and `since` for an owner with nothing | qa-report |
 | TC-EXP-03 | an owner first seen by a stream: epoch creation and the cursor of its first live frame on REST | qa-report |
 | TC-EXP-04 | `Last-Event-ID` header against `lastEventId` parameter as the floor | qa-report |
@@ -206,6 +225,7 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | TC-EXP-07 | `since` exactly at `occurredAt` and 1 ms after | qa-report |
 | TC-EXP-08 | a list-mode `resumeCursor` used as `notificationCursor` | qa-report |
 | TC-EXP-09 | paging with a view that filters out the tail of the owner's entries | qa-report |
+| TC-EXP-10 | the 409 answers across transports, nodes, methods and failure states: boundaries, malformed values, concurrency (R4-X) | qa-report |
 
 ## Requirement coverage matrix
 
@@ -213,12 +233,12 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | --- | --- |
 | FR-1 | TC-REST-02, AUTO-01 |
 | FR-2 | TC-REST-07, TC-REST-18 |
-| FR-3 | TC-REST-02..06, TC-REST-15, TC-EXP-09 |
+| FR-3 | TC-REST-02..06, TC-REST-15, TC-REST-20, TC-REST-21, TC-EXP-09, TC-EXP-10 |
 | FR-4 | TC-REST-10, TC-REST-11, TC-REST-13, TC-ROLL-05, TC-EXP-07 |
 | FR-5 | TC-REST-19 |
-| FR-6 | TC-REST-08, TC-PAR-02, TC-EXP-01 |
+| FR-6 | TC-REST-08, TC-REST-22..25, TC-PAR-02, TC-PAR-04, TC-EXP-01 |
 | FR-7 | TC-REST-12, TC-RET-01..05, TC-ROLL-04, AUTO-12 |
-| FR-8 | TC-PAR-01..03 |
+| FR-8 | TC-PAR-01..04 |
 | FR-9 | TC-REST-01, TC-REST-02, TC-REST-05 |
 | FR-10 | TC-ST-01..04, TC-ST-10, TC-ST-11 |
 | FR-11 | TC-ST-09 |
@@ -227,21 +247,21 @@ Common preconditions (P0): nodes A and B of the plan are up in one group, the hi
 | FR-14 | TC-SSE-01, TC-WS-01, TC-WS-05, TC-GQS-01 |
 | FR-15 | TC-FI-01..13, TC-CON-01, AUTO-08, AUTO-10 |
 | FR-16 | TC-SSE-01, TC-SSE-06, TC-WS-02, TC-GQS-02, TC-RET-05 |
-| FR-17 | TC-SSE-07, TC-SSE-07b, TC-SSE-08, TC-WS-04, TC-GQS-03, TC-GQS-04, TC-DIS-01..04 |
+| FR-17 | TC-SSE-07, TC-SSE-07b, TC-SSE-08, TC-SSE-10..13, TC-WS-04, TC-WS-08, TC-PAR-05, TC-GQS-03..05, TC-DIS-01..04, TC-DIS-08 |
 | FR-18 | TC-REST-01, TC-SSE-09, TC-DIS-05 |
 | FR-19 | AUTO-04 |
 | FR-20 | TC-ROLL-02..07, TC-ROLL-10 |
 | FR-21 | TC-SSE-05, TC-WS-06, TC-EXP-04 |
 | FR-22, FR-23 | TC-DOC-01 |
-| FR-24 | TC-CORS-01, TC-SEC-03 |
-| FR-25 | TC-CFG-01..07, TC-HELM-01..06, TC-MET-01..05 |
+| FR-24 | TC-CORS-01, TC-CORS-02, TC-SEC-03, TC-WS-08 |
+| FR-25 | TC-CFG-01..07, TC-HELM-01..06, TC-MET-01..06 |
 | NFR-1 | TC-SSE-09, TC-FI-04, TC-FI-06..13 |
 | NFR-2 | TC-ST-11, AUTO-05 |
 | NFR-3 | TC-RET-02, TC-RET-05, TC-FI-13, AUTO-06 |
 | NFR-4 | TC-REST-08, TC-CFG-06, TC-MET-04, TC-SEC-01, TC-SEC-04 |
 | NFR-5 | AUTO-15 |
 | NFR-6 | AUTO-14 |
-| NFR-7 | TC-REST-18, TC-SSE-07b, TC-DOC-02, AUTO-16 |
+| NFR-7 | TC-REST-18, TC-REST-20, TC-SSE-07b, TC-DOC-02, AUTO-16 |
 | NFR-8 | AUTO-18 |
 | NFR-9 | AUTO-17 |
 | NFR-10 | AUTO-02 |
