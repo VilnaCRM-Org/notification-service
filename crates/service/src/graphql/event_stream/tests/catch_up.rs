@@ -68,7 +68,7 @@ async fn an_unknown_cursor_is_one_error_result_then_complete_and_the_end() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_text_of_an_unknown_cursor_is_the_text_of_the_410_problem_of_the_history() {
+async fn the_text_of_an_unknown_cursor_is_the_text_of_the_409_problem_of_the_history() {
     assert_eq!(CURSOR_UNKNOWN_TEXT, HistoryError::CursorUnknown.to_string());
 }
 

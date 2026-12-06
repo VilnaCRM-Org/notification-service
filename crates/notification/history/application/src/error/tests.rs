@@ -32,7 +32,7 @@ fn unavailable_is_the_503_problem_with_a_fixed_text() {
 }
 
 #[test]
-fn an_unknown_cursor_is_the_410_problem_of_its_own_type_with_one_text() {
+fn an_unknown_cursor_is_the_409_problem_of_its_own_type_with_one_text() {
     let problem = Problem::from(HistoryFailure(HistoryError::CursorUnknown));
 
     assert_eq!(problem.status, 409);

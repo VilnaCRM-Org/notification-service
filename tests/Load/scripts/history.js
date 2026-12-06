@@ -1,4 +1,5 @@
 import { check, sleep } from 'k6';
+import exec from 'k6/execution';
 import http from 'k6/http';
 import { Counter } from 'k6/metrics';
 
@@ -54,9 +55,14 @@ const operations = [
 // like the held subscribers of the scenario `subscriptions`) and stays out of the p99 budget of the profile, whose
 // duration it would be the time-out; its correctness is a check with a threshold like those of the operations.
 const streamOp = 'sse_catch_up';
-// How long the stream is held: the replay of the cap (100 notifications) and the signal come within a few
-// milliseconds of the open.
-const streamHold = '300ms';
+// How long the stream is held: longer than CATCH_UP_STORE_WAIT (3 s by default), the longest the stream waits for the
+// progress mark of the history consumer, so that the `CatchUp` signal (`live`, or `behind` when the consumer lags by
+// more than the wait) has been written when the hold ends. The replay of the cap (100 notifications) itself takes a few
+// milliseconds.
+const streamHold = '3500ms';
+// Only one iteration in this many opens the stream, because it holds its virtual user for [streamHold]: at every
+// iteration the profiles would need many times their virtual users and would drop iterations.
+const streamEvery = 20;
 // The page of the write owner that the mutations take their ids from; it has no latency threshold of its own (the
 // budget of the profile covers it) but its checks are tagged and have a threshold like those of the operations.
 const mutationSourceOp = 'mutation_source_page';
@@ -410,14 +416,19 @@ function openCatchUpStream() {
 function verifyCatchUpStream(res) {
   const body = typeof res.body === 'string' ? res.body : '';
   const signal = body.indexOf('event: CatchUp\n');
-  verify(res, streamOp, 'stream replays notifications with a cursor', () => {
-    return signal > 0 && body.slice(0, signal).includes('"cursor":"n1.');
-  });
-  verify(res, streamOp, 'stream signals live with a cursor', () => {
-    return /event: CatchUp\ndata: \{"status":"live","retentionGap":(true|false),"cursor":"n1\.[0-9a-f]{16}\.\d+"\}\n\n/.test(
+  const live =
+    /event: CatchUp\ndata: \{"status":"live","retentionGap":(true|false),"cursor":"n1\.[0-9a-f]{16}\.\d+"\}\n\n/.test(
       body
     );
+  const behind =
+    /event: CatchUp\ndata: \{"status":"behind","cursor":"(0|n1\.[0-9a-f]{16}\.\d+)"\}\n\n/.test(
+      body
+    );
+  // A store that is behind (the consumer lags by more than the store wait) writes no replay: the stream is correct.
+  verify(res, streamOp, 'stream replays notifications with a cursor', () => {
+    return behind || (signal > 0 && body.slice(0, signal).includes('"cursor":"n1.'));
   });
+  verify(res, streamOp, 'stream signals live or behind with a cursor', () => live || behind);
 }
 
 function readGraphql() {
@@ -603,11 +614,13 @@ function mutate() {
 
 export default async function history() {
   // The stream is opened first and read last, so its hold overlaps the other operations of the iteration.
-  const stream = openCatchUpStream();
+  const stream = exec.scenario.iterationInTest % streamEvery === 0 ? openCatchUpStream() : null;
   readRest();
   readGraphql();
   mutate();
-  verifyCatchUpStream(await stream);
+  if (stream !== null) {
+    verifyCatchUpStream(await stream);
+  }
 }
 
 function formatMs(value) {
