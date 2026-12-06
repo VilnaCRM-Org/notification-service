@@ -1050,15 +1050,25 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-              example:
-                detail: The request failed validation.
-                status: 409
-                title: Conflict
-                type: /problems/validation-failed
-                violations:
-                - code: conflict
-                  message: A cursor cannot be combined with after or since.
-                  propertyPath: since
+              examples:
+                A refused combination:
+                  summary: The combination of the parameters is refused
+                  value:
+                    detail: The request failed validation.
+                    status: 409
+                    title: Conflict
+                    type: /problems/validation-failed
+                    violations:
+                    - code: conflict
+                      message: A cursor cannot be combined with after or since.
+                      propertyPath: since
+                An unknown cursor:
+                  summary: The after cursor does not belong to this user
+                  value:
+                    detail: The cursor does not belong to this user or is no longer valid; list the notifications from scratch.
+                    status: 409
+                    title: Conflict
+                    type: /problems/cursor-unknown
         '422':
           description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991 (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. A violation never echoes a value of the request.'
           content:

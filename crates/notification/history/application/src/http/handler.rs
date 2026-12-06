@@ -190,7 +190,12 @@ pub(crate) async fn delete(
         (status = 422, description = LIST_INVALID, body = Problem, content_type = "application/problem+json",
             example = json!(Problem::from(HistoryFailure(HistoryError::InvalidInput(history_domain::InvalidValue::PageSize))))),
         (status = 409, description = LIST_CONFLICT, body = Problem, content_type = "application/problem+json",
-            example = json!(Problem::from(HistoryFailure(HistoryError::InvalidInput(history_domain::InvalidValue::CursorConflict(history_domain::CatchUpParameter::Since)))))),
+            examples(
+                ("A refused combination" = (summary = "The combination of the parameters is refused",
+                    value = json!(Problem::from(HistoryFailure(HistoryError::InvalidInput(history_domain::InvalidValue::CursorConflict(history_domain::CatchUpParameter::Since))))))),
+                ("An unknown cursor" = (summary = "The after cursor does not belong to this user",
+                    value = json!(Problem::from(HistoryFailure(HistoryError::CursorUnknown)))))
+            )),
         (status = 503, description = HISTORY_UNAVAILABLE, body = Problem, content_type = "application/problem+json",
             example = json!(Problem::from(HistoryFailure(HistoryError::Unavailable)))),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json",
