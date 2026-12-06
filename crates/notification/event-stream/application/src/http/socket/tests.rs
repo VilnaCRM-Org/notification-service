@@ -1484,20 +1484,37 @@ async fn an_unsubscribe_during_a_multi_page_replay_leaves_no_frame_of_the_type_a
         &["user.created", "user.deleted"],
         CatchUpCursor::origin(),
     );
-    assert!(matches!(session.step().await, Step::Idle));
-    assert!(matches!(session.step().await, Step::Idle));
+    // The clock is paused: the deadline is virtual and fires once every task is idle, so a session
+    // that never answers fails the test instead of hanging it.
+    let deadline = Duration::from_secs(600);
+    assert!(matches!(
+        timeout(deadline, session.step())
+            .await
+            .expect("a step must complete"),
+        Step::Idle
+    ));
+    assert!(matches!(
+        timeout(deadline, session.step())
+            .await
+            .expect("a step must complete"),
+        Step::Idle
+    ));
 
     let answer = session.on_message(Message::Text(Utf8Bytes::from_static(
         r#"{"action":"unsubscribe","types":["user.deleted"]}"#,
     )));
     let mut written = Vec::new();
-    while written.len() < 76 {
-        match session.step().await {
-            Step::Frame(frame) => written.push(frame),
-            Step::Idle => {}
-            Step::End(reason) => panic!("the session ended: {reason:?}"),
+    timeout(deadline, async {
+        while written.len() < 76 {
+            match session.step().await {
+                Step::Frame(frame) => written.push(frame),
+                Step::Idle => {}
+                Step::End(reason) => panic!("the session ended: {reason:?}"),
+            }
         }
-    }
+    })
+    .await
+    .expect("the session must write every frame");
 
     assert!(matches!(answer, Inbound::Continue));
     let (signals, events): (Vec<_>, Vec<_>) = written

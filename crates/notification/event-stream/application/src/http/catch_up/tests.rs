@@ -141,6 +141,27 @@ fn describe(item: &FeedItem) -> String {
 /// How long a test waits for the feed before it fails: a feed that went wrong must fail a test, not hang it.
 const FEED_DEADLINE: Duration = Duration::from_secs(10);
 
+/// `feed.next()` under the deadline: a step that never completes fails the test and never hangs it.
+async fn next_item(feed: &mut CatchUpFeed) -> Option<FeedItem> {
+    tokio::time::timeout(FEED_DEADLINE, feed.next())
+        .await
+        .expect("the feed must answer")
+}
+
+/// `feed.step()` under the deadline.
+async fn step_of(feed: &mut CatchUpFeed) -> FeedStep {
+    tokio::time::timeout(FEED_DEADLINE, feed.step())
+        .await
+        .expect("the step must complete")
+}
+
+/// `feed.live_step()` under the deadline.
+async fn live_step_of(feed: &mut CatchUpFeed) -> FeedStep {
+    tokio::time::timeout(FEED_DEADLINE, feed.live_step())
+        .await
+        .expect("the live step must complete")
+}
+
 async fn take(feed: &mut CatchUpFeed, count: usize) -> Vec<String> {
     let mut items = Vec::new();
     while items.len() < count {
@@ -176,7 +197,7 @@ fn frames(keys: impl IntoIterator<Item = u64>) -> Vec<String> {
 async fn end_of(feed: &mut CatchUpFeed) -> FeedEnd {
     // A feed that never ends makes the helper fail after a few steps and never hang a test.
     for _ in 0..64 {
-        if let FeedStep::End(end) = feed.step().await {
+        if let FeedStep::End(end) = step_of(feed).await {
             return end;
         }
     }
@@ -291,8 +312,8 @@ async fn a_replay_that_needs_kafka_after_the_window_moved_on_without_a_permit_is
     h.store.set_mark(Some(Cursor::new(1_005)));
     h.store_keys(1..=150);
     let mut feed = h.feed();
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     for id in 1_011..=1_020 {
         h.live(id);
     }
@@ -306,7 +327,7 @@ async fn a_replay_that_needs_kafka_after_the_window_moved_on_without_a_permit_is
     );
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Live), 0);
-    let Some(FeedItem::Frame(frame)) = feed.next().await else {
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
     assert!(!frame.json().as_str().contains("cursor"));
@@ -498,7 +519,7 @@ async fn a_replayed_frame_carries_the_stored_parameters_and_its_cursor() {
     h.store_keys([7]);
     let mut feed = h.feed();
 
-    let Some(FeedItem::Frame(frame)) = feed.next().await else {
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
         panic!("a replayed frame");
     };
 
@@ -559,7 +580,7 @@ async fn a_live_frame_of_a_kept_type_for_the_owner_carries_its_cursor() {
     until_signal(&mut feed).await;
     h.live(231);
 
-    let Some(FeedItem::Frame(frame)) = feed.next().await else {
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
 
@@ -591,7 +612,7 @@ async fn a_live_frame_of_another_type_or_without_a_user_is_the_shared_frame() {
 
     let mut seen = Vec::new();
     for _ in 0..2 {
-        let Some(FeedItem::Frame(frame)) = feed.next().await else {
+        let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
             panic!("a live frame");
         };
         seen.push((
@@ -610,7 +631,7 @@ async fn a_live_frame_whose_id_no_cursor_can_name_is_the_shared_frame() {
     until_signal(&mut feed).await;
     h.live(1 << 53);
 
-    let Some(FeedItem::Frame(frame)) = feed.next().await else {
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
 
@@ -625,8 +646,8 @@ async fn try_next_returns_the_queued_items_then_the_ready_live_frames() {
     let mut feed = h.feed();
     assert!(feed.try_next().is_none());
 
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     let queued: Vec<String> = std::iter::from_fn(|| feed.try_next())
         .map(|item| describe(&item))
         .take(3)
@@ -634,7 +655,7 @@ async fn try_next_returns_the_queued_items_then_the_ready_live_frames() {
     h.live(231);
     h.node.pass_scoped(232, "order.paid", None, None);
     // A subscription that was moved takes its first live frame through a step.
-    let first = feed.next().await.unwrap();
+    let first = next_item(&mut feed).await.unwrap();
     let live: Vec<String> = std::iter::once(describe(&first))
         .chain(std::iter::from_fn(|| feed.try_next()).map(|item| describe(&item)))
         .collect();
@@ -656,7 +677,7 @@ async fn disabled_cursors_leave_the_live_frames_shared() {
     feed.disable_cursors();
     h.live(231);
 
-    let Some(FeedItem::Frame(frame)) = feed.next().await else {
+    let Some(FeedItem::Frame(frame)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
 
@@ -698,15 +719,15 @@ async fn a_view_that_changes_during_a_replay_filters_and_uncursors_the_frames_st
     let mut request = request(CatchUpCursor::origin(), 0, None);
     request.types.push(event_type("order.refunded"));
     let mut feed = h.feed_for(request, Duration::from_millis(200));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     feed.subscription_mut()
         .unsubscribe(&[event_type("order.refunded")].into());
     feed.disable_cursors();
 
     let written = typed_until_signal(&mut feed).await;
     h.live(231);
-    let Some(FeedItem::Frame(live)) = feed.next().await else {
+    let Some(FeedItem::Frame(live)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
 
@@ -737,8 +758,8 @@ async fn feed_after_the_first_page(h: &Harness) -> CatchUpFeed {
         h.store.insert(FakeNotification::new(key, "order.paid"));
     }
     let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     feed
 }
 
@@ -809,8 +830,8 @@ async fn feed_with_the_single_page_queued(h: &Harness) -> CatchUpFeed {
     h.store.keep(&["order.paid", "order.refunded"]);
     h.store_keys(1..=10);
     let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     feed
 }
 
@@ -843,7 +864,7 @@ async fn an_unsubscribe_after_the_only_page_was_queued_signals_live_with_the_giv
         &format!("live:false:{}", cursor_text(5))
     );
     h.live(231);
-    let Some(FeedItem::Frame(live)) = feed.next().await else {
+    let Some(FeedItem::Frame(live)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
     assert!(!live.json().as_str().contains("cursor"));
@@ -879,11 +900,11 @@ async fn a_view_change_after_the_behind_fallback_queued_its_signal_signals_the_g
     h.store.set_mark(Some(Cursor::new(1_005)));
     h.store_keys(1..=10);
     let mut feed = h.feed_for(request(cursor_at(5), 0, None), Duration::from_millis(200));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     for id in 1_011..=1_020 {
         h.live(id);
     }
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     feed.disable_cursors();
 
     let items = until_signal(&mut feed).await;
@@ -901,7 +922,7 @@ async fn a_hub_that_moves_on_during_the_replay_does_not_move_the_cap_of_the_stre
     let h = harness_with(1_000, 100, settings);
     h.store_keys(1..=3);
     let mut feed = h.feed();
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     for id in 1_001..=1_010 {
         h.live(id);
     }
@@ -993,8 +1014,8 @@ async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_writes_nothing_be
         request(CatchUpCursor::origin(), 1_005, None),
         Duration::from_millis(200),
     );
-    assert!(matches!(feed.step().await, FeedStep::Idle));
-    assert!(matches!(feed.step().await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
     for id in 1_011..=1_020 {
         h.live(id);
     }
@@ -1057,7 +1078,7 @@ async fn live_frames_carry_no_cursor_after_the_subscription_capped_its_replay() 
     let mut feed = h.feed();
     until_signal(&mut feed).await;
     h.live(231);
-    let Some(FeedItem::Frame(before)) = feed.next().await else {
+    let Some(FeedItem::Frame(before)) = next_item(&mut feed).await else {
         panic!("a live frame");
     };
     assert!(before.json().as_str().contains("cursor"));
@@ -1123,7 +1144,7 @@ async fn an_unknown_cursor_yields_reset_and_ends() {
     assert_eq!(items, ["reset"]);
     assert_eq!(end, FeedEnd::Reset);
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Reset), 1);
-    assert!(feed.next().await.is_none());
+    assert!(next_item(&mut feed).await.is_none());
 }
 
 #[tokio::test]
@@ -1136,7 +1157,7 @@ async fn a_store_that_cannot_be_read_ends_the_stream_without_a_frame() {
 
     assert_eq!(end, FeedEnd::Unavailable);
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Unavailable), 1);
-    assert!(feed.next().await.is_none());
+    assert!(next_item(&mut feed).await.is_none());
 }
 
 /// A store whose mark is readable and whose replay fails.
@@ -1248,10 +1269,10 @@ async fn an_item_is_a_frame_for_the_byte_transports_and_a_signal_a_frame_of_its_
     let h = harness(230);
     h.store_keys([1]);
     let mut feed = h.feed();
-    let Some(first) = feed.next().await else {
+    let Some(first) = next_item(&mut feed).await else {
         panic!("a replayed frame");
     };
-    let Some(second) = feed.next().await else {
+    let Some(second) = next_item(&mut feed).await else {
         panic!("the signal");
     };
 
@@ -1344,11 +1365,11 @@ async fn a_feed_reads_the_store_until_it_is_live_and_the_subscription_after_it()
     h.store_keys([1]);
     let mut feed = h.feed();
     let replaying = [feed.replaying()];
-    feed.step().await;
+    step_of(&mut feed).await;
     let replaying = [replaying[0], feed.replaying()];
-    feed.step().await;
-    let queued = feed.live_step().await;
-    let signal = feed.live_step().await;
+    step_of(&mut feed).await;
+    let queued = live_step_of(&mut feed).await;
+    let signal = live_step_of(&mut feed).await;
 
     // The queue holds a frame and the signal: no store read is due, the subscription is live.
     assert_eq!(replaying, [true, true]);
@@ -1358,11 +1379,11 @@ async fn a_feed_reads_the_store_until_it_is_live_and_the_subscription_after_it()
         FeedStep::Item(FeedItem::Signal(Signal::Live { .. }))
     ));
     assert!(!feed.replaying());
-    assert!(matches!(feed.live_step().await, FeedStep::Idle));
+    assert!(matches!(live_step_of(&mut feed).await, FeedStep::Idle));
     h.live(231);
     let frame = tokio::time::timeout(FEED_DEADLINE, async {
         loop {
-            match feed.live_step().await {
+            match live_step_of(&mut feed).await {
                 FeedStep::Item(FeedItem::Frame(frame)) => break frame,
                 FeedStep::Idle => {}
                 step @ (FeedStep::Item(_) | FeedStep::End(_)) => {
@@ -1382,7 +1403,7 @@ async fn a_step_that_never_reads_the_store_idles_before_the_live_phase() {
     let h = harness(230);
     let mut feed = h.feed();
 
-    let step = feed.live_step().await;
+    let step = live_step_of(&mut feed).await;
 
     assert!(matches!(step, FeedStep::Idle));
     assert_eq!(h.store.replay_calls(), 0);
@@ -1395,7 +1416,7 @@ async fn a_live_step_reports_the_end_of_the_subscription_and_of_a_finished_feed(
     let mut feed = h.feed();
     until_signal_or_reset(&mut feed).await;
 
-    let finished = feed.live_step().await;
+    let finished = live_step_of(&mut feed).await;
 
     assert!(matches!(finished, FeedStep::End(FeedEnd::Reset)));
     assert!(!feed.replaying());
@@ -1404,7 +1425,7 @@ async fn a_live_step_reports_the_end_of_the_subscription_and_of_a_finished_feed(
     until_signal(&mut live).await;
     h.node.hub.close();
     assert!(matches!(
-        live.live_step().await,
+        live_step_of(&mut live).await,
         FeedStep::End(FeedEnd::Subscription(EndReason::HubClosed))
     ));
 }
@@ -1412,7 +1433,7 @@ async fn a_live_step_reports_the_end_of_the_subscription_and_of_a_finished_feed(
 /// Steps until the first item that is a signal, the unknown cursor included.
 async fn until_signal_or_reset(feed: &mut CatchUpFeed) {
     loop {
-        if let FeedStep::Item(FeedItem::Signal(_)) = feed.step().await {
+        if let FeedStep::Item(FeedItem::Signal(_)) = step_of(feed).await {
             return;
         }
     }

@@ -455,8 +455,11 @@ async fn a_replay_that_cannot_read_kafka_ends_a_catch_up_stream_and_logs_replay_
         None,
     );
     let mut feed = catch_up.feed(subscription, request);
-    feed.step().await;
-    feed.step().await;
+    for _ in 0..2 {
+        timeout(Duration::from_secs(600), feed.step())
+            .await
+            .expect("a step must complete");
+    }
     for id in 1_011..=1_020 {
         node.pass_scoped(id, "order.paid", Some("u1"), None);
     }
