@@ -106,17 +106,21 @@ async fn the_origin_replays_every_stored_notification() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn last_event_id_is_the_floor_of_the_replay() {
+async fn last_event_id_does_not_drop_a_notification_after_the_cursor_from_the_replay() {
+    // A contiguous reconnect: the browser holds the cursor 5 and the id 7. The replay repeats 6
+    // and 7, which the envelope id removes, writes 8 and 9 and signals the last key it wrote.
     let store = store_of(6..=9);
     let node = catching(1_000, &store);
     let uri = stream_uri(&cursor_of(5));
 
     let (_head, mut body) = open(node.state.clone(), get_after(&uri, "7")).await;
-    let written = blocks(&mut body, 3).await;
+    let written = blocks(&mut body, 5).await;
 
     let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
-    assert_eq!(ids, [Some("8"), Some("9"), None]);
-    assert_eq!(data_of(&written[2])["cursor"], cursor_of(9));
+    assert_eq!(ids, [Some("6"), Some("7"), Some("8"), Some("9"), None]);
+    assert_eq!(data_of(&written[4])["status"], "live");
+    assert_eq!(data_of(&written[4])["retentionGap"], false);
+    assert_eq!(data_of(&written[4])["cursor"], cursor_of(9));
 }
 
 #[tokio::test(start_paused = true)]
@@ -210,6 +214,42 @@ async fn a_browser_that_reconnects_after_a_stream_that_was_behind_receives_what_
         ]
     );
     assert_eq!(data_of(&written[7])["status"], "live");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_with_the_last_event_id_of_a_stream_that_was_behind_and_went_live_loses_nothing()
+ {
+    // QA-R5-1 on the SSE route: whatever Last-Event-ID the client sends, the stale cursor wins.
+    let store = store_of(3..=9);
+    let node = catching(1_000, &store);
+    store.set_mark(None);
+    let uri = stream_uri(&cursor_of(2));
+    let (_head, mut first) = open(node.state.clone(), get(&uri)).await;
+    let (_signal, ()) = tokio::join!(blocks(&mut first, 1), async {
+        tokio::time::advance(Duration::from_millis(250)).await;
+    });
+    for id in 1_001..=1_003 {
+        node.pass(&scoped(id, "order.paid", Some("u1"), None));
+    }
+    let _live = blocks(&mut first, 3).await;
+    drop(first);
+    for key in 1_001..=1_003 {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    store.set_mark(Some(Cursor::new(1_003)));
+
+    let (_head, mut second) = open(node.state.clone(), get_after(&uri, "1003")).await;
+    let written = blocks(&mut second, 11).await;
+
+    let ids: Vec<Option<&str>> = written.iter().map(|block| id_of(block)).collect();
+    let expected: Vec<Option<&str>> = ["3", "4", "5", "6", "7", "8", "9", "1001", "1002", "1003"]
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .collect();
+    assert_eq!(ids, expected);
+    assert_eq!(data_of(&written[10])["retentionGap"], false);
+    assert_eq!(data_of(&written[10])["cursor"], cursor_of(1_003));
 }
 
 #[tokio::test(start_paused = true)]

@@ -384,7 +384,7 @@ async fn the_replay_pages_by_one_hundred_from_the_cursor_of_the_last_event() {
 }
 
 #[tokio::test]
-async fn a_frame_at_or_below_the_floor_is_dropped_counted_and_still_moves_the_cursor() {
+async fn the_replay_ignores_the_floor_and_writes_every_key_after_the_cursor() {
     let h = harness(230);
     h.store_keys(1..=250);
     let mut feed = h.feed_for(
@@ -394,15 +394,15 @@ async fn a_frame_at_or_below_the_floor_is_dropped_counted_and_still_moves_the_cu
 
     let items = until_signal(&mut feed).await;
 
-    let mut expected = frames(41..=230);
+    let mut expected = frames(1..=230);
     expected.push(format!("live:false:{}", cursor_text(230)));
     assert_eq!(items, expected);
-    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 40);
-    assert_eq!(h.metrics.frame_count(CatchUpFrame::Replayed), 190);
+    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 0);
+    assert_eq!(h.metrics.frame_count(CatchUpFrame::Replayed), 230);
 }
 
 #[tokio::test]
-async fn a_floor_above_every_replayed_key_is_the_cursor_of_the_signal() {
+async fn a_floor_above_every_replayed_key_still_replays_them_and_signals_the_last_one() {
     let h = harness(230);
     h.store_keys(1..=5);
     let mut feed = h.feed_for(
@@ -412,17 +412,19 @@ async fn a_floor_above_every_replayed_key_is_the_cursor_of_the_signal() {
 
     let items = until_signal(&mut feed).await;
 
-    assert_eq!(items, [format!("live:false:{}", cursor_text(100))]);
-    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 5);
+    let mut expected = frames(1..=5);
+    expected.push(format!("live:false:{}", cursor_text(5)));
+    assert_eq!(items, expected);
 }
 
 #[rstest]
 #[case::origin_and_nothing(CatchUpCursor::origin(), 0, "0".to_owned())]
 #[case::given_cursor_and_nothing(cursor_at(7), 0, cursor_text(7))]
-#[case::floor_above_the_origin(CatchUpCursor::origin(), 9, cursor_text(9))]
+#[case::floor_above_the_origin(CatchUpCursor::origin(), 9, "0".to_owned())]
+#[case::floor_above_the_given_cursor(cursor_at(7), 90, cursor_text(7))]
 #[case::floor_below_the_given_cursor(cursor_at(7), 3, cursor_text(7))]
 #[tokio::test]
-async fn nothing_replayed_signals_the_given_cursor_or_the_floor_whichever_is_higher(
+async fn nothing_replayed_signals_the_given_cursor_whatever_the_floor_is(
     #[case] given: CatchUpCursor,
     #[case] floor: u64,
     #[case] expected: String,
@@ -436,17 +438,26 @@ async fn nothing_replayed_signals_the_given_cursor_or_the_floor_whichever_is_hig
 }
 
 #[tokio::test]
-async fn a_floor_that_no_cursor_can_name_leaves_the_given_cursor_as_the_signal() {
-    let h = harness(230);
-    h.store_keys(1..=5);
+async fn a_floor_inside_the_replay_repeats_the_keys_below_it_and_goes_live_after_the_bound() {
+    // A reconnect holds the id 1_003 of a live frame and the stale cursor 5; the store is up to
+    // date at 1_003: the replay writes every key after the cursor, then the live part starts after
+    // the bound, so that no live frame at or below the last replayed key is written twice.
+    let h = harness(1_003);
+    h.store_keys(6..=9);
+    h.store_keys(1_001..=1_003);
     let mut feed = h.feed_for(
-        request(CatchUpCursor::origin(), 1 << 53, None),
+        request(cursor_at(5), 1_003, None),
         Duration::from_millis(200),
     );
 
     let items = until_signal(&mut feed).await;
+    h.live(1_004);
+    let live = take(&mut feed, 1).await;
 
-    assert_eq!(items, ["live:false:0"]);
+    let mut expected = frames([6, 7, 8, 9, 1_001, 1_002, 1_003]);
+    expected.push(format!("live:false:{}", cursor_text(1_003)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_004]));
 }
 
 #[tokio::test]
@@ -1010,7 +1021,8 @@ async fn a_stream_that_is_behind_writes_no_live_frame_at_or_below_its_floor() {
 }
 
 #[tokio::test]
-async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_writes_nothing_below_it() {
+async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_keeps_the_replay_and_writes_no_live_frame_below_the_floor()
+ {
     let settings = ReplaySettings {
         permits: 0,
         ..REPLAY
@@ -1034,10 +1046,12 @@ async fn a_stream_that_falls_behind_in_the_resume_with_a_floor_writes_nothing_be
     let items = until_signal(&mut feed).await;
     let live = take(&mut feed, 1).await;
 
-    assert_eq!(items, [format!("behind:{}", cursor_text(1_005))]);
+    let mut expected = frames(1..=150);
+    expected.push(format!("behind:{}", cursor_text(150)));
+    assert_eq!(items, expected);
     assert_eq!(live, frames([1_011]));
     assert_eq!(h.metrics.stream_count(CatchUpOutcome::Behind), 1);
-    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 150);
+    assert_eq!(h.metrics.frame_count(CatchUpFrame::FloorDropped), 0);
 }
 
 // ----- a subscription that skips events ------------------------------------------------------------
@@ -1189,6 +1203,39 @@ async fn a_reconnect_after_a_stream_that_was_behind_still_receives_what_it_never
     let mut expected = frames(10..=14);
     expected.push(format!("live:false:{}", cursor_text(14)));
     assert_eq!(items, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_with_the_id_of_a_live_frame_written_after_behind_still_receives_what_it_never_wrote()
+ {
+    // QA-R5-1: a WebSocket or GraphQL client keeps the id of the last live frame (here 1_003) and
+    // sends it as the floor of connection 2 together with the stale cursor.
+    let h = harness(1_000);
+    h.store.set_mark(None);
+    h.store_keys(10..=14);
+    let given = cursor_at(5);
+    let mut first = h.feed_for(request(given.clone(), 0, None), Duration::from_millis(200));
+    assert_eq!(until_signal(&mut first).await, [format!("behind:{given}")]);
+    for id in 1_001..=1_003 {
+        h.live(id);
+        let Some(FeedItem::Frame(_frame)) = next_item(&mut first).await else {
+            panic!("a live frame");
+        };
+    }
+
+    h.store_keys(1_001..=1_003);
+    h.store.set_mark(Some(Cursor::new(1_003)));
+    let mut second = h.feed_for(request(given, 1_003, None), Duration::from_millis(200));
+
+    let items = until_signal(&mut second).await;
+    h.live(1_004);
+    let live = take(&mut second, 1).await;
+
+    let mut expected = frames(10..=14);
+    expected.extend(frames(1_001..=1_003));
+    expected.push(format!("live:false:{}", cursor_text(1_003)));
+    assert_eq!(items, expected);
+    assert_eq!(live, frames([1_004]));
 }
 
 #[tokio::test(start_paused = true)]

@@ -99,7 +99,7 @@ async fn the_missed_notifications_come_first_with_their_cursors_then_the_live_ev
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_origin_replays_every_notification_and_last_event_id_is_the_floor() {
+async fn the_origin_replays_every_notification_whatever_last_event_id_is() {
     let store = store_of(1..=4);
     let fixture = catching(Some(&store));
     let link = StreamLink::new(Some(header("2")));
@@ -109,9 +109,13 @@ async fn the_origin_replays_every_notification_and_last_event_id_is_the_floor() 
     link.release();
     let first = next(&mut responses).await.unwrap();
     let second = next(&mut responses).await.unwrap();
+    let third = next(&mut responses).await.unwrap();
+    let fourth = next(&mut responses).await.unwrap();
 
-    assert_eq!(event_of(&first)["id"], "3");
-    assert_eq!(event_of(&second)["id"], "4");
+    assert_eq!(event_of(&first)["id"], "1");
+    assert_eq!(event_of(&second)["id"], "2");
+    assert_eq!(event_of(&third)["id"], "3");
+    assert_eq!(event_of(&fourth)["id"], "4");
 }
 
 #[tokio::test(start_paused = true)]
@@ -202,6 +206,75 @@ async fn a_store_that_is_behind_is_a_catch_up_event_with_the_given_cursor_then_t
     );
     assert!(!link.completes());
     assert_eq!(fixture.subscribers(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reconnects_with_the_event_id_of_a_live_event_written_after_behind_loses_nothing()
+ {
+    // QA-R5-1: connection 1 is behind, then writes the live events 1_001 to 1_003 with their
+    // `Event.id`; a graphql-sse client resumes with the last one as `Last-Event-ID`.
+    let store = store_of(6..=9);
+    store.set_mark(None);
+    let fixture = catching(Some(&store));
+    let first_link = StreamLink::new(None);
+    let mut first = fixture.run(resume(&cursor_of(5)), &first_link);
+    assert!(quiet(&mut first).await);
+    first_link.release();
+    let behind = next(&mut first).await.unwrap();
+    assert_eq!(event_of(&behind)["data"]["status"], "behind");
+    let mut last_id = String::new();
+    for id in 1_001..=1_003 {
+        fixture.pass_scoped(id, "order.paid", Some("u1"), None);
+        let live = next(&mut first).await.unwrap();
+        last_id = event_of(&live)["id"].as_str().unwrap().to_owned();
+    }
+    assert_eq!(last_id, "1003");
+    drop(first);
+
+    for key in 1_001..=1_003 {
+        store.insert(FakeNotification::new(key, "order.paid"));
+    }
+    store.set_mark(Some(Cursor::new(1_003)));
+    let link = StreamLink::new(Some(header(&last_id)));
+    let mut second = fixture.run(resume(&cursor_of(5)), &link);
+    assert!(quiet(&mut second).await);
+    link.release();
+    let mut ids = Vec::new();
+    for _ in 0..7 {
+        let replayed = next(&mut second).await.unwrap();
+        ids.push(event_of(&replayed)["id"].as_str().unwrap().to_owned());
+    }
+    let signal = next(&mut second).await.unwrap();
+
+    assert_eq!(ids, ["6", "7", "8", "9", "1001", "1002", "1003"]);
+    assert_eq!(event_of(&signal)["type"], "CatchUp");
+    assert_eq!(
+        event_of(&signal)["data"],
+        json!({"status": "live", "retentionGap": false, "cursor": cursor_of(1_003)})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contiguous_reconnect_repeats_the_notifications_after_the_cursor_and_loses_none() {
+    let store = store_of(6..=9);
+    let fixture = catching(Some(&store));
+    let link = StreamLink::new(Some(header("8")));
+    let mut responses = fixture.run(resume(&cursor_of(5)), &link);
+    assert!(quiet(&mut responses).await);
+
+    link.release();
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let replayed = next(&mut responses).await.unwrap();
+        ids.push(event_of(&replayed)["id"].as_str().unwrap().to_owned());
+    }
+    let signal = next(&mut responses).await.unwrap();
+
+    assert_eq!(ids, ["6", "7", "8", "9"]);
+    assert_eq!(
+        event_of(&signal)["data"],
+        json!({"status": "live", "retentionGap": false, "cursor": cursor_of(9)})
+    );
 }
 
 #[tokio::test(start_paused = true)]

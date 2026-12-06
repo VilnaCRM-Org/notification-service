@@ -10,10 +10,12 @@
 //!    replay included, see [`Subscription::resume_floor`]), means the store is
 //!    behind: the feed yields [`Signal::Behind`] with the given cursor and goes on live from `P`
 //!    without cursors.
-//! 3. **Replay**: pages of [`ReplayRequest::MAX_LIMIT`] notifications; it yields the frames whose
-//!    key is at or below `B` and above the floor `L` of the connection, and stops at the first key
-//!    above `B`.
-//! 4. **Live**: it moves the subscription to `max(B, L)` and yields [`Signal::Live`]. When no replay
+//! 3. **Replay**: pages of [`ReplayRequest::MAX_LIMIT`] notifications; it yields every frame whose
+//!    key is above the cursor and at or below `B`, whatever the floor `L` of the connection is (a
+//!    reconnect may repeat a notification, which the envelope `id` removes, and never loses one),
+//!    and stops at the first key above `B`.
+//! 4. **Live**: it moves the subscription to `B` and yields [`Signal::Live`] with the cursor of the
+//!    last replayed notification, or the given one. When no replay
 //!    permit is free for that, it moves the subscription to `P` and yields [`Signal::Behind`].
 //!
 //! Every frame of the subscription of a kept type that is for the owner then gets its cursor, built
@@ -84,7 +86,8 @@ pub struct CatchUpRequest {
     pub project: Option<ScopeId>,
     /// The notification cursor the client holds.
     pub cursor: CatchUpCursor,
-    /// The floor `L` of the connection: no frame at or below it is written.
+    /// The floor `L` of the connection. Only a stream that is behind applies it, to the live
+    /// frames; the replay of the store ignores it (decision D10).
     pub floor: Cursor,
 }
 
@@ -240,7 +243,7 @@ struct Walk {
     after: CatchUpCursor,
     /// The epoch the first page returned.
     epoch: Option<CatchUpEpoch>,
-    /// The highest key written, dropped by the floor included, never below the given cursor.
+    /// The highest key written, never below the given cursor.
     top: u64,
     /// Whether any page reported a retention gap.
     retention_gap: bool,
@@ -494,8 +497,7 @@ impl CatchUpFeed {
         let walk = &mut self.walk;
         walk.epoch.get_or_insert(page.epoch);
         walk.retention_gap |= page.retention_gap;
-        let floor = self.request.floor.value();
-        let (mut written, mut dropped, mut stopped) = (0_u64, 0_u64, false);
+        let (mut written, mut stopped) = (0_u64, false);
         let (more, empty) = (page.more, page.events.is_empty());
         for event in page.events {
             let key = event.wire_id.value();
@@ -505,15 +507,10 @@ impl CatchUpFeed {
             }
             walk.after = event.cursor.clone();
             walk.top = walk.top.max(key);
-            if key <= floor {
-                dropped = dropped.saturating_add(1);
-            } else {
-                written = written.saturating_add(1);
-                self.queue.push_back(Queued::Replayed(event));
-            }
+            written = written.saturating_add(1);
+            self.queue.push_back(Queued::Replayed(event));
         }
         self.metrics.frames(CatchUpFrame::Replayed, written);
-        self.metrics.frames(CatchUpFrame::FloorDropped, dropped);
         if stopped || !more || empty {
             self.resume()
         } else {
@@ -538,8 +535,10 @@ impl CatchUpFeed {
         let cursor = self.signal_cursor();
         let retention_gap = self.walk.retention_gap;
         let epoch = self.walk.epoch.clone().filter(|_epoch| !self.view_changed);
-        let settled = self.walk.bound.max(self.request.floor);
-        if self.subscription.rewind(settled).is_ok() {
+        // The live part starts right after the last key the replay may have written, whatever the
+        // floor of the connection is: the replay writes every key after the cursor, so a reconnect
+        // may repeat what it held and never loses a notification (decision D10).
+        if self.subscription.rewind(self.walk.bound).is_ok() {
             self.metrics.stream(CatchUpOutcome::Live);
             self.queue.push_back(Queued::Live {
                 retention_gap,
@@ -553,10 +552,10 @@ impl CatchUpFeed {
         }
     }
 
-    /// The cursor after the replay: `n1.<epoch>.<max(top, L)>`, or the given cursor when that key
-    /// is the given one.
+    /// The cursor after the replay: `n1.<epoch>.<top>`, the last replayed key, or the given cursor
+    /// when nothing was replayed.
     fn signal_cursor(&self) -> CatchUpCursor {
-        let key = self.walk.top.max(self.request.floor.value());
+        let key = self.walk.top;
         if key == key_of(&self.request.cursor) {
             return self.request.cursor.clone();
         }

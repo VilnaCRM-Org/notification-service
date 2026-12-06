@@ -1182,6 +1182,17 @@ fn catching_up(
     types: &[&str],
     cursor: CatchUpCursor,
 ) -> Session {
+    catching_up_from(node, store, types, cursor, Cursor::START)
+}
+
+/// The session of a connection that also sent `lastEventId`: the floor `floor`.
+fn catching_up_from(
+    node: &Node,
+    store: &FakeOwnerNotifications,
+    types: &[&str],
+    cursor: CatchUpCursor,
+    floor: Cursor,
+) -> Session {
     let owner = ScopeId::new("u1".to_owned()).unwrap();
     let scope = Scope::new(Some(owner.clone()), None);
     let subscription = node.open_scoped(types, scope, None);
@@ -1193,7 +1204,7 @@ fn catching_up(
             .collect(),
         project: None,
         cursor,
-        floor: Cursor::START,
+        floor,
     };
     Session::catching_up(CatchUpFeed::new(
         subscription,
@@ -1328,6 +1339,94 @@ async fn a_store_that_is_behind_signals_it_and_goes_on_live_without_cursors() {
     assert_eq!(written[1]["id"], "1001");
     assert!(written[1]["data"].get("cursor").is_none());
     assert!(!pump.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reconnects_with_the_id_of_a_live_frame_written_after_behind_loses_nothing() {
+    // QA-R5-1: connection 1 is behind, then writes the live frames 1_001 to 1_003 with their ids.
+    // The client resumes with `lastEventId` = 1_003 and the stale cursor: the notifications 6 to 9
+    // of the store, below the floor, are replayed all the same.
+    let node = node();
+    let store = stored_store();
+    store.set_mark(None);
+    for key in 6..=9 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let mut first = spawn(catching_up(&node, &store, &["user.created"], given.clone())).await;
+    pass_time(Duration::from_millis(250)).await;
+    for id in 1_001..=1_003 {
+        node.pass_scoped(id, "user.created", Some("u1"), None);
+    }
+    let written = written_json(&first.written().await);
+    assert_eq!(written[0]["catchUp"]["status"], "behind");
+    let last_id = written.last().unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(last_id, "1003");
+    first.hang_up();
+    first.join().await;
+
+    for key in 1_001..=1_003 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    store.set_mark(Some(Cursor::new(1_003)));
+    let mut second = spawn(catching_up_from(
+        &node,
+        &store,
+        &["user.created"],
+        given,
+        Cursor::new(1_003),
+    ))
+    .await;
+    let written = written_json(&second.written().await);
+
+    let ids: Vec<&str> = written
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["6", "7", "8", "9", "1001", "1002", "1003"]);
+    assert_eq!(written[7]["catchUp"]["status"], "live");
+    assert_eq!(written[7]["catchUp"]["retentionGap"], false);
+    assert_eq!(
+        written[7]["catchUp"]["cursor"],
+        format!("n1.{}.1003", store.epoch().as_str())
+    );
+    second.hang_up();
+    second.join().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_contiguous_reconnect_repeats_the_notifications_after_the_cursor_and_loses_none() {
+    // The stream was complete: the client holds the cursor 5 and the id 8 of the last frame. The
+    // replay repeats 6 to 8 (the envelope id removes them) and writes 9, and `retentionGap` stays
+    // false.
+    let node = node();
+    let store = stored_store();
+    for key in 6..=9 {
+        store.insert(FakeNotification::new(key, "user.created"));
+    }
+    let given = CatchUpCursor::at(&store.epoch(), 5).unwrap();
+    let mut pump = spawn(catching_up_from(
+        &node,
+        &store,
+        &["user.created"],
+        given,
+        Cursor::new(8),
+    ))
+    .await;
+    let written = written_json(&pump.written().await);
+
+    let ids: Vec<&str> = written
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["6", "7", "8", "9"]);
+    assert_eq!(written[4]["catchUp"]["retentionGap"], false);
+    assert_eq!(
+        written[4]["catchUp"]["cursor"],
+        format!("n1.{}.9", store.epoch().as_str())
+    );
+    pump.hang_up();
+    pump.join().await;
 }
 
 #[tokio::test(start_paused = true)]
