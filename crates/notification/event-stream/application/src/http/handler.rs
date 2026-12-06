@@ -28,8 +28,8 @@ use super::catch_up::{CatchUpFeed, CatchUpRequest, FeedItem};
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams,
-    SseStreamFrame, StreamParams, TypesError, WsParams, parse_cursor, parse_notification_cursor,
-    parse_scope, parse_types, types_problem,
+    SseStreamFrame, StreamParams, TypesError, WsParams, cursor_conflict_problem, parse_cursor,
+    parse_notification_cursor, parse_scope, parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
@@ -95,8 +95,15 @@ const TYPES_INVALID: &str = "`types` is empty or holds an empty name (`required`
     is not an event type name (`length` or `pattern`), or more than 100 distinct names \
     (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 \
     to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on \
-    each faulty parameter. Or `notificationCursor` is no cursor (`format`), or `userId` is \
-    missing beside it (`required`). A violation never echoes a value of the request.";
+    each faulty parameter. Or `notificationCursor` is no cursor (`format`), the violation `required` \
+    on a missing `userId` beside it comes with it. A violation never echoes a value of the \
+    request.";
+
+/// The description of the 409 problem of both streaming routes.
+const CURSOR_CONFLICT: &str = "`notificationCursor` is a cursor and `userId` is missing beside it \
+    (`required`): the parameters are valid one by one and refused together, after the checks of \
+    the single parameters. The body is the validation problem with one violation; it never \
+    echoes a value of the request.";
 
 /// The description of the 503 problem of both streaming routes.
 const NODE_UNAVAILABLE: &str = "The notification history is disabled and the request names \
@@ -210,14 +217,15 @@ pub async fn event_stream_status(
 /// # Errors
 ///
 /// The 400 problem of a missing `types` or an invalid cursor, the 422 problem of invalid types or
-/// an invalid scope, then the 503 problem of a node that is shutting down, starting or at its cap.
+/// an invalid scope, the 409 problem of a notification cursor without a user, then the 503 problem
+/// of a node that is shutting down, starting or at its cap.
 #[utoipa::path(
     get,
     path = "/events/stream",
     operation_id = "api_events_stream_get",
     tag = "EventStream",
     summary = "Opens an event stream of the listed event types.",
-    description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
+    description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
     params(StreamParams, CursorHeader),
     responses(
         (status = 200, description = STREAM_OPENED, body = SseStreamFrame, content_type = "text/event-stream",
@@ -230,6 +238,8 @@ pub async fn event_stream_status(
             example = json!(CursorFault::PARAMETER.bad_request())),
         (status = 422, description = TYPES_INVALID, body = Problem, content_type = "application/problem+json",
             example = json!(types_problem(TypesError::Blank))),
+        (status = 409, description = CURSOR_CONFLICT, body = Problem, content_type = "application/problem+json",
+            example = json!(cursor_conflict_problem())),
         (status = 503, description = NODE_UNAVAILABLE, body = Problem, content_type = "application/problem+json",
             example = json!(starting_problem())),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json",
@@ -283,7 +293,7 @@ pub async fn stream(
 /// # Errors
 ///
 /// The 400 problem of an invalid cursor, the 422 problem of invalid types or an invalid scope, the
-/// 503 problem of a node that is shutting down, starting or at its cap, then the 4xx problem of a
+/// 409 problem of a notification cursor without a user, the 503 problem of a node that is shutting down, starting or at its cap, then the 4xx problem of a
 /// request that is not a valid upgrade.
 #[utoipa::path(
     get,
@@ -291,7 +301,7 @@ pub async fn stream(
     operation_id = "api_events_ws_get",
     tag = "EventStream",
     summary = "Upgrades to a WebSocket subscription of the listed event types.",
-    description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
+    description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
     params(WsParams, HandshakeHeaders, CursorHeader),
     responses(
         (status = 101, description = WS_UPGRADED,
@@ -306,6 +316,8 @@ pub async fn stream(
             example = json!({"type": "about:blank", "title": "Forbidden", "status": 403, "detail": "the origin is not allowed"})),
         (status = 422, description = TYPES_INVALID, body = Problem, content_type = "application/problem+json",
             example = json!(types_problem(TypesError::Blank))),
+        (status = 409, description = CURSOR_CONFLICT, body = Problem, content_type = "application/problem+json",
+            example = json!(cursor_conflict_problem())),
         (status = 426, description = NOT_UPGRADABLE_TEXT, body = Problem, content_type = "application/problem+json",
             example = json!(upgrade_problem(&ConnectionNotUpgradable::default().into()))),
         (status = 503, description = NODE_UNAVAILABLE, body = Problem, content_type = "application/problem+json",

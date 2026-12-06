@@ -472,7 +472,7 @@ const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds
     writes the stored notifications of the user that arrived after it and match `types` and \
     `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown \
     cursor writes the signal `reset` and ends the stream. While the history is disabled the \
-    request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.";
+    request is the 503 problem. A malformed value is the 422 problem, a missing `userId` beside a valid value the 409 problem.";
 
 /// The description of the `Last-Event-ID` header.
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
@@ -855,6 +855,18 @@ pub(crate) fn types_problem(error: TypesError) -> Problem {
     }])
 }
 
+/// The message of the violation `required` on `userId` beside a notification cursor.
+const REQUIRED_WITH_CURSOR: &str = "userId is required with notificationCursor";
+
+/// The 409 problem of a notification cursor beside no user: the example of both streaming routes.
+pub(crate) fn cursor_conflict_problem() -> Problem {
+    Problem::conflict(vec![Violation {
+        property_path: USER_ID.to_owned(),
+        message: REQUIRED_WITH_CURSOR.to_owned(),
+        code: "required".to_owned(),
+    }])
+}
+
 /// The scope of a subscription from the `userId` and `projectId` parameters or arguments, each
 /// optional; an id is not trimmed or changed.
 ///
@@ -892,8 +904,9 @@ fn scope_member(name: &str, value: Option<&str>) -> Result<Option<ScopeId>, Viol
 /// # Errors
 ///
 /// The 422 problem with one violation for each fault: `format` on `notificationCursor` for a value
-/// that is no cursor, and `required` on `userId` when the scope names no user. A violation never
-/// echoes the value.
+/// that is no cursor, and `required` on `userId` when the scope names no user. A cursor that is
+/// well formed beside no user is the 409 problem with the one violation `required` on `userId`: the
+/// parameters are valid one by one and refused together. A violation never echoes the value.
 pub(crate) fn parse_notification_cursor(
     scope: &Scope,
     raw: Option<&str>,
@@ -908,11 +921,12 @@ pub(crate) fn parse_notification_cursor(
     });
     let owner = scope.user.clone().ok_or_else(|| Violation {
         property_path: USER_ID.to_owned(),
-        message: "userId is required with notificationCursor".to_owned(),
+        message: REQUIRED_WITH_CURSOR.to_owned(),
         code: "required".to_owned(),
     });
     match (owner, cursor) {
         (Ok(owner), Ok(cursor)) => Ok(Some((owner, cursor))),
+        (Err(owner), Ok(_cursor)) => Err(Problem::conflict(vec![owner])),
         (owner, cursor) => Err(Problem::validation_failed(
             [owner.err(), cursor.err()].into_iter().flatten().collect(),
         )),

@@ -166,9 +166,26 @@ async fn rest(api: &HistoryApi, case: &Case) -> Answer {
     );
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    if body["type"] == "/problems/validation-failed" {
+        let conflict = body["violations"][0]["code"] == "conflict";
+        assert_eq!(status == StatusCode::CONFLICT, conflict, "{body}");
+        assert_eq!(
+            body["title"],
+            if conflict {
+                "Conflict"
+            } else {
+                "Unprocessable Entity"
+            }
+        );
+        assert_eq!(body["type"], "/problems/validation-failed");
+    }
     match status {
         StatusCode::OK => Answer::Page(body),
-        StatusCode::UNPROCESSABLE_ENTITY => Answer::Invalid(
+        StatusCode::CONFLICT if body["type"] == "/problems/cursor-unknown" => {
+            assert_eq!(body["title"], "Conflict");
+            Answer::Unknown(body["detail"].as_str().unwrap().to_owned())
+        }
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::CONFLICT => Answer::Invalid(
             body["violations"]
                 .as_array()
                 .unwrap()
@@ -181,11 +198,6 @@ async fn rest(api: &HistoryApi, case: &Case) -> Answer {
                 })
                 .collect(),
         ),
-        StatusCode::GONE => {
-            assert_eq!(body["type"], "/problems/cursor-unknown");
-            assert_eq!(body["title"], "The cursor is unknown.");
-            Answer::Unknown(body["detail"].as_str().unwrap().to_owned())
-        }
         other => {
             assert_eq!(other, StatusCode::SERVICE_UNAVAILABLE);
             Answer::Unavailable(body["detail"].as_str().unwrap().to_owned())

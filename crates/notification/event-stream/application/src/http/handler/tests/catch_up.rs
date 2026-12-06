@@ -275,7 +275,7 @@ async fn the_largest_notification_key_is_two_to_the_53_minus_one_and_the_refusal
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_notification_cursor_without_a_user_is_the_422_problem_on_the_user() {
+async fn a_notification_cursor_without_a_user_is_the_409_problem_on_the_user() {
     let node = catching(1_000, &store_of([]));
 
     let stream = send(
@@ -290,7 +290,9 @@ async fn a_notification_cursor_without_a_user_is_the_422_problem_on_the_user() {
     .await;
 
     for reply in [stream, socket] {
-        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(reply.status, StatusCode::CONFLICT);
+        assert_eq!(reply.json()["title"], "Conflict");
+        assert_eq!(reply.json()["type"], "/problems/validation-failed");
         assert_eq!(reply.json()["violations"][0]["propertyPath"], "userId");
         assert_eq!(reply.json()["violations"][0]["code"], "required");
     }

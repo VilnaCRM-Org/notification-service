@@ -1,4 +1,4 @@
-use history_domain::{HistoryError, InvalidValue};
+use history_domain::{CatchUpParameter, HistoryError, InvalidValue, ViewParameter};
 use rstest::rstest;
 use shared_application::http::{Problem, TYPE_BLANK, TYPE_VALIDATION_FAILED, Violation};
 
@@ -35,9 +35,9 @@ fn unavailable_is_the_503_problem_with_a_fixed_text() {
 fn an_unknown_cursor_is_the_410_problem_of_its_own_type_with_one_text() {
     let problem = Problem::from(HistoryFailure(HistoryError::CursorUnknown));
 
-    assert_eq!(problem.status, 410);
+    assert_eq!(problem.status, 409);
     assert_eq!(problem.r#type, "/problems/cursor-unknown");
-    assert_eq!(problem.title, "The cursor is unknown.");
+    assert_eq!(problem.title, "Conflict");
     assert_eq!(
         problem.detail.as_deref(),
         Some(
@@ -93,5 +93,33 @@ fn an_invalid_value_converts_into_a_failure_with_invalid_input() {
     assert_eq!(
         failure,
         HistoryFailure(HistoryError::InvalidInput(InvalidValue::OwnerRequired))
+    );
+}
+
+#[rstest]
+#[case::cursor_with_after(InvalidValue::CursorConflict(CatchUpParameter::After), "after")]
+#[case::cursor_with_since(InvalidValue::CursorConflict(CatchUpParameter::Since), "since")]
+#[case::types(InvalidValue::ViewConflict(ViewParameter::Types), "types")]
+#[case::project(InvalidValue::ViewConflict(ViewParameter::ProjectId), "projectId")]
+#[case::flag(
+    InvalidValue::ViewConflict(ViewParameter::WithoutProject),
+    "withoutProject"
+)]
+fn a_conflict_between_parameters_is_the_409_problem_of_the_same_body(
+    #[case] invalid: InvalidValue,
+    #[case] property_path: &str,
+) {
+    let problem = Problem::from(HistoryFailure(HistoryError::InvalidInput(invalid)));
+
+    assert_eq!(problem.status, 409);
+    assert_eq!(problem.title, "Conflict");
+    assert_eq!(problem.r#type, TYPE_VALIDATION_FAILED);
+    assert_eq!(
+        problem.violations,
+        [Violation {
+            property_path: property_path.to_owned(),
+            message: invalid.to_string(),
+            code: "conflict".to_owned(),
+        }]
     );
 }

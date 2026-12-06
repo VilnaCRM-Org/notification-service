@@ -224,7 +224,7 @@ impl ListParams {
     ///
     /// # Errors
     ///
-    /// The 422 failure of the first fault. One violation on the first faulty parameter, in the
+    /// The 422 failure of the first fault, or the 409 failure of the first conflict. One violation on the first faulty parameter, in the
     /// order `userId`, `cursor`, `limit`, `after`, `since`, `types`, `projectId`,
     /// `withoutProject`; then the conflicts, in this order: `cursor` with `after` or `since` (on
     /// the later of the two), `types`, `projectId` or `withoutProject=true` without `after` or

@@ -40,15 +40,18 @@ const LIST_INVALID: &str = "`userId` is missing (`required`) or is not a user id
     empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or \
     `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is \
     not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. \
-    Then the conflicts (`conflict`): `cursor` with `after` or `since` (on the later of the two), \
-    `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the first of \
-    them), `projectId` with `withoutProject=true` (on `withoutProject`). A violation never echoes \
-    a value of the request.";
+    A violation never echoes a value of the request.";
 
-/// The description of the 410 problem of the list route.
-const CURSOR_UNKNOWN_TEXT: &str = "The `after` cursor does not belong to this user (another \
-    user's, a forged one or one of keys that expired): the three give the same problem, byte for \
-    byte; list the notifications from scratch.";
+/// The description of the 409 problems of the list route: a refused combination of parameters, or
+/// an unknown `after` cursor.
+const LIST_CONFLICT: &str = "Every parameter is valid and the combination is refused (`conflict`), \
+    after the checks of the single parameters: `cursor` with `after` or `since` (on the later of \
+    the two), `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the \
+    first of them), `projectId` with `withoutProject=true` (on `withoutProject`). The body is the \
+    validation problem with one violation; it never echoes a value of the request. Or, after the \
+    history is read (503), the `after` cursor does not belong to this user (another user's, a \
+    forged one or one of keys that expired): the three give the same problem of the type \
+    `/problems/cursor-unknown`, byte for byte; list the notifications from scratch.";
 
 /// The description of the 422 problem of the routes of the owner only.
 const OWNER_INVALID: &str = "`userId` is missing (`required`) or is not a user id of 1 to 128 \
@@ -168,15 +171,16 @@ pub(crate) async fn delete(
 ///
 /// # Errors
 ///
-/// The 400 problem of a repeated parameter, the 422 problem of an invalid parameter, the 503
-/// problem while the history is unavailable, then the 410 problem of an unknown `after` cursor.
+/// The 400 problem of a repeated parameter, the 422 problem of an invalid parameter, the 409
+/// problem of a refused combination of parameters, the 503 problem while the history is
+/// unavailable, then the 409 problem of an unknown `after` cursor.
 #[utoipa::path(
     get,
     path = "/notifications",
     operation_id = "api_notifications_get",
     tag = "Notification",
     summary = "Retrieves the collection of Notification resources of an owner.",
-    description = "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the parameters (422), the history (503), the cursor (410).",
+    description = "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the single parameters (422), the combination of the parameters (409), the history (503), the cursor (409).",
     params(ListParams),
     responses(
         (status = 200, description = "Notification page", body = NotificationPageResponse,
@@ -185,8 +189,8 @@ pub(crate) async fn delete(
             example = json!(Problem::new(StatusCode::BAD_REQUEST).with_detail(REPEATED_USER_ID_DETAIL))),
         (status = 422, description = LIST_INVALID, body = Problem, content_type = "application/problem+json",
             example = json!(Problem::from(HistoryFailure(HistoryError::InvalidInput(history_domain::InvalidValue::PageSize))))),
-        (status = 410, description = CURSOR_UNKNOWN_TEXT, body = Problem, content_type = "application/problem+json",
-            example = json!(Problem::from(HistoryFailure(HistoryError::CursorUnknown)))),
+        (status = 409, description = LIST_CONFLICT, body = Problem, content_type = "application/problem+json",
+            example = json!(Problem::from(HistoryFailure(HistoryError::InvalidInput(history_domain::InvalidValue::CursorConflict(history_domain::CatchUpParameter::Since)))))),
         (status = 503, description = HISTORY_UNAVAILABLE, body = Problem, content_type = "application/problem+json",
             example = json!(Problem::from(HistoryFailure(HistoryError::Unavailable)))),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json",

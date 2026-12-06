@@ -1400,6 +1400,9 @@ fn a_malformed_cursor_is_one_format_violation_on_the_parameter(#[case] raw: &str
 fn a_cursor_without_a_user_is_one_required_violation_on_the_user() {
     let problem = parse_notification_cursor(&scope_of(None), Some("0")).unwrap_err();
 
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.title, "Conflict");
+
     assert_eq!(
         violations_of(&problem),
         [("userId".to_owned(), "required".to_owned())]
@@ -1410,6 +1413,7 @@ fn a_cursor_without_a_user_is_one_required_violation_on_the_user() {
 fn a_malformed_cursor_without_a_user_is_both_violations_by_property_path() {
     let problem = parse_notification_cursor(&scope_of(None), Some("x")).unwrap_err();
 
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
     assert_eq!(
         violations_of(&problem),
         [
@@ -1421,7 +1425,7 @@ fn a_malformed_cursor_without_a_user_is_both_violations_by_property_path() {
 
 #[test]
 fn the_notification_cursor_is_documented_with_the_missing_cases() {
-    for text in ["422", "503", "reset", "`userId`"] {
+    for text in ["422", "409", "503", "reset", "`userId`"] {
         assert!(NOTIFICATION_CURSOR_TEXT.contains(text), "{text}");
     }
 }

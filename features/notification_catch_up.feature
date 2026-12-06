@@ -83,9 +83,9 @@ Feature: Notification catch-up
     And the user "owner" sends GET to "/api/notifications?limit=100"
     And the resume cursor of the response is stored as "owner"
     And the user "other" sends GET to "/api/notifications?after={cursor:owner}"
-    Then the response status code should be 410
+    Then the response status code should be 409
     When the user "other" sends GET to "/api/notifications?after=n1.00000000000000ff.1043"
-    Then the response status code should be 410
+    Then the response status code should be 409
     And the response body is the body of the response before
     When an SSE stream is opened for the user "other" on "/api/events/stream?types=order.paid&notificationCursor={cursor:owner}"
     Then the SSE stream receives the CatchUp signal with the status "reset"
@@ -208,6 +208,23 @@ Feature: Notification catch-up
       { notifications(userId: "{user}", after: "{cursor:stream}", types: ["order.paid"], projectId: "p1") { items { id } nextCursor resumeCursor retentionGap } }
       """
     Then the GraphQL page equals the REST page
+
+  Scenario Outline: Parameters that are refused together answer the 409 problem, on REST and on a stream
+    Given a ready node with a topic of its own
+    When GET request is sent to "<path>"
+    Then the response status code should be 409
+    And the response header "content-type" should contain "application/problem+json"
+    And the response body should contain '"title":"Conflict"'
+    And the response body should contain '"type":"/problems/validation-failed"'
+    And the response body should contain '"propertyPath":"<parameter>"'
+    And the response body should contain '"code":"<code>"'
+
+    Examples:
+      | path                                                              | parameter | code     |
+      | /api/notifications?userId=conflict-u&cursor=5&after=0             | after     | conflict |
+      | /api/notifications?userId=conflict-u&types=order.paid             | types     | conflict |
+      | /api/notifications?userId=conflict-u&after=0&projectId=p&withoutProject=true | withoutProject | conflict |
+      | /api/events/stream?types=order.paid&notificationCursor=0          | userId    | required |
 
   Scenario Outline: The catch-up works for owners on each master of the cluster
     Given the owners "first, second, third" lie on three different masters

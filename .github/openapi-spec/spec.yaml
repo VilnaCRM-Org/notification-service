@@ -258,7 +258,7 @@ paths:
       tags:
       - EventStream
       summary: Opens an event stream of the listed event types.
-      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
+      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_stream_get
       parameters:
       - name: types
@@ -308,7 +308,7 @@ paths:
         example: '1043'
       - name: notificationCursor
         in: query
-        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
+        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value is the 422 problem, a missing `userId` beside a valid value the 409 problem.
         required: false
         schema:
           type: string
@@ -353,8 +353,23 @@ paths:
                 status: 400
                 title: Bad Request
                 type: about:blank
+        '409':
+          description: '`notificationCursor` is a cursor and `userId` is missing beside it (`required`): the parameters are valid one by one and refused together, after the checks of the single parameters. The body is the validation problem with one violation; it never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 409
+                title: Conflict
+                type: /problems/validation-failed
+                violations:
+                - code: required
+                  message: userId is required with notificationCursor
+                  propertyPath: userId
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. Or `notificationCursor` is no cursor (`format`), or `userId` is missing beside it (`required`). A violation never echoes a value of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. Or `notificationCursor` is no cursor (`format`), the violation `required` on a missing `userId` beside it comes with it. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:
@@ -394,7 +409,7 @@ paths:
       tags:
       - EventStream
       summary: Upgrades to a WebSocket subscription of the listed event types.
-      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
+      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_ws_get
       parameters:
       - name: types
@@ -444,7 +459,7 @@ paths:
         example: '1043'
       - name: notificationCursor
         in: query
-        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value, or a missing `userId`, is the 422 problem.
+        description: The notification cursor the client holds (the `resumeCursor` of the history, or `0` for the origin; `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991); it needs `userId`. The stream first writes the stored notifications of the user that arrived after it and match `types` and `projectId`, each with its cursor, then the `CatchUp` signal, then live events. An unknown cursor writes the signal `reset` and ends the stream. While the history is disabled the request is the 503 problem. A malformed value is the 422 problem, a missing `userId` beside a valid value the 409 problem.
         required: false
         schema:
           type: string
@@ -543,8 +558,23 @@ paths:
                 status: 403
                 title: Forbidden
                 type: about:blank
+        '409':
+          description: '`notificationCursor` is a cursor and `userId` is missing beside it (`required`): the parameters are valid one by one and refused together, after the checks of the single parameters. The body is the validation problem with one violation; it never echoes a value of the request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                detail: The request failed validation.
+                status: 409
+                title: Conflict
+                type: /problems/validation-failed
+                violations:
+                - code: required
+                  message: userId is required with notificationCursor
+                  propertyPath: userId
         '422':
-          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. Or `notificationCursor` is no cursor (`format`), or `userId` is missing beside it (`required`). A violation never echoes a value of the request.'
+          description: '`types` is empty or holds an empty name (`required`), a name that is not an event type name (`length` or `pattern`), or more than 100 distinct names (`max_items`): one violation on `types`. Or `userId` or `projectId` is not a scope id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`): one violation on each faulty parameter. Or `notificationCursor` is no cursor (`format`), the violation `required` on a missing `userId` beside it comes with it. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:
@@ -902,7 +932,7 @@ paths:
       tags:
       - Notification
       summary: Retrieves the collection of Notification resources of an owner.
-      description: 'Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the parameters (422), the history (503), the cursor (410).'
+      description: 'Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the single parameters (422), the combination of the parameters (409), the history (503), the cursor (409).'
       operationId: api_notifications_get
       parameters:
       - name: userId
@@ -1014,19 +1044,23 @@ paths:
                 status: 400
                 title: Bad Request
                 type: about:blank
-        '410':
-          description: 'The `after` cursor does not belong to this user (another user''s, a forged one or one of keys that expired): the three give the same problem, byte for byte; list the notifications from scratch.'
+        '409':
+          description: 'Every parameter is valid and the combination is refused (`conflict`), after the checks of the single parameters: `cursor` with `after` or `since` (on the later of the two), `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the first of them), `projectId` with `withoutProject=true` (on `withoutProject`). The body is the validation problem with one violation; it never echoes a value of the request. Or, after the history is read (503), the `after` cursor does not belong to this user (another user''s, a forged one or one of keys that expired): the three give the same problem of the type `/problems/cursor-unknown`, byte for byte; list the notifications from scratch.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
               example:
-                detail: The cursor does not belong to this user or is no longer valid; list the notifications from scratch.
-                status: 410
-                title: The cursor is unknown.
-                type: /problems/cursor-unknown
+                detail: The request failed validation.
+                status: 409
+                title: Conflict
+                type: /problems/validation-failed
+                violations:
+                - code: conflict
+                  message: A cursor cannot be combined with after or since.
+                  propertyPath: since
         '422':
-          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991 (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. Then the conflicts (`conflict`): `cursor` with `after` or `since` (on the later of the two), `types`, `projectId` or `withoutProject=true` without `after` or `since` (on the first of them), `projectId` with `withoutProject=true` (on `withoutProject`). A violation never echoes a value of the request.'
+          description: '`userId` is missing (`required`) or is not a user id of 1 to 128 characters matching `^[A-Za-z0-9._:-]+$` (`length` or `pattern`), `cursor` is not ASCII digits of a number up to 9007199254740991 (`format`), `limit` is not a whole number from 1 to 100 (`range`), `after` is not `0` or `n1.`, 16 hexadecimal digits and a key of at most 9007199254740991 (`format`), `since` is not an RFC 3339 time in UTC (`format`), `types` is empty, holds an empty or malformed name or more than 100 distinct names (`required`, `length`, `pattern` or `max_items`), `projectId` is not a project id (`length` or `pattern`), or `withoutProject` is not `true` or `false` (`format`): one violation on the first faulty parameter, in this order. A violation never echoes a value of the request.'
           content:
             application/problem+json:
               schema:

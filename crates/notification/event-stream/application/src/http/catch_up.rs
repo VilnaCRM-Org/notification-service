@@ -65,7 +65,7 @@ impl CatchUpState {
     }
 }
 
-/// The text of the 410 problem of an unknown cursor.
+/// The text of the 409 problem of an unknown cursor.
 ///
 /// The GraphQL error result of the same case carries it: the text of `HistoryError::CursorUnknown` of the history, which the service tests keep
 /// equal to this one.

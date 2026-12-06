@@ -27,7 +27,7 @@ GET {{baseUrl}}/api/notifications?userId=user-42&limit=30
 ### The next page of the list: cursor is the nextCursor of the previous page, ASCII digits only
 GET {{baseUrl}}/api/notifications?userId=user-42&limit=30&cursor=1043
 
-### Catch up after a cursor: 200 with the notifications that arrived after it, oldest first (resumeCursor to store, retentionGap, nextCursor for the next page); the cursor is 0, or a resumeCursor, nextCursor or syncCursor of an earlier answer or a stream, valid for the view (types, projectId, withoutProject) that produced it; 410 for a cursor that is not this user's, forged or expired (one body for the three); 422 for a malformed after, since, types, projectId or withoutProject or a conflict with cursor
+### Catch up after a cursor: 200 with the notifications that arrived after it, oldest first (resumeCursor to store, retentionGap, nextCursor for the next page); the cursor is 0, or a resumeCursor, nextCursor or syncCursor of an earlier answer or a stream, valid for the view (types, projectId, withoutProject) that produced it; 409 (type /problems/cursor-unknown) for a cursor that is not this user's, forged or expired (one body for the three); 422 for a malformed after, since, types, projectId or withoutProject, 409 for a refused combination (cursor with after or since, types, projectId or withoutProject=true without after or since, projectId with withoutProject=true; the same problem body, title Conflict)
 GET {{baseUrl}}/api/notifications?userId=user-42&after=n1.00000000000000ff.1043&limit=30
 
 ### Catch up since a time: the notifications whose event occurred at or after it, in arrival order; retentionGap is true for a time older than HISTORY_TTL
@@ -40,7 +40,7 @@ GET {{baseUrl}}/api/notifications?userId=user-42&after=n1.00000000000000ff.1043&
 GET {{baseUrl}}/api/notifications/state?userId=user-42
 If-None-Match: "d1.00000000000000ff.1043.0.7.2"
 
-### Event stream (SSE) that resumes the notifications after a cursor: the missed notifications with their cursor, the CatchUp signal, then live events; needs userId; an unknown cursor writes the CatchUp status reset and ends the stream; 422 for a malformed cursor or a missing userId, 503 while the history is disabled
+### Event stream (SSE) that resumes the notifications after a cursor: the missed notifications with their cursor, the CatchUp signal, then live events; needs userId; an unknown cursor writes the CatchUp status reset and ends the stream; 422 for a malformed cursor, 409 for a valid cursor without userId, 503 while the history is disabled
 GET {{baseUrl}}/api/events/stream?types=order.paid&userId=user-42&notificationCursor=n1.00000000000000ff.1043
 Accept: text/event-stream
 
@@ -59,7 +59,7 @@ DELETE {{baseUrl}}/api/notifications/0b0a5d5e-2d34-4a53-8e1d-6f5f6f1c8a10?userId
 ### Status of the notification history on the answering instance: 200 with state (ready, starting or degraded), databaseReachable and consumerRunning; no owner data, answers while the database is down or the history is disabled
 GET {{baseUrl}}/api/notifications/status
 
-### Event stream (SSE) of the listed event types: 200 text/event-stream that stays open, one frame per event, a comment line ":" after STREAM_KEEP_ALIVE without a frame; 400 for a missing types or an invalid cursor, 422 for invalid types, 503 while the node is starting, at its subscriber capacity or shutting down
+### Event stream (SSE) of the listed event types: 200 text/event-stream that stays open, one frame per event, a comment line ":" after STREAM_KEEP_ALIVE without a frame; 400 for a missing types or an invalid cursor, 422 for invalid types, 409 for a notificationCursor without userId, 503 while the node is starting, at its subscriber capacity or shutting down
 # The protocol of both streaming routes is specified in docs/streaming-protocol.md; both are operations of the OpenAPI document, which the Swagger page at /api/docs renders.
 # Each frame is "id: <id>", "event: <type>" and "data: <event>", where <event> is {"id":"<uuid>","type":"<type>","occurredAt":"<time>","data":<data>}; deduplicate by its "id".
 # Resume after the last id received with the Last-Event-ID header or the lastEventId parameter (the header wins); 0 replays every retained event.
@@ -69,7 +69,7 @@ Last-Event-ID: 0
 
 ### Event stream (WebSocket) of the listed event types: 101 that upgrades the connection; types is optional, and the client adds and removes types at run time with the text frames {"action":"subscribe","types":["order.paid"]} and {"action":"unsubscribe","types":["order.paid"]}
 # Each event is one text frame {"id":"<id>","type":"<type>","data":<event>}; an invalid command gets one frame {"error":"<reason>"} and the connection stays open; a ping every STREAM_KEEP_ALIVE; close code 1001 at shutdown, 1011 when a replay cannot read Kafka.
-# Before the upgrade, in this order: 403 for an Origin header that CORS_ALLOWED_ORIGINS does not allow, 400 for an unreadable query, 422 for invalid types, 400 for an invalid cursor, 503 while the node is shutting down, starting or at its subscriber capacity, then the 4xx of a request that is not a valid upgrade, each as a problem. Resume as on the SSE route (Last-Event-ID wins over lastEventId); the cursor replays only the types of this request (without types the socket starts live), so a reconnecting client names its whole set of types here.
+# Before the upgrade, in this order: 403 for an Origin header that CORS_ALLOWED_ORIGINS does not allow, 400 for an unreadable query, 422 for invalid types, 400 for an invalid cursor, 409 for a notificationCursor without userId, 503 while the node is shutting down, starting or at its subscriber capacity, then the 4xx of a request that is not a valid upgrade, each as a problem. Resume as on the SSE route (Last-Event-ID wins over lastEventId); the cursor replays only the types of this request (without types the socket starts live), so a reconnecting client names its whole set of types here.
 # JetBrains IDEs open the socket with WEBSOCKET; other clients use any WebSocket tool on the same URL.
 WEBSOCKET {{wsUrl}}/api/events/ws?types=user.created&lastEventId=0
 

@@ -60,7 +60,7 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: `since` takes the grammar of `occurredAt` (an RFC 3339 time in UTC, `Z` or `+00:00`); `since` and `after` may be given together and then both filters hold; `cursor` of #17 and `after` or `since` exclude each other (422).
 
-> Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 410 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
+> Assumption: a cursor the owner's keys do not know (another owner's, forged, from expired keys) is the 409 problem `/problems/cursor-unknown` on REST and the code `CURSOR_UNKNOWN` on GraphQL; a known cursor that lost notifications to the retention gets a 200 answer with `retentionGap` true.
 
 > Assumption: the stream resume is opt-in through `notificationCursor` (SSE, WebSocket, GraphQL subscription), so an existing client sees no new member. A cursor is valid for one view (`types`, `projectId`); REST and GraphQL catch-up accept the same optional `types`, `projectId` and `withoutProject` (absent `projectId` means every project; `withoutProject=true` is the stream's user-only view) and the same matcher, so a stream cursor works for REST `after` with the same view; a client that changes the view lists from scratch.
 
@@ -68,6 +68,6 @@ On 2026-12-05 the user fixed the frame for the plan, without a question to ask: 
 
 > Assumption: the state digest is an `ETag` with `If-None-Match` and `304` on the new `GET /api/notifications/state` only, and the GraphQL query `notificationState` with `unchanged`; the list route carries no `ETag` and never answers `304`, because its page depends on query parameters the digest does not cover.
 
-> Assumption: authentication stays outside; the 410 text is the same for a foreign and a forged cursor and the epoch holds 64 random bits, so a guess costs the rate limit of the gateway, not this service.
+> Assumption: authentication stays outside; the 409 text is the same for a foreign and a forged cursor and the epoch holds 64 random bits, so a guess costs the rate limit of the gateway, not this service.
 
 > Assumption: an owner holds at most `HISTORY_CAP` notifications, so a replay is at most 100 notifications and tombstones, in pages of at most 100.

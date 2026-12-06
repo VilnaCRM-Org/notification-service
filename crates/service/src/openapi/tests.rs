@@ -166,14 +166,14 @@ fn json_document() -> Value {
     "get",
     "api_events_stream_get",
     "EventStream",
-    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 422 503 default")
+    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 409 422 503 default")
 )]
 #[case(
     "/api/events/ws",
     "get",
     "api_events_ws_get",
     "EventStream",
-    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 422 426 503 default")
+    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 409 422 426 503 default")
 )]
 #[case(
     "/api/graphql",
@@ -194,7 +194,7 @@ fn json_document() -> Value {
     "get",
     "api_notifications_get",
     "Notification",
-    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the parameters (422), the history (503), the cursor (410).", "200 400 410 422 503 default")
+    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the single parameters (422), the combination of the parameters (409), the history (503), the cursor (409).", "200 400 409 422 503 default")
 )]
 #[case(
     "/api/notifications/unread-count",

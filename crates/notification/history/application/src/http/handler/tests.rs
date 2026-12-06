@@ -740,7 +740,7 @@ async fn the_largest_after_key_is_two_to_the_53_minus_one_and_the_refusal_states
     )
     .await;
 
-    assert_eq!(largest.status, StatusCode::GONE);
+    assert_eq!(largest.status, StatusCode::CONFLICT);
     assert_eq!(above.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         above.violations(),
@@ -753,7 +753,7 @@ async fn the_largest_after_key_is_two_to_the_53_minus_one_and_the_refusal_states
 }
 
 #[tokio::test]
-async fn an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_catch_up_value() {
+async fn an_unknown_cursor_is_the_409_problem_and_a_violation_never_echoes_a_catch_up_value() {
     let app = app(fixture(READY).api);
 
     let unknown = get(&app, "/notifications?userId=u&after=n1.0123456789abcdef.1").await;
@@ -761,7 +761,7 @@ async fn an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_cat
     let since = get(&app, "/notifications?userId=u&since=secret-since").await;
     let types = get(&app, "/notifications?userId=u&after=0&types=Secret-Type").await;
 
-    assert_eq!(unknown.status, StatusCode::GONE);
+    assert_eq!(unknown.status, StatusCode::CONFLICT);
     assert_eq!(
         unknown.content_type.as_deref(),
         Some("application/problem+json")
@@ -776,4 +776,47 @@ async fn an_unknown_cursor_is_the_410_problem_and_a_violation_never_echoes_a_cat
             reply.body
         );
     }
+}
+
+#[rstest]
+#[case::cursor_with_after("cursor=5&after=0", "after")]
+#[case::cursor_with_since("cursor=5&since=2026-12-01T10:00:00Z", "since")]
+#[case::types_alone("types=order.paid", "types")]
+#[case::project_alone("projectId=p1", "projectId")]
+#[case::flag_alone("withoutProject=true", "withoutProject")]
+#[case::project_with_flag("after=0&projectId=p1&withoutProject=true", "withoutProject")]
+#[tokio::test]
+async fn a_conflict_between_valid_parameters_is_the_409_problem_of_the_validation_body(
+    #[case] query: &str,
+    #[case] field: &str,
+) {
+    let app = app(fixture(READY).api);
+
+    let reply = get(&app, &format!("/notifications?userId=u&{query}")).await;
+
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(
+        reply.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(reply.json()["type"], "/problems/validation-failed");
+    assert_eq!(reply.json()["title"], "Conflict");
+    assert_eq!(reply.json()["status"], 409);
+    assert_eq!(
+        reply.violations(),
+        vec![(field.to_owned(), "conflict".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_faulty_parameter_beside_a_conflict_is_still_the_422_problem() {
+    let app = app(fixture(READY).api);
+
+    let reply = get(&app, "/notifications?userId=u&cursor=5&after=0&types=Bad").await;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.violations(),
+        vec![("types".to_owned(), "pattern".to_owned())]
+    );
 }

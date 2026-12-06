@@ -1978,7 +1978,7 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
     let responses = &operation["responses"];
     assert_eq!(
         status_codes(operation),
-        ["200", "400", "422", "503", "default"]
+        ["200", "400", "409", "422", "503", "default"]
     );
     let opened = &responses["200"];
     assert_eq!(opened["description"], super::STREAM_OPENED);
@@ -2010,6 +2010,23 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
     assert_eq!(
         responses["422"],
         problem_with_example(super::TYPES_INVALID, &types_problem_example())
+    );
+    assert_eq!(
+        responses["409"],
+        problem_with_example(
+            super::CURSOR_CONFLICT,
+            &json!({
+                "type": "/problems/validation-failed",
+                "title": "Conflict",
+                "status": 409,
+                "detail": "The request failed validation.",
+                "violations": [{
+                    "propertyPath": "userId",
+                    "message": "userId is required with notificationCursor",
+                    "code": "required"
+                }]
+            })
+        )
     );
     assert_eq!(
         responses["503"],
@@ -2051,7 +2068,7 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
     let responses = &operation["responses"];
     assert_eq!(
         status_codes(operation),
-        ["101", "400", "403", "422", "426", "503", "default"]
+        ["101", "400", "403", "409", "422", "426", "503", "default"]
     );
     assert_eq!(
         responses["101"],
@@ -2097,6 +2114,23 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
     assert_eq!(
         responses["422"],
         problem_with_example(super::TYPES_INVALID, &types_problem_example())
+    );
+    assert_eq!(
+        responses["409"],
+        problem_with_example(
+            super::CURSOR_CONFLICT,
+            &json!({
+                "type": "/problems/validation-failed",
+                "title": "Conflict",
+                "status": 409,
+                "detail": "The request failed validation.",
+                "violations": [{
+                    "propertyPath": "userId",
+                    "message": "userId is required with notificationCursor",
+                    "code": "required"
+                }]
+            })
+        )
     );
     assert_eq!(
         responses["426"],
@@ -2615,6 +2649,11 @@ async fn every_problem_example_is_the_answer_of_its_producer() {
         ),
         (
             "/events/stream",
+            "409",
+            send(three(), "/events/stream?types=a&notificationCursor=0").await,
+        ),
+        (
+            "/events/stream",
             "503",
             send(three(), "/events/stream?types=a").await,
         ),
@@ -2624,6 +2663,15 @@ async fn every_problem_example_is_the_answer_of_its_producer() {
             send_request(
                 node.state.clone(),
                 handshake_with("connection", Some("keep-alive")),
+            )
+            .await,
+        ),
+        (
+            "/events/ws",
+            "409",
+            send_request(
+                three(),
+                handshake("/events/ws?types=a&notificationCursor=0"),
             )
             .await,
         ),

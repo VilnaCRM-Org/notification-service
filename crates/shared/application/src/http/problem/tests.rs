@@ -359,3 +359,23 @@ fn a_missing_handler_is_an_internal_problem() {
         Some("no handler is registered for `Ping`")
     );
 }
+
+#[test]
+fn conflict_is_the_validation_document_with_the_status_409() {
+    let violation = Violation {
+        property_path: "after".to_owned(),
+        message: "A cursor cannot be combined with after or since.".to_owned(),
+        code: "conflict".to_owned(),
+    };
+
+    let problem = Problem::conflict(vec![violation.clone()]);
+
+    assert_eq!(problem.status, 409);
+    assert_eq!(problem.title, "Conflict");
+    assert_eq!(problem.r#type, TYPE_VALIDATION_FAILED);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("The request failed validation.")
+    );
+    assert_eq!(problem.violations, [violation]);
+}
