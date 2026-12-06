@@ -1,5 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use axum::Router;
 use axum::body::Body;
@@ -1561,10 +1563,13 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
         Window,
     };
 
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 4,
-        buffer: 8,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 8,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     hub.start(event_stream_domain::Cursor::new(1));
     let window = Arc::new(Window::new(16, usize::MAX));
     let (_tail, tail_state) = watch::channel(TailState::default());

@@ -106,7 +106,7 @@ fn starting(query_bus: Arc<dyn QueryBus>) -> EventStreamState {
         query_bus,
         TailState::default(),
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     )
 }
 
@@ -262,16 +262,11 @@ async fn event_stream_status_returns_the_values_of_the_rest_answer() {
     let window = Arc::new(Window::new(10, usize::MAX));
     window.restart(Cursor::new(30));
     window.push(Arc::new(stored_event(35, "user.created", "{}")));
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
     let _subscriber = hub
-        .register(
-            &types,
-            &Scope::default(),
-            StreamIdentity::unknown(),
-            &FixedClock::at(SystemTime::UNIX_EPOCH),
-        )
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
         .unwrap();
     let tail = TailState {
         started: true,
@@ -318,7 +313,7 @@ async fn event_stream_status_names_the_reason(
         catalog_bus(&[]),
         tail,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     );
 
     let response = run(&schema(state), "{ eventStreamStatus { state reason } }").await;
@@ -331,7 +326,7 @@ async fn event_stream_status_names_the_reason(
 
 #[tokio::test]
 async fn event_stream_status_of_a_closed_hub_is_shutting_down() {
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.close();
     let state = state_with(
         catalog_bus(&[]),

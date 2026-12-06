@@ -164,10 +164,13 @@ struct Node {
 }
 
 fn node(ports: TailPorts) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 4,
-        buffer: 4,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 4,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     let publisher: Arc<dyn EventPublisher> = Arc::<Hub>::clone(&hub);
     let (tail, state) = TailEvents::new(
         ports,
@@ -462,12 +465,7 @@ async fn the_shutdown_closes_the_hub_and_waits_for_the_streams_at_most_the_drain
     node.hub.start(Cursor::START);
     let mut stalled = node
         .hub
-        .register(
-            &types(),
-            &Scope::default(),
-            StreamIdentity::unknown(),
-            &FixedClock::at(SystemTime::UNIX_EPOCH),
-        )
+        .register(&types(), &Scope::default(), StreamIdentity::unknown())
         .unwrap();
     let running = node.background.spawn();
 
@@ -477,12 +475,7 @@ async fn the_shutdown_closes_the_hub_and_waits_for_the_streams_at_most_the_drain
     assert!(node.hub.is_closed());
     assert_eq!(
         node.hub
-            .register(
-                &types(),
-                &Scope::default(),
-                StreamIdentity::unknown(),
-                &FixedClock::at(SystemTime::UNIX_EPOCH)
-            )
+            .register(&types(), &Scope::default(), StreamIdentity::unknown())
             .unwrap_err(),
         HubError::Closed
     );
@@ -496,12 +489,7 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
     node.hub.start(Cursor::START);
     let subscriber = node
         .hub
-        .register(
-            &types(),
-            &Scope::default(),
-            StreamIdentity::unknown(),
-            &FixedClock::at(SystemTime::UNIX_EPOCH),
-        )
+        .register(&types(), &Scope::default(), StreamIdentity::unknown())
         .unwrap();
     let running = node.background.spawn();
     let ending = Duration::from_millis(500);

@@ -4,6 +4,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
+use test_support::clock::FixedClock;
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -440,7 +441,7 @@ fn open_answers_the_refusal_of_the_hub_and_registers_nothing() {
         identity: StreamIdentity::unknown(),
     };
     let not_started = Subscriptions::new(
-        Hub::new(HUB),
+        Hub::new(HUB, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
         Arc::clone(&node.window),
         Arc::new(ScriptedTopicReplay::new()),
         node.tail.subscribe(),
@@ -2234,6 +2235,22 @@ async fn a_live_subscription_waiting_for_a_frame_ends_revoked_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_live_wait_ends_on_the_signal_alone_while_the_queue_stays_open() {
+    let (node, _replay) = quiet_node(900);
+    let subscription = identified(&node, &["a"], None);
+    let signal = Arc::clone(&subscription.signal);
+    let handle = spawn_step(subscription);
+    settle().await;
+
+    // Only the signal fires: the sender of the queue is alive, so `recv` alone would pend.
+    signal.revoke();
+
+    let (_subscription, step) = joined(handle).await;
+    assert!(ended_revoked(&step));
+    assert_eq!(node.hub.subscriber_count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_revoked_subscription_ends_at_every_step_without_another_read() {
     let (node, replay) = quiet_node(900);
     pass_all(&node, 901..=1_000);
@@ -2416,20 +2433,13 @@ async fn run_time_subscribe_of_a_revoked_subscription_changes_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_subscriptions_use_the_clock_they_are_given_for_the_opening_instant() {
+async fn the_subscriptions_stamp_the_opening_instant_with_the_clock_of_the_hub() {
     let (node, _replay) = quiet_node(900);
-    let clock =
-        test_support::clock::SettableClock::at(SystemTime::UNIX_EPOCH + Duration::from_secs(77));
-    let subscriptions = Subscriptions::new(
-        Arc::clone(&node.hub),
-        Arc::clone(&node.window),
-        Arc::new(StaticTopic::empty()),
-        node.tail.subscribe(),
-        REPLAY,
-    )
-    .with_clock(Arc::new(clock));
+    node.clock
+        .set(SystemTime::UNIX_EPOCH + Duration::from_secs(77));
 
-    let _subscription = subscriptions
+    let _subscription = node
+        .subscriptions
         .open(SubscriptionRequest {
             types: names(&["a"]),
             cursor: None,

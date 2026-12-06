@@ -32,6 +32,8 @@ use crate::status::SubscriberCount;
 use crate::tail::EventPublisher;
 
 mod marks;
+#[cfg(test)]
+pub(crate) mod recording_closer;
 mod revocation;
 
 use marks::{Marks, RecentMark};
@@ -134,6 +136,9 @@ struct Registry {
     by_user: HashMap<String, BTreeSet<u64>>,
     by_session: HashMap<String, BTreeSet<u64>>,
     marks: Marks,
+    /// The connections `revoke` examined, in all: what the work of a closure is proportional to.
+    #[cfg(test)]
+    examined: usize,
 }
 
 impl Registry {
@@ -149,12 +154,12 @@ impl Registry {
         Ok(position)
     }
 
-    /// The id of the next connection and the instant it opens, read from `clock` under the mutex,
-    /// so the instant is never older than the registration.
-    fn stamp(&mut self, clock: &dyn Clock) -> (u64, SystemTime) {
+    /// The id of the next connection and the instant it opens, `now`, which the caller read from
+    /// the hub's clock under the mutex, so the instant is never older than the registration.
+    const fn stamp(&mut self, now: SystemTime) -> (u64, SystemTime) {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
-        (id, clock.now())
+        (id, now)
     }
 
     /// True when a remembered closure ends a stream of `identity` and `scope` opened at `opened_at`.
@@ -201,6 +206,10 @@ impl Registry {
         let mut ended = BTreeSet::new();
         let mut held = Vec::new();
         for id in self.candidates(&closure.target) {
+            #[cfg(test)]
+            {
+                self.examined = self.examined.saturating_add(1);
+            }
             if let Some(entry) = self
                 .subscribers
                 .get_mut(&id)
@@ -315,17 +324,6 @@ fn ids_of(index: &HashMap<String, BTreeSet<u64>>, key: &str) -> Vec<u64> {
         .map_or_else(Vec::new, |ids| ids.iter().copied().collect())
 }
 
-/// The clock of a hub that was given none: every reading is the epoch, so no mark of a closure is
-/// ever current. Production builds the hub with [`Hub::with_clock`].
-#[derive(Debug)]
-struct EpochClock;
-
-impl Clock for EpochClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH
-    }
-}
-
 /// Ends the streams of a session, of a user or of the whole node (D10).
 pub trait StreamCloser: std::fmt::Debug + Send + Sync {
     /// Ends the streams that `closure` reaches under the rule of D5 and returns how many ended
@@ -349,23 +347,19 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// An empty hub without a position: it refuses subscribers until [`Hub::start`].
+    /// An empty hub without a position: it refuses subscribers until [`Hub::start`]. `clock` stamps
+    /// the instant every connection opens and the instant every closure is applied, so the two are
+    /// compared on one clock.
     #[must_use]
-    pub fn new(settings: HubSettings) -> Arc<Self> {
-        Self::with_metrics(settings, Arc::new(NoMetrics))
+    pub fn new(settings: HubSettings, clock: Arc<dyn Clock>) -> Arc<Self> {
+        Self::with_metrics(settings, Arc::new(NoMetrics), clock)
     }
 
     /// An empty hub that records, for every event it queues, the frames delivered by type, the
-    /// subscribers that fell behind and the time the fan-out took.
+    /// subscribers that fell behind and the time the fan-out took, and that reads `clock` as
+    /// [`Hub::new`] says.
     #[must_use]
-    pub fn with_metrics(settings: HubSettings, metrics: Arc<dyn StreamMetrics>) -> Arc<Self> {
-        Self::with_clock(settings, metrics, Arc::new(EpochClock))
-    }
-
-    /// A hub that reads `clock` when it applies a closure, so that the closures it remembers
-    /// expire with the same clock as the registrations they are checked against.
-    #[must_use]
-    pub fn with_clock(
+    pub fn with_metrics(
         settings: HubSettings,
         metrics: Arc<dyn StreamMetrics>,
         clock: Arc<dyn Clock>,
@@ -383,12 +377,6 @@ impl Hub {
         })
     }
 
-    /// The clock of the hub.
-    #[must_use]
-    pub fn clock(&self) -> Arc<dyn Clock> {
-        Arc::clone(&self.clock)
-    }
-
     /// The marks of recent closures that were evicted into the floor.
     #[must_use]
     pub fn recent_closures_evicted(&self) -> u64 {
@@ -404,7 +392,7 @@ impl Hub {
     /// Under one lock, in this order: `Closed`, `NotReady`, `AtCapacity` (FR-25's precedence),
     /// then registers a subscriber of `types`, `scope` and `identity` at the hub position and
     /// publishes the new count. The subscriber receives the events of its types whose scope reaches
-    /// `scope`. The instant it opened is read from `clock` under the lock; a closure that the hub
+    /// `scope`. The instant it opened is read from the clock of the hub under the lock; a closure that the hub
     /// remembers and that reaches the stream registers it revoked.
     ///
     /// # Errors
@@ -415,11 +403,10 @@ impl Hub {
         types: &BTreeSet<EventType>,
         scope: &Scope,
         identity: StreamIdentity,
-        clock: &dyn Clock,
     ) -> Result<Subscriber, HubError> {
         let mut registry = self.lock();
         let position = registry.admit(self.settings.max_subscribers)?;
-        let (id, opened_at) = registry.stamp(clock);
+        let (id, opened_at) = registry.stamp(self.clock.now());
         let revoked = registry.marked(&identity, scope, opened_at);
         let (sender, receiver) = mpsc::channel(self.buffer());
         let signal = Arc::new(if revoked {
@@ -602,8 +589,8 @@ impl StreamCloser for Hub {
     /// reaches are revoked and unindexed, then the closure is remembered, so a registration is
     /// either found in an index or finds the mark (D10).
     fn close_streams(&self, closure: &Closure, window: CloseWindow) -> usize {
-        let applied = self.clock.now();
         let mut registry = self.lock();
+        let applied = self.clock.now();
         let ended = registry.revoke(closure, window);
         let evicted = RecentMark::of(closure, applied, window)
             .is_some_and(|mark| registry.marks.remember(&closure.target, mark, applied));

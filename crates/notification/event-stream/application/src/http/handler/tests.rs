@@ -164,7 +164,7 @@ fn starting(query_bus: Arc<dyn QueryBus>) -> EventStreamState {
         query_bus,
         TailState::default(),
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     )
 }
 
@@ -438,24 +438,14 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
     let window = Arc::new(Window::new(10, usize::MAX));
     window.restart(Cursor::new(30));
     window.push(Arc::new(stored_event(35, "user.created", "{}")));
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
     let _first = hub
-        .register(
-            &types,
-            &Scope::default(),
-            StreamIdentity::unknown(),
-            &FixedClock::at(SystemTime::UNIX_EPOCH),
-        )
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
         .unwrap();
     let _second = hub
-        .register(
-            &types,
-            &Scope::default(),
-            StreamIdentity::unknown(),
-            &FixedClock::at(SystemTime::UNIX_EPOCH),
-        )
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
         .unwrap();
     let tail = TailState {
         started: true,
@@ -504,7 +494,7 @@ async fn a_starting_node_names_its_reason(#[case] fault: Option<TopicFault>, #[c
         idle_bus(),
         tail,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     );
 
     let reply = send(state, "/events/status").await;
@@ -518,7 +508,7 @@ async fn a_starting_node_names_its_reason(#[case] fault: Option<TopicFault>, #[c
 
 #[tokio::test]
 async fn a_closed_hub_answers_200_shutting_down_and_not_a_503() {
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.close();
     let tail = TailState {
         started: true,
@@ -542,7 +532,7 @@ async fn the_status_reads_the_tail_state_at_each_request() {
         idle_bus(),
         &receiver,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
         Arc::new(StaticTopic::empty()),
     );
 
@@ -615,7 +605,7 @@ struct Node {
 }
 
 fn node_on(position: u64, replay: Arc<dyn TopicReplay>, settings: HubSettings) -> Node {
-    let hub = Hub::new(settings);
+    let hub = Hub::new(settings, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(position));
     let window = Arc::new(Window::new(100, usize::MAX));
     window.restart(Cursor::new(position));
@@ -1389,10 +1379,13 @@ enum Life {
 
 /// A node whose hub has the cap `max_subscribers` and went through `life`.
 fn refusing(max_subscribers: usize, life: Life) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers,
-        buffer: 4,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers,
+            buffer: 4,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     if matches!(life, Life::Started | Life::ClosedStarted) {
         hub.start(Cursor::START);
     }

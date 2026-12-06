@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
+use test_support::clock::FixedClock;
 
 use async_graphql::registry::Registry;
 use async_graphql::{
@@ -1247,7 +1248,7 @@ async fn a_hundred_distinct_names_with_repeats_open_one_subscriber() {
 
 /// A hub that was never started, so it has no position; its window and tail go with it.
 fn unstarted(settings: HubSettings, closed: bool) -> (Arc<Hub>, StreamSchema) {
-    let hub = Hub::new(settings);
+    let hub = Hub::new(settings, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     if closed {
         hub.close();
     }

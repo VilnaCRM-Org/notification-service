@@ -4,6 +4,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use axum::extract::DefaultBodyLimit;
 use event_stream_application::StoreWait;
@@ -101,10 +103,13 @@ async fn node_serving(
     replay: Arc<dyn TopicReplay>,
     catch_up: Option<CatchUpState>,
 ) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 16,
-        buffer: settings.buffer,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 16,
+            buffer: settings.buffer,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     hub.start(Cursor::new(START));
     let window = Arc::new(Window::new(1_000, usize::MAX));
     window.restart(Cursor::new(START));

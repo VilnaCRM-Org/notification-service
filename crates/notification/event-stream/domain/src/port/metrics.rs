@@ -157,7 +157,7 @@ pub enum IamOutcome {
 }
 
 impl IamOutcome {
-    /// Every outcome, in label order.
+    /// Every outcome.
     pub const ALL: [Self; 3] = [Self::Applied, Self::Ignored, Self::Rejected];
 
     /// The label value: `applied`, `ignored` or `rejected`.
@@ -185,7 +185,7 @@ pub enum IamClosureReason {
 }
 
 impl IamClosureReason {
-    /// Every reason, in label order.
+    /// Every reason.
     pub const ALL: [Self; 4] = [Self::Gap, Self::Global, Self::Session, Self::User];
 
     /// The label value: `session`, `user`, `global` or `gap`.
@@ -214,7 +214,7 @@ pub enum IamHeader {
 }
 
 impl IamHeader {
-    /// Every header, in label order.
+    /// Every header.
     pub const ALL: [Self; 4] = [
         Self::PolicyVersion,
         Self::Session,

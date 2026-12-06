@@ -4,8 +4,10 @@
 //! A mark folds every closure of its target in two parts that expire on their own. The version
 //! part holds the highest policy version and ends at `applied + lookback`. The time part holds the
 //! latest `E' + grace`, up to which a stream without a version counts as opened before the
-//! closure, and ends at `max(applied, E') + grace`. A part whose expiry is at or before the
-//! registration instant ends nothing, whether or not the mark was dropped yet.
+//! closure, and ends at `max(applied, E') + grace`. The version part ends nothing at its expiry
+//! and after it; the time part still ends a stream registered at its expiry, like
+//! `Closure::applies_to`, which matches up to `E' + grace` inclusively, and ends nothing after it.
+//! This holds whether or not the mark was dropped yet.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
@@ -35,16 +37,18 @@ pub(super) struct RecentMark {
 
 impl RecentMark {
     /// The mark of `closure` applied at `applied`; `None` for a closure without a policy version
-    /// (the gap closure), which is never remembered.
+    /// (the gap closure), which is never remembered. Every closure the mapping of story 3.1 yields
+    /// from an IAM event carries a version, so "no version" means "gap closure" only here; a
+    /// closure of another origin without a version would not be remembered either.
     #[must_use]
     pub(super) fn of(closure: &Closure, applied: SystemTime, window: CloseWindow) -> Option<Self> {
         let version = closure.policy_version?;
         let version_until = after(applied, window.lookback);
         // `E'` may lie far after the apply time (a clock error upstream); a mark must not block
-        // every new stream without a version for as long. The version part already bounds how
-        // long a closure matters (`applied + lookback`), so `E'` is clamped to that instant and no
-        // expiry of the mark lies beyond `applied + lookback + grace`.
-        let effective = closure.effective.min(version_until);
+        // every new stream without a version for as long. `E'` is clamped to the horizon of the
+        // window, `applied + max(lookback, 360 s)`, the same bound the tail applies (D10), so no
+        // expiry of the mark lies beyond that horizon plus the grace.
+        let effective = closure.effective.min(window.effective_horizon(applied));
         Some(Self {
             max_policy_version: version,
             version_until,
@@ -68,10 +72,12 @@ impl RecentMark {
 
     /// True when a stream registered at `opened_at` with `version` was decided before a folded
     /// closure was enforced: its version is below the highest one while that part holds, or it has
-    /// no version and opened at or before the latest `E' + grace` while that part holds.
+    /// no version and opened at or before the latest `E' + grace`, which is also at or before the
+    /// expiry of that part (both edges are inclusive, so the two orderings of D10 agree at the
+    /// bound).
     fn ends(&self, version: Option<PolicyVersion>, opened_at: SystemTime) -> bool {
         version.map_or_else(
-            || opened_at < self.time_until && opened_at <= self.max_match_until,
+            || opened_at <= self.time_until && opened_at <= self.max_match_until,
             |version| opened_at < self.version_until && version < self.max_policy_version,
         )
     }
@@ -166,7 +172,7 @@ impl Marks {
         }
     }
 
-    /// Drops the marks whose expiry is at or before `now`, from the front of the expiry index; when
+    /// Drops the marks whose expiry is before `now`, from the front of the expiry index; when
     /// the maps are still full, evicts the mark that expires first into the floor. True when one
     /// was evicted.
     fn make_room(&mut self, now: SystemTime) -> bool {
@@ -180,7 +186,7 @@ impl Marks {
         })
     }
 
-    /// Removes the first keyed mark when it expires at or before `now`.
+    /// Removes the first keyed mark when it expired before `now`.
     fn take_expired(&mut self, now: SystemTime) -> Option<RecentMark> {
         if self.first_expired(now) {
             self.take_first()
@@ -192,7 +198,7 @@ impl Marks {
     fn first_expired(&self, now: SystemTime) -> bool {
         self.by_expiry
             .first()
-            .is_some_and(|(expires_at, _key)| *expires_at <= now)
+            .is_some_and(|(expires_at, _key)| *expires_at < now)
     }
 
     /// Removes the keyed mark that expires first and returns it.

@@ -228,7 +228,7 @@ fn event_stream(
         streams.window_max_events,
         streams.window_max_bytes,
     ));
-    let hub = Hub::with_clock(
+    let hub = Hub::with_metrics(
         HubSettings {
             max_subscribers: streams.max_subscribers,
             buffer: streams.buffer,

@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use axum::Router;
 use axum::body::Body;
@@ -74,10 +76,13 @@ fn started_state() -> EventStreamState {
 /// The state of a node whose hub has no position yet: a subscription is refused with the 503
 /// problem `the node is starting`.
 fn unstarted_state() -> EventStreamState {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 4,
-        buffer: 8,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 8,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     let window = Arc::new(Window::new(16, usize::MAX));
     let (_tail, tail_state) = watch::channel(TailState::default());
     let subscriptions = Subscriptions::new(

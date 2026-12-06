@@ -4,6 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use async_graphql::Request;
 use axum::body::Body;
@@ -102,10 +104,13 @@ impl Node {
         replay: Arc<dyn TopicReplay>,
         keep_alive: Duration,
     ) -> Self {
-        let hub = Hub::new(HubSettings {
-            max_subscribers,
-            buffer: 8,
-        });
+        let hub = Hub::new(
+            HubSettings {
+                max_subscribers,
+                buffer: 8,
+            },
+            Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+        );
         if started {
             hub.start(Cursor::new(POSITION));
         }

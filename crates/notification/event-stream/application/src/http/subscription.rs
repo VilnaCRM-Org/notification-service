@@ -26,7 +26,7 @@ use event_stream_domain::{
     Batch, Cursor, EventType, NoMetrics, PageLimit, ReadOperation, Scope, Sequence, StoredEvent,
     StreamIdentity, StreamMetrics, TopicError, TopicRecord, TopicReplay, Transport,
 };
-use shared_domain::{Clock, error_chain};
+use shared_domain::error_chain;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::coop::consume_budget;
 
@@ -74,7 +74,6 @@ pub struct Subscriptions {
     permits: Arc<Semaphore>,
     settings: ReplaySettings,
     metrics: Arc<dyn StreamMetrics>,
-    clock: Arc<dyn Clock>,
 }
 
 impl Subscriptions {
@@ -88,7 +87,6 @@ impl Subscriptions {
         settings: ReplaySettings,
     ) -> Self {
         let permits = settings.permits.min(Semaphore::MAX_PERMITS);
-        let clock = hub.clock();
         Self {
             hub,
             window,
@@ -97,16 +95,7 @@ impl Subscriptions {
             permits: Arc::new(Semaphore::new(permits)),
             settings,
             metrics: Arc::new(NoMetrics),
-            clock,
         }
-    }
-
-    /// The subscriptions that stamp the instant a connection opens from `clock`; without it they
-    /// use the clock of the hub.
-    #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
     }
 
     /// The subscriptions with their connections counted by transport, their replays that wait
@@ -125,12 +114,9 @@ impl Subscriptions {
     ///
     /// The refusal of the hub: `Closed`, `NotReady` or `AtCapacity`.
     pub fn open(&self, request: SubscriptionRequest) -> Result<Subscription, HubError> {
-        let subscriber = self.hub.register(
-            &request.types,
-            &request.scope,
-            request.identity,
-            self.clock.as_ref(),
-        )?;
+        let subscriber = self
+            .hub
+            .register(&request.types, &request.scope, request.identity)?;
         let signal = subscriber.signal();
         let position = subscriber.position();
         let (floor, target) = request

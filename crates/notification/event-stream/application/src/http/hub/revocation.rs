@@ -56,7 +56,11 @@ impl RevocationSignal {
     ///
     /// The wake-up is enabled before the flag is read, so a revocation between the check and the
     /// await is not lost; the flag is read again after the await, so a value that the await
-    /// returned after the revocation is never handed on.
+    /// returned after the revocation is never handed on. The two futures are polled by [`Raced`],
+    /// a hand-written biased select (the wake-up first), which is `tokio::select!` with `biased;`
+    /// without the unreachable branches of its expansion. The `enable` call must stay: a
+    /// single-threaded test cannot show it, but without it a revocation between the first poll of
+    /// the await and the first poll of the wake-up is lost.
     ///
     /// # Errors
     ///

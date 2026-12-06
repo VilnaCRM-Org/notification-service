@@ -88,7 +88,7 @@ impl Node {
     ) -> Self {
         let metrics = RecordingMetrics::new();
         let clock = SettableClock::at(SystemTime::UNIX_EPOCH);
-        let hub = Hub::with_clock(hub, Arc::new(metrics.clone()), Arc::new(clock.clone()));
+        let hub = Hub::with_metrics(hub, Arc::new(metrics.clone()), Arc::new(clock.clone()));
         hub.start(Cursor::new(floor));
         let window = Arc::new(Window::new(window_events, usize::MAX));
         window.restart(Cursor::new(floor));

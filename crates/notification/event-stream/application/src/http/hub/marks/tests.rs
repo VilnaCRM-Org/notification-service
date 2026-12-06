@@ -99,6 +99,25 @@ fn an_effective_time_far_in_the_future_is_clamped_to_the_lookback() {
 }
 
 #[test]
+fn an_effective_time_is_clamped_to_the_future_bound_when_the_lookback_is_shorter() {
+    let short = CloseWindow::new(Duration::from_secs(GRACE), Duration::from_secs(GRACE));
+    let of = |effective: u64| {
+        RecentMark::of(
+            &closure(ClosureTarget::All, effective, Some(7)),
+            at(100),
+            short,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(of(100 + 300).max_match_until, at(100 + 300 + GRACE));
+    assert_eq!(of(100 + 360).max_match_until, at(100 + 360 + GRACE));
+    assert_eq!(of(100 + 361).max_match_until, at(100 + 360 + GRACE));
+    assert_eq!(of(100 + 361).time_until, at(100 + 360 + GRACE));
+    assert_eq!(of(100 + 361).version_until, at(100 + GRACE));
+}
+
+#[test]
 fn an_effective_time_at_the_clamp_is_kept() {
     let mark = mark(7, 100 + LOOKBACK, 100);
 
@@ -146,7 +165,7 @@ fn the_time_part_ends_a_stream_without_a_version_up_to_its_edge() {
 
     assert!(ends(0));
     assert!(ends(100 + GRACE - 1));
-    assert!(!ends(100 + GRACE));
+    assert!(ends(100 + GRACE));
     assert!(!ends(100 + GRACE + 1));
 }
 
@@ -341,8 +360,8 @@ fn expired_marks_are_dropped_before_anything_is_evicted() {
 fn every_expired_mark_is_dropped_and_the_unexpired_ones_stay() {
     let mut marks = Marks::default();
     full(&mut marks, 100, 100);
-    // The first ten marks expire at 100 + LOOKBACK + 0..9; the 11th at + 10.
-    let now = 100 + LOOKBACK + 9;
+    // The first ten marks expire at 100 + LOOKBACK + 0..9; the 11th at + 10, exactly now.
+    let now = 100 + LOOKBACK + 10;
 
     let evicted = marks.remember(&user("extra"), mark(7, now, now), at(now));
 
@@ -353,10 +372,22 @@ fn every_expired_mark_is_dropped_and_the_unexpired_ones_stay() {
 }
 
 #[test]
-fn a_mark_that_expires_exactly_now_counts_as_expired() {
+fn a_mark_that_expires_exactly_now_is_not_dropped_as_expired() {
     let mut marks = Marks::default();
     full(&mut marks, 100, 100);
     let now = 100 + LOOKBACK;
+
+    let evicted = marks.remember(&user("extra"), mark(7, now, now), at(now));
+
+    assert!(evicted);
+    assert!(marks.floor.is_some());
+}
+
+#[test]
+fn a_mark_that_expired_before_now_is_dropped() {
+    let mut marks = Marks::default();
+    full(&mut marks, 100, 100);
+    let now = 100 + LOOKBACK + 1;
 
     let evicted = marks.remember(&user("extra"), mark(7, now, now), at(now));
 
