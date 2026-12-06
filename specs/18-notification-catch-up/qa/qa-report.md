@@ -719,3 +719,128 @@ The R5-1 and R5-2 behaviours of this round are covered by automated tests as wel
 - the reconnect of every transport after `behind`: TC-SSE-15, TC-WS-09 and TC-GQS-07 (added with the fix below).
 
 Resolution after round 5 (review 6, the FR/NFR gate and the same branch): QA-R5-1 is fixed by commit 0f6ff7c (`fix(#18): a catch-up reconnect replays every key after its cursor on every transport`), covered by the tests `a_client_that_reconnects_with_the_id_of_a_live_frame_written_after_behind_loses_nothing` (WebSocket), `a_client_that_reconnects_with_the_event_id_of_a_live_event_written_after_behind_loses_nothing` (GraphQL POST), `a_reconnect_with_the_last_event_id_of_a_stream_that_was_behind_and_went_live_loses_nothing` (SSE), `a_reconnect_with_the_id_of_a_live_frame_written_after_behind_still_receives_what_it_never_wrote` (feed), the contiguous cases `a_contiguous_reconnect_repeats_the_notifications_after_the_cursor_and_loses_none` (WebSocket and GraphQL) and `last_event_id_does_not_drop_a_notification_after_the_cursor_from_the_replay` (SSE), and the feed tests of the replay and of the signal cursor (`the_replay_ignores_the_floor_and_writes_every_key_after_the_cursor` and the tests next to it). The replay of the store ignores the floor, the signal cursor is the last replayed one, and the live part starts after the bound, so a reconnect may repeat a notification and never loses one on SSE, WebSocket and GraphQL. The tests were red before the fix. `docs/streaming-protocol.md`, ADR 0031, D10, D11, FR-15, FR-16, FR-21 and the stories 4.4 to 4.6 are updated; the SSE frame schema no longer requires `id` (R6-2), and the k6 scenario fails a run in which no stream goes live (R6-3).
+
+## Round 6 (QA-R6)
+
+**Head:** 47aa064. **Changes under test (fb423ea..47aa064):**
+- With `notificationCursor`, the store replay ignores the `Last-Event-ID` or `lastEventId` floor and writes every key after the cursor. Live delivery starts at rewind(B).
+- The `live` signal cursor is the last replayed cursor, or the given cursor when nothing was replayed.
+- `SseFrame.id` is optional in OpenAPI.
+- k6 `history`: the counters `history_catch_up_stream_live` and `history_catch_up_stream_behind`, and the threshold `count>0`.
+
+**Environment:**
+- The f17 compose stack. Debug nodes built at 47aa064, all in group `qa18-A`:
+  - A, `:8191`, with CORS for the rerun;
+  - B, `:8192`;
+  - C, `:8194`, with the history disabled;
+  - E, `:8291`, the default node;
+  - F, `:8292`, `SUBSCRIBER_BUFFER=4`, `EVENT_REPLAY_MAX_EVENTS=5`;
+  - G, `:8293`, `SUBSCRIBER_BUFFER=4` and a window of 5 events / 2 MiB, plus Kafka delete-records;
+  - the #17 pod, `:8193`, for the rolling-deploy scripts.
+- **Clients:**
+  - SSE and GraphQL GET: Node 22's built-in `EventSource`. It reconnects by itself with `Last-Event-ID` and the stale URL cursor. In page mode it reconnects with `lastEventId`.
+  - WebSocket and GraphQL POST: a reconnecting client written to the documented rules, sending the id of the last frame or `Event.id`. It runs with two cursor policies:
+    - `stale`: it always sends the start cursor;
+    - `track`: it sends the last cursor it saw in a frame or in the `live` signal.
+- **Connection drops:** a TCP proxy that kills or pauses sockets, and SIGKILL plus restart of a node.
+
+### Cases
+| Area | Checks | Pass | Fail |
+|---|---|---|---|
+| QA-R5-1 re-run (`t_r5other`): `behind`, then reconnect with the last id (GraphQL POST, WebSocket) | 2 | 2 | 0 |
+| `behind`, then drop and reconnect (SSE, GET, WS, POST, WS-track, POST-track) | 53 | 53 | 0 |
+| Cap skip on node F (6 client variants) | 53 | 53 | 0 |
+| Log-start skip on node G (6 client variants) | 53 | 53 | 0 |
+| SIGKILL and restart of node E (6 client variants) | 47 | 47 | 0 |
+| Contiguous reconnect (6 client variants) | 47 | 47 | 0 |
+| Regression, rounds 1-5 (36 scripts) | 649 | 630 | 19 (12 by design under D10, 7 harness or environment) |
+| **Total** | **904** | **885** | **19** |
+
+**Every scenario × transport cell checks these properties:**
+- Nothing is lost: every owner notification in (C0, end] arrives.
+- Nothing is duplicated inside one connection.
+- `Event.id` strictly increases inside a connection.
+- Repeats across connections all share one envelope id and one content, so a client can remove them by the envelope `id`.
+- `behind` carries the given cursor.
+- `live` carries the cursor of the last replayed frame, or the given cursor, with `retentionGap:false`.
+- Each connection has exactly one signal.
+- Replayed frames carry cursors.
+- After a skip, no frame on connection 1 carries a cursor past a hole (checked on 12 cap and log-start runs).
+
+**Repeats across connections** (repeated frames / owner frames):
+
+| Scenario | SSE | GET | WS | POST | WS-track | POST-track |
+|---|---|---|---|---|---|---|
+| `behind` | 3/10 | 3/10 | 3/10 | 3/10 | 3/10 | 3/10 |
+| Cap skip | 8/19 | 6/17 | 6/17 | 6/17 | 1/12 | 3/14 |
+| Log-start skip | 7/18 | 7/18 | 7/18 | 7/18 | 1/12 | 1/12 |
+| Restart | 4/12 | 4/12 | 4/12 | 4/12 | 0/8 | 0/8 |
+| Contiguous | 4/9 | 4/9 | 4/9 | 4/9 | 0/5 | 0/5 |
+
+**Findings:**
+- QA-R5-1 is fixed. After `behind`, the WebSocket and GraphQL POST clients that reconnect with their last frame id now receive `miss0..2` again.
+- The reconnect after a cap skip, a log-start skip or a restart replays every skipped or missed notification on all four transports.
+- The `live` cursor equals the last replayed cursor. The `Last-Event-ID` floor no longer raises it: TC-SSE-05b gives `...153404`, the last replayed key, not `max(last, L)`.
+- After a trim, `retentionGap` is still true (R5-2-*-09/10/11 pass).
+
+**Regression:**
+- **By design under D10 (12):** the floor checks TC-SSE-05, TC-SSE-05b, TC-WS-06 ×2, TC-EXP-04 and X4-03; TC-MET-05 (`floor_dropped` no longer rises); R5-1-BEH-SSE/GQL-10 and R5-1-RST-SSE/GQL-02 (the contiguous and restart reconnects now repeat 9 and 7 frames); R5-2-GET-07 (frames at or below `Last-Event-ID` are replayed).
+- **Harness or environment (7):**
+  - R3-GQL and R3-Q: uncorrected round-3 rows; the corrected rows pass.
+  - R4-X, TC-WS-07 and TC-FI-12c: same as round 4 or round 5.
+  - X5-01r: the 4 s window, same as round 4.
+  - TC-ROLL-07: in a group of mixed versions the #17 pod owned the partition and does not advance the progress mark. The bound was therefore below the 3 events, and they came through the live path with cursors. The behaviour is the same as at fb423ea, because the floor is 0.
+- **Rerun and passed:** the CORS rows (node A restarted with CORS) and the TC-REST rows (fixture `s_p0` rerun first). The t_down rows passed 8/8 on rerun; the Valkey pause in the first run did not take effect.
+
+### Gates (`make -o ensure-deps`)
+- validate-contract-snapshots: pass.
+- validate-openapi-spec: pass.
+- openapi-diff: exit 2, the same as round 5: only the approved `response-body-wrapped-in-one-of`, plus the `nextCursor` pattern warning.
+- schemathesis-validate against node A: 589/589.
+- unit-tests: 4697/4697.
+- integration-tests: 365/365.
+- e2e-tests: 94 scenarios, 780 steps.
+- tests-with-coverage: 5062 tests, lines and functions 100%.
+- mutation-tests-diff `base_ref=fb423ea`: 9 mutants, 5 caught, 4 unviable, 0 missed.
+- **k6 `history` smoke:** a local node with `HISTORY_EVENT_TYPES=load.test:owner` in its own group, the load-test publisher loop run inside the f17 Kafka container, and the pinned `grafana/k6:2.3.0` image with `--network host`.
+  - No threshold was crossed.
+  - `history_catch_up_stream_live` = 6 and `history_catch_up_stream_behind` = 0.
+  - 3492 checks passed, 0 failed.
+
+### Defects
+**QA-R6-1 (Minor, contract and docs):** the cursor is still described as a hard floor, with no catch-up exception.
+- **Where:**
+  - In OpenAPI, the description of `GET /api/events/stream` says "after the cursor of `Last-Event-ID` or `lastEventId`".
+  - In OpenAPI, the `lastEventId` and `Last-Event-ID` parameters of the SSE and WS routes say "the stream first delivers the retained events ... above it".
+  - The GraphQL SDL description of `events` says "with lastEventId or the Last-Event-ID header, every retained event after that id comes first".
+  - `docs/streaming-protocol.md` §"Events, ids and cursors" says "the stream then delivers ids greater than the cursor only", and its "with no gap and no duplicate between the phases" has no exception either.
+- **Reproduce:** run R5-2-GET-07, or `GET /api/events/stream?types=order.paid&userId=<o>&notificationCursor=<c1>` with `Last-Event-ID: <key of the last stored notification>`.
+- **Observed:** frames 172781, 172782 and 172784 are written with `Last-Event-ID: 172784`.
+- **Expected per those texts:** no frame at or below 172784.
+- **Fix:** state there that `notificationCursor` takes precedence for the store replay. Only the catch-up section (§"The phases of a stream") says so today.
+
+**QA-R6-2 (Minor, design note):** each automatic reconnect of an `EventSource` repeats the whole history after the cursor in its URL.
+- The SSE route and the GraphQL GET form reconnect by themselves with the URL they were created with, so they send the original `notificationCursor`. Each automatic reconnect therefore re-replays everything after the page's start cursor: up to `HISTORY_CAP` (100) frames and a full store replay per reconnect, and per client in a mass reconnect.
+- Measured here: 3 to 8 repeats per reconnect. A client that tracks its cursor (WS-track, POST-track) had 0 to 3.
+- No loss. The repeats are removable by the envelope `id`, as documented.
+- **Suggestion:** have the documented page client close and recreate its `EventSource` with its newest cursor after an error, or document the cost. The browser client example is in `docs/streaming-protocol.md` §"Reconnecting".
+
+**Status:** no Blocker and no Major. QA-R5-1 is closed.
+
+**Evidence:** local QA run logs of this round (not committed); every count in the tables above comes from them.
+
+### Resolution after round 6 (review 7, the same branch)
+
+- **QA-R6-1 (contract and docs): fixed by 77c9b65** (`docs(#18): qualify the cursor text of the contract and the protocol for a catch-up connection`).
+  - The `lastEventId` and `Last-Event-ID` descriptions of the SSE and WebSocket routes, the description of `GET /api/events/stream` and of the WebSocket route, the `SseFrame.id` text and the GraphQL `events` and `Event` descriptions carry the catch-up exception.
+  - `docs/streaming-protocol.md` has it in "Cursor", "Opening a stream", "Delivery guarantee" (with the dedupe memory sized back to the `notificationCursor`) and "The cursor of a GraphQL subscription".
+  - The OpenAPI and GraphQL snapshots are regenerated, and the GraphQL change is description-only.
+- **QA-R6-2 (design note): documented in 77c9b65.** The page client of `docs/streaming-protocol.md` closes its `EventSource` on `error` and creates a new one with its newest cursor. The text states the cost of the automatic reconnect: a replay of everything after the URL cursor, up to `HISTORY_CAP` frames, per reconnect and per client.
+- **R7-1 (a real loss for mixed-type catch-up connections): fixed by eb4005e** (`fix(#18): a catch-up connection with a floor below the replay bound resumes the events the store does not keep`).
+  - With a floor `L` below the replay bound `B`, the live part rewinds to `L`, and the feed leaves out the live frames at or below `B` that are stored notifications of the owner. The events in `(L, B]` that the store does not keep are written once, and no stored notification is written twice.
+  - With no floor, or `L` at or above `B`, the live part starts after `B`. A rewind to `L` that needs Kafka and finds no permit falls back to `B`, then to `behind`, so the behind and skip paths stay loss-free.
+  - Tests: TC-SSE-16 (feed, SSE handler) and TC-WS-10 (a real WebSocket). The feed tests fail without the fix (checked before it was applied).
+  - `mutation-tests-diff base_ref=47aa064`: 20 mutants, 14 caught, 6 unviable, 0 missed.
+- **R7-2 to R7-6** (the same text in other places, the `Event` description, the `floor_dropped` code docs, the stale test-strategy line, the rewind change for a high floor): documented in 77c9b65 and in the spec commit that follows it.
+
+**Status after the fixes:** QA-R6-1, QA-R6-2 and R7-1 are closed; no defect of round 6 is open.
