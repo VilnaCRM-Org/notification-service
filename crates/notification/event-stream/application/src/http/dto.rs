@@ -394,7 +394,7 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
     every node. The ids of one stream strictly increase and have gaps; the replay of a catch-up \
     stream (`notificationCursor`) is the exception: it may write ids at or below the cursor of the \
-    request, and the live part that follows may write lower ids than its last replayed one. The \
+    request, and the live part that follows starts after the replay boundary. The \
     `id` line is absent from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a \
     skip of events or a change of the view, so that the id a client holds never claims a frame that \
     was not written in order; a client keeps the last id it received and resumes with it.";
@@ -459,8 +459,10 @@ const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last 
     leading zeros accepted). The stream first delivers the retained events of the types of the \
     request above it, then live events; a valid `Last-Event-ID` header wins over it. With a \
     `notificationCursor` the stream replays the stored notifications of the user after that \
-    cursor whatever the id is, so a frame at or below the id may repeat, and the id resumes only \
-    the other events of the types, from the window or Kafka as far as they reach. A browser \
+    cursor whatever the id is, so a frame at or below the id may repeat, and the live part starts \
+    after the replay boundary: the events at or below it that the history does not keep are not \
+    replayed, so a client that needs them opens a stream without `notificationCursor`. The id `0` \
+    sets no floor, as no id. A browser \
     `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, \
     also beside a valid `Last-Event-ID` header.";
 
