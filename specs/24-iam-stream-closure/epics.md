@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-create-epics-stories, autonomous-revise-epics-self-check, design-review-1]
+stepsCompleted: [autonomous-create-epics-stories, autonomous-revise-epics-self-check, design-review-1, design-review-2]
 inputDocuments:
   - https://github.com/VilnaCRM-Org/notification-service/issues/24
   - specs/24-iam-stream-closure/prd.md
@@ -35,7 +35,7 @@ This file cuts `architecture.md` into stories and adds no component. `FR-<n>` an
 | 7 | 5.1, 5.2, 5.3 |
 | 8 | 6.1 |
 
-> Assumption: stories of one wave touch disjoint files. Wave 1: 1.1 the ADR files; 2.1 new value objects of `event-stream-domain` and its `lib.rs`; 3.2 `port/topic.rs`, `kafka/probe.rs` and the topic fakes of `tests/support`. Wave 2: 2.2 `http/hub.rs`, `http/subscription.rs`, `http/catch_up.rs` and the `lib.rs` of `event-stream-application`; 3.4 `port/metrics.rs` and `lib.rs` of the domain and `metrics.rs` of the infrastructure. Wave 3: 2.3 the handlers, `session.rs`, the GraphQL subscription field, the GraphQL handler of the composition root and the snapshots; 3.1 the new module `iam` of the application and `envelope.rs`. Wave 5: 4.1 `config.rs`, the env files, the compose files and `docs/environment.md`. Wave 6: 4.2 the composition root, the status DTO, `health-check-domain` and the snapshots; 4.3 `deploy/` and `docs/deployment.md`. Wave 7: 5.1 `tests/e2e` and `features/`; 5.2 `docs/` other than `environment.md` and `deployment.md`, `README.md` and `workspace.dsl`; 5.3 `tests/Load/results/` only.
+> Assumption: stories of one wave touch disjoint files. Wave 1: 1.1 the ADR files; 2.1 new value objects of `event-stream-domain` and its `lib.rs`; 3.2 `port/topic.rs`, `kafka/probe.rs`, `kafka.rs`, the topic fakes of `tests/support` and every file that builds a `TopicRecord` literal (the new `timestamp` field: the tests of `tail`, `http/subscription`, `http/catch_up`, `http/handler`, `graphql/subscription`, `port/topic`, `kafka` and `kafka/tail`, `crates/service/src/bootstrap/tests.rs` and `tests/metrics.rs`, `tests/support/src/static_topic.rs` and the tests under `tests/support/src`). Wave 2: 2.2 `http/hub.rs`, `http/subscription.rs`, `http/catch_up.rs` and the `lib.rs` of `event-stream-application`, and, for the new field `SubscriptionRequest::identity` (filled with `StreamIdentity::unknown()`) and the `Clock` injected into `Subscriptions`, every call site that builds either: `http/handler.rs`, `graphql/subscription.rs`, `http/test_node.rs`, `crates/service/src/bootstrap.rs`, and the tests that build them (`http/subscription/tests.rs`, `http/handler/tests.rs`, `graphql/tests.rs`, `graphql/subscription/tests.rs`, `tests/integration/support.rs` of the application crate, `crates/service/src/graphql/event_stream/tests.rs`, `graphql/handler/tests.rs` and `http/router/tests.rs`); 3.4 `port/metrics.rs` and `lib.rs` of the domain and `metrics.rs` of the infrastructure. Wave 3: 2.3 the handlers, `session.rs`, the GraphQL subscription field, the GraphQL handler of the composition root and the snapshots; 3.1 the new module `iam` of the application and `envelope.rs`. Wave 5: 4.1 `config.rs`, the env files, the compose files and `docs/environment.md`. Wave 6: 4.2 the composition root, the status DTO, `health-check-domain` and the snapshots; 4.3 `deploy/` and `docs/deployment.md`. Wave 7: 5.1 `tests/e2e` and `features/`; 5.2 `docs/` other than `environment.md` and `deployment.md`, `README.md` and `workspace.dsl`; 5.3 `tests/Load/results/` only.
 
 ## Epic 1: Decision
 
@@ -62,10 +62,12 @@ As a developer, I want the closure and the identity of a stream as pure domain t
 **Acceptance Criteria:**
 
 - **Given** a text, **When** `PrincipalText::new` reads it, **Then** 1 to 255 visible ASCII characters are accepted and the empty text, 256 characters, a space, a control and a non-ASCII character are refused.
-- **Given** a `StreamIdentity { subject, session, opened_at }` and a scope with or without `userId`, **When** `Closure::applies_to(identity, scope, grace)` is asked, **Then** `Session(S)` matches only an equal session, `User(U)` matches an equal subject or an equal `userId` scope, `All` matches every identity, each only when `opened_at <= effective + grace` (D5).
-- **Given** `opened_at` equal to `effective + grace`, one millisecond before and one after, and a grace of zero, **When** the rule is evaluated, **Then** the first two match and the third does not.
+- **Given** a text, **When** `PolicyVersion::new` reads it, **Then** a decimal integer from 0 to `i64::MAX` is accepted and a negative, a non-integer and an overflowing value are refused.
+- **Given** a `StreamIdentity { subject, session, policy_version }`, its `opened_at` and a scope with or without `userId`, **When** the helper `Closure::applies_to` that the hub's `close_streams(&Closure, grace)` uses is asked, **Then** `Session(S)` matches only an equal session, `User(U)` matches an equal subject or an equal `userId` scope, `All` matches every identity; within the target, an identity with a policy version matches only when it is lower than the closure's, and one without (or a closure without a version, the gap closure) only when `opened_at <= effective + grace` (D5); `StreamIdentity::unknown()` has no subject, session or version.
+- **Given** a closure of version `n`, **When** identities of version `n - 1`, `n` and `n + 1` are checked, **Then** only `n - 1` matches, whatever their `opened_at`.
+- **Given** an identity without a version and `opened_at` equal to `effective + grace`, one millisecond before and one after, and a grace of zero, **When** the time rule is evaluated, **Then** the first two match and the third does not.
 
-**Tests:** unit tests on every bound and every target; property test that `All` with an infinite effective time matches every identity; mutation run on the comparison.
+**Tests:** unit tests on every bound and every target, for both rules; property test that `All` with an infinite effective time and no version matches every identity; mutation run on both comparisons.
 
 **Depends on:** none
 
@@ -75,16 +77,19 @@ As a node, I want the hub to find and end the streams of a session or a user in 
 
 **Acceptance Criteria:**
 
-- **Given** `Hub::register(types, scope, identity)`, **When** a subscriber is admitted, **Then** its id is indexed under its subject, its `userId` scope and its session, and a dropped subscriber leaves no index entry.
-- **Given** subscribers of two users and three sessions, **When** `close_streams(Closure::Session(S))` runs, **Then** exactly the subscribers of S are marked revoked and end with `EndReason::Revoked`, their queued frames are dropped, the count of subscribers falls by their number once each transport has ended (dropped its subscription), and the others receive the next event without gap or duplicate (FR-6, FR-8).
+- **Given** `SubscriptionRequest` with the new field `identity` and `Subscriptions` built with the `Clock` port, **When** every existing call site is updated, **Then** the handlers, the GraphQL subscription field, `test_node.rs` and the composition root pass `StreamIdentity::unknown()` (story 2.3 reads the headers) and the `Clock`, and the crate compiles with its tests unchanged in behaviour.
+- **Given** `Hub::register(types, scope, identity, clock)`, **When** a subscriber is admitted, **Then** the hub reads `opened_at` from the clock inside the registry mutex, indexes the id under its subject, its `userId` scope and its session, and a dropped subscriber leaves no index entry.
+- **Given** subscribers of two users and three sessions, **When** `close_streams(&closure, grace)` runs for a closure of target `Session(S)`, **Then** exactly the subscribers of S are marked revoked and end with `EndReason::Revoked`, their queued frames are dropped, the count of subscribers falls by their number once each transport has ended (dropped its subscription), and the others receive the next event without gap or duplicate (FR-6, FR-8).
 - **Given** a revoked subscriber, **When** its queue ended and the live step would re-arm it, or a command subscribes it to more types, **Then** `Subscriber::resume` answers `HubError::Revoked` and `Subscriber::subscribe` indexes nothing, so it never receives another frame (D10).
 - **Given** a subscription revoked at each step, **When** the step runs (`start`, `wait_ahead`, `page` over the window, `kafka_page`, `live`, and while it is behind the hub), **Then** the step checks the flag first and returns `EndReason::Revoked` without another read.
-- **Given** a `CatchUpFeed` of #18 whose subscription is revoked while it waits for the progress mark or between two replay pages, **When** it steps, **Then** it ends with `FeedEnd::Subscription(EndReason::Revoked)`, reads no further page and queues no `CatchUp` signal.
-- **Given** a `User(U)` closure, **When** it runs, **Then** subscribers whose subject or scope is U end and no other; **Given** `All`, **Then** every subscriber opened by `effective + grace` ends.
-- **Given** `MAX_SUBSCRIBERS` registered subscribers, **When** a session or user closure runs, **Then** it touches only the index entries of its target, counted by a counting fake (NFR-1); the 50 ms target of a global closure is measured by an `#[ignore]` benchmark run by hand and recorded in the pull-request body, not asserted in CI.
+- **Given** a subscription revoked with the rest of a replay page in `pending` or with N frames queued in its receiver, **When** it steps or `try_next` is called, **Then** `step_with` checks the flag before it drains `pending` and ends with `EndReason::Revoked`, `try_next` returns `None`, `pending` is cleared, the receiver is closed and its frames dropped, so no frame of the page or the queue is written (D10, FR-7).
+- **Given** a `CatchUpFeed` of #18 whose subscription is revoked while it waits for the progress mark or between two replay pages, **When** it steps, **Then** it ends with `FeedEnd::Subscription(EndReason::Revoked)`, reads no further page and queues no `CatchUp` signal; with items left in its queue, `try_next` of the feed returns `None` and the queue is cleared.
+- **Given** a `User(U)` closure, **When** it runs, **Then** subscribers whose subject or scope is U end and no other; **Given** `All`, **Then** every subscriber that the rule of D5 matches ends (a lower version, or without a version opened by `effective + grace`).
+- **Given** a closure applied before a racing registration of a stream of its target, and the same closure applied after it, **When** both orderings run, **Then** the stream ends revoked in both: in the first, `register` finds the closure in the list of recent closures and registers the entry revoked, so its first step ends it; in the second, `close_streams` finds it in the index. A listed closure leaves the list once `IAM_CLOSE_GRACE` passed since it was applied or past 1 024 entries, and the gap closure is never listed (D10).
+- **Given** `MAX_SUBSCRIBERS` registered subscribers, **When** a session or user closure runs, **Then** it touches only the index entries of its target, counted by a counting fake (NFR-1); the 50 ms target of a global closure is measured by an `#[ignore]` benchmark in `tests/e2e/benchmark.rs`, a second test target `benchmark` of `e2e-tests` with the default harness (the cucumber target `e2e` has `harness = false`), timed with `tokio::time::Instant`, run by hand and recorded in the pull-request body, not asserted in CI and outside the coverage run.
 - **Given** the trait `StreamCloser`, defined in this story in `http/hub.rs` next to the hub that implements it, **When** the IAM tail of story 3.3 is built, **Then** it depends on the trait and on its fake in `tests/support`, added here.
 
-**Tests:** unit tests of the indices, isolation and dropped frames; tests that revoke during a window replay, a Kafka replay, a wait ahead, while behind, live, during the mark wait and between two pages of a catch-up replay; a test that `resume` and `subscribe` refuse a revoked entry; a concurrency test of a closure racing `register` and a drop under the mutex; the counting test of the index touches; mutation on the index maintenance and on every revoked check.
+**Tests:** unit tests of the indices, isolation and dropped frames; tests that revoke during a window replay, a Kafka replay, a wait ahead, while behind, live, during the mark wait and between two pages of a catch-up replay; "revoked with a pending page" and "revoked with N frames queued, `try_next` yields none", for `Subscription` and for `CatchUpFeed`; a test that `resume` and `subscribe` refuse a revoked entry; the closure racing `register` in both orderings, the expiry and the bound of the recent list, the gap closure not listed, and a closure racing a drop under the mutex; the counting test of the index touches; mutation on the index maintenance, on the list and on every revoked check.
 
 **Depends on:** 2.1
 
@@ -94,9 +99,9 @@ As a client behind the gateway, I want my stream to end in the resumable way whe
 
 **Acceptance Criteria:**
 
-- **Given** an SSE, WebSocket or GraphQL subscription request with `X-IAM-Subject`, `X-IAM-Subject-Kind: user` and `X-IAM-Session`, **When** the stream is admitted, **Then** the hub receives that identity with the opening instant of the `Clock`; with kind `service` the subject is not kept; a missing value is absent; an invalid value is absent, counted in `notification_iam_identity_headers_invalid_total{header}`, and the stream still opens (D8).
+- **Given** an SSE, WebSocket or GraphQL subscription request with `X-IAM-Subject`, `X-IAM-Subject-Kind: user`, `X-IAM-Session` and `X-IAM-Policy-Version`, **When** the stream is admitted, **Then** `SubscriptionRequest::identity` carries that identity in place of `StreamIdentity::unknown()` and the hub stamps the opening instant of the `Clock` at registration; with kind `service` the subject is not kept; a missing value is absent; an invalid value is absent, counted in `notification_iam_identity_headers_invalid_total{header}`, and the stream still opens (D8).
 - **Given** a revoked SSE stream or GraphQL subscription, **When** its step returns `EndReason::Revoked`, **Then** the body ends without a final frame and without `complete`; **Given** a revoked WebSocket, **Then** it receives the close frame 1008 with an empty reason (D10); a catch-up stream that ends revoked writes the same end, not the 1000 of a reset nor the 1011 of an unreadable store.
-- **Given** the OpenAPI document, **When** the snapshots are regenerated, **Then** the three headers are optional header parameters of the three stream routes and of `/api/graphql` with the description of D15, and `make.openapi_diff` reports an additive change only.
+- **Given** the OpenAPI document, **When** the snapshots are regenerated, **Then** the four headers are optional header parameters of the three stream routes and of `/api/graphql` with the description of D15, and `make.openapi_diff` reports an additive change only.
 
 **Tests:** application tests of each transport with a fake clock and a closure, a plain and a catch-up stream each; a test of the invalid-header counter per header; GraphQL handler test that the headers travel through the link like `Last-Event-ID`; contract tests; Schemathesis accepts arbitrary header values.
 
@@ -112,7 +117,7 @@ As a node, I want each IAM record turned into a closure, an ignore or a reject, 
 
 - **Given** the envelope checks of `envelope.rs`, **When** they are extracted into a function used by both tails, **Then** the event tail's behaviour and tests are unchanged.
 - **Given** a record, **When** `parse_iam_record` reads it, **Then** every reason of D3 is returned for its case (missing value, more than 65 536 bytes, shape, id, type, a type without the `iam.` prefix, invalid data) and nothing closes.
-- **Given** each row of the table of FR-4, **When** a valid record of that type is read, **Then** the closure has the target and the effective time of the row (`tokensValidAfter` read as microseconds since 1970, and for both cutoffs the later of it and `occurredAt`); a missing or malformed `sessionId`, `userId`, `subject`, `kind` or `tokensValidAfter` is `invalid data`; a `service` subject, a grant, each ignored type named in D4 (`iam.role.deleted`, `iam.permissions.orphaned`, `iam.policy.resynced`, `iam.bulk_operation.completed` among them) and an unknown `iam.` type are `ignored` (D4).
+- **Given** each row of the table of FR-4, **When** a valid record of that type is read, **Then** the closure has the target and the effective time of the row (`tokensValidAfter` read as microseconds since 1970, and for both cutoffs the later of it and `occurredAt`); a missing or malformed `sessionId`, `userId`, `subject`, `kind`, `tokensValidAfter` or `policyVersion` (absent, negative or not an integer) is `invalid data`; every closure carries the record's `policyVersion`; a `service` subject, a grant, each ignored type named in D4 (`iam.role.deleted`, `iam.permissions.orphaned`, `iam.policy.resynced`, `iam.bulk_operation.completed` among them) and an unknown `iam.` type are `ignored` (D4).
 - **Given** a user or global cutoff whose `tokensValidAfter` lies before its `occurredAt` (a late user-service event), **When** it is mapped, **Then** the effective time is `occurredAt`; with `tokensValidAfter` after `occurredAt` (the 2 s `CUTOFF_MARGIN`) it is `tokensValidAfter` (D5).
 - **Given** the complexity bars (cognitive complexity 8, 50 lines per function), **When** the mapping is written, **Then** it dispatches on `type` to one small function per mapped type (session, user cutoff, global cutoff, user role), each reading only its own fields.
 
@@ -127,9 +132,10 @@ As the IAM tail, I want the first offset at or after an instant, so that I can s
 **Acceptance Criteria:**
 
 - **Given** `TopicProbe::offset_at(time)`, **When** the Kafka probe answers it through `offsets_for_times` on partition 0 inside the request time limit, **Then** it returns the first offset whose timestamp is at or after `time`, `None` when no record is that new, and the port's errors for an unreachable broker, a missing topic and a security refusal.
+- **Given** `TopicRecord`, **When** the Kafka adapter builds one, **Then** it carries the record's Kafka timestamp in the new field `timestamp`, which the IAM tail uses for `E'` (D5); every existing literal sets it and the event tail ignores it.
 - **Given** the fakes of `tests/support`, **When** they implement the method, **Then** the event tail's tests are unchanged.
 
-**Tests:** integration tests against the brokers: before the first record, between two records, after the last, an empty topic, a missing topic; unit tests of the error mapping.
+**Tests:** integration tests against the brokers: before the first record, between two records, after the last, an empty topic, a missing topic, the timestamp of a read record; unit tests of the error mapping.
 
 **Depends on:** none
 
@@ -139,15 +145,16 @@ As a node, I want a supervised loop that reads the IAM topic from the right plac
 
 **Acceptance Criteria:**
 
-- **Given** a boot instant `B` and a probe that fails twice then answers, **When** the tail connects, **Then** it looks up `B - lookback` (not the time of the connection), starts there, or at the end when the answer is `None` (D6).
+- **Given** a boot instant `B` and a probe that fails twice then answers, **When** the tail connects, **Then** it reads the watermarks first, then looks up `B - lookback` (not the time of the connection), and starts there, or at the end offset it read before the lookup when the answer is `None` (D6).
+- **Given** a fake topic where a record is committed after the watermark read and before `offset_at` answers `None`, **When** the tail starts, **Then** that record is read and applied (FR-2).
 - **Given** a running tail, **When** a read fails and a later one succeeds, **Then** it continues from its last position; no record is skipped or applied twice in one life.
 - **Given** a read that reports `BelowEarliest`, **When** the tail handles it, **Then** it closes every stream with reason `gap` once, logs `warn` and continues from the log start (D7).
-- **Given** a batch with a rejected record, an ignored one and two closures, **When** it is applied, **Then** the closures reach the `StreamCloser` in offset order with the grace, the counters move, and `IamTailState` is published after the round with `state`, `reason`, position, end offset and last read (D9).
+- **Given** a batch with a rejected record, an ignored one and two closures, **When** it is applied, **Then** each closure reaches `StreamCloser::close_streams(&closure, grace)` in offset order, with `effective` set to `E' = max(E, record timestamp)` and the record's `policyVersion`, the gap closure as `All` with `effective` equal to the read time and no version, the counters move through `IamMetrics`, and `IamTailState` is published after the round with `state`, `reason`, position, end offset and last read (D9).
 - **Given** a topic with two partitions, **When** the check runs, **Then** the fault is reported and partition 0 is still read.
 
-**Tests:** unit tests on fakes with paused time; mutation on position handling; a test that the tail never calls any method of the event tail's publisher.
+**Tests:** unit tests on fakes with paused time; `E'` with a record timestamp before and after `E`; mutation on position handling; a test that the tail never calls any method of the event tail's publisher.
 
-**Depends on:** 2.2, 3.1, 3.2
+**Depends on:** 2.2, 3.1, 3.2, 3.4
 
 ### Story 3.4: IAM metrics
 
@@ -223,7 +230,8 @@ As a reviewer, I want the acceptance criteria proven against real brokers, so th
 - **Given** the same setup, **When** `iam.user_tokens.cut_off` for A is committed, **Then** every stream of A ends within 2 s and B's stay open (AC1, AC2).
 - **Given** `iam.global_tokens.cut_off`, **When** committed, **Then** every stream ends.
 - **Given** a catch-up stream of #18 opened with `notificationCursor` for user A and a history store with enough notifications that its replay takes several pages, **When** `iam.user_tokens.cut_off` for A is committed in the middle of the replay, **Then** the stream ends with the revoked end without its `CatchUp` signal, and a reconnect with the last cursor it showed resumes without a loss (D10).
-- **Given** a revocation committed before the node started and a stream opened after start within the grace, **When** the IAM tail catches up, **Then** that stream ends; **Given** an event older than the grace, **Then** it closes nothing.
+- **Given** streams of user A with `X-IAM-Policy-Version` equal to and one below the `policyVersion` of an `iam.user_tokens.cut_off` for A, **When** it is committed, **Then** the stream of the lower version ends within 2 s and the one of the same version stays open and receives the next event (D5).
+- **Given** a node started with the scenario's IAM topic absent and a stream opened without `X-IAM-Policy-Version`, **When** the topic is then created and a revocation of that stream whose `occurredAt` and CreateTime lie in `[B - lookback, B)` and within the grace of the stream's opening is committed, **Then** the IAM tail's first lookup, made for `B`, finds it and the stream ends (D6, FR-2); **Given** the same setup with an event older than the grace, **Then** it closes nothing. Only streams registered when the record is applied are reached, which is why the stream is opened before the topic exists.
 - **Given** the IAM topic does not exist and the default settings, **When** the node starts, **Then** `GET /api/health` answers 204, it delivers `notifications` events, and `iamEvents.state` is `down` with its reason on the status route (AC3, default reading).
 - **Given** the IAM topic does not exist and `IAM_EVENTS_REQUIRED=true`, **When** the node starts, **Then** `GET /api/health` answers 500 listing `iam_events`, while the status route reports the same `down` state (AC3, opt-in reading).
 
@@ -265,7 +273,7 @@ As a maintainer, I want the whole verification list run once on the finished bra
 **Acceptance Criteria:**
 
 - **Given** every story done, **When** the targets of the verification section of `AGENTS.md` run in order, **Then** each passes or is reported with its reason (Docker-bound targets where no engine runs), and `make validate-helm-chart` runs for the `deploy/` change.
-- **Given** the pull-request body, **When** it is written, **Then** it states the reading of AC3 (default: health 204 and the status route, the metric and the alert report; opt-in: health 500) and carries the result of the `#[ignore]` closure benchmark of story 2.2.
+- **Given** the pull-request body, **When** it is written, **Then** it states the reading of AC3 (default: health 204 and the status route, the metric and the alert report; opt-in: health 500) and carries the result of the `#[ignore]` closure benchmark of story 2.2 (`tests/e2e/benchmark.rs`, run by hand with `cargo test --locked -p e2e-tests --test benchmark -- --ignored` in the development container).
 
 **Tests:** the verification list.
 

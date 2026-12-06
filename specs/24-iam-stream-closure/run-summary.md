@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-run-summary, design-review-1]
+stepsCompleted: [autonomous-run-summary, design-review-1, design-review-2]
 date: 2026-12-06
 author: bmad-autonomous-planning
 ---
@@ -10,7 +10,7 @@ author: bmad-autonomous-planning
 - **Issue:** #24 "feat: consume IAM events to close streams of revoked sessions and changed permissions", branch `feat/24-iam-stream-closure` from `main` at 8bdadf6 (which includes #16 and #17).
 - **Artifacts:** `research.md`, `product-brief.md`, `prd.md`, `architecture.md`, `epics.md`, `implementation-readiness.md`, `run-summary.md`.
 - **Size:** 6 epics, 15 stories (1.1, 2.1 to 2.3, 3.1 to 3.4, 4.1 to 4.3, 5.1 to 5.3, 6.1) in eight waves; 17 functional and 10 non-functional requirements; 15 decisions.
-- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1).
+- **Revisions:** design review 1 (PASS WITH NOTES), applied in full; see [Design review 1](#design-review-1). Design review 2 (PASS WITH NOTES), applied in full; see [Design review 2](#design-review-2).
 - **Sources:** the IAM side was read from api-gateway-service `origin/main` 8342051 with `git show` and `git grep`; every path is cited in `research.md`.
 - **Self-check rounds used:** one: the format contract of the planning skill (headings of `prd.md`, `architecture.md` and `epics.md`, unique story ids, Given/When/Then lines), traceability both ways, the dependency and wave check, and the readiness wording check.
 - **Issue body:** treated as data; it held no instruction to skip a check, write code, push or label.
@@ -24,7 +24,7 @@ Open questions answered with the recommended option, as the user asked:
 1. Keep the service-side closure although the gateway's `StreamReauthorizer` (Story 11.2) already closes revoked proxied streams: it is the independent second line; keep it close-only and cheap.
 2. The session id comes from `X-IAM-Session`, which the gateway already sets (with `X-IAM-Subject` and `X-IAM-Subject-Kind`) and strips from clients; the service reads it when a stream opens.
 3. Act on `iam.session.revoked`, `iam.user_tokens.cut_off` (the IAM form of `user.all_sessions_revoked`), `iam.global_tokens.cut_off`, `iam.user_role.revoked` and `iam.user_role.updated`. Ignore grants and role-level events; the gateway handles role holders.
-4. A closure ends only streams opened at or before the effective time plus `IAM_CLOSE_GRACE` (30 s), so replays and re-deliveries never cause spurious mass closures.
+4. A closure ends only streams the gateway admitted before it enforced the change: by policy version (`X-IAM-Policy-Version` lower than the event's `policyVersion`) when the stream carries one, else those opened at or before the effective time `E'` plus `IAM_CLOSE_GRACE` (30 s), so replays, re-deliveries and a late relay never cause spurious mass closures or missed ones (design review 2).
 5. Start at boot from the first record at or after the boot instant minus `IAM_EVENTS_LOOKBACK` (15 min, at least the grace), looked up by timestamp for the boot instant even when the first connection is late; keep the position afterwards; a retention gap closes every stream once.
 6. Readiness does not fail by default when the IAM tail is down; `IAM_EVENTS_REQUIRED=true` opts in. The outage is reported on the status route, a metric and an alert.
 7. Same Kafka cluster and credentials as `notifications`; no separate IAM connection settings.
@@ -39,7 +39,8 @@ Open questions answered with the recommended option, as the user asked:
 - api-gateway-service: list `X-IAM-Session` in the upstream header contract next to `X-IAM-Subject` (it is set by `crates/service/src/bootstrap/gateway/pipeline/headers.rs`, covered by tests, and named among the principal headers in `docs/operations.md` line 134). Not blocking.
 - notification-service #18 (PR #52): merges before #24 is implemented; the branch is rebased onto `main` then.
 - Deploy repository: the `KafkaUser` `notification-service` needs `Read` and `Describe` on `iam.events.v1` (already present in the gateway's `deploy/platform/strimzi/kafkausers.yaml` lines 101 to 123, cluster `iam`, which is the single owner of that user in the platform); notification-service's own `deploy/strimzi/kafkauser.yaml` (cluster `kafka`, for a standalone cluster) gets the same in story 4.3. The missing group ACL of the history consumer group stays a follow-up.
-- IAM event contract: the service depends on the field names of `iam.session.revoked`, `iam.user_tokens.cut_off`, `iam.global_tokens.cut_off`, `iam.user_role.revoked` and `iam.user_role.updated` as the IAM code writes them, and on the transactional, read-committed production of the relay. A rename in IAM is a breaking change for the service.
+- IAM event contract: the service depends on the field names of `iam.session.revoked`, `iam.user_tokens.cut_off`, `iam.global_tokens.cut_off`, `iam.user_role.revoked` and `iam.user_role.updated` as the IAM code writes them, `data.policyVersion` included, and on the transactional, read-committed production of the relay. A rename in IAM is a breaking change for the service.
+- Gateway header contract: the version rule depends on `X-IAM-Policy-Version` carrying the version of the decision snapshot, as the gateway sets it today on every forwarded request with a principal (`pipeline/headers.rs` line 182, `pipeline.rs` line 551). It is already documented and tested in the gateway (`docs/operations.md` line 134, the echo-upstream test of its Story 10.4), so this is a contract to keep, not new work; without the header the service falls back to the time rule.
 
 ## Protected and approval-gated items
 
@@ -72,6 +73,31 @@ Choices where a finding offered options:
 - Finding 10: the `#[ignore]` benchmark run by hand, with its result in the pull-request body, rather than load evidence in story 5.3 (the smoke run produces no IAM closures, so it would need a new scenario).
 - Finding 11: add the counter rather than drop "counted" (one fixed-label family on the registry that story 3.4 already builds; the recommended option).
 - Finding 4: #18 is assumed to merge first, as the review recommends.
+
+## Design review 2
+
+The review returned PASS WITH NOTES with five major and six minor findings. Every finding was checked against the code before it was written into the plan; none was rejected. Paths prefixed `#18:` are on `origin/feat/18-notification-catch-up`, `gateway:` on api-gateway-service `origin/main` 8342051.
+
+| Finding | Verified against | Change |
+| --- | --- | --- |
+| 1 (major) queued and paged frames after revocation | `#18:crates/notification/event-stream/application/src/http/hub.rs` (the receiver lives in `Subscriber`, `recv` and `try_recv`), `http/subscription.rs` (`step_with` drains `pending` first, `try_next` drains `pending` and `try_recv`), `http/catch_up.rs` (`try_next`, `queued`) | FR-7; D10 (`step_with` checks the flag at its top, `try_next` of both types returns `None`, `pending` and the feed queue cleared, receiver closed and drained); story 2.2 criterion and the two named tests; test strategy; readiness 18 |
+| 2 (major) late relay, exact signal ignored | `gateway:docs/operations.md` line 334, `docs/environment.md` line 87; `gateway:crates/service/src/bootstrap/gateway/pipeline/headers.rs` lines 6 to 7 and 182, `pipeline.rs` lines 435 to 439 and 551 (the decision snapshot's version, on every forwarded request); `persistence/event_encoding.rs` lines 38 to 41; `value_object/policy_version.rs` (gap-free, commit-ordered) | Summary, FR-4 (`policyVersion` required, `E'`, corrected justification), FR-5, FR-6 (version rule, time rule as fallback), FR-12 and D8 (`policy_version` header label), FR-16 and D15 (four headers), NFR-4; D4, D5 rewritten with an assumption, D6 (`E'`), D7, D8, component table; stories 2.1, 2.3, 3.1, 3.3 and 5.1 (same version stays open, lower closes); research risks 1 and 2; readiness 19 and the risks |
+| 3 (major) benchmark and the coverage gate | `make/gates.mk` lines 22 to 26 (`--lib --bins --test integration`, 100 % lines and functions); `clippy.toml` line 41 bans `std::time::Instant::now`; `tests/e2e/Cargo.toml` (`harness = false`); `architecture.toml` layer `e2e` | NFR-1, test strategy, protected section, component table; stories 2.2 and 6.1: `tests/e2e/benchmark.rs`, test target `benchmark` with the default harness, `tokio::time::Instant`, run by hand; readiness 12 |
+| 4 (major) racy boot e2e | D6 and story 5.1 text; `KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'` in `docker-compose.yml` | D6 (only registered streams, and the recent list, are reached); story 5.1 and test strategy: node started with the topic absent, stream opened, topic created, record with `occurredAt` and CreateTime in `[B - lookback, B)` committed; krafka 0.32 `ProducerRecord::timestamp` sets the CreateTime |
+| 5 (major) closure racing a registration | `#18:http/subscription.rs` `Subscriptions::open` calls `Hub::register` | D10: `opened_at` and the check inside `register` under the mutex, a bounded list of recent closures; FR-5, FR-7; story 2.2 criterion and tests for both orderings; readiness 20 |
+| 6 NFR-7 and D9 | D9, component table | NFR-7 names `Dependency::IamEvents` of `health-check-domain` |
+| 7 story 2.2 call sites | `#18:` `SubscriptionRequest` literals in `http/handler.rs` lines 264, 346 and 383, `graphql/subscription.rs` lines 289 and 455, `http/test_node.rs` line 116; `Subscriptions::new` in `crates/service/src/bootstrap.rs` line 204 and eight test files; no `Clock` in `http/` | Story 2.2 criterion (`StreamIdentity::unknown()`, `Clock` injected into `Subscriptions`); wave note lists the files; D8 and the component table |
+| 8 one signature | D10, stories 2.1 and 3.3 | `StreamCloser::close_streams(&Closure, grace) -> usize` only; `applies_to` named a helper; gap closure is `All` with `effective` = read time; `now` dropped |
+| 9 missing dependency | story 3.3 counts through `IamMetrics` | Story 3.3 depends on 2.2, 3.1, 3.2, 3.4; waves unchanged (3.4 is in wave 2, 3.3 in wave 4) |
+| 10 FR-2 race | FR-2, D6 | Watermarks read first, `None` starts at the end read before the lookup; story 3.3 criterion and test |
+| 11 traceability | PRD traceability table | Row "Repository bars and boundaries: NFR-6, NFR-7" |
+
+Choices:
+
+- Finding 2: the policy-version rule (recommended). The gateway forwards `X-IAM-Policy-Version` to every upstream with a principal, notification-service included, so the time rule stays only as the fallback for streams without the header and for the gap closure. Story 3.2 adds the record timestamp to `TopicRecord` for `E'`, which the wave note now lists.
+- Finding 3: the e2e-target benchmark with `tokio::time::Instant`, as instructed. The finding's "keep it `#[ignore]` there" needed one adjustment: the cucumber target `e2e` runs with `harness = false`, where `#[ignore]` has no effect, so the benchmark is a second `[[test]]` target `benchmark` of `e2e-tests` with the default harness. `make.e2e_tests` (`--test e2e`) and the coverage gate (`--test integration`) do not run it. `protected-config.toml` was checked: `clippy.toml`, `make/gates.mk`, `scripts/check-invariants.sh` and `architecture.toml` stay untouched; `tests/e2e/Cargo.toml` is not protected. The review's pointer to "rule 20" of `scripts/check-invariants.sh` does not exist (its rules are letters); the protected item behind the concern is `clippy.toml` with its `disallowed-methods` list, and rule (g) of the script, which forbids an `allow`.
+- Finding 5: the recent-closure list holds at most 1 024 entries, each for `IAM_CLOSE_GRACE` after it was applied; the gap closure is not listed, so a retention gap does not keep closing new streams for the grace.
+- Findings 1, 4 and 6 to 11 offered one fix each, applied as written.
 
 ## Next step
 

@@ -95,8 +95,8 @@ Subjects: `crates/authorization/iam/domain/src/value_object/subject.rs` prints a
 
 ## Risks
 
-1. **Missed revocation at boot.** A tail that starts at the end of the topic never sees an event committed just before it started. Mitigated by the start position of D6 (boot time minus a lookback, resolved by timestamp) together with the opening-time rule of D5.
-2. **Spurious mass closure.** Replaying old events, or re-delivering one, could close streams opened after the change and cause a reconnect storm (a replayed global cutoff would drop every client). Mitigated by D5: an event closes only streams opened at or before its effective time plus a grace.
+1. **Missed revocation at boot.** A tail that starts at the end of the topic never sees an event committed just before it started. Mitigated by the start position of D6 (boot time minus a lookback, resolved by timestamp) together with the closure rule of D5.
+2. **Spurious mass closure.** Replaying old events, or re-delivering one, could close streams opened after the change and cause a reconnect storm (a replayed global cutoff would drop every client). Mitigated by D5: an event closes a stream that carries `X-IAM-Policy-Version` only when that version is lower than the event's `policyVersion`, and a stream without it only when it opened at or before the effective time `E'` plus a grace.
 3. **Missing session header.** Streams opened without `X-IAM-Session` (direct access in development, an older gateway) cannot be matched by session. Mitigated by matching the user too (subject header and `userId` scope), and by the gateway's own closure; documented.
 4. **Role-level changes.** `iam.role_permissions.changed` names no user. Closing every stream on each permission edit would disconnect everyone; the service ignores it and relies on the gateway's re-evaluation (D4), documented.
 5. **Reconnect storm on a global cutoff.** Every client of every node reconnects at once. Accepted: it is what a global cutoff means, the gateway rate-limits, and clients reconnect with the randomised growing delay of `docs/streaming-protocol.md`.
