@@ -243,8 +243,6 @@ struct Walk {
     after: CatchUpCursor,
     /// The epoch the first page returned.
     epoch: Option<CatchUpEpoch>,
-    /// The highest key written, never below the given cursor.
-    top: u64,
     /// Whether any page reported a retention gap.
     retention_gap: bool,
 }
@@ -297,7 +295,6 @@ impl CatchUpFeed {
             bound: Cursor::START,
             after: request.cursor.clone(),
             epoch: None,
-            top: key_of(&request.cursor),
             retention_gap: false,
         };
         Self {
@@ -506,7 +503,6 @@ impl CatchUpFeed {
                 break;
             }
             walk.after = event.cursor.clone();
-            walk.top = walk.top.max(key);
             written = written.saturating_add(1);
             self.queue.push_back(Queued::Replayed(event));
         }
@@ -552,18 +548,10 @@ impl CatchUpFeed {
         }
     }
 
-    /// The cursor after the replay: `n1.<epoch>.<top>`, the last replayed key, or the given cursor
-    /// when nothing was replayed.
+    /// The cursor after the replay: the cursor of the last replayed notification, or the given
+    /// cursor when nothing was replayed. The floor of the connection never raises it.
     fn signal_cursor(&self) -> CatchUpCursor {
-        let key = self.walk.top;
-        if key == key_of(&self.request.cursor) {
-            return self.request.cursor.clone();
-        }
-        self.walk
-            .epoch
-            .as_ref()
-            .and_then(|epoch| CatchUpCursor::at(epoch, key).ok())
-            .unwrap_or_else(|| self.request.cursor.clone())
+        self.walk.after.clone()
     }
 
     /// Goes on live without cursors and yields [`Signal::Behind`]; the phase to go on in. The
@@ -621,16 +609,6 @@ impl CatchUpFeed {
             Err(_beyond_the_grammar) => frame,
         }
     }
-}
-
-/// The key a cursor names: 0 for the origin.
-fn key_of(cursor: &CatchUpCursor) -> u64 {
-    cursor
-        .as_str()
-        .rsplit('.')
-        .next()
-        .and_then(|key| key.parse().ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
