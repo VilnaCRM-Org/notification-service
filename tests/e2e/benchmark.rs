@@ -87,6 +87,9 @@ mod hub_closure {
             }
             longest = longest.max(started.elapsed());
             sequence = sequence.saturating_add(1);
+            // Paced, so that the std mutex, which is not fair, does not starve the closure that
+            // waits for it: the closure time is the time of the work, not of the wait for the lock.
+            std::thread::sleep(Duration::from_micros(200));
         }
         (longest, behind)
     }
