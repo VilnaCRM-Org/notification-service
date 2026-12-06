@@ -59,6 +59,50 @@ impl Default for HistoryTtl {
     }
 }
 
+/// `HISTORY_PROGRESS_REFRESH`: how often the consumer rewrites an unchanged progress mark.
+///
+/// 100 ms to 10 s, 1 s by default (decisions D9 and D13). The mark expires after three times this
+/// period, so a stopped consumer is a missing mark within a few seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgressRefresh(Duration);
+
+impl ProgressRefresh {
+    /// The name of the environment variable.
+    pub const VARIABLE: &'static str = "HISTORY_PROGRESS_REFRESH";
+    /// The shortest period.
+    pub const MIN: Duration = Duration::from_millis(100);
+    /// The longest period.
+    pub const MAX: Duration = Duration::from_secs(10);
+    /// The default period.
+    pub const DEFAULT: Self = Self(Duration::from_secs(1));
+
+    /// Validates the period.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidSetting`] outside 100 ms to 10 s.
+    pub fn new(period: Duration) -> Result<Self, InvalidSetting> {
+        if !(Self::MIN..=Self::MAX).contains(&period) {
+            return Err(InvalidSetting {
+                variable: Self::VARIABLE,
+            });
+        }
+        Ok(Self(period))
+    }
+
+    /// The period.
+    #[must_use]
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
+
+impl Default for ProgressRefresh {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `HISTORY_CAP`: the most notifications an owner keeps, tombstones included, 10 to 100, 100 by
 /// default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -17,4 +17,4 @@ pub mod warning;
 
 pub use kafka::{GroupSource, UnreadProducer};
 pub use metrics::PrometheusHistoryMetrics;
-pub use valkey::{LinkError, ValkeyLink, ValkeyNotificationRepository};
+pub use valkey::{LinkError, ValkeyLink, ValkeyNotificationRepository, ValkeyProgress};

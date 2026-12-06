@@ -1,4 +1,4 @@
-use history_domain::SkipReason;
+use history_domain::{OwnerId, SkipReason};
 use rstest::rstest;
 use serde::de::Expected;
 
@@ -34,7 +34,15 @@ fn a_valid_scoped_value_gives_its_members() {
     assert_eq!(envelope.type_code.as_str(), TYPE);
     assert_eq!(envelope.occurred_at.as_str(), AT);
     assert_eq!(envelope.owner.as_str(), "u-1");
+    assert_eq!(envelope.project.as_ref().map(OwnerId::as_str), Some("p-9"));
     assert_eq!(envelope.data, serde_json::json!({"k": 1}));
+}
+
+#[test]
+fn an_envelope_without_a_project_has_none() {
+    let envelope = read(&scoped("")).unwrap();
+
+    assert_eq!(envelope.project, None);
 }
 
 #[test]
@@ -44,6 +52,7 @@ fn debug_output_holds_neither_the_owner_nor_the_data() {
     assert!(output.contains(LOWER_ID));
     assert!(output.contains(TYPE));
     assert!(!output.contains("u-1"));
+    assert!(!output.contains("p-9"));
     assert!(!output.contains("\"k\""));
 }
 

@@ -4,6 +4,7 @@
 //! It also holds the subscriptions that read every connection by position: from the window, from
 //! a Kafka replay below it, then live, and the session and the pump of a WebSocket connection.
 
+pub mod catch_up;
 pub mod dto;
 pub mod frame;
 pub mod handler;
@@ -24,6 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::status::StatusSource;
+use catch_up::CatchUpState;
 use hub::Hub;
 use subscription::Subscriptions;
 
@@ -46,6 +48,8 @@ pub struct EventStreamState {
     pub status: Arc<StatusSource>,
     /// The hub of this node's subscribers.
     pub hub: Arc<Hub>,
+    /// What a catch-up stream reads; `None` while the notification history is disabled.
+    pub catch_up: Option<CatchUpState>,
     /// The timing of the streaming transports.
     pub settings: StreamSettings,
 }

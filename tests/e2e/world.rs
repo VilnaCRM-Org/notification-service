@@ -37,7 +37,10 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tower::ServiceExt as _;
 
+mod catch_up;
 mod history;
+
+pub(crate) use catch_up::InProject;
 
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
@@ -96,6 +99,17 @@ const GRAPHQL_PATH: &str = "/api/graphql";
 fn stack_broker() -> String {
     std::env::var("KAFKA_BOOTSTRAP_SERVERS")
         .expect("KAFKA_BOOTSTRAP_SERVERS is not set; run the suite through `make e2e-tests`")
+}
+
+/// Where a request goes and what it carries besides its method and path.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Route<'a> {
+    /// The extra headers.
+    pub(crate) headers: &'a [(&'a str, &'a str)],
+    /// True for the second node of the scenario, false for its first.
+    pub(crate) second: bool,
+    /// The content type of the body, when it has one.
+    pub(crate) content_type: Option<&'a str>,
 }
 
 /// What the last request answered. The body of an event-stream answer of the GraphQL path stays
@@ -321,6 +335,23 @@ impl SseStream {
         .await
     }
 
+    /// The next event of the stream when one is whole within `limit`; `None` when the time runs
+    /// out or the body ended.
+    async fn next_event_within(&mut self, limit: Duration) -> Option<SseEvent> {
+        tokio::time::timeout(limit, async {
+            loop {
+                if let Some(event) = self.take_event() {
+                    return Some(event);
+                }
+                if !self.read_frame().await {
+                    return None;
+                }
+            }
+        })
+        .await
+        .unwrap_or(None)
+    }
+
     /// The first whole event of the bytes read, when there is one.
     fn take_event(&mut self) -> Option<SseEvent> {
         while let Some(block) = self.take_block() {
@@ -473,6 +504,9 @@ pub(crate) struct AppWorld {
     /// Set once the topic of the scenario was created.
     broker: Option<Broker>,
     node: Option<Node>,
+    /// The second node of the scenario: the same topic, the same consumer group and the same
+    /// Valkey Cluster as the first, so that a request can go to either.
+    second: Option<Node>,
     /// The valid events the scenario wrote, in offset order.
     produced: Vec<Produced>,
     /// How many of [`Self::produced`] a step already compared with what a client received.
@@ -495,6 +529,8 @@ pub(crate) struct AppWorld {
     graphql_last_id: Option<String>,
     /// What the scenario keeps about the notification history.
     history: history::HistoryWorld,
+    /// The cursors, tags and pages the scenario keeps by name.
+    catch_up: catch_up::CatchUpWorld,
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -682,6 +718,9 @@ impl AppWorld {
         self.sse = None;
         self.websocket = None;
         self.graphql = None;
+        if let Some(node) = self.second.take() {
+            node.stop().await;
+        }
         if let Some(node) = self.node.take() {
             node.stop().await;
         }
@@ -728,14 +767,48 @@ impl AppWorld {
         content_type: Option<&str>,
         body: &str,
     ) {
+        self.send_with(
+            method,
+            path,
+            Route {
+                content_type,
+                ..Route::default()
+            },
+            body,
+        )
+        .await;
+    }
+
+    /// Sends one request with the extra `headers`, to the second node of the scenario when
+    /// `second` is set and to its first node otherwise (or to a new application instance when the
+    /// scenario has no node).
+    pub(crate) async fn send_with(
+        &mut self,
+        method: &str,
+        path: &str,
+        route: Route<'_>,
+        body: &str,
+    ) {
         let mut request = Request::builder().method(method).uri(path);
-        if let Some(content_type) = content_type {
+        if let Some(content_type) = route.content_type {
             request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        for (name, value) in route.headers {
+            request = request.header(*name, *value);
         }
         let request = request
             .body(Body::from(body.to_owned()))
             .expect("valid request");
-        let reply = if let Some(node) = &self.node {
+        let node = if route.second {
+            Some(
+                self.second
+                    .as_ref()
+                    .expect("the scenario started a second node"),
+            )
+        } else {
+            self.node.as_ref()
+        };
+        let reply = if let Some(node) = node {
             dispatch(&node.router, request).await
         } else {
             self.send_to_new_instance(request).await
@@ -789,6 +862,22 @@ impl AppWorld {
         config.kafka.topic = topic;
         let adapters = self.adapters(&config).await;
         self.node = Some(Node::start(adapters, &config).await);
+    }
+
+    /// Starts the second node of the scenario on the topic of the first, with the same
+    /// settings, hence the same consumer group, and waits until it is ready.
+    pub(crate) async fn start_second_node(&mut self) {
+        assert!(
+            self.second.is_none(),
+            "the scenario already has a second node"
+        );
+        let topic = self.topic.clone().expect("the first node has a topic");
+        let mut config = self.config();
+        config.kafka.topic = topic;
+        let adapters = self.adapters(&config).await;
+        let node = Node::start(adapters, &config).await;
+        wait_until_ready(&node.router).await;
+        self.second = Some(node);
     }
 
     /// The node of the scenario.
@@ -949,6 +1038,17 @@ impl AppWorld {
             self.last_id.clone_from(&event.id);
         }
         event
+    }
+
+    /// The next event of the SSE stream when one arrives within `limit`; `None` when none does or
+    /// the stream ended.
+    pub(crate) async fn next_sse_event_within(&mut self, limit: Duration) -> Option<SseEvent> {
+        let stream = self.sse.as_mut().expect("an SSE stream is open");
+        let event = stream.next_event_within(limit).await?;
+        if event.id.is_some() {
+            self.last_id.clone_from(&event.id);
+        }
+        Some(event)
     }
 
     /// Closes the SSE stream; the last id received is kept.

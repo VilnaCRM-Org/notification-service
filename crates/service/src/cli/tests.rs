@@ -94,6 +94,8 @@ fn serve_takes_every_setting_as_a_flag() {
         "9",
         "--stream-keep-alive",
         "30s",
+        "--catch-up-store-wait",
+        "4s",
         "--history-consumer-group",
         "history-b",
         "--history-batch-max-records",
@@ -147,6 +149,7 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(streams.subscriber_buffer.as_deref(), Some("8"));
     assert_eq!(streams.max_subscribers.as_deref(), Some("9"));
     assert_eq!(streams.keep_alive.as_deref(), Some("30s"));
+    assert_eq!(streams.catch_up_store_wait.as_deref(), Some("4s"));
     let history = &args.history;
     assert_eq!(history.consumer_group.as_deref(), Some("history-b"));
     assert_eq!(history.batch_max_records.as_deref(), Some("50"));
@@ -429,6 +432,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "APP_ENV",
         "APP_HOST",
         "APP_PORT",
+        "CATCH_UP_STORE_WAIT",
         "CORS_ALLOWED_ORIGINS",
         "EVENT_MAX_DATA_BYTES",
         "EVENT_REPLAY_MAX_EVENTS",
@@ -443,6 +447,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "HISTORY_CAP",
         "HISTORY_CONSUMER_GROUP",
         "HISTORY_EVENT_TYPES",
+        "HISTORY_PROGRESS_REFRESH",
         "HISTORY_SESSION_TIMEOUT",
         "HISTORY_TTL",
         "HTTP_MAX_BODY_BYTES",

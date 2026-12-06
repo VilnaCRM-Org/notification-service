@@ -3,16 +3,19 @@
 use async_graphql::indexmap::IndexMap;
 use async_graphql::{Error, ErrorExtensions as _, Name, Value};
 
-use crate::http::{Problem, Violation};
+use crate::http::{Problem, TYPE_VALIDATION_FAILED, Violation};
 
 const VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 
-/// Converts a problem into a GraphQL error: `VALIDATION_FAILED` with the violations for a 422,
-/// `INTERNAL_SERVER_ERROR` without detail for every other status.
+/// Converts a problem into a GraphQL error.
+///
+/// A validation problem (422, or 409 for a refused combination of parameters) becomes
+/// `VALIDATION_FAILED` with the violations; every other status becomes `INTERNAL_SERVER_ERROR`
+/// without detail.
 #[must_use]
 pub fn problem_to_error(problem: Problem) -> Error {
-    if problem.status == 422 {
+    if problem.status == 422 || problem.r#type == TYPE_VALIDATION_FAILED {
         validation_error(problem)
     } else {
         Error::new("Internal server error").extend_with(|_error, extensions| {

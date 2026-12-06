@@ -29,6 +29,16 @@ impl EventType {
         Ok(Self(value))
     }
 
+    /// The name of the type of a signal: `CatchUp`, which has an upper-case letter and so is never
+    /// the name of an event type.
+    pub const SIGNAL: &'static str = "CatchUp";
+
+    /// The type of a frame that is a signal and no event.
+    #[must_use]
+    pub fn signal() -> Self {
+        Self(Self::SIGNAL.to_owned())
+    }
+
     /// The name as given.
     #[must_use]
     pub fn as_str(&self) -> &str {

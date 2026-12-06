@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::header::{CONTENT_TYPE, ORIGIN, SEC_WEBSOCKET_KEY};
+use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH, ORIGIN, SEC_WEBSOCKET_KEY};
 use axum::http::{HeaderName, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
@@ -33,7 +33,12 @@ pub fn cors(origins: &AllowedOrigins) -> Option<CorsLayer> {
         CorsLayer::new()
             .allow_origin(allow_origin)
             .allow_methods([Method::GET, Method::POST])
-            .allow_headers([CONTENT_TYPE, HeaderName::from_static("last-event-id")])
+            .allow_headers([
+                CONTENT_TYPE,
+                HeaderName::from_static("last-event-id"),
+                IF_NONE_MATCH,
+            ])
+            .expose_headers([ETAG])
             .max_age(PREFLIGHT_MAX_AGE),
     )
 }

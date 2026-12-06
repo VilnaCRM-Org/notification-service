@@ -1,5 +1,6 @@
 //! Value objects of the event stream.
 
+pub mod catch_up_cursor;
 pub mod cursor;
 pub mod event_type;
 pub mod offset;

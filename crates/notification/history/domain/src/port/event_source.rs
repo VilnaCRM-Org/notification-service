@@ -10,6 +10,9 @@
 //!    that a restart goes on after them.
 //! 4. Every failure is [`HistoryError::Unavailable`].
 //! 5. The trait is dyn-compatible and used as `Box<dyn EventSource>`.
+//! 6. [`position`](EventSource::position) is the offset up to which the consumer has finished, see
+//!    its documentation; it never moves backwards within one adapter and keeps its last value when
+//!    a call failed.
 
 use std::fmt::Debug;
 
@@ -23,6 +26,9 @@ pub struct SourceRecord {
     /// The value; `None` for a record without a value. It is an envelope, which may hold personal
     /// data, so `Debug` shows its size only.
     pub value: Option<Vec<u8>>,
+    /// The offset of the record in its partition. The Kafka id of the record, the arrival key of
+    /// the catch-up, is this offset plus one.
+    pub offset: u64,
 }
 
 impl Debug for SourceRecord {
@@ -30,7 +36,7 @@ impl Debug for SourceRecord {
         formatter
             .debug_struct("SourceRecord")
             .field("bytes", &self.value.as_ref().map(Vec::len))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -50,6 +56,13 @@ pub trait EventSource: Debug + Send {
     ///
     /// Returns [`HistoryError::Unavailable`] when the broker cannot be reached.
     async fn commit(&mut self) -> Result<(), HistoryError>;
+
+    /// How far the consumer has finished: the committed offset while a polled batch is not yet
+    /// committed; after a poll that returned no records and left no batch pending, the consumer
+    /// position, which passes markers and aborted records; it never exceeds the end of the last
+    /// committed batch while a batch is pending. `None` until the adapter knows a position; after
+    /// a failed call it keeps the last known value.
+    fn position(&self) -> Option<u64>;
 }
 
 #[cfg(test)]

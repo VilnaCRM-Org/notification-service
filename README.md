@@ -16,7 +16,7 @@ Real-time event delivery hub for VilnaCRM frontends over Server-Sent Events and 
 
 - Rust 1.100.1, pinned in `rust-toolchain.toml`, in a workspace with domain, application and infrastructure crates per bounded context
 - REST and GraphQL endpoints with generated OpenAPI and GraphQL contract snapshots under `.github/`
-- Delivery stores nothing: the events live in one Kafka topic that every node reads. Only the notification history (issue #17) keeps data, in a Valkey Cluster (one day, the newest 100 notifications of a user), and an outage of the cluster never stops the delivery of events
+- Delivery stores nothing: the events live in one Kafka topic that every node reads. Only the notification history (issue #17) keeps data, in a Valkey Cluster (one day, the newest 100 notifications of a user), and lets a client that was away read exactly what it missed after a cursor over REST, GraphQL or a resuming stream (issue #18), and an outage of the cluster never stops the delivery of events
 - An architecture gate (`make architecture`) that keeps domain crates free of frameworks
 - Unit, integration, end-to-end, mutation and load tests
 - A Make command surface that runs natively or in containers
@@ -83,7 +83,7 @@ The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and
 - [`docs/getting-started.md`](docs/getting-started.md) — prerequisites and first request
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, request flow and error model
 - [`docs/adr/README.md`](docs/adr/README.md) — decision records
-- [`docs/notification-history.md`](docs/notification-history.md) — the per-user notification history
+- [`docs/notification-history.md`](docs/notification-history.md) — the per-user notification history and its catch-up after a cursor
 - [`docs/deployment.md`](docs/deployment.md) — the Helm chart and the Strimzi objects for Kubernetes
 - [`docs/new-service.md`](docs/new-service.md) — creating a service from the template
 - [`docs/environment.md`](docs/environment.md) — environment variables

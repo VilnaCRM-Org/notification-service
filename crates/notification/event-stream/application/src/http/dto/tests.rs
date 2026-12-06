@@ -15,8 +15,9 @@ use super::{
     CONNECTION_TEXT, CURSOR_HEADER_TEXT, CURSOR_PARAMETER_TEXT, CURSOR_PATTERN, Command,
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, KEY_TEXT, ListEventTypesParams,
-    NAME_PATTERN, PROJECT_ID_TEXT, STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT,
-    USER_ID_TEXT, VERSION_TEXT, WS_TYPES, WsParams, parse_cursor, parse_names, parse_scope,
+    NAME_PATTERN, NOTIFICATION_CURSOR_PATTERN, NOTIFICATION_CURSOR_TEXT, PROJECT_ID_TEXT,
+    STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT, USER_ID_TEXT, VERSION_TEXT,
+    WS_TYPES, WsParams, parse_cursor, parse_names, parse_notification_cursor, parse_scope,
     parse_types, read_cursor, types_problem,
 };
 use crate::http::subscription::Subscription;
@@ -867,6 +868,17 @@ fn documented_cursor(name: &str, location: &str, description: &str) -> Value {
     })
 }
 
+fn documented_notification_cursor() -> Value {
+    json!({
+        "name": "notificationCursor",
+        "in": "query",
+        "description": NOTIFICATION_CURSOR_TEXT,
+        "required": false,
+        "schema": {"type": "string", "pattern": NOTIFICATION_CURSOR_PATTERN},
+        "example": "n1.0123456789abcdef.1043",
+    })
+}
+
 fn documented_scope(name: &str, description: &str, example: &str) -> Value {
     json!({
         "name": name,
@@ -892,6 +904,7 @@ fn the_stream_parameters_document_the_required_names_the_scope_and_the_cursor() 
             documented_scope("userId", USER_ID_TEXT, "5f2c9a1e"),
             documented_scope("projectId", PROJECT_ID_TEXT, "acme-web"),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
+            documented_notification_cursor(),
         ])
     );
 }
@@ -905,6 +918,7 @@ fn the_websocket_parameters_document_the_optional_names_the_scope_and_the_cursor
             documented_scope("userId", USER_ID_TEXT, "5f2c9a1e"),
             documented_scope("projectId", PROJECT_ID_TEXT, "acme-web"),
             documented_cursor("lastEventId", "query", CURSOR_PARAMETER_TEXT),
+            documented_notification_cursor(),
         ])
     );
 }
@@ -1136,6 +1150,11 @@ fn event_object() -> Value {
                 "description": "The time the producer wrote, an RFC 3339 time in UTC with the suffix `Z` or `+00:00`, unchanged.",
             },
             "data": {"description": "The producer's data, any JSON value."},
+            "cursor": {
+                "type": "string",
+                "description": super::EVENT_CURSOR_TEXT,
+                "pattern": NOTIFICATION_CURSOR_PATTERN,
+            },
         },
         "additionalProperties": false,
     })
@@ -1165,7 +1184,14 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
             .unwrap()
             .contains("keep-alive")
     );
-    assert_eq!(schema["required"], json!(["event", "id", "data"]));
+    assert_eq!(schema["required"], json!(["event", "data"]));
+    assert!(
+        schema["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("absent"),
+        "the id line is absent from a frame after behind, a skip or a view change"
+    );
     let properties = &schema["properties"];
     assert_eq!(
         properties.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -1225,6 +1251,79 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
 }
 
 #[test]
+fn the_catch_up_frame_schema_is_the_event_name_and_a_signal_as_json_without_an_id() {
+    let schema = serde_json::to_value(super::SseCatchUpFrame::schema()).unwrap();
+
+    assert_eq!(super::SseCatchUpFrame::name(), "SseCatchUpFrame");
+    assert_eq!(schema["required"], json!(["event", "data"]));
+    let properties = &schema["properties"];
+    assert_eq!(
+        properties.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["data", "event"]
+    );
+    assert_eq!(properties["event"]["enum"], json!(["CatchUp"]));
+    assert_eq!(properties["event"]["examples"], json!(["CatchUp"]));
+    assert!(
+        EventType::new("CatchUp".to_owned()).is_err(),
+        "an event type name is lower case, so no event frame can be mistaken for a signal"
+    );
+    let data = &properties["data"];
+    assert_eq!(data["contentMediaType"], "application/json");
+    assert_eq!(data["examples"], json!([super::EXAMPLE_SIGNAL]));
+    let signals = data["contentSchema"]["oneOf"].as_array().unwrap();
+    let shapes: Vec<(&Value, Vec<&str>)> = signals
+        .iter()
+        .map(|signal| {
+            (
+                &signal["properties"]["status"]["enum"][0],
+                signal["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| name.as_str().unwrap())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (&json!("live"), vec!["status", "retentionGap", "cursor"]),
+            (&json!("behind"), vec!["status", "cursor"]),
+            (&json!("reset"), vec!["status"]),
+        ]
+    );
+    for signal in signals {
+        assert_eq!(signal["additionalProperties"], false);
+    }
+    assert_eq!(
+        signals[0]["properties"]["cursor"]["pattern"],
+        NOTIFICATION_CURSOR_PATTERN
+    );
+    assert_eq!(signals[0]["properties"]["retentionGap"]["type"], "boolean");
+}
+
+#[test]
+fn the_stream_frame_is_an_event_frame_or_a_catch_up_frame() {
+    let schema = serde_json::to_value(super::SseStreamFrame::schema()).unwrap();
+
+    assert_eq!(super::SseStreamFrame::name(), "SseStreamFrame");
+    let alternatives: Vec<&Value> = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alternative| &alternative["$ref"])
+        .collect();
+    assert_eq!(
+        alternatives,
+        [
+            "#/components/schemas/SseFrame",
+            "#/components/schemas/SseCatchUpFrame"
+        ]
+    );
+}
+
+#[test]
 fn the_example_event_is_an_event_object_of_the_load_test_type() {
     let example: Value = serde_json::from_str(EXAMPLE_EVENT).unwrap();
 
@@ -1237,4 +1336,103 @@ fn the_example_event_is_an_event_object_of_the_load_test_type() {
         serde_json::to_string(&example).unwrap().len(),
         EXAMPLE_EVENT.len()
     );
+}
+
+// ---- the notification cursor ----
+
+fn violations_of(problem: &Problem) -> Vec<(String, String)> {
+    let body = serde_json::to_value(problem).unwrap();
+    body["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|violation| {
+            (
+                violation["propertyPath"].as_str().unwrap().to_owned(),
+                violation["code"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn scope_of(user: Option<&str>) -> Scope {
+    parse_scope(user, None).unwrap()
+}
+
+#[rstest]
+#[case::absent(None)]
+fn without_the_parameter_there_is_no_catch_up(#[case] raw: Option<&str>) {
+    assert_eq!(
+        parse_notification_cursor(&scope_of(Some("u1")), raw).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_notification_cursor(&scope_of(None), raw).unwrap(),
+        None
+    );
+}
+
+#[rstest]
+#[case::origin("0")]
+#[case::cursor("n1.0123456789abcdef.1043")]
+#[case::largest_key("n1.0123456789abcdef.9007199254740991")]
+fn a_well_formed_cursor_of_a_user_is_the_catch_up_of_that_user(#[case] raw: &str) {
+    let (owner, cursor) = parse_notification_cursor(&scope_of(Some("u1")), Some(raw))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(owner.as_str(), "u1");
+    assert_eq!(cursor.as_str(), raw);
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::decimal("5")]
+#[case::leading_zero("00")]
+#[case::short_epoch("n1.0123.5")]
+#[case::upper_case_epoch("n1.0123456789ABCDEF.5")]
+#[case::beyond_the_key("n1.0123456789abcdef.9007199254740992")]
+fn a_malformed_cursor_is_one_format_violation_on_the_parameter(#[case] raw: &str) {
+    let problem = parse_notification_cursor(&scope_of(Some("u1")), Some(raw)).unwrap_err();
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(
+        violations_of(&problem),
+        [("notificationCursor".to_owned(), "format".to_owned())]
+    );
+    assert!(!serde_json::to_string(&problem).unwrap().contains("n1.0123"));
+}
+
+#[test]
+fn a_cursor_without_a_user_is_one_required_violation_on_the_user() {
+    let problem = parse_notification_cursor(&scope_of(None), Some("0")).unwrap_err();
+
+    assert_eq!(problem.status, StatusCode::CONFLICT.as_u16());
+    assert_eq!(problem.title, "Conflict");
+
+    assert_eq!(
+        violations_of(&problem),
+        [("userId".to_owned(), "required".to_owned())]
+    );
+}
+
+#[test]
+fn a_malformed_cursor_without_a_user_is_both_violations_by_property_path() {
+    let problem = parse_notification_cursor(&scope_of(None), Some("x")).unwrap_err();
+
+    assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+    assert_eq!(
+        violations_of(&problem),
+        [
+            ("notificationCursor".to_owned(), "format".to_owned()),
+            ("userId".to_owned(), "required".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn the_notification_cursor_is_documented_with_the_missing_cases() {
+    for text in ["422", "409", "503", "reset", "`userId`"] {
+        assert!(NOTIFICATION_CURSOR_TEXT.contains(text), "{text}");
+    }
 }

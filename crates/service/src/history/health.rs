@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use history_domain::{
-    HistoryMetrics, HistoryState, HistoryStatus, HistoryStatusSource, PublishOutcome, SkipReason,
+    CatchUpFrameKind, CatchUpMode, CatchUpResult, CatchUpStreamOutcome, HistoryMetrics,
+    HistoryState, HistoryStatus, HistoryStatusSource, PublishOutcome, SkipReason,
 };
 
 /// The database has not been used yet.
@@ -132,6 +133,18 @@ impl HistoryMetrics for StatusMetrics {
 
     fn consumer_lag(&self, records: u64) {
         self.inner.consumer_lag(records);
+    }
+
+    fn catch_up_request(&self, mode: CatchUpMode, result: CatchUpResult) {
+        self.inner.catch_up_request(mode, result);
+    }
+
+    fn catch_up_stream(&self, outcome: CatchUpStreamOutcome) {
+        self.inner.catch_up_stream(outcome);
+    }
+
+    fn catch_up_frames(&self, kind: CatchUpFrameKind, count: u64) {
+        self.inner.catch_up_frames(kind, count);
     }
 }
 

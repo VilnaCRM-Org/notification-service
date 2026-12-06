@@ -31,6 +31,8 @@
 {{- with $h.ttl }}{{ $_ := set $env "HISTORY_TTL" (toString .) }}{{ end -}}
 {{- with $h.cap }}{{ $_ := set $env "HISTORY_CAP" (toString .) }}{{ end -}}
 {{- with $h.sessionTimeout }}{{ $_ := set $env "HISTORY_SESSION_TIMEOUT" (toString .) }}{{ end -}}
+{{- with $h.progressRefresh }}{{ $_ := set $env "HISTORY_PROGRESS_REFRESH" (toString .) }}{{ end -}}
+{{- with $h.catchUpStoreWait }}{{ $_ := set $env "CATCH_UP_STORE_WAIT" (toString .) }}{{ end -}}
 {{- with .Values.valkey.connectTimeout }}{{ $_ := set $env "VALKEY_CONNECT_TIMEOUT" (toString .) }}{{ end -}}
 {{- with .Values.valkey.commandTimeout }}{{ $_ := set $env "VALKEY_COMMAND_TIMEOUT" (toString .) }}{{ end -}}
 {{- end -}}

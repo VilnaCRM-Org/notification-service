@@ -30,7 +30,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 /// The operations of FR-26, ADR 0027 and ADR 0030: method, path, operation id and tag, in the order
 /// of the document (paths sorted, then methods).
-const OPERATIONS: [(&str, &str, &str, &str); 18] = [
+const OPERATIONS: [(&str, &str, &str, &str); 19] = [
     ("get", "/api/docs", "api_docs_get", "Documentation"),
     (
         "get",
@@ -80,6 +80,12 @@ const OPERATIONS: [(&str, &str, &str, &str); 18] = [
     ),
     (
         "get",
+        "/api/notifications/state",
+        "api_notifications_state_get",
+        "Notification",
+    ),
+    (
+        "get",
         "/api/notifications/status",
         "api_notifications_status_get",
         "Notification",
@@ -110,8 +116,9 @@ const OPERATIONS: [(&str, &str, &str, &str); 18] = [
 /// documented with the binary schema of `OpenAPI` 3.1 and without an example.
 const BINARY_MEDIA_TYPES: [&str; 1] = ["image/png"];
 
-/// The statuses whose answers never carry a body (RFC 9110): Switching Protocols and No Content.
-const WITHOUT_BODY: [&str; 2] = ["101", "204"];
+/// The statuses whose answers never carry a body (RFC 9110): Switching Protocols, No Content and
+/// Not Modified.
+const WITHOUT_BODY: [&str; 3] = ["101", "204", "304"];
 
 /// The detail of the 404 problem of the router's `not_found` fallback.
 const NO_ROUTE: &str = "No route matches the request path.";
@@ -159,14 +166,14 @@ fn json_document() -> Value {
     "get",
     "api_events_stream_get",
     "EventStream",
-    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 422 503 default")
+    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 409 422 503 default")
 )]
 #[case(
     "/api/events/ws",
     "get",
     "api_events_ws_get",
     "EventStream",
-    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 422 426 503 default")
+    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 409 422 426 503 default")
 )]
 #[case(
     "/api/graphql",
@@ -187,7 +194,7 @@ fn json_document() -> Value {
     "get",
     "api_notifications_get",
     "Notification",
-    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+    ("Retrieves the collection of Notification resources of an owner.", "Returns one page of the notifications of `userId`, newest first, with the cursor of the next page; the pages together hold every stored, not deleted notification of the owner exactly once. With `after`, `since` or both the page is a catch-up instead: the notifications that arrived after the cursor or occurred since the time, oldest arrival first, selected by `types`, `projectId` and `withoutProject` as a stream of that view would deliver them; `nextCursor` is the `after` of the next page, and a client stores the `resumeCursor` of the last page; `retentionGap` says that a notification the client has not seen may be gone. Without them `resumeCursor` is the newest cursor of the owner, to be stored with the first page. A cursor is complete only for the view that produced it. The checks run in this order: the query string (400), the single parameters (422), the combination of the parameters (409), the history (503), the cursor (409).", "200 400 409 422 503 default")
 )]
 #[case(
     "/api/notifications/unread-count",
@@ -195,6 +202,13 @@ fn json_document() -> Value {
     "api_notifications_unread_count_get",
     "Notification",
     ("Retrieves the unread count of an owner.", "Returns the exact number of the unread, not deleted notifications of `userId`. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 400 422 503 default")
+)]
+#[case(
+    "/api/notifications/state",
+    "get",
+    "api_notifications_state_get",
+    "Notification",
+    ("Retrieves the state digest of an owner.", "Returns the `etag`, the `newestCursor` and the `unread` count of `userId`, with the header `ETag` equal to `etag` and `Cache-Control: private, no-cache`. The `etag` changes whenever what a client can see changes: a notification stored, marked read or deleted, or gone by expiry or trim. A request whose `If-None-Match` holds the current tag gets 304 with no body. The checks run in this order: the query string (400), the parameters (422), the history (503).", "200 304 400 422 503 default")
 )]
 #[case(
     "/api/notifications/{id}/read",
@@ -971,8 +985,11 @@ fn defines_exactly_the_schemas_of_the_table() {
             "Notification",
             "NotificationHistoryStatus",
             "NotificationPage",
+            "NotificationState",
             "Problem",
+            "SseCatchUpFrame",
             "SseFrame",
+            "SseStreamFrame",
             "UnreadCount",
             "Violation"
         ]
@@ -1036,7 +1053,7 @@ fn the_streaming_operations_answer_the_frame_schema_and_the_upgrade() {
     let stream = &json["paths"]["/api/events/stream"]["get"]["responses"]["200"]["content"];
     assert_eq!(
         stream["text/event-stream"]["schema"],
-        json!({"$ref": "#/components/schemas/SseFrame"})
+        json!({"$ref": "#/components/schemas/SseStreamFrame"})
     );
     let upgraded = &json["paths"]["/api/events/ws"]["get"]["responses"]["101"];
     assert!(upgraded.get("content").is_none());

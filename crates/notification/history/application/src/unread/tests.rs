@@ -55,6 +55,8 @@ fn unread(id: u128) -> Notification {
         occurred_at: OccurredAt::parse("2026-11-14T10:00:00Z".to_owned()).unwrap(),
         parameters: Parameters::default(),
         read: false,
+        event_id: None,
+        project_id: None,
     }
 }
 
@@ -214,4 +216,5 @@ fn every_error_of_a_port_has_its_own_reason_word() {
         super::reason(HistoryError::InvalidInput(InvalidValue::PageSize)),
         "invalid input"
     );
+    assert_eq!(super::reason(HistoryError::CursorUnknown), "cursor unknown");
 }

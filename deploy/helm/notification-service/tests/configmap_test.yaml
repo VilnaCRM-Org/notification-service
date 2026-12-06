@@ -231,6 +231,53 @@ tests:
       - failedTemplate:
           errorPattern: sessionTimeout
 
+  - it: carries the progress refresh and the store wait of the catch-up when they are set
+    values:
+      - ../ci/history-values.yaml
+    set:
+      history.progressRefresh: 500ms
+      history.catchUpStoreWait: 5s
+    asserts:
+      - equal:
+          path: data.HISTORY_PROGRESS_REFRESH
+          value: 500ms
+      - equal:
+          path: data.CATCH_UP_STORE_WAIT
+          value: 5s
+
+  - it: leaves the progress refresh and the store wait of the catch-up unset by default
+    values:
+      - ../ci/history-values.yaml
+    asserts:
+      - notExists:
+          path: data.HISTORY_PROGRESS_REFRESH
+      - notExists:
+          path: data.CATCH_UP_STORE_WAIT
+
+  - it: leaves them unset while the history is off, whatever the values hold
+    set:
+      history.progressRefresh: 500ms
+      history.catchUpStoreWait: 5s
+    asserts:
+      - notExists:
+          path: data.HISTORY_PROGRESS_REFRESH
+      - notExists:
+          path: data.CATCH_UP_STORE_WAIT
+
+  - it: refuses HISTORY_PROGRESS_REFRESH and CATCH_UP_STORE_WAIT in config, because the history values set them
+    set:
+      config.HISTORY_PROGRESS_REFRESH: 500ms
+    asserts:
+      - failedTemplate:
+          errorPattern: config.HISTORY_PROGRESS_REFRESH is set by the chart
+
+  - it: refuses a store wait that is no duration through the values schema
+    set:
+      history.catchUpStoreWait: soon
+    asserts:
+      - failedTemplate:
+          errorPattern: catchUpStoreWait
+
   - it: refuses a config entry that the chart sets for the history
     set:
       config.HISTORY_TTL: 1h

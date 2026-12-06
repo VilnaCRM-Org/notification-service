@@ -28,7 +28,7 @@ fn occurred_at(number: u64) -> String {
 
 /// A valid envelope of [`TYPE`] numbered `number` for the user `owner`, with the parameter `n` and
 /// a member that the allow-list does not name.
-fn scoped(number: u64, owner: &str) -> Vec<u8> {
+pub(crate) fn scoped(number: u64, owner: &str) -> Vec<u8> {
     let id = envelope_id(number);
     let at = occurred_at(number);
     format!(
@@ -39,7 +39,7 @@ fn scoped(number: u64, owner: &str) -> Vec<u8> {
 
 /// Waits until the unread count of `owner` is `expected`, within [`LIMIT`]. A stored notification
 /// is unread, so the count is the number of notifications that the consumer stored.
-async fn wait_for_unread(address: std::net::SocketAddr, owner: &str, expected: u64) {
+pub(crate) async fn wait_for_unread(address: std::net::SocketAddr, owner: &str, expected: u64) {
     let waited = tokio::time::timeout(LIMIT, async {
         loop {
             let path = format!("/api/notifications/unread-count?userId={owner}");

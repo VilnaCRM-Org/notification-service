@@ -18,8 +18,8 @@ use event_stream_application::{
 use event_stream_domain::{Cursor, Sequence, TopicReplay};
 use history_application::{HistoryApi, HistoryOperations, UnreadNotifier};
 use history_domain::{
-    HistoryState, HistoryStatus, Notification, NotificationId, NotificationRepository, OccurredAt,
-    OwnerId, Parameters, TypeCode,
+    HistoryMetrics, HistoryState, HistoryStatus, Notification, NotificationId,
+    NotificationRepository, OccurredAt, OwnerId, Parameters, TypeCode,
 };
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -39,6 +39,8 @@ use tracing::Level;
 
 use super::{COMPLETE, KEEP_ALIVE, next_block, push_next_block, respond};
 use crate::graphql::schema::{ApiSchema, MAX_COMPLEXITY, MAX_DEPTH, builder, refusal};
+
+mod catch_up;
 
 /// The bound of every awaited call of these tests; the clock is paused where a wait must pass.
 const WAIT: Duration = Duration::from_secs(5);
@@ -131,6 +133,7 @@ impl Node {
                 Arc::<Hub>::clone(&hub),
             )),
             hub,
+            catch_up: None,
             settings: StreamSettings { keep_alive },
         };
         Self {
@@ -681,18 +684,21 @@ fn history_with_two_unread() -> (
             occurred_at: OccurredAt::parse("2026-12-01T10:00:00Z".to_owned()).unwrap(),
             parameters: Parameters::default(),
             read: false,
+            event_id: None,
+            project_id: None,
         });
     }
     let publisher = RecordingUnreadPublisher::new();
     let shared: Arc<dyn NotificationRepository> = Arc::new(repository.clone());
+    let metrics: Arc<dyn HistoryMetrics> = Arc::new(RecordingHistoryMetrics::new());
     let notifier = UnreadNotifier::new(
         Arc::clone(&shared),
         Arc::new(publisher.clone()),
-        Arc::new(RecordingHistoryMetrics::new()),
+        Arc::clone(&metrics),
         Arc::new(ScriptedWarningBound::admitting()),
     );
     let api = HistoryApi {
-        operations: Some(HistoryOperations::new(&shared, &notifier)),
+        operations: Some(HistoryOperations::new(&shared, &notifier, &metrics)),
         status: Arc::new(StaticHistoryStatus(HistoryStatus {
             state: HistoryState::Ready,
             database_reachable: true,

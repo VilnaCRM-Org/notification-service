@@ -12,10 +12,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use history_domain::value_object::history_cursor::MAX_TIE_BREAK;
 use history_domain::{
-    EventSource, HistoryCursor, HistoryError, HistoryMetrics, HistoryStatus, HistoryStatusSource,
-    Notification, NotificationId, NotificationRepository, OwnerId, Parameters, PublishOutcome,
-    SkipReason, SourceRecord, StoreOutcome, StoredNotification, UnreadCount, UnreadPublisher,
-    WarningBound,
+    CatchUpFrameKind, CatchUpItem, CatchUpMode, CatchUpOutcome, CatchUpPage, CatchUpQuery,
+    CatchUpResult, CatchUpStart, CatchUpStreamOutcome, Digest, Epoch, EventSource, HistoryCursor,
+    HistoryError, HistoryMetrics, HistoryProgress, HistoryStatus, HistoryStatusSource, Listing,
+    Notification, NotificationId, NotificationRepository, OccurredAt, OwnerId, Parameters,
+    PublishOutcome, SkipReason, SourceRecord, StoreOutcome, StoredNotification, SyncCursor,
+    UnreadCount, UnreadPublisher, WarningBound,
 };
 use shared_domain::Clock;
 
@@ -71,15 +73,30 @@ impl Default for Policy {
     }
 }
 
+/// What the store keeps of the arrival index of one owner: the epoch (none once it expired), the
+/// highest key stored, the floor and the highest score that the cap or the time to live removed.
+#[derive(Debug, Clone, Copy, Default)]
+struct Index {
+    epoch: Option<Epoch>,
+    high: u64,
+    floor: u64,
+    watermark: Option<i64>,
+    revision: u64,
+}
+
 #[derive(Debug, Default)]
 struct StoreState {
     rows: Vec<Row>,
+    indexes: Vec<(OwnerId, Index)>,
+    epochs_made: u64,
     calls: usize,
     fail_after: Option<usize>,
     last_not_before: Option<SystemTime>,
     log: Option<CallLog>,
     hung: Vec<&'static str>,
     policy: Policy,
+    scripted: VecDeque<CatchUpOutcome>,
+    queries: Vec<CatchUpQuery>,
 }
 
 /// An in-memory [`NotificationRepository`] with the rules of the port.
@@ -134,6 +151,30 @@ impl FakeNotificationRepository {
     pub fn seed(&self, notification: Notification) {
         let mut state = locked(&self.0);
         state.insert(notification);
+    }
+
+    /// Queues `outcome` as the answer of the next catch-up call that no earlier script answers; a
+    /// call without a script answers by the rules of the port. Every catch-up query is recorded.
+    pub fn script_catch_up(&self, outcome: CatchUpOutcome) {
+        locked(&self.0).scripted.push_back(outcome);
+    }
+
+    /// The queries of the catch-up calls so far, oldest first.
+    #[must_use]
+    pub fn catch_up_queries(&self) -> Vec<CatchUpQuery> {
+        locked(&self.0).queries.clone()
+    }
+
+    /// Makes the epoch of the owner expire, as its meta hash does: the next call that needs one makes
+    /// a new epoch, and every cursor of the old one is unknown.
+    pub fn expire_epoch(&self, owner: &OwnerId) {
+        let mut state = locked(&self.0);
+        let index = state.index_mut(owner);
+        index.epoch = None;
+        index.high = 0;
+        index.floor = 0;
+        index.revision = 0;
+        drop(state);
     }
 
     /// The score of the newest row of the store, 0 for an empty store.
@@ -228,10 +269,20 @@ impl NotificationRepository for FakeNotificationRepository {
         self.wait_if_hung("store").await;
         self.with("store", |state| {
             state.last_not_before = Some(not_before);
-            batch
+            let outcomes: Vec<StoreOutcome> = batch
                 .iter()
                 .map(|notification| state.store_one(notification, not_before))
-                .collect()
+                .collect();
+            let mut changed: Vec<&OwnerId> = Vec::new();
+            for (notification, outcome) in batch.iter().zip(&outcomes) {
+                if *outcome == StoreOutcome::Stored && !changed.contains(&&notification.owner) {
+                    changed.push(&notification.owner);
+                }
+            }
+            for owner in changed {
+                state.bump(owner);
+            }
+            outcomes
         })
     }
 
@@ -240,8 +291,9 @@ impl NotificationRepository for FakeNotificationRepository {
         owner: &OwnerId,
         before: Option<HistoryCursor>,
         limit: u32,
-    ) -> Result<Vec<StoredNotification>, HistoryError> {
+    ) -> Result<Listing, HistoryError> {
         self.with("list", |state| {
+            let newest = state.newest(owner);
             let mut rows: Vec<&Row> = state
                 .rows
                 .iter()
@@ -249,7 +301,8 @@ impl NotificationRepository for FakeNotificationRepository {
                 .filter(|row| before.is_none_or(|cursor| row.score < cursor.value()))
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.score));
-            rows.into_iter()
+            let items = rows
+                .into_iter()
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .filter_map(|row| {
                     Some(StoredNotification {
@@ -257,7 +310,8 @@ impl NotificationRepository for FakeNotificationRepository {
                         notification: row.notification.clone(),
                     })
                 })
-                .collect()
+                .collect();
+            Listing { items, newest }
         })
     }
 
@@ -276,49 +330,298 @@ impl NotificationRepository for FakeNotificationRepository {
 
     async fn mark_read(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         self.with("mark_read", |state| {
-            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+            let flipped = match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
                 Some(row) => {
+                    let was_unread = !row.notification.read;
                     row.notification.read = true;
-                    1
+                    (1, was_unread)
                 }
-                None => 0,
+                None => (0, false),
+            };
+            if flipped.1 {
+                state.bump(owner);
             }
+            flipped.0
         })
     }
 
     async fn mark_all_read(&self, owner: &OwnerId) -> Result<(), HistoryError> {
         self.with("mark_all_read", |state| {
+            let mut cleared = false;
             for row in &mut state.rows {
                 if !row.deleted && row.notification.owner == *owner {
+                    cleared = cleared || !row.notification.read;
                     row.notification.read = true;
                 }
+            }
+            if cleared {
+                state.bump(owner);
             }
         })
     }
 
     async fn delete(&self, owner: &OwnerId, id: NotificationId) -> Result<u64, HistoryError> {
         self.with("delete", |state| {
-            match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
+            let matched = match find(&mut state.rows, owner, id).filter(|row| !row.deleted) {
                 Some(row) => {
                     row.deleted = true;
                     row.notification.parameters = Parameters::default();
                     1
                 }
                 None => 0,
+            };
+            if matched == 1 {
+                state.bump(owner);
             }
+            matched
         })
+    }
+
+    async fn digest(&self, owner: &OwnerId) -> Result<Digest, HistoryError> {
+        self.with("digest", |state| state.digest(owner))
+    }
+
+    async fn catch_up(
+        &self,
+        owner: &OwnerId,
+        query: CatchUpQuery,
+    ) -> Result<CatchUpOutcome, HistoryError> {
+        self.with("catch_up", |state| state.catch_up(owner, query))
     }
 }
 
 impl StoreState {
+    /// The index of the owner, made empty when there is none.
+    fn index_mut(&mut self, owner: &OwnerId) -> &mut Index {
+        let place = self
+            .indexes
+            .iter()
+            .position(|(known, _)| known == owner)
+            .unwrap_or_else(|| {
+                self.indexes.push((owner.clone(), Index::default()));
+                self.indexes.len().saturating_sub(1)
+            });
+        &mut self.indexes[place].1
+    }
+
+    /// Raises the revision of the owner by one, giving it an epoch first when it has none.
+    fn bump(&mut self, owner: &OwnerId) {
+        self.ensure_epoch(owner);
+        let index = self.index_mut(owner);
+        index.revision = index.revision.saturating_add(1);
+    }
+
+    /// The cursor of the highest key of the owner, read as a call reads the meta hash.
+    fn newest(&mut self, owner: &OwnerId) -> Option<SyncCursor> {
+        let index = self.read_index(owner);
+        SyncCursor::new(index.epoch?, index.high).ok()
+    }
+
+    /// The index as the prelude of a call leaves it: an owner with rows has an epoch.
+    fn read_index(&mut self, owner: &OwnerId) -> Index {
+        if self.rows.iter().any(|row| row.notification.owner == *owner) {
+            self.ensure_epoch(owner)
+        } else {
+            *self.index_mut(owner)
+        }
+    }
+
+    /// The digest of the owner.
+    fn digest(&mut self, owner: &OwnerId) -> Digest {
+        let index = self.read_index(owner);
+        let unread = self
+            .rows
+            .iter()
+            .filter(|row| {
+                !row.deleted && !row.notification.read && row.notification.owner == *owner
+            })
+            .count();
+        Digest {
+            epoch: index.epoch,
+            high: index.high,
+            floor: index.floor,
+            revision: index.revision,
+            unread: UnreadCount::new(u64::try_from(unread).unwrap_or(u64::MAX)),
+        }
+    }
+
+    /// The highest key that the owner holds in its rows or its index.
+    fn high_of(&self, owner: &OwnerId) -> u64 {
+        let top = self
+            .rows
+            .iter()
+            .filter(|row| row.notification.owner == *owner)
+            .filter_map(|row| row.notification.event_id)
+            .max()
+            .unwrap_or(0);
+        self.indexes
+            .iter()
+            .find(|(known, _)| known == owner)
+            .map_or(top, |(_, index)| index.high.max(top))
+    }
+
+    /// Gives the owner an epoch when it has none, and the highest key of its rows.
+    fn ensure_epoch(&mut self, owner: &OwnerId) -> Index {
+        let top = self.high_of(owner);
+        let next = self.epochs_made.saturating_add(1);
+        let made = self.index_mut(owner).epoch.is_none();
+        if made {
+            self.epochs_made = next;
+        }
+        let index = self.index_mut(owner);
+        if made {
+            index.epoch = Some(Epoch::new(0xFA4E_0000_0000_0000_u64.saturating_add(next)));
+        }
+        index.high = index.high.max(top);
+        *index
+    }
+
+    /// Records that `row` left the store through the cap or the time to live: a live notification
+    /// with a key raises the floor, and the score raises the watermark.
+    fn removed(&mut self, row: &Row) {
+        let owner = row.notification.owner.clone();
+        if !row.deleted {
+            self.bump(&owner);
+        }
+        let live_key = row
+            .notification
+            .event_id
+            .filter(|_| !row.deleted)
+            .unwrap_or(0);
+        let index = self.index_mut(&owner);
+        index.floor = index.floor.max(live_key);
+        index.watermark = index.watermark.max(Some(row.score));
+    }
+
+    /// The arrival key of a row, 0 for none.
+    fn key_of(row: &Row) -> u64 {
+        row.notification.event_id.unwrap_or(0)
+    }
+
+    /// Whether `since` reaches below what the time to live or the trim keeps.
+    fn since_gap(&self, index: Index, since: &OccurredAt) -> bool {
+        let millis = since.unix_millis();
+        let behind_ttl =
+            self.policy
+                .ttl
+                .zip(self.policy.clock.as_ref())
+                .is_some_and(|(ttl, clock)| {
+                    let cutoff = clock.now().checked_sub(ttl).unwrap_or(UNIX_EPOCH);
+                    since.is_before(cutoff)
+                });
+        let trimmed = index.watermark.is_some_and(|mark| {
+            mark >= i64::try_from(millis)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(2048)
+        });
+        behind_ttl || trimmed
+    }
+
+    /// Whether a notification that the client has not seen may be gone (decision D7).
+    fn gap(
+        &self,
+        live: &[&Row],
+        index: Index,
+        start: Option<CatchUpStart>,
+        since: Option<&OccurredAt>,
+    ) -> bool {
+        let keyless = live.iter().any(|row| Self::key_of(row) == 0);
+        let below_floor =
+            matches!(start, Some(CatchUpStart::After(cursor)) if index.floor > cursor.key());
+        keyless || below_floor || since.is_some_and(|time| self.since_gap(index, time))
+    }
+
+    /// The matching rows after `start`, oldest key first, cut to `limit`, and whether more follow.
+    fn select(
+        live: Vec<&Row>,
+        start: Option<CatchUpStart>,
+        since: Option<&OccurredAt>,
+        limit: u32,
+    ) -> (Vec<CatchUpItem>, bool) {
+        let above = match start {
+            None => None,
+            Some(CatchUpStart::Origin) => Some(0),
+            Some(CatchUpStart::After(cursor)) => Some(cursor.key()),
+        };
+        let mut matching: Vec<&Row> = live
+            .into_iter()
+            .filter(|row| above.is_none_or(|key| Self::key_of(row) > key))
+            .filter(|row| {
+                since.is_none_or(|time| {
+                    row.notification.occurred_at.unix_millis() >= time.unix_millis()
+                })
+            })
+            .collect();
+        matching.sort_by_key(|row| (Self::key_of(row), row.notification.id.as_uuid().as_u128()));
+        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = matching.len() > wanted;
+        let items = matching
+            .into_iter()
+            .take(wanted)
+            .filter_map(|row| {
+                Some(CatchUpItem {
+                    key: Some(Self::key_of(row)).filter(|key| *key > 0),
+                    project_id: row.notification.project_id.clone(),
+                    stored: StoredNotification {
+                        cursor: HistoryCursor::new(row.score).ok()?,
+                        notification: row.notification.clone(),
+                    },
+                })
+            })
+            .collect();
+        (items, more)
+    }
+
+    fn catch_up(&mut self, owner: &OwnerId, query: CatchUpQuery) -> CatchUpOutcome {
+        self.queries.push(query.clone());
+        if let Some(outcome) = self.scripted.pop_front() {
+            return outcome;
+        }
+        let CatchUpQuery {
+            start,
+            since,
+            limit,
+            ensure_epoch,
+        } = query;
+        let index = if ensure_epoch {
+            self.ensure_epoch(owner)
+        } else {
+            self.read_index(owner)
+        };
+        if let Some(CatchUpStart::After(cursor)) = start
+            && index.epoch != Some(cursor.epoch())
+        {
+            return CatchUpOutcome::CursorUnknown;
+        }
+        let live: Vec<&Row> = self
+            .rows
+            .iter()
+            .filter(|row| !row.deleted && row.notification.owner == *owner)
+            .collect();
+        let retention_gap = self.gap(&live, index, start, since.as_ref());
+        let (items, more) = Self::select(live, start, since.as_ref(), limit);
+        CatchUpOutcome::Page(CatchUpPage {
+            last_key: items.last().map(|item| item.key.unwrap_or(0)),
+            items,
+            more,
+            retention_gap,
+            epoch: index.epoch,
+        })
+    }
+
     /// Removes the rows whose event is older than the time to live, when there is one.
     fn expire(&mut self) {
         let Some((ttl, clock)) = self.policy.ttl.zip(self.policy.clock.as_ref()) else {
             return;
         };
         let cutoff = clock.now().checked_sub(ttl).unwrap_or(UNIX_EPOCH);
-        self.rows
-            .retain(|row| !row.notification.occurred_at.is_before(cutoff));
+        let (kept, gone): (Vec<Row>, Vec<Row>) = std::mem::take(&mut self.rows)
+            .into_iter()
+            .partition(|row| !row.notification.occurred_at.is_before(cutoff));
+        self.rows = kept;
+        for row in &gone {
+            self.removed(row);
+        }
     }
 
     /// Adds a row with the first free score of its millisecond for its owner and answers the score.
@@ -355,9 +658,15 @@ impl StoreState {
         let Some(lowest_kept) = scores.get(self.policy.cap.saturating_sub(1)).copied() else {
             return false;
         };
-        self.rows
-            .retain(|row| row.notification.owner != *owner || row.score >= lowest_kept);
-        score < lowest_kept
+        let (kept, gone): (Vec<Row>, Vec<Row>) = std::mem::take(&mut self.rows)
+            .into_iter()
+            .partition(|row| row.notification.owner != *owner || row.score >= lowest_kept);
+        self.rows = kept;
+        let own = score < lowest_kept;
+        for row in gone.iter().filter(|row| row.score != score) {
+            self.removed(row);
+        }
+        own
     }
 
     /// Stores one notification of a batch, or tells why it is not stored.
@@ -371,12 +680,17 @@ impl StoreState {
         if exists {
             return StoreOutcome::Duplicate;
         }
+        let prior_high = self.high_of(&notification.owner);
         let score = self.insert(notification.clone());
         if self.trim(&notification.owner, score) {
-            StoreOutcome::OverCap
-        } else {
-            StoreOutcome::Stored
+            return StoreOutcome::OverCap;
         }
+        self.ensure_epoch(&notification.owner);
+        if notification.event_id.is_some_and(|key| key < prior_high) {
+            let index = self.index_mut(&notification.owner);
+            index.floor = index.floor.max(prior_high.saturating_add(1));
+        }
+        StoreOutcome::Stored
     }
 }
 
@@ -386,6 +700,7 @@ struct SourceState {
     commits: VecDeque<Result<(), HistoryError>>,
     requested: Vec<usize>,
     committed: usize,
+    position: Option<u64>,
 }
 
 /// An [`EventSource`] that answers from a script of polls and a script of commits. A poll with an
@@ -408,6 +723,11 @@ impl ScriptedEventSource {
     /// Queues the answer of the next commit.
     pub fn push_commit(&self, answer: Result<(), HistoryError>) {
         locked(&self.0).commits.push_back(answer);
+    }
+
+    /// Sets the value that [`EventSource::position`] answers; `None` is a source that knows none.
+    pub fn set_position(&self, position: Option<u64>) {
+        locked(&self.0).position = position;
     }
 
     /// The `max_records` of every poll so far.
@@ -441,6 +761,99 @@ impl EventSource for ScriptedEventSource {
         let mut state = locked(&self.0);
         state.committed = state.committed.saturating_add(1);
         state.commits.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn position(&self) -> Option<u64> {
+        locked(&self.0).position
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProgressState {
+    mark: Option<u64>,
+    /// Whether the mark is held back, and the value readers see while it is.
+    held: bool,
+    snapshot: Option<u64>,
+    failing: bool,
+    records: Vec<u64>,
+}
+
+/// A [`HistoryProgress`] in memory: it keeps the maximum, can be held back (readers keep the value
+/// of the moment the hold began while writes go on), can lose its mark (as the expiry does) and can
+/// fail.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHistoryProgress(Arc<Mutex<ProgressState>>);
+
+impl FakeHistoryProgress {
+    /// A mark that does not exist yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A mark that holds `position`.
+    #[must_use]
+    pub fn at(position: u64) -> Self {
+        let progress = Self::default();
+        locked(&progress.0).mark = Some(position);
+        progress
+    }
+
+    /// While `held`, readers keep seeing the value they saw when the hold began, whatever is
+    /// recorded; with `false` they see the latest again.
+    pub fn hold_back(&self, held: bool) {
+        let mut state = locked(&self.0);
+        state.held = held;
+        state.snapshot = state.mark;
+    }
+
+    /// Removes the mark, as an expiry does; the next record creates it again.
+    pub fn expire(&self) {
+        let mut state = locked(&self.0);
+        state.mark = None;
+        state.snapshot = None;
+    }
+
+    /// Makes every call fail with `Unavailable` (or stop failing, with `false`).
+    pub fn set_failing(&self, failing: bool) {
+        locked(&self.0).failing = failing;
+    }
+
+    /// Every value that [`HistoryProgress::record`] was given, in order, failed calls excluded.
+    #[must_use]
+    pub fn recorded(&self) -> Vec<u64> {
+        locked(&self.0).records.clone()
+    }
+}
+
+#[async_trait]
+impl HistoryProgress for FakeHistoryProgress {
+    async fn record(&self, up_to: u64) -> Result<(), HistoryError> {
+        let failing = {
+            let mut state = locked(&self.0);
+            if !state.failing {
+                state.records.push(up_to);
+                state.mark = Some(state.mark.map_or(up_to, |mark| mark.max(up_to)));
+            }
+            state.failing
+        };
+        if failing {
+            Err(HistoryError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn processed(&self) -> Result<Option<u64>, HistoryError> {
+        let state = locked(&self.0);
+        if state.failing {
+            return Err(HistoryError::Unavailable);
+        }
+        Ok(if state.held {
+            state.snapshot
+        } else {
+            state.mark
+        })
     }
 }
 
@@ -555,6 +968,12 @@ pub enum HistoryMetricCall {
     DatabaseUp(bool),
     /// `consumer_lag`.
     ConsumerLag(u64),
+    /// `catch_up_request`.
+    CatchUpRequest(CatchUpMode, CatchUpResult),
+    /// `catch_up_stream`.
+    CatchUpStream(CatchUpStreamOutcome),
+    /// `catch_up_frames`.
+    CatchUpFrames(CatchUpFrameKind, u64),
 }
 
 /// A [`HistoryMetrics`] that appends every call to a list.
@@ -604,6 +1023,18 @@ impl HistoryMetrics for RecordingHistoryMetrics {
 
     fn consumer_lag(&self, records: u64) {
         self.push(HistoryMetricCall::ConsumerLag(records));
+    }
+
+    fn catch_up_request(&self, mode: CatchUpMode, result: CatchUpResult) {
+        self.push(HistoryMetricCall::CatchUpRequest(mode, result));
+    }
+
+    fn catch_up_stream(&self, outcome: CatchUpStreamOutcome) {
+        self.push(HistoryMetricCall::CatchUpStream(outcome));
+    }
+
+    fn catch_up_frames(&self, kind: CatchUpFrameKind, count: u64) {
+        self.push(HistoryMetricCall::CatchUpFrames(kind, count));
     }
 }
 

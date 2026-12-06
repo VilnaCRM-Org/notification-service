@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use history_domain::NotificationRepository as _;
-use history_domain::{HistoryError, PublishOutcome, SkipReason, SourceRecord};
+use history_domain::{HistoryError, MAX_SYNC_KEY, PublishOutcome, SkipReason, SourceRecord};
 use rstest::rstest;
 use test_support::clock::FixedClock;
 use test_support::history::{
@@ -94,7 +94,13 @@ fn fixture() -> Fixture {
 fn record(value: &str) -> SourceRecord {
     SourceRecord {
         value: Some(value.as_bytes().to_vec()),
+        offset: 0,
     }
+}
+
+fn at_offset(mut record: SourceRecord, offset: u64) -> SourceRecord {
+    record.offset = offset;
+    record
 }
 
 fn id(number: u32) -> String {
@@ -147,6 +153,117 @@ async fn a_valid_scoped_record_of_a_stored_type_becomes_a_notification() {
     assert_eq!(stored[0].parameters.to_json(), r#"{"amount":12.5}"#);
     assert!(!stored[0].read);
     assert_eq!(fixture.metrics.count(HistoryMetricCall::Stored(1)), 1);
+}
+
+fn with_project(number: u32, project: &str) -> SourceRecord {
+    record(&format!(
+        r#"{{"id":"{}","type":"order.paid","occurredAt":"2026-11-14T10:00:00Z","userId":"u1","projectId":{project},"data":{{}}}}"#,
+        id(number)
+    ))
+}
+
+#[tokio::test]
+async fn the_notification_carries_the_kafka_id_of_its_record_and_the_project_of_its_envelope() {
+    let fixture = fixture();
+
+    handle(
+        &fixture,
+        &[
+            at_offset(with_project(1, r#""p-1""#), 41),
+            at_offset(paid(2, "u1"), 0),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let stored = fixture.repository.notifications();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].event_id, Some(42));
+    assert_eq!(
+        stored[0]
+            .project_id
+            .as_ref()
+            .map(history_domain::OwnerId::as_str),
+        Some("p-1")
+    );
+    assert_eq!(stored[1].event_id, Some(1));
+    assert_eq!(stored[1].project_id, None);
+}
+
+#[tokio::test]
+async fn a_record_with_an_invalid_project_is_skipped_as_invalid() {
+    let fixture = fixture();
+
+    let report = handle(
+        &fixture,
+        &[with_project(1, r#""a b""#), with_project(2, "7")],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        report,
+        StoreReport {
+            stored: 0,
+            skipped: 2
+        }
+    );
+    assert_eq!(fixture.repository.row_count(), 0);
+    assert_eq!(
+        fixture
+            .metrics
+            .count(HistoryMetricCall::Skipped(SkipReason::Invalid)),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_offset_that_no_cursor_can_carry_gives_no_kafka_id() {
+    let fixture = fixture();
+    let last = MAX_SYNC_KEY - 1;
+
+    handle(
+        &fixture,
+        &[
+            at_offset(paid(1, "u1"), last),
+            at_offset(paid(2, "u1"), last + 1),
+            at_offset(paid(3, "u1"), u64::MAX),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let ids: Vec<Option<u64>> = fixture
+        .repository
+        .notifications()
+        .iter()
+        .map(|notification| notification.event_id)
+        .collect();
+    assert_eq!(ids, [Some(MAX_SYNC_KEY), None, None]);
+}
+
+#[tokio::test]
+async fn a_replayed_record_keeps_the_values_of_the_first_store() {
+    let fixture = fixture();
+    handle(&fixture, &[at_offset(with_project(1, r#""p-1""#), 10)])
+        .await
+        .unwrap();
+
+    let report = handle(&fixture, &[at_offset(with_project(1, r#""p-2""#), 99)])
+        .await
+        .unwrap();
+
+    assert_eq!(report.stored, 0);
+    let stored = fixture.repository.notifications();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].event_id, Some(11));
+    assert_eq!(
+        stored[0]
+            .project_id
+            .as_ref()
+            .map(history_domain::OwnerId::as_str),
+        Some("p-1")
+    );
 }
 
 #[tokio::test]
@@ -310,7 +427,10 @@ async fn a_record_that_is_unscoped_invalid_or_too_large_is_skipped_with_its_reas
     let records = [
         event(1, "order.paid", "2026-11-14T10:00:00Z", None, "{}"),
         record("not json"),
-        SourceRecord { value: None },
+        SourceRecord {
+            value: None,
+            offset: 0,
+        },
         big,
     ];
 

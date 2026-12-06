@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use history_domain::{
-    HistoryMetrics as _, HistoryState, HistoryStatus, HistoryStatusSource as _, PublishOutcome,
-    SkipReason,
+    CatchUpFrameKind, CatchUpMode, CatchUpResult, CatchUpStreamOutcome, HistoryMetrics as _,
+    HistoryState, HistoryStatus, HistoryStatusSource as _, PublishOutcome, SkipReason,
 };
 use rstest::rstest;
 use test_support::history::{HistoryMetricCall, RecordingHistoryMetrics};
@@ -120,6 +120,9 @@ fn the_metrics_decorator_forwards_every_metric_and_feeds_the_health_from_the_dat
     metrics.skipped(SkipReason::Expired);
     metrics.unread_published(PublishOutcome::Failed);
     metrics.consumer_lag(9);
+    metrics.catch_up_request(CatchUpMode::Since, CatchUpResult::RetentionGap);
+    metrics.catch_up_stream(CatchUpStreamOutcome::Behind);
+    metrics.catch_up_frames(CatchUpFrameKind::FloorDropped, 4);
     let before = health.status();
     metrics.database_up(true);
     let up = health.status();
@@ -133,6 +136,9 @@ fn the_metrics_decorator_forwards_every_metric_and_feeds_the_health_from_the_dat
             HistoryMetricCall::Skipped(SkipReason::Expired),
             HistoryMetricCall::UnreadPublished(PublishOutcome::Failed),
             HistoryMetricCall::ConsumerLag(9),
+            HistoryMetricCall::CatchUpRequest(CatchUpMode::Since, CatchUpResult::RetentionGap),
+            HistoryMetricCall::CatchUpStream(CatchUpStreamOutcome::Behind),
+            HistoryMetricCall::CatchUpFrames(CatchUpFrameKind::FloorDropped, 4),
             HistoryMetricCall::DatabaseUp(true),
             HistoryMetricCall::DatabaseUp(false),
         ]

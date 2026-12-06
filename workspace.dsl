@@ -8,7 +8,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic." {
             tags "External"
         }
-        valkeyCluster = softwareSystem "Valkey Cluster" "The store of the notification history (one day, the newest 100 notifications of a user); optional, the delivery of events does not need it." {
+        valkeyCluster = softwareSystem "Valkey Cluster" "The store of the notification history (one day, the newest 100 notifications of a user, with the arrival index of their catch-up and the progress mark of the consumer); optional, the delivery of events does not need it." {
             tags "External"
         }
         prometheus = softwareSystem "Prometheus" "The monitoring system that scrapes the metrics of the node and evaluates the alert rules of deploy/observability." {
@@ -56,12 +56,12 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 }
                 group "Notification/EventStream" {
                     group "Notification/EventStream/Domain" {
-                        eventStreamDomain = component "event-stream-domain" "Event, cursor, offset and traceparent value objects, the domain errors, the topic ports and the metrics port of the event stream." "Rust crate" {
+                        eventStreamDomain = component "event-stream-domain" "Event, cursor, offset and traceparent value objects, the catch-up cursor, the domain errors, the topic ports, the port OwnerNotifications of the catch-up and the metrics port of the event stream." "Rust crate" {
                             tags "Domain"
                         }
                     }
                     group "Notification/EventStream/Application" {
-                        eventStreamApplication = component "event-stream-application" "Event catalog and the list event types query, the envelope parser, the memory window, the tail use case, the hub, the subscriptions with resume and replay, the node status, the GET /api/event-types and GET /api/events/status handlers, the SSE and WebSocket routes GET /api/events/stream and GET /api/events/ws, the GraphQL eventTypes and eventStreamStatus queries, and the GraphQL subscription field events." "Rust crate" {
+                        eventStreamApplication = component "event-stream-application" "Event catalog and the list event types query, the envelope parser, the memory window, the tail use case, the hub, the subscriptions with resume and replay, the node status, the GET /api/event-types and GET /api/events/status handlers, the SSE and WebSocket routes GET /api/events/stream and GET /api/events/ws, the GraphQL eventTypes and eventStreamStatus queries, and the GraphQL subscription field events, with the notificationCursor catch-up of the three streams (the feed in front of the subscription)." "Rust crate" {
                             tags "Application"
                         }
                     }
@@ -95,7 +95,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 compositionRoot -> sharedDomain "Wires the bus, clock and UUID ports"
                 compositionRoot -> healthCheckDomain "Collects the probes behind the HealthProbe port"
                 compositionRoot -> eventStreamApplication "Builds the catalog, window, hub, tail use case, subscriptions and status; mounts the event-types, status, SSE and WebSocket routes and the GraphQL queries and subscription; supervises the tail loop and reads its state for readiness"
-                compositionRoot -> eventStreamDomain "Parses EVENT_TYPES into event types and holds the topic readers behind the TopicProbe, TopicTail and TopicReplay ports"
+                compositionRoot -> eventStreamDomain "Parses EVENT_TYPES into event types, holds the topic readers behind the TopicProbe, TopicTail and TopicReplay ports and implements the OwnerNotifications port, with which a stream reads the owner's notifications for its catch-up"
                 compositionRoot -> eventStreamInfrastructure "Parses the Kafka settings and builds the probe, tail and replay readers of the Kafka topic that feed the supervised tail and the replays"
                 compositionRoot -> historyApplication "Builds the use cases of the notification history and the state of its routes (the status route and the owner operations, which answer the 503 problem while VALKEY_URLS is unset); supervises the history consumer apart from the tail, so that a Valkey fault never stops delivery"
                 compositionRoot -> historyDomain "Holds the history ports (the store, the event source, the unread-count publisher and the metrics) and reports the readiness of the history through the status port"
@@ -125,6 +125,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Reads the notifications topic in a consumer group and commits its offsets after the notifications are stored" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Writes the unread count of an owner to the notifications topic as a notification.unread-count record, after every change of the history" "Kafka protocol, krafka"
+        system.service.compositionRoot -> valkeyCluster "Reads the owner's notifications for the catch-up of a stream, through the OwnerNotifications port that it implements over the notification repository and the progress mark of the history consumer" "RESP over TCP, optionally TLS, redis crate cluster client"
         system.service.historyInfrastructure -> valkeyCluster "Stores and reads the notifications in, one hash slot for each owner, through Lua scripts, and probes with PING" "RESP over TCP, optionally TLS, redis crate cluster client"
         prometheus -> system.service "Scrapes the metrics of every node from" "HTTP, Prometheus text exposition format"
         system.service.compositionRoot -> traceCollector "Exports the spans of the node to" "OTLP/HTTP, protobuf, rustls"

@@ -43,6 +43,18 @@ pub(crate) async fn send(address: SocketAddr, method: &str, path: &str) -> Answe
     Answer::parse(&String::from_utf8(raw).unwrap())
 }
 
+/// Sends a `GET` with `connection: close` and the header `name: value`, and reads the whole answer.
+pub(crate) async fn get_with(address: SocketAddr, path: &str, name: &str, value: &str) -> Answer {
+    let mut stream = dial(address).await;
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nhost: localhost\r\n{name}: {value}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
+    bounded(stream.write_all(request.as_bytes())).await.unwrap();
+    let mut raw = Vec::new();
+    bounded(stream.read_to_end(&mut raw)).await.unwrap();
+    Answer::parse(&String::from_utf8(raw).unwrap())
+}
+
 /// Posts the JSON `body` to `path` with `connection: close` and reads the whole answer.
 pub(crate) async fn post_json(address: SocketAddr, path: &str, body: &str) -> Answer {
     let mut stream = dial(address).await;
@@ -95,6 +107,8 @@ pub(crate) struct Frame {
 enum Item {
     Event(Frame),
     KeepAlive,
+    /// The data of a `CatchUp` signal.
+    Signal(Value),
 }
 
 /// What one read of an SSE body collected so far.
@@ -102,6 +116,7 @@ enum Item {
 struct Collected {
     events: Vec<Frame>,
     keep_alives: usize,
+    signals: Vec<Value>,
 }
 
 /// An open SSE response: the connection, the bytes of the chunked body not yet decoded and the
@@ -161,6 +176,17 @@ impl<S: AsyncRead + Unpin> Sse<S> {
             .events
     }
 
+    /// Reads until the `CatchUp` signal came, within [`LIMIT`]: the events before it and its data.
+    pub(crate) async fn until_signal(&mut self) -> (Vec<Frame>, Value) {
+        let collected = self
+            .read("a CatchUp signal", |collected| {
+                !collected.signals.is_empty()
+            })
+            .await;
+        let signal = collected.signals.into_iter().next().unwrap();
+        (collected.events, signal)
+    }
+
     /// Reads until `count` keep-alive comments came, within [`LIMIT`], and returns the events read
     /// meanwhile.
     pub(crate) async fn keep_alives(&mut self, count: usize) -> Vec<Frame> {
@@ -199,6 +225,7 @@ impl<S: AsyncRead + Unpin> Sse<S> {
             match self.next_item().await {
                 Item::Event(frame) => collected.events.push(frame),
                 Item::KeepAlive => collected.keep_alives = collected.keep_alives.saturating_add(1),
+                Item::Signal(data) => collected.signals.push(data),
             }
         }
     }
@@ -283,6 +310,9 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn parse_block(block: &str) -> Item {
     if block.lines().all(|line| line.starts_with(':')) {
         return Item::KeepAlive;
+    }
+    if block.starts_with("event: CatchUp\n") {
+        return Item::Signal(serde_json::from_str(field(block, "data: ")).unwrap());
     }
     Item::Event(Frame {
         id: field(block, "id: ").parse().unwrap(),

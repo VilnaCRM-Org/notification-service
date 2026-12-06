@@ -207,7 +207,10 @@ async fn a_preflight_is_answered_for_a_known_and_an_unknown_path(
             .to_str()
             .unwrap()
             .to_owned();
-        assert_eq!(headers, "content-type,last-event-id", "{path}");
+        assert_eq!(
+            headers, "content-type,last-event-id,if-none-match",
+            "{path}"
+        );
         assert_eq!(
             answer.headers[header::ACCESS_CONTROL_MAX_AGE],
             "600",
@@ -232,6 +235,32 @@ async fn a_preflight_is_answered_for_a_known_and_an_unknown_path(
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_preflight_may_ask_for_if_none_match_and_a_response_exposes_etag() {
+    let app = app(&list(&[APP]));
+    let ask = Request::options("/x")
+        .header(ORIGIN, APP)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "if-none-match")
+        .body(Body::empty())
+        .unwrap();
+
+    let preflight = send(&app, ask).await;
+    let actual = send(&app, plain(Some(APP))).await;
+
+    assert!(
+        preflight.headers[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .any(|name| name == "if-none-match")
+    );
+    assert_eq!(
+        actual.headers[header::ACCESS_CONTROL_EXPOSE_HEADERS],
+        "etag"
+    );
 }
 
 #[tokio::test]

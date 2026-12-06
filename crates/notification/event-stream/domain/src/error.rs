@@ -37,5 +37,13 @@ impl InvalidEvent {
 #[error("A cursor must be a decimal unsigned 64-bit integer.")]
 pub struct InvalidCursor;
 
+/// A text that is no catch-up cursor: not `0` and not `n1.<16 lower-case hex digits>.<1 to 16
+/// digits below 2^53>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
+)]
+pub struct InvalidCatchUpCursor;
+
 #[cfg(test)]
 mod tests;

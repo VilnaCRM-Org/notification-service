@@ -134,6 +134,7 @@ impl Subscriptions {
             pending: VecDeque::new(),
             stalls: 0,
             ahead_since: None,
+            skipped: false,
             failure: None,
         })
     }
@@ -144,8 +145,11 @@ impl Subscriptions {
 pub enum EndReason {
     /// The node is shutting down, or its tail stopped.
     HubClosed,
-    /// A replay could not read Kafka (FR-14).
+    /// A replay could not read Kafka (FR-14), or the store of a catch-up could not be read.
     TopicFailed,
+    /// The notification cursor of a catch-up was unknown: its signal was written and the stream
+    /// ends normally.
+    CatchUpReset,
 }
 
 /// What one [`Subscription::step`] did.
@@ -164,6 +168,11 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("three page reads in a row without a record and without progress")]
 struct ReplayStalled;
+
+/// A rewind that needs to read Kafka while every replay permit is taken (decision D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no replay permit is free")]
+pub struct NoReplayPermit;
 
 /// A command would raise the types of a connection above [`Subscription::MAX_TYPES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -251,6 +260,9 @@ pub struct Subscription {
     stalls: u8,
     /// `TailState::observations` when the wait of a cursor ahead began.
     ahead_since: Option<u64>,
+    /// Set when the subscription raised its floor over events it did not write: the cap of
+    /// `max_events` or the start of the log. From then on a cursor of the stream proves nothing.
+    skipped: bool,
     /// The error chain of the read that ended the replay with [`EndReason::TopicFailed`].
     failure: Option<String>,
 }
@@ -335,6 +347,40 @@ impl Subscription {
             && self.floor < self.window.start()
     }
 
+    /// Moves the subscription to `cursor`: the floor becomes the cursor and the next step resumes
+    /// through the path of a request with a cursor, with the window first, then Kafka under the
+    /// replay permits, then the queue (decision D8). The catch-up feed calls it once, before any
+    /// frame of the subscription was taken, with the highest id that the replay of the stored
+    /// notifications settled. A cursor at the hub position, which is the floor of a subscription
+    /// that has not moved, always succeeds and leaves it live; a cursor above it waits for the
+    /// tail like the cursor of a request.
+    ///
+    /// # Errors
+    ///
+    /// [`NoReplayPermit`] when the resume must read Kafka and no permit is free at this moment;
+    /// nothing changes.
+    pub fn rewind(&mut self, cursor: Cursor) -> Result<(), NoReplayPermit> {
+        if self.needs_kafka(cursor) && self.permits.available_permits() == 0 {
+            return Err(NoReplayPermit);
+        }
+        self.floor = cursor;
+        self.target = None;
+        self.pending = VecDeque::new();
+        self.stalls = 0;
+        self.ahead_since = None;
+        Ok(())
+    }
+
+    /// True when resuming at `cursor` reads below the window floor, the cap of `max_events` below
+    /// the hub position included.
+    fn needs_kafka(&self, cursor: Cursor) -> bool {
+        let position = self.subscriber.position();
+        if cursor >= position || self.types.is_empty() {
+            return false;
+        }
+        cursor.max(position.rewound_by(self.settings.max_events)) < self.window.start()
+    }
+
     /// Adds the types that are new, each with the hub position at this moment as its since; a
     /// held type keeps its since.
     ///
@@ -378,6 +424,40 @@ impl Subscription {
     #[must_use]
     pub const fn position(&self) -> Cursor {
         self.floor
+    }
+
+    /// The floor of the window of this node: the lowest cursor it serves completely. The catch-up
+    /// feed compares the history progress with it (decision D8).
+    #[must_use]
+    pub fn window_start(&self) -> Cursor {
+        self.window.start()
+    }
+
+    /// The lowest cursor from which a resume is served completely: the floor of the window, or the
+    /// position `max_events` below the hub position when that is higher, because a replay never
+    /// reaches further back than the cap. The catch-up feed compares the history progress with it
+    /// (decision D8).
+    #[must_use]
+    pub fn resume_floor(&self) -> Cursor {
+        self.window.start().max(
+            self.subscriber
+                .position()
+                .rewound_by(self.settings.max_events),
+        )
+    }
+
+    /// True when the connection holds the type.
+    #[must_use]
+    pub fn holds(&self, event_type: &EventType) -> bool {
+        self.types.contains_key(event_type)
+    }
+
+    /// True once the subscription skipped events silently: it capped a replay at `max_events`
+    /// below the hub position, or continued from the start of the log. A catch-up stream stops
+    /// attaching cursors to its frames then (decisions D8 and D10).
+    #[must_use]
+    pub const fn skipped(&self) -> bool {
+        self.skipped
     }
 
     /// The error chain of the read that ended the replay, once a step returned
@@ -450,6 +530,7 @@ impl Subscription {
         if self.floor < capped {
             log_replay_capped(self.floor, capped);
             self.floor = capped;
+            self.skipped = true;
             self.subscriber.note_replay_capped();
         }
     }
@@ -566,6 +647,7 @@ impl Subscription {
     /// floor when that is lower (FR-14).
     fn skip_to(&mut self, earliest: Cursor) -> Step {
         self.floor = self.floor.max(earliest.min(self.window.start()));
+        self.skipped = true;
         self.stalls = 0;
         Step::Idle
     }

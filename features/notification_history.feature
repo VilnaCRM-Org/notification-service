@@ -38,6 +38,22 @@ Feature: Notification history
     Then the response status code should be 204
     And the unread count of the user "other" is 0
 
+  Scenario: The state of an owner is a tag, the newest cursor and the unread count, and the tag follows a change
+    Given the event types "order.paid" are configured
+    And the notification history keeps "order.paid" with the members "orderId"
+    And a ready node with a topic of its own
+    When these notifications are produced:
+      | number | type       | user  | data             |
+      | 1      | order.paid | owner | {"orderId": "A"} |
+      | 2      | order.paid | owner | {"orderId": "B"} |
+    And the history of the user "owner" lists 2 notifications
+    And the user "owner" sends GET to "/api/notifications/state"
+    Then the response status code should be 200
+    And the response header "ETag" should contain "d1."
+    And the response header "Cache-Control" should contain "no-cache"
+    And the response body should contain "newestCursor"
+    And the unread count of the user "owner" is 2
+
   Scenario: The same record published twice is listed once
     Given the event types "order.paid,notification.unread-count" are configured
     And the notification history keeps "order.paid" with the members "orderId"
