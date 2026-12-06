@@ -203,7 +203,7 @@ impl Source {
     }
 }
 
-/// An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor`, one event has the type `CatchUp` (never an event type): after the missed notifications, with the data `{"status":"live","retentionGap":false,"cursor":"..."}` (`retentionGap` is true when a notification the client has not seen was removed), or, when the store is behind, with the data `{"status":"behind","cursor":"..."}`. Its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it.
+/// An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor`, one event has the type `CatchUp` (never an event type): after the missed notifications, with the data `{"status":"live","retentionGap":false,"cursor":"..."}` (`retentionGap` is true when a notification the client has not seen was removed), or, when the store is behind, with the data `{"status":"behind","cursor":"..."}`. Its `id` is the id of the last event written, the floor of the connection or `0`, and a client may send it back as `lastEventId` or `Last-Event-ID`: a catch-up reconnect repeats at worst and never drops a stored notification because of it.
 #[Object(name = "Event")]
 impl EventObject {
     /// Event id: the Kafka offset of the event plus one, in decimal; the cursor of a resume.
@@ -555,7 +555,7 @@ struct Events;
 
 #[async_graphql::Subscription(name = "EventStreamSubscription")]
 impl Events {
-    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first; with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor.
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the id resumes the other events of the types); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor.
     async fn events(
         &self,
         ctx: &Context<'_>,

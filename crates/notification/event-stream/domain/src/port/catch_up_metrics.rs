@@ -1,5 +1,7 @@
-//! The metrics port of the catch-up of a stream (decision D14): how a catch-up stream went on after
-//! its replay, and how many frames the replay wrote or dropped.
+//! The metrics port of the catch-up of a stream (decision D14).
+//!
+//! It counts how a catch-up stream went on after its replay, and how many frames the replay wrote;
+//! the kind `floor_dropped` is kept registered and no longer counted.
 //!
 //! Every label value is of a fixed set; an owner, a cursor or a parameter is never a label.
 
@@ -39,7 +41,9 @@ impl CatchUpOutcome {
 pub enum CatchUpFrame {
     /// A stored notification written as a frame.
     Replayed,
-    /// A stored notification at or below the floor of the connection, which was not written.
+    /// Kept for compatibility, no longer emitted (always 0): since review 6 the replay writes every
+    /// stored notification after the cursor, whatever the floor of the connection is. The series
+    /// stays registered so that the `kind` label keeps its values.
     FloorDropped,
 }
 

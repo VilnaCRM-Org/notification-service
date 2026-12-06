@@ -166,14 +166,14 @@ fn json_document() -> Value {
     "get",
     "api_events_stream_get",
     "EventStream",
-    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise. The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 409 422 503 default")
+    ("Opens an event stream of the listed event types.", "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.", "200 400 409 422 503 default")
 )]
 #[case(
     "/api/events/ws",
     "get",
     "api_events_ws_get",
     "EventStream",
-    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order; the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 409 422 426 503 default")
+    ("Upgrades to a WebSocket subscription of the listed event types.", "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.", "101 400 403 409 422 426 503 default")
 )]
 #[case(
     "/api/graphql",

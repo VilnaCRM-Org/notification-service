@@ -161,7 +161,9 @@ impl CatchUpStreamOutcome {
 pub enum CatchUpFrameKind {
     /// A stored notification written as a frame.
     Replayed,
-    /// A stored notification at or below the floor of the connection, which was not written.
+    /// Kept for compatibility, no longer emitted (always 0): since review 6 the replay writes every
+    /// stored notification after the cursor, whatever the floor of the connection is. The series
+    /// stays registered so that the `kind` label keeps its values.
     FloorDropped,
 }
 

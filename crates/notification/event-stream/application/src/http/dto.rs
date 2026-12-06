@@ -392,8 +392,10 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one stream strictly increase and have gaps. The `id` line is absent \
-    from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a \
+    every node. The ids of one stream strictly increase and have gaps; the replay of a catch-up \
+    stream (`notificationCursor`) is the exception: it may write ids at or below the cursor of the \
+    request, and the live part that follows may write lower ids than its last replayed one. The \
+    `id` line is absent from a frame of a catch-up stream (`notificationCursor`) written after a `behind` signal, a \
     skip of events or a change of the view, so that the id a client holds never claims a frame that \
     was not written in order; a client keeps the last id it received and resumes with it.";
 
@@ -455,7 +457,10 @@ const PROJECT_ID_TEXT: &str = "The project the subscription is for: 1 to 128 cha
 const CURSOR_PARAMETER_TEXT: &str = "The cursor of a resume: the id of the last event \
     received, a decimal unsigned 64-bit integer (digits only, at most 18446744073709551615, \
     leading zeros accepted). The stream first delivers the retained events of the types of the \
-    request above it, then live events; a valid `Last-Event-ID` header wins over it. A browser \
+    request above it, then live events; a valid `Last-Event-ID` header wins over it. With a \
+    `notificationCursor` the stream replays the stored notifications of the user after that \
+    cursor whatever the id is, so a frame at or below the id may repeat, and the id resumes only \
+    the other events of the types, from the window or Kafka as far as they reach. A browser \
     `WebSocket`, which cannot set headers, resumes with it. Any other value is the 400 problem, \
     also beside a valid `Last-Event-ID` header.";
 
@@ -481,7 +486,8 @@ const NOTIFICATION_CURSOR_TEXT: &str = "The notification cursor the client holds
 const CURSOR_HEADER_TEXT: &str = "The cursor of a resume, with the grammar of \
     `lastEventId`; it wins over a valid `lastEventId`, and a malformed `lastEventId` beside it \
     is still the 400 problem of `lastEventId`. A browser `EventSource` sends it by itself when it \
-    reconnects. Any other value, a value that is not visible ASCII text included, is the 400 \
+    reconnects. With a `notificationCursor` it is the floor of the live part, as `lastEventId` \
+    describes. Any other value, a value that is not visible ASCII text included, is the 400 \
     problem.";
 
 /// The description of the `Connection` handshake header.
