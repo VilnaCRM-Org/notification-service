@@ -268,6 +268,7 @@ async fn a_close_frame_closes_the_session(#[case] frame: Option<CloseFrame>) {
 #[rstest]
 #[case::hub_closed(EndReason::HubClosed, 1_001)]
 #[case::topic_failed(EndReason::TopicFailed, 1_011)]
+#[case::revoked(EndReason::Revoked, 1_008)]
 fn each_end_has_its_close_code(#[case] reason: EndReason, #[case] code: u16) {
     assert_eq!(
         Session::close_message(reason),

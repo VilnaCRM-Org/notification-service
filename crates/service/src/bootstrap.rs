@@ -228,12 +228,13 @@ fn event_stream(
         streams.window_max_events,
         streams.window_max_bytes,
     ));
-    let hub = Hub::with_metrics(
+    let hub = Hub::with_clock(
         HubSettings {
             max_subscribers: streams.max_subscribers,
             buffer: streams.buffer,
         },
         Arc::clone(&recorder),
+        Arc::clone(&ports.clock),
     );
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
     let tail = tail

@@ -937,6 +937,8 @@ dependencies = [
  "axum",
  "clap",
  "cucumber",
+ "event-stream-application",
+ "event-stream-domain",
  "futures-util",
  "health-check-domain",
  "http-body-util",

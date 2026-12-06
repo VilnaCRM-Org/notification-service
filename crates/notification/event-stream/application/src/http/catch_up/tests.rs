@@ -3,9 +3,9 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpOutcome, Cursor, EventType,
-    NotificationsError, Offset, OwnerNotifications, Replay, ReplayRequest, Scope, ScopeId,
-    TopicRecord, TopicReplay,
+    CatchUpCursor, CatchUpEpoch, CatchUpFrame, CatchUpOutcome, CloseWindow, Closure, ClosureTarget,
+    Cursor, EventType, NotificationsError, Offset, OwnerNotifications, PolicyVersion,
+    PrincipalText, Replay, ReplayRequest, Scope, ScopeId, StreamIdentity, TopicRecord, TopicReplay,
 };
 use rstest::rstest;
 use test_support::catch_up::metrics::RecordingCatchUpMetrics;
@@ -95,9 +95,19 @@ fn request(cursor: CatchUpCursor, floor: u64, project: Option<&str>) -> CatchUpR
 
 impl Harness {
     fn feed_for(&self, request: CatchUpRequest, wait: Duration) -> CatchUpFeed {
+        self.feed_as(request, wait, StreamIdentity::unknown())
+    }
+
+    /// The feed of the stream that carries `identity`.
+    fn feed_as(
+        &self,
+        request: CatchUpRequest,
+        wait: Duration,
+        identity: StreamIdentity,
+    ) -> CatchUpFeed {
         let scope = Scope::new(Some(request.owner.clone()), request.project.clone());
         let types: Vec<&str> = request.types.iter().map(EventType::as_str).collect();
-        let subscription = self.node.open_scoped(&types, scope, None);
+        let subscription = self.node.open_as(&types, scope, identity, None);
         CatchUpFeed::new(
             subscription,
             Arc::new(self.store.clone()),
@@ -1571,4 +1581,193 @@ async fn until_signal_or_reset(feed: &mut CatchUpFeed) {
             return;
         }
     }
+}
+
+// ----- revocation ---------------------------------------------------------------------------------
+
+fn session_identity() -> StreamIdentity {
+    StreamIdentity::new(
+        None,
+        Some(PrincipalText::new("s".to_owned()).unwrap()),
+        Some(PolicyVersion::from_i64(1).unwrap()),
+    )
+}
+
+fn revoke(h: &Harness) -> usize {
+    use crate::http::hub::StreamCloser as _;
+    h.node.hub.close_streams(
+        &Closure::new(
+            ClosureTarget::Session(PrincipalText::new("s".to_owned()).unwrap()),
+            SystemTime::UNIX_EPOCH,
+            Some(PolicyVersion::from_i64(2).unwrap()),
+        ),
+        CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    )
+}
+
+fn revoked_end(step: &FeedStep) -> bool {
+    matches!(
+        step,
+        FeedStep::End(FeedEnd::Subscription(EndReason::Revoked))
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feed_revoked_while_it_waits_for_the_mark_ends_without_a_page_or_a_signal() {
+    let h = harness(100);
+    h.store.set_mark(Some(Cursor::new(1)));
+    h.store_keys(1..=5);
+    let mut feed = h.feed_as(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_secs(20),
+        session_identity(),
+    );
+    let handle = tokio::spawn(async move {
+        let step = feed.step().await;
+        (feed, step)
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    assert_eq!(revoke(&h), 1);
+
+    let (mut feed, step) = tokio::time::timeout(FEED_DEADLINE, handle)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(step, FeedStep::Idle));
+    assert!(revoked_end(&step_of(&mut feed).await));
+    assert_eq!(h.store.replay_calls(), 0);
+    assert!(feed.try_next().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feed_revoked_between_two_replay_pages_reads_no_further_page() {
+    let h = harness(1_000);
+    h.store_keys(1..=250);
+    let mut feed = h.feed_as(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_millis(200),
+        session_identity(),
+    );
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert_eq!(h.store.replay_calls(), 1);
+
+    revoke(&h);
+
+    assert!(revoked_end(&step_of(&mut feed).await));
+    assert_eq!(h.store.replay_calls(), 1);
+    assert!(feed.try_next().is_none());
+    assert!(feed.queue.is_empty());
+    assert!(revoked_end(&step_of(&mut feed).await));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feed_with_items_left_in_its_queue_yields_none_once_revoked() {
+    let h = harness(1_000);
+    h.store_keys(1..=5);
+    let mut feed = h.feed_as(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_millis(200),
+        session_identity(),
+    );
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    assert!(!feed.queue.is_empty());
+
+    revoke(&h);
+
+    assert!(feed.try_next().is_none());
+    assert!(feed.queue.is_empty());
+    assert!(next_item(&mut feed).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_step_of_a_revoked_feed_ends_it() {
+    let h = harness(1_000);
+    h.store_keys(1..=2);
+    let mut feed = h.feed_as(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_millis(200),
+        session_identity(),
+    );
+    revoke(&h);
+
+    assert!(revoked_end(&live_step_of(&mut feed).await));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_live_phase_ends_with_the_reason_of_the_subscription() {
+    let h = harness(1_000);
+    let mut feed = h.feed_as(
+        request(CatchUpCursor::origin(), 0, None),
+        Duration::from_millis(200),
+        session_identity(),
+    );
+    until_signal(&mut feed).await;
+    let handle = tokio::spawn(async move {
+        let item = feed.next().await;
+        (feed, item)
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    revoke(&h);
+
+    let (mut feed, item) = tokio::time::timeout(FEED_DEADLINE, handle)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(item.is_none());
+    assert!(revoked_end(&step_of(&mut feed).await));
+}
+
+/// A store whose mark is ready and whose page never answers.
+#[derive(Debug)]
+struct StalledStore;
+
+#[async_trait]
+impl OwnerNotifications for StalledStore {
+    fn keeps(&self, _event_type: &EventType) -> bool {
+        true
+    }
+
+    async fn processed_up_to(&self) -> Result<Option<Cursor>, NotificationsError> {
+        Ok(Some(Cursor::new(1_000)))
+    }
+
+    async fn replay(&self, _request: ReplayRequest) -> Result<Replay, NotificationsError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feed_revoked_during_a_store_page_read_ends_at_once() {
+    let h = harness(1_000);
+    let scope = Scope::new(Some(scope_id("u1")), None);
+    let subscription = h
+        .node
+        .open_as(&["order.paid"], scope, session_identity(), None);
+    let mut feed = CatchUpFeed::new(
+        subscription,
+        Arc::new(StalledStore),
+        request(CatchUpCursor::origin(), 0, None),
+        StoreWait::new(Duration::from_millis(200)).unwrap(),
+        Arc::new(h.metrics.clone()),
+    );
+    assert!(matches!(step_of(&mut feed).await, FeedStep::Idle));
+    let handle = tokio::spawn(async move {
+        let step = feed.step().await;
+        (feed, step)
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    revoke(&h);
+
+    let (mut feed, step) = tokio::time::timeout(FEED_DEADLINE, handle)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(step, FeedStep::Idle));
+    assert!(revoked_end(&step_of(&mut feed).await));
+    assert!(feed.queue.is_empty());
 }

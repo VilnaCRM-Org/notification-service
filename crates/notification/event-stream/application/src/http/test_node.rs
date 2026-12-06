@@ -4,8 +4,12 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use event_stream_domain::{Cursor, EventType, Scope, StoredEvent, TopicReplay, Transport};
+use event_stream_domain::{
+    Cursor, EventType, Scope, StoredEvent, StreamIdentity, TopicReplay, Transport,
+};
+use test_support::clock::SettableClock;
 use test_support::fixture::{scope, stored_event};
 use test_support::metrics::RecordingMetrics;
 use test_support::static_topic::StaticTopic;
@@ -57,6 +61,8 @@ pub(crate) struct Node {
     pub(crate) subscriptions: Subscriptions,
     /// Every metric the hub and the subscriptions of the node recorded.
     pub(crate) metrics: RecordingMetrics,
+    /// The clock of the hub and of the subscriptions, at the epoch until a test moves it.
+    pub(crate) clock: SettableClock,
 }
 
 /// The node of the session and pump tests: hub position and window floor [`POSITION`], a window
@@ -81,7 +87,8 @@ impl Node {
         window_events: usize,
     ) -> Self {
         let metrics = RecordingMetrics::new();
-        let hub = Hub::with_metrics(hub, Arc::new(metrics.clone()));
+        let clock = SettableClock::at(SystemTime::UNIX_EPOCH);
+        let hub = Hub::with_clock(hub, Arc::new(metrics.clone()), Arc::new(clock.clone()));
         hub.start(Cursor::new(floor));
         let window = Arc::new(Window::new(window_events, usize::MAX));
         window.restart(Cursor::new(floor));
@@ -100,6 +107,7 @@ impl Node {
             tail,
             subscriptions,
             metrics,
+            clock,
         }
     }
 
@@ -118,6 +126,26 @@ impl Node {
                 cursor: cursor.map(Cursor::new),
                 transport,
                 scope,
+                identity: StreamIdentity::unknown(),
+            })
+            .unwrap()
+    }
+
+    /// [`Node::open_scoped`] for the SSE stream of `identity`.
+    pub(crate) fn open_as(
+        &self,
+        types: &[&str],
+        scope: Scope,
+        identity: StreamIdentity,
+        cursor: Option<u64>,
+    ) -> Subscription {
+        self.subscriptions
+            .open(SubscriptionRequest {
+                types: names(types),
+                cursor: cursor.map(Cursor::new),
+                transport: Transport::Sse,
+                scope,
+                identity,
             })
             .unwrap()
     }

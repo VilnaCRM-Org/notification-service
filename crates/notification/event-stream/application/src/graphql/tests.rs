@@ -1,14 +1,15 @@
 use std::any::TypeId;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
-use event_stream_domain::{Cursor, EventType, Scope};
+use event_stream_domain::{Cursor, EventType, Scope, StreamIdentity};
 use rstest::rstest;
 use serde_json::{Value, json};
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
 use test_support::bus::FakeQueryBus;
+use test_support::clock::FixedClock;
 use test_support::fixture::stored_event;
 use test_support::static_topic::StaticTopic;
 use tokio::sync::watch;
@@ -264,7 +265,14 @@ async fn event_stream_status_returns_the_values_of_the_rest_answer() {
     let hub = Hub::new(SETTINGS);
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _subscriber = hub.register(&types, &Scope::default()).unwrap();
+    let _subscriber = hub
+        .register(
+            &types,
+            &Scope::default(),
+            StreamIdentity::unknown(),
+            &FixedClock::at(SystemTime::UNIX_EPOCH),
+        )
+        .unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,

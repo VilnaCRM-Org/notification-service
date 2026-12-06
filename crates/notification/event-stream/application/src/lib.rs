@@ -26,7 +26,7 @@ pub use envelope::{RejectReason, parse_event};
 pub use error::EventStreamError;
 pub use http::StreamSettings;
 pub use http::frame::Frame;
-pub use http::hub::{Delivery, Hub, HubError, HubSettings, Subscriber};
+pub use http::hub::{Delivery, Hub, HubError, HubSettings, StreamCloser, Subscriber};
 pub use http::subscription::{NoReplayPermit, ReplaySettings, Subscriptions};
 pub use query::EventTypeView;
 pub use query::list_event_types::{ListEventTypes, ListEventTypesHandler};

@@ -13,6 +13,8 @@ autotests = false
 axum.workspace = true
 clap.workspace = true
 cucumber.workspace = true
+event-stream-application.workspace = true
+event-stream-domain.workspace = true
 futures-util.workspace = true
 health-check-domain.workspace = true
 http-body-util.workspace = true
@@ -29,6 +31,10 @@ tower.workspace = true
 name = "e2e"
 path = "main.rs"
 harness = false
+
+[[test]]
+name = "benchmark"
+path = "benchmark.rs"
 
 [lints]
 workspace = true

@@ -16,7 +16,8 @@ use axum::http::header::{
 use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use event_stream_domain::{
-    Cursor, EventType, Offset, Scope, StoredEvent, TopicError, TopicRecord, TopicReplay,
+    Cursor, EventType, Offset, Scope, StoredEvent, StreamIdentity, TopicError, TopicRecord,
+    TopicReplay,
 };
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 use shared_application::http::Problem;
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
 use test_support::bus::FakeQueryBus;
+use test_support::clock::FixedClock;
 use test_support::fixture::{scope, stored_event};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
@@ -439,8 +441,22 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
     let hub = Hub::new(SETTINGS);
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _first = hub.register(&types, &Scope::default()).unwrap();
-    let _second = hub.register(&types, &Scope::default()).unwrap();
+    let _first = hub
+        .register(
+            &types,
+            &Scope::default(),
+            StreamIdentity::unknown(),
+            &FixedClock::at(SystemTime::UNIX_EPOCH),
+        )
+        .unwrap();
+    let _second = hub
+        .register(
+            &types,
+            &Scope::default(),
+            StreamIdentity::unknown(),
+            &FixedClock::at(SystemTime::UNIX_EPOCH),
+        )
+        .unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,

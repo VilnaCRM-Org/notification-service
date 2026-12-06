@@ -18,7 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use event_stream_domain::{EventType, Scope, Transport};
+use event_stream_domain::{EventType, Scope, StreamIdentity, Transport};
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -266,6 +266,7 @@ pub async fn stream(
             cursor,
             transport: Transport::Sse,
             scope,
+            identity: StreamIdentity::unknown(),
         })?;
         with_keep_alive(stream::unfold(subscription, next_chunk), keep_alive).boxed()
     };
@@ -348,6 +349,7 @@ pub async fn ws(
             cursor,
             transport: Transport::Ws,
             scope,
+            identity: StreamIdentity::unknown(),
         })?)
     };
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
@@ -385,6 +387,7 @@ fn open_feed(
         cursor: None,
         transport,
         scope,
+        identity: StreamIdentity::unknown(),
     })?;
     Ok(catch_up.feed(subscription, request))
 }

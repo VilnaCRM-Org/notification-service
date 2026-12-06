@@ -20,7 +20,9 @@ use async_graphql::{
     Positioned, Response, ServerResult, SubscriptionType,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::{CatchUpCursor, Cursor, EventType, ScopeId, Sequence, Transport};
+use event_stream_domain::{
+    CatchUpCursor, Cursor, EventType, ScopeId, Sequence, StreamIdentity, Transport,
+};
 use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
@@ -291,6 +293,7 @@ fn request(
         cursor,
         transport: Transport::GraphqlSse,
         scope,
+        identity: StreamIdentity::unknown(),
     })
 }
 

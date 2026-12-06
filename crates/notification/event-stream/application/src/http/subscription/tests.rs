@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, ReadOperation, Scope, TopicError, TopicRecord, TopicReplay,
+    Batch, CloseWindow, Closure, ClosureTarget, Cursor, EventType, Offset, PolicyVersion,
+    PrincipalText, ReadOperation, Scope, StreamIdentity, TopicError, TopicRecord, TopicReplay,
     Transport,
 };
 use rstest::rstest;
@@ -26,7 +27,7 @@ use super::{
     EndReason, NoReplayPermit, ReplaySettings, Step, Subscription, SubscriptionRequest,
     Subscriptions, TooManyTypes, log_replay_failed,
 };
-use crate::http::hub::{Hub, HubError, HubSettings};
+use crate::http::hub::{Hub, HubError, HubSettings, StreamCloser as _};
 use crate::http::test_node::{Node, REPLAY, names};
 use crate::status::SubscriberCount as _;
 
@@ -436,6 +437,7 @@ fn open_answers_the_refusal_of_the_hub_and_registers_nothing() {
         cursor: None,
         transport: Transport::Sse,
         scope: Scope::default(),
+        identity: StreamIdentity::unknown(),
     };
     let not_started = Subscriptions::new(
         Hub::new(HUB),
@@ -1826,6 +1828,7 @@ fn a_connection_is_counted_by_its_transport_while_its_subscription_lives() {
             cursor: None,
             transport: Transport::GraphqlSse,
             scope: Scope::default(),
+            identity: StreamIdentity::unknown(),
         })
         .unwrap();
 
@@ -1855,6 +1858,7 @@ fn a_refused_subscription_is_not_counted_as_a_connection() {
         cursor: None,
         transport: Transport::Ws,
         scope: Scope::default(),
+        identity: StreamIdentity::unknown(),
     });
 
     assert!(refused.is_err());
@@ -1871,6 +1875,7 @@ fn a_slow_client_is_counted_under_the_transport_of_its_connection() {
             cursor: None,
             transport: Transport::Ws,
             scope: Scope::default(),
+            identity: StreamIdentity::unknown(),
         })
         .unwrap();
 
@@ -2165,4 +2170,277 @@ async fn the_window_start_is_the_floor_of_the_window_and_follows_its_eviction() 
     }
 
     assert_eq!(subscription.window_start(), Cursor::new(1_002));
+}
+
+// ----- revocation ------------------------------------------------------------------------------
+
+fn identified(node: &Node, types: &[&str], cursor: Option<u64>) -> Subscription {
+    node.open_as(
+        types,
+        Scope::default(),
+        StreamIdentity::new(
+            None,
+            Some(PrincipalText::new("s".to_owned()).unwrap()),
+            Some(PolicyVersion::from_i64(1).unwrap()),
+        ),
+        cursor,
+    )
+}
+
+fn revoke_the_session(node: &Node) -> usize {
+    node.hub.close_streams(
+        &Closure::new(
+            ClosureTarget::Session(PrincipalText::new("s".to_owned()).unwrap()),
+            SystemTime::UNIX_EPOCH,
+            Some(PolicyVersion::from_i64(2).unwrap()),
+        ),
+        CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    )
+}
+
+fn ended_revoked(step: &Step) -> bool {
+    matches!(step, Step::End(EndReason::Revoked))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_identity_of_the_request_reaches_the_hub_entry() {
+    let (node, _replay) = quiet_node(900);
+    node.clock
+        .set(SystemTime::UNIX_EPOCH + Duration::from_secs(55));
+    let _subscription = identified(&node, &["a"], None);
+
+    assert_eq!(
+        node.hub.opened_at_of(0),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(55))
+    );
+    let identity = node.hub.identity_of(0).unwrap();
+    assert_eq!(
+        identity.session.as_ref().map(PrincipalText::as_str),
+        Some("s")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_subscription_waiting_for_a_frame_ends_revoked_at_once() {
+    let (node, _replay) = quiet_node(900);
+    let subscription = identified(&node, &["a"], None);
+    let handle = spawn_step(subscription);
+    settle().await;
+
+    assert_eq!(revoke_the_session(&node), 1);
+
+    let (_subscription, step) = joined(handle).await;
+    assert!(ended_revoked(&step));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_subscription_ends_at_every_step_without_another_read() {
+    let (node, replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = identified(&node, &["a"], Some(900));
+    revoke_the_session(&node);
+
+    assert!(ended_revoked(&step(&mut subscription).await));
+    assert!(ended_revoked(&step(&mut subscription).await));
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_subscription_drops_the_rest_of_a_page_and_writes_no_frame_of_it() {
+    let (node, _replay) = quiet_node(900);
+    pass_all(&node, 901..=1_000);
+    let mut subscription = identified(&node, &["a"], Some(900));
+    idle(&mut subscription).await;
+    idle(&mut subscription).await;
+    assert!(!subscription.pending.is_empty());
+
+    revoke_the_session(&node);
+
+    assert!(subscription.try_next().is_none());
+    assert!(subscription.pending.is_empty());
+    assert!(ended_revoked(&step(&mut subscription).await));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_subscription_drops_the_frames_queued_in_its_receiver() {
+    let (node, _replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], None);
+    pass_all(&node, 901..=905);
+
+    revoke_the_session(&node);
+
+    assert!(subscription.try_next().is_none());
+    assert!(subscription.subscriber.try_recv().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_subscription_that_is_stepped_instead_of_polled_for_frames_ends_the_same_way() {
+    let (node, _replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], None);
+    pass_all(&node, 901..=905);
+    revoke_the_session(&node);
+
+    assert!(ended_revoked(&step(&mut subscription).await));
+    assert!(subscription.subscriber.try_recv().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replay_that_waits_for_a_permit_ends_at_once_when_revoked() {
+    let (node, replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], Some(100));
+    idle(&mut subscription).await;
+    let handle = spawn_step(subscription);
+    settle().await;
+    assert_eq!(node.metrics.count(&MetricCall::ReplayQueued), 1);
+
+    revoke_the_session(&node);
+
+    let (_subscription, step) = joined(handle).await;
+    assert!(ended_revoked(&step));
+    assert_eq!(replay.calls(), Vec::<Cursor>::new());
+    assert_eq!(node.metrics.count(&MetricCall::ReplayDequeued), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kafka_page_read_that_never_answers_ends_at_once_when_revoked_and_frees_its_permit() {
+    let replay = GatedReplay::new();
+    let node = node(900, Arc::<GatedReplay>::clone(&replay), REPLAY);
+    let mut subscription = identified(&node, &["a"], Some(100));
+    idle(&mut subscription).await;
+    let handle = spawn_step(subscription);
+    settle().await;
+    assert_eq!(node.subscriptions.permits.available_permits(), 3);
+
+    revoke_the_session(&node);
+
+    let (_subscription, step) = joined(handle).await;
+    assert!(ended_revoked(&step));
+    assert_eq!(node.subscriptions.permits.available_permits(), 4);
+}
+
+/// A replay whose page read closes the session in its `poll` and then answers a batch.
+#[derive(Debug)]
+struct RevokesWhilePolled {
+    hub: Arc<Hub>,
+}
+
+struct PollRevokes {
+    hub: Arc<Hub>,
+    batch: Option<Batch>,
+}
+
+impl Future for PollRevokes {
+    type Output = Result<Batch, TopicError>;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Self::Output> {
+        self.hub.close_streams(
+            &Closure::new(
+                ClosureTarget::Session(PrincipalText::new("s".to_owned()).unwrap()),
+                SystemTime::UNIX_EPOCH,
+                Some(PolicyVersion::from_i64(2).unwrap()),
+            ),
+            CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+        );
+        Poll::Ready(Ok(self.batch.take().unwrap()))
+    }
+}
+
+#[async_trait]
+impl TopicReplay for RevokesWhilePolled {
+    async fn page(&self, from: Cursor) -> Result<Batch, TopicError> {
+        PollRevokes {
+            hub: Arc::clone(&self.hub),
+            batch: Some(page(
+                from.value().saturating_add(1)..=from.value().saturating_add(4),
+                from.value().saturating_add(4),
+            )),
+        }
+        .await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_returned_after_the_revocation_is_not_written() {
+    let node = node(900, Arc::new(StaticTopic::empty()), REPLAY);
+    let mut subscription = identified(&node, &["a"], Some(100));
+    subscription.replay = Arc::new(RevokesWhilePolled {
+        hub: Arc::clone(&node.hub),
+    });
+    idle(&mut subscription).await;
+
+    let step = step(&mut subscription).await;
+
+    assert!(ended_revoked(&step));
+    assert!(subscription.pending.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_the_tail_ends_at_once_when_revoked() {
+    let (node, _replay) = quiet_node(900);
+    let subscription = identified(&node, &["a"], Some(2_000));
+    let handle = spawn_step(subscription);
+    settle().await;
+
+    revoke_the_session(&node);
+
+    let (_subscription, step) = joined(handle).await;
+    assert!(ended_revoked(&step));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_queue_of_a_revoked_subscription_ends_it_instead_of_re_arming() {
+    let (node, _replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], None);
+    revoke_the_session(&node);
+
+    assert!(ended_revoked(&subscription.rearm()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_is_not_revoked_re_arms_after_its_queue_ended() {
+    let (node, _replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], None);
+
+    assert!(matches!(subscription.rearm(), Step::Idle));
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_time_subscribe_of_a_revoked_subscription_changes_nothing() {
+    let (node, _replay) = quiet_node(900);
+    let mut subscription = identified(&node, &["a"], None);
+    revoke_the_session(&node);
+
+    subscription.subscribe(names(&["b"])).unwrap();
+
+    assert_eq!(node.hub.type_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_subscriptions_use_the_clock_they_are_given_for_the_opening_instant() {
+    let (node, _replay) = quiet_node(900);
+    let clock =
+        test_support::clock::SettableClock::at(SystemTime::UNIX_EPOCH + Duration::from_secs(77));
+    let subscriptions = Subscriptions::new(
+        Arc::clone(&node.hub),
+        Arc::clone(&node.window),
+        Arc::new(StaticTopic::empty()),
+        node.tail.subscribe(),
+        REPLAY,
+    )
+    .with_clock(Arc::new(clock));
+
+    let _subscription = subscriptions
+        .open(SubscriptionRequest {
+            types: names(&["a"]),
+            cursor: None,
+            transport: Transport::Sse,
+            scope: Scope::default(),
+            identity: StreamIdentity::unknown(),
+        })
+        .unwrap();
+
+    assert_eq!(
+        node.hub.opened_at_of(0).unwrap(),
+        SystemTime::UNIX_EPOCH + Duration::from_secs(77)
+    );
 }
