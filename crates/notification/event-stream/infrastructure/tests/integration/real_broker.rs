@@ -369,7 +369,8 @@ async fn the_offset_at_a_time_whose_first_record_is_in_an_open_transaction_is_no
 
     assert_eq!(committed, Some(Cursor::new(0)));
     assert_eq!(in_the_transaction, None);
-    topic.abort_open_transaction(open).await;
+    topic.abort_open_transaction(&open).await;
+    drop(open);
     drop(probe);
     topic.delete().await;
     drop(topic);

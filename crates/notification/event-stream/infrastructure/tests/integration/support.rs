@@ -309,10 +309,9 @@ impl TestTopic {
     }
 
     /// Aborts and closes a transaction that [`Self::open_transaction`] left open.
-    pub(crate) async fn abort_open_transaction(&self, producer: TransactionalProducer) {
+    pub(crate) async fn abort_open_transaction(&self, producer: &TransactionalProducer) {
         bounded(producer.abort()).await.unwrap();
         bounded(producer.close()).await.unwrap();
-        drop(producer);
     }
 
     /// Waits until the end of partition 0 reaches `end`. Kafka answers a commit or an abort
