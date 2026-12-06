@@ -201,6 +201,7 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
 
     let mut stream = GraphqlSse::open(address, &resume(&owner, "0"), None).await;
     let missed = stream.blocks(3).await;
+    let signal = stream.blocks(1).await;
     topic.produce(&[scoped(4, &owner)]).await;
     let live = stream.blocks(1).await;
     let unknown = GraphqlSse::open(address, &resume(&owner, "n1.0000000000000000.1"), None)
@@ -231,6 +232,16 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
             .collect::<Vec<_>>(),
         [1, 2, 3]
     );
+    match &signal[0] {
+        Block::Next { result, .. } => {
+            let event = &result["data"]["events"];
+            assert_eq!(event["type"], "CatchUp");
+            assert_eq!(event["data"]["status"], "live");
+            assert_eq!(event["data"]["retentionGap"], false);
+            assert_eq!(key_of(&event["data"]["cursor"]), 3);
+        }
+        Block::Complete => panic!("{signal:?}"),
+    }
     assert_eq!(unknown.len(), 2, "{unknown:?}");
     match &unknown[0] {
         Block::Next { result, .. } => {

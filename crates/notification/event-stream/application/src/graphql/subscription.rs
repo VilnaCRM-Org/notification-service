@@ -171,7 +171,7 @@ impl StreamLink {
 /// An event of a subscribed type: the same object as a WebSocket frame.
 ///
 /// It holds the frame the hub shares, so its fields are read from the frame and not built per
-/// subscriber; the one other object is the `CatchUp` event of a store that is behind.
+/// subscriber; the one other object is the `CatchUp` event.
 #[derive(Debug, Clone)]
 pub struct EventObject(Source);
 
@@ -180,8 +180,8 @@ pub struct EventObject(Source);
 enum Source {
     /// The frame the hub shares.
     Frame(Arc<Frame>),
-    /// The `CatchUp` event of status `behind`: its id and its data.
-    Behind {
+    /// The `CatchUp` event of status `live` or `behind`: its id and its data.
+    CatchUp {
         id: String,
         data: async_graphql::Value,
     },
@@ -195,22 +195,22 @@ impl From<Arc<Frame>> for EventObject {
 
 impl Source {
     /// The `CatchUp` event of `signal`, whose id is `id`.
-    fn behind(signal: &Signal, id: String) -> Self {
-        Self::Behind {
+    fn catch_up(signal: &Signal, id: String) -> Self {
+        Self::CatchUp {
             id,
             data: signal.graphql_data(),
         }
     }
 }
 
-/// An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor` and a store that is behind, one event has the type `CatchUp` (never an event type) and the data `{"status":"behind","cursor":"..."}`: its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it.
+/// An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor`, one event has the type `CatchUp` (never an event type): after the missed notifications, with the data `{"status":"live","retentionGap":false,"cursor":"..."}` (`retentionGap` is true when a notification the client has not seen was removed), or, when the store is behind, with the data `{"status":"behind","cursor":"..."}`. Its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it.
 #[Object(name = "Event")]
 impl EventObject {
     /// Event id: the Kafka offset of the event plus one, in decimal; the cursor of a resume.
     async fn id(&self) -> &str {
         match &self.0 {
             Source::Frame(frame) => frame.id(),
-            Source::Behind { id, .. } => id,
+            Source::CatchUp { id, .. } => id,
         }
     }
 
@@ -219,7 +219,7 @@ impl EventObject {
     async fn event_type(&self) -> &str {
         match &self.0 {
             Source::Frame(frame) => frame.event_type().as_str(),
-            Source::Behind { .. } => EventType::SIGNAL,
+            Source::CatchUp { .. } => EventType::SIGNAL,
         }
     }
 
@@ -229,7 +229,7 @@ impl EventObject {
     async fn data(&self) -> EventData<'_> {
         EventData(match &self.0 {
             Source::Frame(frame) => frame.graphql_data(),
-            Source::Behind { data, .. } => data,
+            Source::CatchUp { data, .. } => data,
         })
     }
 }
@@ -361,28 +361,27 @@ struct LiveFeed {
 }
 
 impl LiveFeed {
-    /// The result of `item`, or `None` for the signal `live`, which GraphQL does not carry: the
-    /// event of a frame, the `CatchUp` event of a store that is behind, or the error result of an
-    /// unknown cursor, after which the transport writes `complete`.
-    fn result_of(&mut self, item: FeedItem) -> Option<async_graphql::Result<EventObject>> {
+    /// The result of `item`: the event of a frame, the `CatchUp` event of a signal that goes on
+    /// (`live` or `behind`), or the error result of an unknown cursor, after which the transport
+    /// writes `complete`.
+    fn result_of(&mut self, item: FeedItem) -> async_graphql::Result<EventObject> {
         match item {
             FeedItem::Frame(frame) => {
                 if frame.carries_id() {
                     self.link.delivered(frame.sequence());
                 }
                 self.written = Some(frame.sequence());
-                Some(Ok(EventObject::from(frame)))
-            }
-            FeedItem::Signal(Signal::Live { .. }) => None,
-            FeedItem::Signal(signal @ Signal::Behind { .. }) => {
-                let id = self
-                    .written
-                    .map_or_else(|| self.floor.value(), Sequence::value);
-                Some(Ok(EventObject(Source::behind(&signal, id.to_string()))))
+                Ok(EventObject::from(frame))
             }
             FeedItem::Signal(Signal::Reset) => {
                 self.link.complete_after_end();
-                Some(Err(coded(CURSOR_UNKNOWN_TEXT, "CURSOR_UNKNOWN")))
+                Err(coded(CURSOR_UNKNOWN_TEXT, "CURSOR_UNKNOWN"))
+            }
+            FeedItem::Signal(signal) => {
+                let id = self
+                    .written
+                    .map_or_else(|| self.floor.value(), Sequence::value);
+                Ok(EventObject(Source::catch_up(&signal, id.to_string())))
             }
         }
     }
@@ -416,9 +415,8 @@ async fn next_feed_event(
     loop {
         match live.feed.step().await {
             FeedStep::Item(item) => {
-                if let Some(result) = live.result_of(item) {
-                    return Some((result, live));
-                }
+                let result = live.result_of(item);
+                return Some((result, live));
             }
             FeedStep::Idle => consume_budget().await,
             FeedStep::End(_end) => {

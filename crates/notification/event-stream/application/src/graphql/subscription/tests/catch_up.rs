@@ -76,6 +76,7 @@ async fn the_missed_notifications_come_first_with_their_cursors_then_the_live_ev
     link.release();
     let first = next(&mut responses).await.unwrap();
     let second = next(&mut responses).await.unwrap();
+    let signal = next(&mut responses).await.unwrap();
     fixture.pass_scoped(1_001, "order.paid", Some("u1"), None);
     let live = next(&mut responses).await.unwrap();
 
@@ -84,6 +85,12 @@ async fn the_missed_notifications_come_first_with_their_cursors_then_the_live_ev
     assert_eq!(event_of(&first)["data"]["cursor"], cursor_of(2));
     assert_eq!(event_of(&second)["id"], "3");
     assert_eq!(event_of(&second)["data"]["cursor"], cursor_of(3));
+    assert_eq!(event_of(&signal)["type"], "CatchUp");
+    assert_eq!(event_of(&signal)["id"], "3");
+    assert_eq!(
+        event_of(&signal)["data"],
+        json!({"status": "live", "retentionGap": false, "cursor": cursor_of(3)})
+    );
     assert_eq!(event_of(&live)["id"], "1001");
     assert_eq!(event_of(&live)["data"]["cursor"], cursor_of(1_001));
     assert_eq!(link.take_delivered(), Some(sequence(1_001)));
@@ -153,6 +160,8 @@ async fn a_replay_that_cannot_read_kafka_ends_a_catch_up_stream_and_logs_replay_
     let mut responses = fixture.run(resume("0"), &link);
     assert!(quiet(&mut responses).await);
     link.release();
+    let live = next(&mut responses).await.unwrap();
+    assert_eq!(event_of(&live)["data"]["status"], "live");
     assert!(quiet(&mut responses).await);
     for id in 1_001..=1_300 {
         fixture.pass_scoped(id, "order.paid", Some("u1"), None);
@@ -238,16 +247,16 @@ async fn the_id_of_a_catch_up_event_is_the_id_of_the_last_event_written() {
         cursor: CatchUpCursor::origin(),
     };
 
-    let result = live.result_of(FeedItem::Signal(behind)).unwrap().unwrap();
+    let result = live.result_of(FeedItem::Signal(behind)).unwrap();
 
     assert!(matches!(
         &result.0,
-        Source::Behind { id, .. } if id == "9"
+        Source::CatchUp { id, .. } if id == "9"
     ));
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_signal_live_is_no_result() {
+async fn the_signal_live_is_a_catch_up_event_with_the_retention_gap_and_the_cursor() {
     let store = store_of([]);
     let fixture = catching(Some(&store));
     let link = StreamLink::new(None);
@@ -255,9 +264,37 @@ async fn the_signal_live_is_no_result() {
     assert!(quiet(&mut responses).await);
 
     link.release();
+    let live = next(&mut responses).await.unwrap();
 
-    assert!(quiet(&mut responses).await);
+    assert_eq!(event_of(&live)["type"], "CatchUp");
+    assert_eq!(event_of(&live)["id"], "0");
+    assert_eq!(
+        event_of(&live)["data"],
+        json!({"status": "live", "retentionGap": false, "cursor": "0"})
+    );
+    assert_eq!(link.take_delivered(), None);
     assert!(!link.completes());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_signal_live_carries_the_retention_gap_of_the_replay_and_the_id_of_the_last_event() {
+    let store = store_of(1..=2);
+    store.set_retention_gap(true);
+    let fixture = catching(Some(&store));
+    let link = StreamLink::new(None);
+    let mut responses = fixture.run(resume("0"), &link);
+    assert!(quiet(&mut responses).await);
+
+    link.release();
+    next(&mut responses).await.unwrap();
+    next(&mut responses).await.unwrap();
+    let live = next(&mut responses).await.unwrap();
+
+    assert_eq!(event_of(&live)["id"], "2");
+    assert_eq!(
+        event_of(&live)["data"],
+        json!({"status": "live", "retentionGap": true, "cursor": cursor_of(2)})
+    );
 }
 
 #[rstest]

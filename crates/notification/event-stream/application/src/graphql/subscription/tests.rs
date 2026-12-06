@@ -53,7 +53,7 @@ const MAX_COMPLEXITY: usize = 1_000;
 const EVENT_JSON: &str = r#"{"id":"0192f3a0-7b1c-7d2e-8f3a-4b5c6d7e8f90","type":"user.created","occurredAt":"2026-11-14T10:00:00Z","data":{"name":"x"}}"#;
 
 /// The `Event` type and the `JSON` scalar as the sorted SDL of FR-1 prints them.
-const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor` and a store that is behind, one event has the type `CatchUp` (never an event type) and the data `{\"status\":\"behind\",\"cursor\":\"...\"}`: its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it."
+const EVENT_SDL: &str = r#""An event of a subscribed type: the same object as a WebSocket frame. With a `notificationCursor`, one event has the type `CatchUp` (never an event type): after the missed notifications, with the data `{\"status\":\"live\",\"retentionGap\":false,\"cursor\":\"...\"}` (`retentionGap` is true when a notification the client has not seen was removed), or, when the store is behind, with the data `{\"status\":\"behind\",\"cursor\":\"...\"}`. Its `id` is the id of the last event written, the floor of the connection or `0`, and a client resumes with it only when it is the id of an event written before it."
 type Event {
   "The event object the producer wrote: envelope id, type, occurredAt and data."
   data: JSON!
