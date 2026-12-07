@@ -22,6 +22,7 @@ jiff.workspace = true
 krafka.workspace = true
 serde_json.workspace = true
 service.workspace = true
+shared-domain.workspace = true
 test-support.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
