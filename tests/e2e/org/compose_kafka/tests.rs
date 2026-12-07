@@ -325,7 +325,13 @@ fn a_token_has_three_parts_for_each_principal_and_writes_no_file() {
     let dir = run_dir("token");
     assert!(run(&dir, false, &["init"]).status.success());
     let before = names(&dir);
-    for principal in ["user-a", "user-b", "org-admin", "org-nobody"] {
+    for principal in [
+        "user-a",
+        "user-b",
+        "org-admin",
+        "org-operator",
+        "org-nobody",
+    ] {
         let output = run(&dir, false, &["token", principal]);
         assert!(output.status.success(), "{principal}");
         let token = String::from_utf8(output.stdout).expect("text");

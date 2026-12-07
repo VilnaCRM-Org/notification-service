@@ -10,7 +10,7 @@
 #          half, the gateway's JWT_PUBLIC_KEYS_FILE), kafka-password (the SCRAM password of the run, mode 0600) and
 #          principals.env (the user ids of user A and user B, fixed for the run). It signs no token.
 #   token  prints one RS256 token of a principal on standard output and writes no file. The principals are user-a
-#          and user-b (ROLE_USER, a user id of principals.env as the subject), org-admin and org-nobody (ROLE_SERVICE,
+#          and user-b (ROLE_USER, a user id of principals.env as the subject), org-admin, org-operator and org-nobody (ROLE_SERVICE,
 #          the name as the subject). The claims are iss, aud, sub, sid, jti, roles, iat, nbf and an exp ten minutes
 #          after iat, below the 900 s that the gateway accepts. Under CI it prints `::add-mask::<token>` on standard
 #          error, so that the token is masked in the log of the job.
@@ -21,7 +21,7 @@ set -euo pipefail
 lifetime=600 # seconds; the gateway refuses more than 900
 
 usage() {
-  echo "usage: scripts/e2e-org-credentials.sh init | token user-a|user-b|org-admin|org-nobody" >&2
+  echo "usage: scripts/e2e-org-credentials.sh init | token user-a|user-b|org-admin|org-operator|org-nobody" >&2
 }
 
 fail() {
@@ -74,7 +74,7 @@ principal_of() {
         printf '%s ROLE_USER' "${ORG_E2E_USER_B_ID}"
       fi
       ;;
-    org-admin | org-nobody) printf '%s ROLE_SERVICE' "$1" ;;
+    org-admin | org-operator | org-nobody) printf '%s ROLE_SERVICE' "$1" ;;
     *)
       usage
       exit 2

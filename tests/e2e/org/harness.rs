@@ -26,6 +26,9 @@ mod contract;
 #[cfg(test)]
 mod gateway_seed;
 #[cfg(test)]
+#[path = "gateway_seed/tests.rs"]
+mod gateway_seed_tests;
+#[cfg(test)]
 mod pending;
 #[cfg(test)]
 mod pins;

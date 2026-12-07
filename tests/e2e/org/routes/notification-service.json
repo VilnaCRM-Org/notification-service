@@ -1,0 +1,183 @@
+{
+  "routes": [
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/events/stream",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "streaming": true,
+      "idleTimeoutMs": 60000,
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/events/ws",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "streaming": true,
+      "idleTimeoutMs": 60000,
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/graphql",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "graphql": true,
+      "streaming": true,
+      "idleTimeoutMs": 60000,
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["POST"],
+      "pathPattern": "/api/graphql",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "graphql": true,
+      "streaming": true,
+      "idleTimeoutMs": 60000,
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/event-types",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/events/status",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/notifications/status",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/notifications",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/notifications/state",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/notifications/unread-count",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["PUT"],
+      "pathPattern": "/api/notifications/{id}/read",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["PUT"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["POST"],
+      "pathPattern": "/api/notifications/mark-all-read",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    },
+    {
+      "methods": ["DELETE"],
+      "pathPattern": "/api/notifications/{id}",
+      "service": "notification",
+      "upstreamId": "UPSTREAM",
+      "cors": {
+        "origins": ["https://crm.example.test"],
+        "methods": ["DELETE"],
+        "headers": ["Accept", "Content-Type", "Last-Event-ID", "If-None-Match"],
+        "allowCredentials": false,
+        "maxAgeSeconds": 600
+      }
+    }
+  ]
+}

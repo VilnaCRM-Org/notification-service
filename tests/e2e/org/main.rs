@@ -14,8 +14,6 @@ mod compose_service;
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
-mod gateway_seed;
-#[cfg(test)]
 mod pending;
 #[cfg(test)]
 mod pins;
@@ -23,10 +21,6 @@ mod pins;
 mod producer;
 #[cfg(test)]
 mod report;
-#[cfg(test)]
-mod run_dir;
-#[cfg(test)]
-mod stack;
 #[cfg(test)]
 mod steps;
 #[cfg(test)]
