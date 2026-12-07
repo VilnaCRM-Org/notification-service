@@ -385,3 +385,11 @@ fn the_kafka_adapters_name_the_readers_of_the_iam_topic_and_connect_to_nothing()
     assert!(format!("{adapters:?}").contains("KafkaProbe"));
     assert!(format!("{:?}", adapters.tails).contains("iam.events.v1"));
 }
+
+#[test]
+fn the_background_is_debug_printed_by_its_name_without_its_ports() {
+    let rig = rig();
+    let background = rig.wired(&config(true)).background.unwrap();
+
+    assert_eq!(format!("{background:?}"), "IamBackground { .. }");
+}
