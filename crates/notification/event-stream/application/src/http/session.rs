@@ -144,6 +144,7 @@ impl Session {
             EndReason::HubClosed => close_code::AWAY,
             EndReason::TopicFailed => close_code::ERROR,
             EndReason::CatchUpReset => close_code::NORMAL,
+            EndReason::Revoked => close_code::POLICY,
         };
         Message::Close(Some(CloseFrame {
             code,

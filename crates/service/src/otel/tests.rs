@@ -45,7 +45,8 @@ impl Node {
         let layer = tracing_opentelemetry::layer()
             .with_tracer(tracer)
             .with_filter(filter_fn(is_exported));
-        let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let guard =
+            test_support::log::install_subscriber(tracing_subscriber::registry().with(layer));
         Self {
             exporter,
             tracing,
@@ -333,7 +334,7 @@ fn a_shutdown_reports_the_export_that_failed() {
     let layer = tracing_opentelemetry::layer()
         .with_tracer(tracer)
         .with_filter(filter_fn(is_exported));
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    let _guard = test_support::log::install_subscriber(tracing_subscriber::registry().with(layer));
     drop(tracing::info_span!(target: "service::http::trace", "http.request"));
 
     assert!(tracing.shutdown().is_err());

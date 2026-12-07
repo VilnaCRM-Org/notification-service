@@ -18,12 +18,13 @@
 //! events of another user or project.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
 use std::iter;
 use std::sync::Arc;
 
 use event_stream_domain::{
     Batch, Cursor, EventType, NoMetrics, PageLimit, ReadOperation, Scope, Sequence, StoredEvent,
-    StreamMetrics, TopicError, TopicRecord, TopicReplay, Transport,
+    StreamIdentity, StreamMetrics, TopicError, TopicRecord, TopicReplay, Transport,
 };
 use shared_domain::error_chain;
 use tokio::sync::{Semaphore, watch};
@@ -31,7 +32,7 @@ use tokio::task::coop::consume_budget;
 
 use crate::envelope::parse_event;
 use crate::http::frame::Frame;
-use crate::http::hub::{Hub, HubError, Subscriber};
+use crate::http::hub::{Hub, HubError, RevocationSignal, Revoked, Subscriber};
 use crate::tail::TailState;
 use crate::window::{Interest, Window, WindowRead};
 
@@ -47,6 +48,9 @@ pub struct SubscriptionRequest {
     /// The user id and the project id of the subscription; an event is delivered when its scope
     /// reaches this one ([`Scope::reaches`]).
     pub scope: Scope,
+    /// Who the stream belongs to, as the gateway stated; [`StreamIdentity::unknown`] when it
+    /// stated nothing.
+    pub identity: StreamIdentity,
 }
 
 /// The bounds of the replays of this node.
@@ -110,13 +114,17 @@ impl Subscriptions {
     ///
     /// The refusal of the hub: `Closed`, `NotReady` or `AtCapacity`.
     pub fn open(&self, request: SubscriptionRequest) -> Result<Subscription, HubError> {
-        let subscriber = self.hub.register(&request.types, &request.scope)?;
+        let subscriber = self
+            .hub
+            .register(&request.types, &request.scope, request.identity)?;
+        let signal = subscriber.signal();
         let position = subscriber.position();
         let (floor, target) = request
             .cursor
             .map_or((position, Some(position)), |cursor| (cursor, None));
         Ok(Subscription {
             subscriber,
+            signal,
             window: Arc::clone(&self.window),
             replay: Arc::clone(&self.replay),
             tail: self.tail.clone(),
@@ -150,6 +158,9 @@ pub enum EndReason {
     /// The notification cursor of a catch-up was unknown: its signal was written and the stream
     /// ends normally.
     CatchUpReset,
+    /// IAM revoked the session or the user's access: the stream ends without a final frame and the
+    /// client reconnects through the gateway.
+    Revoked,
 }
 
 /// What one [`Subscription::step`] did.
@@ -239,6 +250,8 @@ impl Drop for Queued {
 #[derive(Debug)]
 pub struct Subscription {
     subscriber: Subscriber,
+    /// The revocation signal of the connection, read without the registry mutex.
+    signal: Arc<RevocationSignal>,
     window: Arc<Window>,
     replay: Arc<dyn TopicReplay>,
     tail: watch::Receiver<TailState>,
@@ -293,6 +306,9 @@ impl Subscription {
     }
 
     async fn step_with(&mut self, kafka: KafkaRead) -> Step {
+        if self.check_revoked() {
+            return Step::End(EndReason::Revoked);
+        }
         if let Some(event) = self.pending.pop_front() {
             return self.drain(event);
         }
@@ -322,6 +338,9 @@ impl Subscription {
     /// read; the next [`Self::step`] then waits, re-arms or reads. A transport calls it after a
     /// frame to write the frames that are already queued in the same write.
     pub fn try_next(&mut self) -> Option<Arc<Frame>> {
+        if self.check_revoked() {
+            return None;
+        }
         loop {
             let step = if let Some(event) = self.pending.pop_front() {
                 self.drain(event)
@@ -335,6 +354,28 @@ impl Subscription {
                 return Some(frame);
             }
         }
+    }
+
+    /// True when the connection was revoked; the first time it is seen the rest of the page and
+    /// the queued frames are dropped, so no frame is written after the revocation.
+    pub(crate) fn check_revoked(&mut self) -> bool {
+        if !self.signal.is_revoked() {
+            return false;
+        }
+        self.pending = VecDeque::new();
+        self.subscriber.discard_queue();
+        true
+    }
+
+    /// Runs `await_` unless the connection is revoked (see [`RevocationSignal::race`]).
+    pub(crate) async fn race<T, F: Future<Output = T>>(&self, await_: F) -> Result<T, Revoked> {
+        self.signal.race(await_).await
+    }
+
+    /// The end of a step that found the connection revoked.
+    fn revoked_end(&mut self) -> Step {
+        self.check_revoked();
+        Step::End(EndReason::Revoked)
     }
 
     /// True when the next step reads Kafka: a permit wait and one page read. When it is false the
@@ -510,13 +551,16 @@ impl Subscription {
         let since = *self
             .ahead_since
             .get_or_insert_with(|| tail.borrow().observations);
-        let observed = self
-            .tail
-            .wait_for(|state| state.observations >= since.saturating_add(2))
-            .await
-            .map(|state| state.end);
-        let Ok(end) = observed else {
-            return Step::End(EndReason::HubClosed);
+        let wait = async {
+            self.tail
+                .wait_for(|state| state.observations >= since.saturating_add(2))
+                .await
+                .map(|state| state.end)
+        };
+        let end = match self.signal.race(wait).await {
+            Ok(Ok(end)) => end,
+            Ok(Err(_closed)) => return Step::End(EndReason::HubClosed),
+            Err(Revoked) => return self.revoked_end(),
         };
         self.floor = end.map_or(self.floor, |end| self.floor.min(end));
         self.ahead_since = None;
@@ -573,24 +617,38 @@ impl Subscription {
     /// Reads one Kafka page from the floor under a permit, granted in arrival order and held to
     /// the end of the read.
     async fn kafka_page(&mut self, target: Cursor) -> Step {
-        let queued = Queued::enter(&self.connection.metrics);
-        let permit = Arc::clone(&self.permits).acquire_owned().await;
-        drop(queued);
-        if permit.is_err() || self.subscriber.hub_closed() {
-            return Step::End(EndReason::HubClosed);
-        }
-        let answer = self.replay.page(self.floor).await;
-        drop(permit);
-        match answer {
-            Ok(batch) => self.take_batch(batch, target),
-            Err(TopicError::BelowEarliest { earliest }) => self.skip_to(earliest),
-            Err(error @ TopicError::Unavailable(_)) => {
+        match self.read_page().await {
+            Ok(Ok(batch)) => self.take_batch(batch, target),
+            Ok(Err(TopicError::BelowEarliest { earliest })) => self.skip_to(earliest),
+            Ok(Err(error @ TopicError::Unavailable(_))) => {
                 self.connection
                     .metrics
                     .kafka_read_failed(ReadOperation::Replay);
                 self.fail(&error)
             }
+            Err(EndReason::Revoked) => self.revoked_end(),
+            Err(reason) => Step::End(reason),
         }
+    }
+
+    /// The permit wait and the page read, each through the revocation signal; the reason the
+    /// stream ends for when either did not complete.
+    async fn read_page(&self) -> Result<Result<Batch, TopicError>, EndReason> {
+        let queued = Queued::enter(&self.connection.metrics);
+        let permit = self
+            .signal
+            .race(Arc::clone(&self.permits).acquire_owned())
+            .await;
+        drop(queued);
+        let permit = permit
+            .map_err(|_revoked| EndReason::Revoked)?
+            .map_err(|_closed| EndReason::HubClosed)?;
+        if self.subscriber.hub_closed() {
+            return Err(EndReason::HubClosed);
+        }
+        let answer = self.signal.race(self.replay.page(self.floor)).await;
+        drop(permit);
+        answer.map_err(|_revoked| EndReason::Revoked)
     }
 
     /// Keeps the wanted events of the page and moves the floor to the end of the page, never
@@ -656,9 +714,10 @@ impl Subscription {
     /// written when wanted. An ended queue re-arms the subscriber at the hub position and starts
     /// the catch-up (FR-24).
     async fn live(&mut self) -> Step {
-        match self.subscriber.recv().await {
-            Some(frame) => self.take_frame(frame),
-            None => self.rearm(),
+        match self.signal.race(self.subscriber.recv()).await {
+            Ok(Some(frame)) => self.take_frame(frame),
+            Ok(None) => self.rearm(),
+            Err(Revoked) => self.revoked_end(),
         }
     }
 
@@ -681,6 +740,7 @@ impl Subscription {
                 self.target = None;
                 Step::Idle
             }
+            Err(HubError::Revoked) => self.revoked_end(),
             Err(_closed) => Step::End(EndReason::HubClosed),
         }
     }

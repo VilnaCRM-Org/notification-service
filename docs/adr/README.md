@@ -16,7 +16,7 @@ These records explain why the structure of the service is what it is. Each one h
 | [0010](0010-workflow-layout.md) | Workflow layout | DD-08, DD-13 |
 | [0011](0011-release-flow.md) | Release flow | DD-11, DD-12 |
 | [0012](0012-container-images.md) | Container images | DD-19, DD-20 |
-| [0013](0013-every-node-reads-kafka-directly.md) | Every node reads Kafka directly (amended by [0030](0030-notification-history-is-stored-in-valkey-cluster.md)) | D1, FR-17, FR-22, NFR-12 |
+| [0013](0013-every-node-reads-kafka-directly.md) | Every node reads Kafka directly (amended by [0030](0030-notification-history-is-stored-in-valkey-cluster.md) and [0032](0032-streams-are-closed-on-iam-revocation-events.md), which adds a second topic, `iam.events.v1`) | D1, FR-17, FR-22, NFR-12 |
 | [0014](0014-no-election-lock-or-link-between-nodes.md) | No election, no lock, no link between nodes (amended by [0030](0030-notification-history-is-stored-in-valkey-cluster.md)) | D1, FR-22, NFR-7 |
 | [0015](0015-one-topic-one-partition.md) | One topic, one partition | D2, D3, FR-12, FR-15, FR-17 |
 | [0016](0016-krafka-pinned-behind-a-port.md) | krafka pinned behind a port, rdkafka as the alternative | D9, FR-30, NFR-19 |
@@ -28,13 +28,14 @@ These records explain why the structure of the service is what it is. Each one h
 | [0022](0022-every-route-in-the-openapi-document.md) | Every route in the OpenAPI document | maintainer decisions of 2026-11-17 and M5 of 2026-11-21, FR-26 to FR-29, NFR-13, NFR-16, NFR-17, NFR-20 |
 | [0023](0023-sqs-is-removed.md) | SQS is removed | owner decision of 2026-11-22, D11 reversed, FR-29 |
 | [0024](0024-producer-contract-and-event-type-registry.md) | Producer contract and event type registry | issue #22, scope design shared with issue #16 |
-| [0025](0025-scoped-subscriptions.md) | Scoped subscriptions (amends [0021](0021-graphql-subscriptions-over-server-sent-events.md); amended by [0031](0031-notification-catch-up-uses-an-arrival-cursor.md)) | issue #16, owner decisions on gateway authorization |
+| [0025](0025-scoped-subscriptions.md) | Scoped subscriptions (amends [0021](0021-graphql-subscriptions-over-server-sent-events.md); amended by [0031](0031-notification-catch-up-uses-an-arrival-cursor.md) and [0032](0032-streams-are-closed-on-iam-revocation-events.md), which reads the gateway's principal headers) | issue #16, owner decisions on gateway authorization |
 | [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md) | The Kafka CA file is read at every connection | issue 19 |
 | [0027](0027-metrics-tracing-and-alerts-as-code.md) | Metrics, tracing and alerts as code | issue 21 |
 | [0028](0028-the-service-is-deployed-with-a-helm-chart.md) | The service is deployed with a Helm chart | issue 27 |
 | [0029](0029-multi-partition-design-and-trigger.md) | The partition guard, and the design for more than one partition (amends [0019](0019-readiness-follows-the-freshness-of-the-tail.md)) | issue #23 |
 | [0030](0030-notification-history-is-stored-in-valkey-cluster.md) | The notification history is stored in a Valkey Cluster (amended by [0031](0031-notification-catch-up-uses-an-arrival-cursor.md); supersedes [0020](0020-postgresql-is-removed.md) for the history; amends [0013](0013-every-node-reads-kafka-directly.md), [0014](0014-no-election-lock-or-link-between-nodes.md) and [0021](0021-graphql-subscriptions-over-server-sent-events.md)) | issue #17, owner decisions of 2026-12-02, D1, D2, D8, D12, D14, D17, D18, D20, D21, D22, FR-13, FR-14, FR-17, NFR-1 |
 | [0031](0031-notification-catch-up-uses-an-arrival-cursor.md) | Notification catch-up uses an arrival cursor (amends [0025](0025-scoped-subscriptions.md) and [0030](0030-notification-history-is-stored-in-valkey-cluster.md)) | issue #18, D1, D2, D4, D7, D8, D9, D12 |
-| [0033](0033-org-wide-end-to-end-suite.md) | The org-wide end-to-end suite (builds on [0025](0025-scoped-subscriptions.md) and [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md); 0032 is reserved for issue #24, PR #57) | issue #25, D1 to D27 |
+| [0032](0032-streams-are-closed-on-iam-revocation-events.md) | Streams are closed on IAM revocation events (amends [0013](0013-every-node-reads-kafka-directly.md) and [0025](0025-scoped-subscriptions.md)) | issue #24, D1 to D10 |
+| [0033](0033-org-wide-end-to-end-suite.md) | The org-wide end-to-end suite (builds on [0025](0025-scoped-subscriptions.md) and [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md)) | issue #25, D1 to D27 |
 
 A service keeps its own records in this directory next to the twelve of the template, as this one does from 0013 on. To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above. A superseded record stays as history: its title and first line name the record that replaces it. An amended record is not rewritten either: the record that amends it names the changed sentence, and the table above marks the amended record.

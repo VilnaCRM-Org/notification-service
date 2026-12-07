@@ -4,7 +4,8 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use test_support::clock::FixedClock;
 
 use async_graphql::registry::Registry;
 use async_graphql::{
@@ -13,7 +14,7 @@ use async_graphql::{
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{
-    Cursor, Offset, Sequence, StoredEvent, TopicError, TopicRecord, TopicReplay,
+    Cursor, NoIamMetrics, Offset, Sequence, StoredEvent, TopicError, TopicRecord, TopicReplay,
 };
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -271,6 +272,7 @@ async fn every_object_of_a_frame_resolves_the_one_shared_value() {
 }
 
 mod catch_up;
+mod identity;
 
 // ---- the Event type in a schema ----
 
@@ -374,7 +376,7 @@ async fn data_costs_501_of_the_complexity_limit(#[case] ids: usize, #[case] last
 /// carries no description of its own here: the merged root of the composition root names it.
 const SUBSCRIPTION_SDL: &str = r#"
 type EventStreamSubscription {
-  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the live part starts after the replay boundary: the events at or below it that the history does not keep are not replayed, so a client that needs them subscribes without notificationCursor; the id is a floor of the live events only while the stream is behind, and when it is above the replay boundary the live events between the boundary and the id may repeat, which the envelope id removes; the id 0 sets no floor); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor."
+  "Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the live part starts after the replay boundary: the events at or below it that the history does not keep are not replayed, so a client that needs them subscribes without notificationCursor; the id is a floor of the live events only while the stream is behind, and when it is above the replay boundary the live events between the boundary and the id may repeat, which the envelope id removes; the id 0 sets no floor); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor. The stream ends when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them); the client then reconnects with a fresh token."
   events(lastEventId: String, notificationCursor: String, projectId: String, types: [String!]!, userId: String): Event!
 }
 "#;
@@ -603,6 +605,7 @@ fn state_of(
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 
@@ -758,6 +761,7 @@ fn record(id: u64, event_type: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(id.saturating_sub(1)),
         value: Some(envelope(id, event_type).into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -1246,7 +1250,7 @@ async fn a_hundred_distinct_names_with_repeats_open_one_subscriber() {
 
 /// A hub that was never started, so it has no position; its window and tail go with it.
 fn unstarted(settings: HubSettings, closed: bool) -> (Arc<Hub>, StreamSchema) {
-    let hub = Hub::new(settings);
+    let hub = Hub::new(settings, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     if closed {
         hub.close();
     }

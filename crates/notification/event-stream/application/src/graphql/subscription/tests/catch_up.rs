@@ -523,3 +523,41 @@ async fn the_behind_data_and_the_error_are_the_texts_of_the_other_transports() {
         "The cursor does not belong to this user or is no longer valid; list the notifications from scratch."
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_catch_up_subscription_ends_without_another_result_and_without_complete() {
+    use event_stream_domain::{CloseWindow, Closure, ClosureTarget, PolicyVersion, PrincipalText};
+
+    use crate::http::hub::StreamCloser as _;
+    use crate::http::identity::IamHeaders;
+
+    let store = store_of(1..=2);
+    let fixture = catching(Some(&store));
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-iam-session", header("sid-1"));
+    headers.insert("x-iam-policy-version", header("5"));
+    let link = StreamLink::with_iam_headers(None, IamHeaders::of(&headers));
+    let mut responses = fixture.run(resume("0"), &link);
+    assert!(quiet(&mut responses).await);
+    link.release();
+    let first = next(&mut responses).await.unwrap();
+    let second = next(&mut responses).await.unwrap();
+    let signal = next(&mut responses).await.unwrap();
+
+    let ended = fixture.node.hub.close_streams(
+        &Closure::new(
+            ClosureTarget::Session(PrincipalText::new("sid-1".to_owned()).unwrap()),
+            SystemTime::UNIX_EPOCH,
+            Some(PolicyVersion::from_i64(6).unwrap()),
+        ),
+        CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    );
+    fixture.pass_scoped(1_001, "order.paid", Some("u1"), None);
+
+    assert_eq!(event_of(&first)["id"], "1");
+    assert_eq!(event_of(&second)["id"], "2");
+    assert_eq!(event_of(&signal)["type"], "CatchUp");
+    assert_eq!(ended, 1);
+    assert_eq!(next(&mut responses).await, None);
+    assert!(!link.completes());
+}

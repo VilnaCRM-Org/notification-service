@@ -1,6 +1,7 @@
 use std::error::Error as _;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 
@@ -46,6 +47,7 @@ fn batch_from(position: Cursor) -> Result<Batch, TopicError> {
         records: vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            timestamp: SystemTime::UNIX_EPOCH,
             traceparent: None,
         }],
         next: WATERMARKS.end,
@@ -60,6 +62,10 @@ impl TopicProbe for OneRecord {
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
         Ok(WATERMARKS)
+    }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        Ok((time <= SystemTime::UNIX_EPOCH).then_some(Cursor::new(4)))
     }
 }
 
@@ -88,6 +94,10 @@ fn the_probe_is_used_as_a_shared_trait_object() {
 
     assert_eq!(block_on(probe.partition_count()).unwrap(), Some(1));
     assert_eq!(block_on(probe.watermarks()).unwrap(), WATERMARKS);
+    assert_eq!(
+        block_on(probe.offset_at(SystemTime::UNIX_EPOCH)).unwrap(),
+        Some(Cursor::new(4))
+    );
 }
 
 #[test]
@@ -116,6 +126,7 @@ fn the_replay_is_used_as_a_shared_trait_object() {
         vec![TopicRecord {
             offset: Offset::new(4),
             value: Some(b"{}".to_vec()),
+            timestamp: SystemTime::UNIX_EPOCH,
             traceparent: None,
         }]
     );
@@ -228,6 +239,7 @@ fn a_record_may_have_no_value() {
     let record = TopicRecord {
         offset: Offset::new(0),
         value: None,
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     };
 

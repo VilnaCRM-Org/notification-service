@@ -36,6 +36,7 @@ use tokio::task::coop::consume_budget;
 use tokio::time::{sleep, timeout};
 
 use crate::http::frame::Frame;
+use crate::http::hub::Revoked;
 use crate::http::subscription::{EndReason, Step, Subscription};
 use crate::settings::StoreWait;
 
@@ -346,6 +347,9 @@ impl CatchUpFeed {
 
     /// One step: the queued items first, then the work of the phase.
     pub async fn step(&mut self) -> FeedStep {
+        if self.revoked() {
+            return FeedStep::End(FeedEnd::Subscription(EndReason::Revoked));
+        }
         if let Some(item) = self.queued() {
             return FeedStep::Item(item);
         }
@@ -377,6 +381,9 @@ impl CatchUpFeed {
     /// One step that never reads the store or Kafka, for a turn that inbound frames may cancel:
     /// the queued items, then a live step of the subscription (see `Subscription::step_live`).
     pub async fn live_step(&mut self) -> FeedStep {
+        if self.revoked() {
+            return FeedStep::End(FeedEnd::Subscription(EndReason::Revoked));
+        }
         if let Some(item) = self.queued() {
             return FeedStep::Item(item);
         }
@@ -393,6 +400,9 @@ impl CatchUpFeed {
 
     /// The next item that is ready without awaiting anything, or `None`.
     pub fn try_next(&mut self) -> Option<FeedItem> {
+        if self.revoked() {
+            return None;
+        }
         if let Some(item) = self.queued() {
             return Some(item);
         }
@@ -401,6 +411,17 @@ impl CatchUpFeed {
         }
         let frame = self.subscription.try_next()?;
         Some(FeedItem::Frame(self.decorate(frame)))
+    }
+
+    /// True when the connection was revoked: the subscription dropped its page and its queue, and
+    /// the feed drops its own, so nothing queued is written after the revocation.
+    fn revoked(&mut self) -> bool {
+        let revoked = self.subscription.check_revoked();
+        if revoked {
+            self.queue.clear();
+            self.phase = Phase::Done(FeedEnd::Subscription(EndReason::Revoked));
+        }
+        revoked
     }
 
     /// The next queued item: a replayed notification is encoded now, for the view of the
@@ -437,9 +458,10 @@ impl CatchUpFeed {
     /// Phases 1 and 2: waits for the store, then replays or goes on behind; the phase to go on in.
     async fn start(&mut self) -> Phase {
         let position = self.subscription.position();
-        let mark = match self.wait_for_store(position).await {
-            Ok(mark) => mark,
-            Err(NotificationsError::Unavailable) => return self.finish(FeedEnd::Unavailable),
+        let mark = match self.subscription.race(self.wait_for_store(position)).await {
+            Ok(Ok(mark)) => mark,
+            Ok(Err(NotificationsError::Unavailable)) => return self.finish(FeedEnd::Unavailable),
+            Err(Revoked) => return self.finish(FeedEnd::Subscription(EndReason::Revoked)),
         };
         let bound = mark.map(|mark| mark.min(position));
         match bound {
@@ -477,14 +499,15 @@ impl CatchUpFeed {
             cursor: self.walk.after.clone(),
             limit: ReplayRequest::MAX_LIMIT,
         };
-        match self.store.replay(request).await {
-            Err(NotificationsError::Unavailable) => self.finish(FeedEnd::Unavailable),
-            Ok(Replay::Unknown) => {
+        match self.subscription.race(self.store.replay(request)).await {
+            Err(Revoked) => self.finish(FeedEnd::Subscription(EndReason::Revoked)),
+            Ok(Err(NotificationsError::Unavailable)) => self.finish(FeedEnd::Unavailable),
+            Ok(Ok(Replay::Unknown)) => {
                 self.queue
                     .push_back(Queued::Item(FeedItem::Signal(Signal::Reset)));
                 self.finish(FeedEnd::Reset)
             }
-            Ok(Replay::Page(page)) => self.write_page(page),
+            Ok(Ok(Replay::Page(page))) => self.write_page(page),
         }
     }
 

@@ -1,12 +1,14 @@
 //! Tests of the envelope parser: the event object of FR-18 and the reject reasons of FR-19.
 
+use std::time::{Duration, UNIX_EPOCH};
+
 use event_stream_domain::{EventType, Offset, Scope, ScopeId, Sequence, StoredEvent};
 use rstest::rstest;
 use serde::Serialize;
 use serde::de::Expected;
 use uuid::Uuid;
 
-use super::{EnvelopeVisitor, RejectReason, parse_event};
+use super::{EnvelopeVisitor, RejectReason, check_members, occurred_at_time, parse_event};
 
 const MAX_BYTES: usize = 65_536;
 const ID: &str = "8F14E45F-CEEA-467F-A8F4-3D1B5C4E1A2B";
@@ -502,4 +504,73 @@ fn member_names_of_the_scope_are_case_sensitive() {
     let event = parse(&scoped(r#""userid":"a b","PROJECTID":5"#)).unwrap();
 
     assert_eq!(event.scope, Scope::default());
+}
+
+#[test]
+fn the_shared_member_checks_return_the_id_and_the_type_and_name_the_first_broken_rule() {
+    let (id, event_type) = check_members(ID, TYPE.to_owned(), AT).unwrap();
+
+    assert_eq!(id, Uuid::try_parse(LOWER_ID).unwrap());
+    assert_eq!(event_type.as_str(), TYPE);
+    assert_eq!(
+        check_members("x", "Bad".to_owned(), "x").unwrap_err(),
+        RejectReason::Id
+    );
+    assert_eq!(
+        check_members(ID, "Bad".to_owned(), "x").unwrap_err(),
+        RejectReason::Type
+    );
+    assert_eq!(
+        check_members(ID, TYPE.to_owned(), "x").unwrap_err(),
+        RejectReason::OccurredAt
+    );
+}
+
+#[rstest]
+#[case::epoch("1970-01-01T00:00:00Z", 0, 0)]
+#[case::offset_suffix("1970-01-01T00:00:01+00:00", 1, 0)]
+#[case::end_of_first_day("1970-01-01T23:59:59Z", 86_399, 0)]
+#[case::second_day("1970-01-02T00:00:00Z", 86_400, 0)]
+#[case::february("1970-02-01T00:00:00Z", 2_678_400, 0)]
+#[case::first_leap_day("1972-02-29T00:00:00Z", 68_169_600, 0)]
+#[case::after_a_leap_year("1973-01-01T00:00:00Z", 94_694_400, 0)]
+#[case::not_leap_century("2100-03-01T00:00:00Z", 4_107_542_400, 0)]
+#[case::leap_century("2000-03-01T00:00:00Z", 951_868_800, 0)]
+#[case::recent("2026-11-14T10:00:00Z", 1_794_650_400, 0)]
+#[case::time_of_day("2026-11-14T10:20:30Z", 1_794_651_630, 0)]
+#[case::leap_second("1970-01-01T00:00:60Z", 60, 0)]
+#[case::millis("1970-01-01T00:00:01.5Z", 1, 500_000_000)]
+#[case::micros("1970-01-01T00:00:01.000001Z", 1, 1_000)]
+#[case::nine_digits("1970-01-01T00:00:01.123456789+00:00", 1, 123_456_789)]
+#[case::cut_after_nine_digits("1970-01-01T00:00:01.1234567891Z", 1, 123_456_789)]
+#[case::one_digit("1970-01-01T00:00:00.9Z", 0, 900_000_000)]
+fn occurred_at_time_reads_the_instant_to_the_nanosecond(
+    #[case] text: &str,
+    #[case] seconds: u64,
+    #[case] nanos: u32,
+) {
+    assert_eq!(
+        occurred_at_time(text),
+        UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
+    );
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::not_a_time("yesterday")]
+#[case::local_offset("2026-11-14T10:00:00+01:00")]
+#[case::no_suffix("2026-11-14T10:00:00")]
+#[case::before_the_epoch("1969-12-31T23:59:59Z")]
+#[case::no_such_day("2026-02-30T10:00:00Z")]
+#[case::dot_without_digits("2026-11-14T10:00:00.Z")]
+fn occurred_at_time_is_none_for_a_text_that_is_not_a_utc_time(#[case] text: &str) {
+    assert_eq!(occurred_at_time(text), None);
+}
+
+#[test]
+fn occurred_at_time_reads_the_last_year_of_the_calendar() {
+    assert_eq!(
+        occurred_at_time("9999-12-31T23:59:59Z"),
+        UNIX_EPOCH.checked_add(Duration::from_secs(253_402_300_799))
+    );
 }

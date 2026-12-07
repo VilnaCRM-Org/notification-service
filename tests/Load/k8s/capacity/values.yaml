@@ -18,6 +18,10 @@ kafka:
   sasl:
     username: notification-service
     existingSecret: notification-service
+# The IAM topic iam.events.v1 belongs to the IAM cluster and is not created here (deploy/strimzi/kafkatopic.yaml holds
+# the topic of the events only), so the tail is off in the capacity run; the cost of the second tail is measured by the smoke load run on compose (story 5.3), and the kind smoke test (scripts/ci/helm-smoke.sh) runs it against a cluster.
+iamEvents:
+  enabled: false
 config:
   LOG_LEVEL: info
   MAX_SUBSCRIBERS: '50000'

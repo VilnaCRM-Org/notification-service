@@ -25,6 +25,8 @@ mod history_parity;
 #[cfg(test)]
 mod history_runtime;
 #[cfg(test)]
+mod iam_gap;
+#[cfg(test)]
 mod limit;
 #[cfg(test)]
 mod metrics;

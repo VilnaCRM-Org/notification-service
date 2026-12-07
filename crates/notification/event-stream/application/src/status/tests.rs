@@ -5,7 +5,8 @@ use rstest::rstest;
 use test_support::fixture::stored_event;
 use tokio::sync::watch;
 
-use super::{NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
+use super::{IamStatus, NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
+use crate::iam_tail::{IamReason, IamState, IamTailState};
 use crate::tail::{TailState, TopicFault};
 use crate::window::Window;
 
@@ -14,6 +15,8 @@ struct TestHub {
     closed: bool,
     count: usize,
     replay_capped: u64,
+    evicted: u64,
+    revoked: u64,
 }
 
 impl SubscriberCount for TestHub {
@@ -28,12 +31,22 @@ impl SubscriberCount for TestHub {
     fn replay_capped(&self) -> u64 {
         self.replay_capped
     }
+
+    fn recent_closures_evicted(&self) -> u64 {
+        self.evicted
+    }
+
+    fn revoked_at_registration(&self) -> u64 {
+        self.revoked
+    }
 }
 
 const OPEN: TestHub = TestHub {
     closed: false,
     count: 3,
     replay_capped: 4,
+    evicted: 0,
+    revoked: 0,
 };
 
 const CLOSED: TestHub = TestHub {
@@ -180,6 +193,8 @@ fn every_counter_and_flag_is_copied() {
             closed: false,
             count: 21,
             replay_capped: 22,
+            evicted: 23,
+            revoked: 24,
         },
     );
 
@@ -198,8 +213,123 @@ fn every_counter_and_flag_is_copied() {
             rejected_records: 11,
             retention_losses: 12,
             replay_capped: 22,
+            iam: IamStatus {
+                state: None,
+                reason: None,
+                position: None,
+                end_offset: None,
+                lag: None,
+                rejected_records: 0,
+                closed_streams: 24,
+            },
+            recent_closures_evicted: 23,
+            registrations_revoked: 24,
         }
     );
+}
+
+fn iam_snapshot(iam: IamTailState, hub: TestHub) -> IamStatus {
+    let (_tail, receiver) = watch::channel(TailState::default());
+    let (_sender, iam_receiver) = watch::channel(iam);
+    StatusSource::new(
+        receiver,
+        Arc::new(Window::new(10, usize::MAX)),
+        Arc::new(hub),
+    )
+    .with_iam(iam_receiver)
+    .snapshot()
+    .iam
+}
+
+#[test]
+fn a_node_without_the_iam_tail_shows_it_disabled_with_the_registrations_the_hub_revoked() {
+    let status = snapshot(TailState::default(), TestHub { revoked: 5, ..OPEN });
+
+    assert_eq!(
+        status.iam,
+        IamStatus {
+            state: None,
+            reason: None,
+            position: None,
+            end_offset: None,
+            lag: None,
+            rejected_records: 0,
+            closed_streams: 5,
+        }
+    );
+}
+
+#[test]
+fn the_iam_tail_is_reported_with_its_counts_and_the_registrations_the_hub_revoked() {
+    let iam = IamTailState {
+        state: IamState::Down,
+        reason: Some(IamReason::Fault(TopicFault::Missing)),
+        position: Some(Cursor::new(10)),
+        end: Some(Cursor::new(15)),
+        rejected: 2,
+        closed_streams: 7,
+        ..IamTailState::default()
+    };
+
+    let status = iam_snapshot(iam, TestHub { revoked: 3, ..OPEN });
+
+    assert_eq!(
+        status,
+        IamStatus {
+            state: Some(IamState::Down),
+            reason: Some(IamReason::Fault(TopicFault::Missing)),
+            position: Some(Cursor::new(10)),
+            end_offset: Some(Cursor::new(15)),
+            lag: Some(5),
+            rejected_records: 2,
+            closed_streams: 10,
+        }
+    );
+}
+
+#[rstest]
+#[case::both_known(Some(4), Some(9), Some(5))]
+#[case::position_unknown(None, Some(9), None)]
+#[case::end_unknown(Some(4), None, None)]
+fn the_lag_of_the_iam_tail_is_the_distance_from_its_position_to_its_end(
+    #[case] position: Option<u64>,
+    #[case] end: Option<u64>,
+    #[case] lag: Option<u64>,
+) {
+    let iam = IamTailState {
+        position: position.map(Cursor::new),
+        end: end.map(Cursor::new),
+        ..IamTailState::default()
+    };
+
+    assert_eq!(iam_snapshot(iam, OPEN).lag, lag);
+}
+
+#[test]
+fn the_closed_streams_saturate() {
+    let iam = IamTailState {
+        closed_streams: u64::MAX,
+        ..IamTailState::default()
+    };
+
+    let status = iam_snapshot(iam, TestHub { revoked: 1, ..OPEN });
+
+    assert_eq!(status.closed_streams, u64::MAX);
+}
+
+#[test]
+fn the_hub_counters_of_the_iam_closures_are_copied() {
+    let status = snapshot(
+        TailState::default(),
+        TestHub {
+            evicted: 8,
+            revoked: 9,
+            ..OPEN
+        },
+    );
+
+    assert_eq!(status.recent_closures_evicted, 8);
+    assert_eq!(status.registrations_revoked, 9);
 }
 
 #[test]

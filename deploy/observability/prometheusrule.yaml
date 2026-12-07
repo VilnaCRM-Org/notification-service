@@ -99,3 +99,28 @@ spec:
               stopped for 5 minutes: new notifications are not stored and the history routes answer
               503. Event delivery is not affected.
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationhistorydown
+    # A node with IAM_EVENTS_ENABLED=false exports notification_iam_events_tail_up 0 too: apply this group only to
+    # deployments that read the IAM topic (the Helm chart renders it only with iamEvents.enabled).
+    - name: notification-service.iam
+      rules:
+        - alert: NotificationIamEventsDown
+          expr: notification_iam_events_tail_up == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: The IAM tail of a node is not reading its topic.
+            description: >-
+              {{ $labels.pod }} has not read the IAM topic for 5 minutes: the streams that an IAM
+              revocation concerns stay open on this node. Event delivery is not affected.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsdown
+        - alert: NotificationIamEventsRestarting
+          expr: increase(notification_iam_events_restarts_total[10m]) > 2.5
+          labels:
+            severity: warning
+          annotations:
+            summary: The task of the IAM tail keeps panicking.
+            description: >-
+              The IAM task of {{ $labels.pod }} was restarted more than twice in 10 minutes after a
+              panic; read the log of the pod.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsrestarting

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use event_stream_domain::{Batch, Cursor, TopicError, TopicTail};
+use event_stream_domain::{Batch, Cursor, TopicError, TopicProbe, TopicTail};
 use health_check_domain::{Dependency, HealthProbe};
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
@@ -14,6 +14,7 @@ use test_support::probe::StubProbe;
 use test_support::static_topic::StaticTopic;
 
 use crate::bootstrap::{Adapters, event_bus};
+use crate::iam::{IamAdapters, TailSource};
 
 /// The healthy probe of the cache, the one probe of the adapters.
 fn healthy_probes() -> Vec<Arc<dyn HealthProbe>> {
@@ -31,7 +32,35 @@ pub(crate) fn adapters_on(topic: &StaticTopic, tail: Box<dyn TopicTail>) -> Adap
         topic_probe: Arc::new(topic.clone()),
         topic_tail: tail,
         topic_replay: Arc::new(topic.clone()),
+        iam: iam_on(&StaticTopic::empty()),
         history: None,
+    }
+}
+
+/// The wait after an empty batch of the readers of the IAM topic of the tests, so that the IAM
+/// task of a running node waits instead of spinning.
+pub(crate) const IAM_FETCH_WAIT: Duration = Duration::from_millis(100);
+
+/// The adapters of the IAM topic `topic`, read through [`Pacing`] with [`IAM_FETCH_WAIT`].
+pub(crate) fn iam_on(topic: &StaticTopic) -> IamAdapters {
+    iam_probed(Arc::new(topic.clone()), topic)
+}
+
+/// The adapters of the IAM topic `topic` whose metadata is read through `probe`.
+pub(crate) fn iam_probed(probe: Arc<dyn TopicProbe>, topic: &StaticTopic) -> IamAdapters {
+    IamAdapters {
+        probe,
+        tails: Arc::new(PacedTails(topic.clone())),
+    }
+}
+
+/// Starts a reader of a `StaticTopic` paced by [`IAM_FETCH_WAIT`] each time it is asked for one.
+#[derive(Debug)]
+struct PacedTails(StaticTopic);
+
+impl TailSource for PacedTails {
+    fn new_tail(&self) -> Box<dyn TopicTail> {
+        Box::new(Pacing::new(self.0.clone(), IAM_FETCH_WAIT).0)
     }
 }
 

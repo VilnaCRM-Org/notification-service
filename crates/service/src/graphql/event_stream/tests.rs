@@ -4,6 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use async_graphql::Request;
 use axum::body::Body;
@@ -11,11 +13,12 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use event_stream_application::http::EventStreamState;
+use event_stream_application::http::identity::IamHeaders;
 use event_stream_application::{
     EventTypeView, Hub, HubSettings, ListEventTypes, ReplaySettings, StatusSource, StreamSettings,
     Subscriptions, TailState, Window,
 };
-use event_stream_domain::{Cursor, Sequence, TopicReplay};
+use event_stream_domain::{Cursor, NoIamMetrics, Sequence, TopicReplay};
 use history_application::{HistoryApi, HistoryOperations, UnreadNotifier};
 use history_domain::{
     HistoryMetrics, HistoryState, HistoryStatus, Notification, NotificationId,
@@ -102,10 +105,13 @@ impl Node {
         replay: Arc<dyn TopicReplay>,
         keep_alive: Duration,
     ) -> Self {
-        let hub = Hub::new(HubSettings {
-            max_subscribers,
-            buffer: 8,
-        });
+        let hub = Hub::new(
+            HubSettings {
+                max_subscribers,
+                buffer: 8,
+            },
+            Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+        );
         if started {
             hub.start(Cursor::new(POSITION));
         }
@@ -135,6 +141,7 @@ impl Node {
             hub,
             catch_up: None,
             settings: StreamSettings { keep_alive },
+            iam_metrics: Arc::new(NoIamMetrics),
         };
         Self {
             schema: builder().data(state.clone()).finish(),
@@ -168,9 +175,12 @@ impl Node {
     /// The answer of `respond` to `request` with the `Last-Event-ID` header `header`.
     async fn answer_with(&self, request: Request, header: Option<&str>) -> Response {
         let header = header.map(|text| HeaderValue::from_str(text).unwrap());
-        timeout(WAIT, respond(&self.schema, request, header))
-            .await
-            .expect("respond answers in time")
+        timeout(
+            WAIT,
+            respond(&self.schema, request, header, IamHeaders::default()),
+        )
+        .await
+        .expect("respond answers in time")
     }
 
     /// The answer of `respond` to `document` without a header.
@@ -736,9 +746,12 @@ async fn a_mutation_is_the_document_error_of_a_schema_without_a_mutation_root_an
     };
     let before_root_existed = serde_json::to_string(&refusal().execute(request()).await).unwrap();
 
-    let response = timeout(WAIT, respond(&schema, request(), None))
-        .await
-        .expect("respond answers in time");
+    let response = timeout(
+        WAIT,
+        respond(&schema, request(), None, IamHeaders::default()),
+    )
+    .await
+    .expect("respond answers in time");
 
     assert_event_stream_head(&response);
     let written = chunks(response).await;
@@ -771,7 +784,7 @@ async fn a_query_of_a_document_with_a_mutation_runs_when_the_operation_name_pick
     )
     .operation_name("Q");
 
-    let response = timeout(WAIT, respond(&schema, request, None))
+    let response = timeout(WAIT, respond(&schema, request, None, IamHeaders::default()))
         .await
         .expect("respond answers in time");
 
@@ -1190,7 +1203,12 @@ async fn shutting_down_comes_before_the_capacity() {
 #[tokio::test(start_paused = true)]
 async fn dropping_respond_after_the_registration_and_before_the_head_frees_the_slot() {
     let node = Node::ready();
-    let mut answer = Box::pin(respond(&node.schema, Request::new(EVENTS), None));
+    let mut answer = Box::pin(respond(
+        &node.schema,
+        Request::new(EVENTS),
+        None,
+        IamHeaders::default(),
+    ));
 
     assert!(still_pending(answer.as_mut()).await);
     assert_eq!(node.subscribers(), 1);
@@ -1349,9 +1367,12 @@ async fn a_schema_without_the_stream_state_is_the_500_problem_logged_once_before
     let schema = builder().finish();
     let (recorder, guard) = LogRecorder::install();
 
-    let response = timeout(WAIT, respond(&schema, Request::new(document), None))
-        .await
-        .expect("respond answers in time");
+    let response = timeout(
+        WAIT,
+        respond(&schema, Request::new(document), None, IamHeaders::default()),
+    )
+    .await
+    .expect("respond answers in time");
     drop(guard);
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);

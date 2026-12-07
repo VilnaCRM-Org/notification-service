@@ -3,7 +3,10 @@ use std::time::Duration;
 
 use rstest::rstest;
 
-use super::{NoMetrics, ReadOperation, StreamMetrics, Transport};
+use super::{
+    IamClosureReason, IamHeader, IamMetrics, IamOutcome, NoIamMetrics, NoMetrics, ReadOperation,
+    StreamMetrics, Transport,
+};
 use crate::value_object::event_type::EventType;
 
 #[rstest]
@@ -67,4 +70,57 @@ fn no_metrics_accepts_every_call_as_a_trait_object() {
     metrics.replay_queued();
     metrics.replay_dequeued();
     assert_eq!(format!("{NoMetrics:?}"), "NoMetrics");
+}
+
+#[rstest]
+#[case::applied(IamOutcome::Applied, "applied")]
+#[case::ignored(IamOutcome::Ignored, "ignored")]
+#[case::rejected(IamOutcome::Rejected, "rejected")]
+fn an_outcome_has_its_label(#[case] outcome: IamOutcome, #[case] label: &str) {
+    assert_eq!(outcome.label(), label);
+}
+
+#[rstest]
+#[case::session(IamClosureReason::Session, "session")]
+#[case::user(IamClosureReason::User, "user")]
+#[case::global(IamClosureReason::Global, "global")]
+#[case::gap(IamClosureReason::Gap, "gap")]
+fn a_reason_has_its_label(#[case] reason: IamClosureReason, #[case] label: &str) {
+    assert_eq!(reason.label(), label);
+}
+
+#[rstest]
+#[case::subject(IamHeader::Subject, "subject")]
+#[case::kind(IamHeader::SubjectKind, "subject_kind")]
+#[case::session(IamHeader::Session, "session")]
+#[case::version(IamHeader::PolicyVersion, "policy_version")]
+fn a_header_has_its_label(#[case] header: IamHeader, #[case] label: &str) {
+    assert_eq!(header.label(), label);
+}
+
+#[test]
+fn every_iam_label_set_is_listed_once_in_label_order() {
+    fn ordered(labels: &[&'static str], len: usize) {
+        let mut sorted = labels.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(labels, sorted.as_slice());
+        assert_eq!(labels.len(), len);
+    }
+    ordered(&IamOutcome::ALL.map(IamOutcome::label), 3);
+    ordered(&IamClosureReason::ALL.map(IamClosureReason::label), 4);
+    ordered(&IamHeader::ALL.map(IamHeader::label), 4);
+}
+
+#[test]
+fn no_iam_metrics_accepts_every_call_as_a_trait_object() {
+    let metrics: Arc<dyn IamMetrics> = Arc::new(NoIamMetrics);
+    metrics.iam_event(IamOutcome::Applied);
+    metrics.iam_streams_closed(IamClosureReason::Gap, 2);
+    metrics.iam_tail_up(true);
+    metrics.iam_lag(4);
+    metrics.iam_close_duration(Duration::from_millis(1));
+    metrics.iam_restarted();
+    metrics.iam_header_invalid(IamHeader::Session);
+    assert_eq!(format!("{NoIamMetrics:?}"), "NoIamMetrics");
 }

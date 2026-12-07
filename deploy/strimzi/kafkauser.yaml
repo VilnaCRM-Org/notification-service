@@ -3,7 +3,8 @@
 # Strimzi writes a Secret named like the user (`notification-service`) with the key `password`. The chart reads
 # the password from it (kafka.sasl.existingSecret), and the username is the name of this resource.
 #
-# The service only reads: Describe and Read on the topic, and no group, no write and no cluster operation.
+# The service only reads: Describe and Read on the topic `notifications` and on the IAM topic `iam.events.v1`, and no
+# group, no write and no cluster operation. The IAM tail assigns its partition by hand, so it needs no group ACL.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -20,6 +21,14 @@ spec:
       - resource:
           type: topic
           name: notifications
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+        host: '*'
+      - resource:
+          type: topic
+          name: iam.events.v1
           patternType: literal
         operations:
           - Read

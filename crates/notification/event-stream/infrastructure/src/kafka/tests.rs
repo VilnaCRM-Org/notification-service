@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
     Cursor, Offset, TopicError, TopicProbe as _, TopicRecord, TopicReplay as _, TopicTail as _,
@@ -37,7 +37,7 @@ pub(super) const FETCH_WAIT: Duration = Duration::from_millis(1500);
 /// The limit of every awaited call of a test.
 pub(super) const TEST_LIMIT: Duration = Duration::from_secs(60);
 
-fn credentials(mechanism: SaslMechanism) -> SaslCredentials {
+pub(super) fn credentials(mechanism: SaslMechanism) -> SaslCredentials {
     SaslCredentials {
         mechanism,
         username: "reader".to_owned(),
@@ -79,6 +79,7 @@ pub(super) fn record(offset: u64, value: &str) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(value.as_bytes().to_vec()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -136,7 +137,27 @@ impl Broker {
             .build();
         let producer = bounded_test(build).await.unwrap();
         for value in values {
-            let record = Record::new(TOPIC, value.as_bytes().to_vec()).partition(PARTITION);
+            let record = Record::new(TOPIC, value.as_bytes().to_vec())
+                .partition(PARTITION)
+                .timestamp(0);
+            send(&producer, record).await;
+        }
+    }
+
+    /// Produces each value as one record of partition 0 with the Kafka timestamp `at` (in
+    /// milliseconds since the Unix epoch).
+    pub(super) async fn produce_at(&self, records: &[(&str, i64)]) {
+        let client = self.test_client(AuthConfig::plaintext()).await;
+        let build = client
+            .producer()
+            .acks(Acks::All)
+            .linger(Duration::ZERO)
+            .build();
+        let producer = bounded_test(build).await.unwrap();
+        for (value, at) in records {
+            let record = Record::new(TOPIC, value.as_bytes().to_vec())
+                .partition(PARTITION)
+                .timestamp(*at);
             send(&producer, record).await;
         }
     }
@@ -148,7 +169,9 @@ impl Broker {
         let producer = bounded_test(client.producer().build()).await.unwrap();
         send(
             &producer,
-            Record::new(TOPIC, b"secured".to_vec()).partition(PARTITION),
+            Record::new(TOPIC, b"secured".to_vec())
+                .partition(PARTITION)
+                .timestamp(0),
         )
         .await;
     }
@@ -161,7 +184,9 @@ impl Broker {
             .unwrap();
         producer.begin().unwrap();
         for value in values {
-            let record = Record::new(TOPIC, value.as_bytes().to_vec()).partition(PARTITION);
+            let record = Record::new(TOPIC, value.as_bytes().to_vec())
+                .partition(PARTITION)
+                .timestamp(0);
             let metadata = bounded_test(producer.send(record)).await.unwrap();
             assert_eq!(metadata.partition, PARTITION);
         }
@@ -179,7 +204,9 @@ impl Broker {
         let producer = bounded_test(client.producer().build()).await.unwrap();
         send(
             &producer,
-            Record::tombstone(TOPIC, b"key".to_vec()).partition(PARTITION),
+            Record::tombstone(TOPIC, b"key".to_vec())
+                .partition(PARTITION)
+                .timestamp(0),
         )
         .await;
     }
@@ -701,6 +728,7 @@ fn a_batch_keeps_the_records_at_or_above_the_position_without_their_keys() {
             TopicRecord {
                 offset: Offset::new(5),
                 value: None,
+                timestamp: SystemTime::UNIX_EPOCH,
                 traceparent: None,
             },
             record(6, "six"),
@@ -942,4 +970,151 @@ fn a_batch_reads_the_first_traceparent_header_only() {
     let twice = with_header(record, "traceparent", Some(other));
 
     assert_eq!(traceparents(vec![twice]), vec![Some(PARENT.to_owned())]);
+}
+
+#[rstest]
+#[case(0, 0)]
+#[case(1, 1)]
+#[case(1_234, 1_234)]
+fn a_time_is_the_milliseconds_since_the_epoch(#[case] milliseconds: u64, #[case] expected: i64) {
+    let time = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_millis(milliseconds))
+        .unwrap();
+    assert_eq!(millis(time), expected);
+}
+
+#[test]
+fn a_time_cuts_the_microseconds_off() {
+    let time = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_micros(2_999))
+        .unwrap();
+    assert_eq!(millis(time), 2);
+}
+
+#[test]
+fn a_time_before_the_epoch_is_zero_milliseconds() {
+    let time = SystemTime::UNIX_EPOCH
+        .checked_sub(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(millis(time), 0);
+}
+
+#[test]
+fn a_time_beyond_the_range_of_the_client_is_its_largest_millisecond() {
+    let time = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(u64::MAX / 2))
+        .unwrap();
+    assert_eq!(millis(time), i64::MAX);
+}
+
+#[rstest]
+#[case(0, 0)]
+#[case(1, 1)]
+#[case(1_700_000_000_123, 1_700_000_000_123)]
+fn a_record_timestamp_is_a_time_of_the_same_milliseconds(
+    #[case] timestamp: i64,
+    #[case] expected: u64,
+) {
+    let time = instant(timestamp);
+    assert_eq!(
+        time.duration_since(SystemTime::UNIX_EPOCH).unwrap(),
+        Duration::from_millis(expected)
+    );
+}
+
+#[rstest]
+#[case(-1)]
+#[case(i64::MIN)]
+fn a_negative_record_timestamp_is_the_epoch(#[case] timestamp: i64) {
+    assert_eq!(instant(timestamp), SystemTime::UNIX_EPOCH);
+}
+
+#[test]
+fn the_largest_record_timestamp_is_still_a_time() {
+    let time = instant(i64::MAX);
+    assert_eq!(
+        time.duration_since(SystemTime::UNIX_EPOCH).unwrap(),
+        Duration::from_millis(i64::MAX.unsigned_abs())
+    );
+}
+
+#[test]
+fn the_batch_carries_the_timestamp_of_each_record() {
+    let mut first = consumer_record(0, Some("a"));
+    first.timestamp = 1_500;
+    let mut second = consumer_record(1, Some("b"));
+    second.timestamp = 2_500;
+
+    let batch = batch(Cursor::START, vec![first, second], None).unwrap();
+
+    let stamps: Vec<_> = batch
+        .records
+        .iter()
+        .map(|record| {
+            record
+                .timestamp
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        stamps,
+        vec![Duration::from_millis(1_500), Duration::from_millis(2_500)]
+    );
+}
+
+#[rstest]
+#[case(0, 0)]
+#[case(7, 7)]
+fn a_lookup_answer_is_the_position_it_names(#[case] offset: i64, #[case] expected: u64) {
+    assert_eq!(first_offset(offset).unwrap(), Some(Cursor::new(expected)));
+}
+
+#[test]
+fn a_lookup_answer_of_minus_one_is_no_record() {
+    assert_eq!(first_offset(-1).unwrap(), None);
+}
+
+#[rstest]
+#[case(-2)]
+#[case(i64::MIN)]
+fn any_other_negative_lookup_answer_is_unavailable(#[case] offset: i64) {
+    let source = unavailable_source(first_offset(offset));
+    assert_eq!(
+        source,
+        format!("the client returned the negative offset {offset}")
+    );
+}
+
+#[test]
+fn the_answer_of_partition_zero_of_the_topic_is_the_one_read() {
+    let answers = HashMap::from([
+        ((TOPIC.to_owned(), 0), Ok(5)),
+        ((TOPIC.to_owned(), 1), Ok(9)),
+        (("other".to_owned(), 0), Ok(8)),
+    ]);
+    assert_eq!(resolved(answers, TOPIC).unwrap(), Some(Cursor::new(5)));
+}
+
+#[test]
+fn a_lookup_without_the_partition_is_unavailable() {
+    let answers = HashMap::from([
+        ((TOPIC.to_owned(), 1), Ok(9)),
+        (("other".to_owned(), 0), Ok(8)),
+    ]);
+    let source = unavailable_source(resolved(answers, TOPIC));
+    assert_eq!(
+        source,
+        "the client answered the offset lookup without the partition"
+    );
+}
+
+#[test]
+fn a_failed_answer_of_the_partition_is_unavailable_with_the_client_error() {
+    let answers = HashMap::from([(
+        (TOPIC.to_owned(), 0),
+        Err(KrafkaError::unknown_topic(TOPIC)),
+    )]);
+    let error = resolved(answers, TOPIC).unwrap_err();
+    assert!(chain_of(&error).starts_with("the topic is unavailable: "));
 }

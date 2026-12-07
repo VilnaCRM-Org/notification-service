@@ -3,14 +3,17 @@
 #
 # Usage: scripts/ci/helm-smoke.sh
 #
-# Installs the Strimzi operator, the single-node cluster, the topic (one partition) and the user of deploy/strimzi
+# Installs the Strimzi operator, the single-node cluster, the topic (one partition), the IAM topic iam.events.v1 (one
+# partition, applied from the same manifest with the names replaced) and the user of deploy/strimzi
 # in the namespace notification-smoke, then the chart with deploy/helm/notification-service/ci/smoke-values.yaml,
 # and checks that
 #   1. the Deployment becomes Ready against the single-partition topic (the readiness probe is /api/health);
 #   2. /ping and /api/health answer with a success status (through the proxy of the API server), and the status
 #      route reports a node that reads the broker;
 #   3. a pod that carries the label of the API gateway reaches the service and a pod without it does not;
-#   4. a rolling restart completes and every old pod exits with status 0.
+#   4. a rolling restart completes and every old pod exits with status 0;
+#   5. the status route reports iamEvents.state running (the IAM tail reads the IAM topic through the literal ACL of the
+#      user, and the empty topic keeps the readiness at 204).
 # Needs kubectl, helm and jq on PATH, a disposable cluster as the current context and the image
 # notification-service:smoke on its nodes (`kind load docker-image notification-service:smoke`). It changes the
 # cluster and removes nothing: run it on a cluster that is thrown away afterwards.
@@ -115,8 +118,14 @@ step "creating the Kafka cluster, the topic and the user"
 # A single broker cannot hold three replicas: the example topic is applied with one.
 sed -e 's/^  replicas: 3$/  replicas: 1/' -e 's/^    min.insync.replicas: 2$/    min.insync.replicas: 1/' deploy/strimzi/kafkatopic.yaml \
   | "${kube[@]}" apply --filename -
+# The IAM topic of the second tail: the example topic with the name of the IAM cluster's topic, one partition and one
+# replica. The KafkaUser applied below holds the ACL for it, so the smoke test runs that entry against a real cluster.
+sed -e 's/^  name: notifications$/  name: iam-events-v1/' -e 's/^  topicName: notifications$/  topicName: iam.events.v1/' \
+  -e 's/^  replicas: 3$/  replicas: 1/' -e 's/^    min.insync.replicas: 2$/    min.insync.replicas: 1/' deploy/strimzi/kafkatopic.yaml \
+  | "${kube[@]}" apply --filename -
 "${kube[@]}" apply --filename deploy/strimzi/kafkauser.yaml
 "${kube[@]}" wait kafkatopics.kafka.strimzi.io/notifications --for=condition=Ready --timeout=5m
+"${kube[@]}" wait kafkatopics.kafka.strimzi.io/iam-events-v1 --for=condition=Ready --timeout=5m
 "${kube[@]}" wait kafkausers.kafka.strimzi.io/notification-service --for=condition=Ready --timeout=5m
 partitions="$("${kube[@]}" get kafkatopics.kafka.strimzi.io/notifications --output jsonpath='{.spec.partitions}')"
 [[ "${partitions}" == 1 ]] || fail "the topic has ${partitions} partitions, the service needs exactly one"
@@ -137,6 +146,11 @@ retry 60 kubectl get --raw "${service_path}/ping" || fail "GET /ping never answe
 kubectl get --raw "${service_path}/api/health" > /dev/null || fail "GET /api/health does not answer 204"
 status_state="$(kubectl get --raw "${service_path}/api/events/status" | jq --raw-output '[.state, .brokerReachable] | join(" ")')"
 [[ "${status_state}" == "ready true" ]] || fail "GET /api/events/status reports '${status_state}', expected 'ready true'"
+# The IAM tail is on by default. It runs when the ACL of the KafkaUser lets it read iam.events.v1 without a group.
+iam_running() {
+  [[ "$(kubectl get --raw "${service_path}/api/events/status" | jq --raw-output '.iamEvents.state')" == running ]]
+}
+retry 30 iam_running || fail "GET /api/events/status does not report iamEvents.state running within 30 seconds: $(kubectl get --raw "${service_path}/api/events/status" | jq --compact-output '.iamEvents')"
 
 # A pod that carries the label of the gateway, and one that does not, call the Service.
 probe() {

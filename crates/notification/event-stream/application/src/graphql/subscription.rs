@@ -20,7 +20,9 @@ use async_graphql::{
     Positioned, Response, ServerResult, SubscriptionType,
 };
 use axum::http::HeaderValue;
-use event_stream_domain::{CatchUpCursor, Cursor, EventType, ScopeId, Sequence, Transport};
+use event_stream_domain::{
+    CatchUpCursor, Cursor, EventType, ScopeId, Sequence, StreamIdentity, Transport,
+};
 use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
@@ -38,6 +40,7 @@ use crate::http::dto::{
 use crate::http::frame::Frame;
 use crate::http::handler::CATCH_UP_UNAVAILABLE;
 use crate::http::hub::HubError;
+use crate::http::identity::IamHeaders;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
 
 /// The transport that `replay failed` names for a GraphQL subscription (FR-19 (c), FR-22).
@@ -67,6 +70,8 @@ pub struct StreamLink {
 struct LinkInner {
     /// The `Last-Event-ID` header of the request, read by the field (FR-11).
     last_event_id: Option<HeaderValue>,
+    /// The principal headers of the request, read by the field (D8).
+    iam_headers: IamHeaders,
     /// `Pending` -> `Opened` -> `Released`, or `Pending` -> `Refused`.
     phase: watch::Sender<StreamPhase>,
     /// The event id behind the last result the field yielded; 0 when none.
@@ -76,12 +81,21 @@ struct LinkInner {
 }
 
 impl StreamLink {
-    /// A `Pending` link carrying the `Last-Event-ID` header of the request.
+    /// A `Pending` link carrying the `Last-Event-ID` header of the request and no principal
+    /// header.
     #[must_use]
     pub fn new(last_event_id: Option<HeaderValue>) -> Self {
+        Self::with_iam_headers(last_event_id, IamHeaders::default())
+    }
+
+    /// A `Pending` link carrying the `Last-Event-ID` header and the principal headers of the
+    /// request, which the field reads like the cursor (D8).
+    #[must_use]
+    pub fn with_iam_headers(last_event_id: Option<HeaderValue>, iam_headers: IamHeaders) -> Self {
         Self {
             inner: Arc::new(LinkInner {
                 last_event_id,
+                iam_headers,
                 phase: watch::Sender::new(StreamPhase::Pending),
                 delivered: AtomicU64::new(0),
                 completes: AtomicBool::new(false),
@@ -130,6 +144,11 @@ impl StreamLink {
     /// The `Last-Event-ID` header of the request.
     pub(crate) fn last_event_id(&self) -> Option<&HeaderValue> {
         self.inner.last_event_id.as_ref()
+    }
+
+    /// The principal headers of the request.
+    pub(crate) fn iam_headers(&self) -> &IamHeaders {
+        &self.inner.iam_headers
     }
 
     /// The results end with `complete`.
@@ -281,6 +300,7 @@ fn request(
     scope: (Option<&str>, Option<&str>),
     link: &StreamLink,
     last_event_id: Option<&str>,
+    identity: StreamIdentity,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
     let scope = parse_scope(scope.0, scope.1)?;
@@ -291,6 +311,7 @@ fn request(
         cursor,
         transport: Transport::GraphqlSse,
         scope,
+        identity,
     })
 }
 
@@ -555,7 +576,7 @@ struct Events;
 
 #[async_graphql::Subscription(name = "EventStreamSubscription")]
 impl Events {
-    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the live part starts after the replay boundary: the events at or below it that the history does not keep are not replayed, so a client that needs them subscribes without notificationCursor; the id is a floor of the live events only while the stream is behind, and when it is above the replay boundary the live events between the boundary and the id may repeat, which the envelope id removes; the id 0 sets no floor); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor.
+    /// Streams every event of the listed types (1 to 100 names) that is for the given userId and projectId (1 to 128 characters of A-Z a-z 0-9 . _ : -, both optional; an event that carries an id is delivered only when it matches, an event without one to everyone); with lastEventId or the Last-Event-ID header, every retained event after that id comes first (with notificationCursor, the stored notifications after that cursor are replayed whatever the id is, so a frame at or below the id may repeat, and the live part starts after the replay boundary: the events at or below it that the history does not keep are not replayed, so a client that needs them subscribes without notificationCursor; the id is a floor of the live events only while the stream is behind, and when it is above the replay boundary the live events between the boundary and the id may repeat, which the envelope id removes; the id 0 sets no floor); with notificationCursor (`0` or `n1.<16 hexadecimal digits>.<key>`, the key at most 9007199254740991; it needs userId), the notifications missed since that cursor come first, each with its cursor. The stream ends when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them); the client then reconnects with a fresh token.
     async fn events(
         &self,
         ctx: &Context<'_>,
@@ -563,11 +584,13 @@ impl Events {
         let state = state(ctx)?;
         let link = link(ctx)?;
         let arguments = Arguments::read(ctx)?;
+        let (identity, invalid) = link.iam_headers().read();
         let request = request(
             &arguments.types,
             arguments.scope(),
             link,
             arguments.last_event_id.as_deref(),
+            identity,
         )
         .map_err(problem_to_error)?;
         let resumed =
@@ -579,6 +602,7 @@ impl Events {
                 .map(Ok)
                 .boxed(),
         };
+        invalid.report(state.iam_metrics.as_ref());
         // The `Subscription` macro accepts only async fields; the stream is ready at once.
         std::future::ready(Ok(results)).await
     }

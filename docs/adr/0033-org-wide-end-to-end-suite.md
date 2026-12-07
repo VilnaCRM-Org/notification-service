@@ -1,6 +1,6 @@
 # 0033. The org-wide end-to-end suite
 
-Planning decisions: issue #25 (an end-to-end suite that runs the real API gateway with IAM, notification-service, Kafka and the Valkey Cluster as one stack); D1 to D27 of `specs/25-org-e2e-suite/architecture.md`. It builds on [ADR 0025](0025-scoped-subscriptions.md) (the trust rule of the principal headers) and [ADR 0026](0026-the-kafka-ca-file-is-read-at-every-connection.md) (the CA file and the TLS broker with a private CA), and amends none of them. The number is the next free one at commit time: 0032 belongs to issue #24 (PR #57, not merged), and the index row says so.
+Planning decisions: issue #25 (an end-to-end suite that runs the real API gateway with IAM, notification-service, Kafka and the Valkey Cluster as one stack); D1 to D27 of `specs/25-org-e2e-suite/architecture.md`. It builds on [ADR 0025](0025-scoped-subscriptions.md) (the trust rule of the principal headers) and [ADR 0026](0026-the-kafka-ca-file-is-read-at-every-connection.md) (the CA file and the TLS broker with a private CA), and amends none of them. The number is the next free one at commit time: 0032 belongs to issue #24 (PR #57, merged).
 
 ## Context
 

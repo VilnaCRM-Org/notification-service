@@ -45,5 +45,15 @@ pub struct InvalidCursor;
 )]
 pub struct InvalidCatchUpCursor;
 
+/// A principal text (a subject or a session id) that is not 1 to 255 visible ASCII characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("A principal text must contain between 1 and 255 visible ASCII characters.")]
+pub struct InvalidPrincipalText;
+
+/// A text that is not a decimal integer from 0 to 9223372036854775807, read as a policy version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("A policy version must be a decimal integer from 0 to 9223372036854775807.")]
+pub struct InvalidPolicyVersion;
+
 #[cfg(test)]
 mod tests;

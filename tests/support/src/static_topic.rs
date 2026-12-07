@@ -3,6 +3,7 @@
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -112,14 +113,21 @@ impl StaticTopic {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Appends a record at the end and returns its offset.
+    /// Appends a record at the end, stamped with the Unix epoch, and returns its offset.
     #[must_use]
     pub fn append(&self, value: Option<Vec<u8>>) -> Offset {
+        self.append_at(value, SystemTime::UNIX_EPOCH)
+    }
+
+    /// Appends a record at the end with the Kafka timestamp `timestamp` and returns its offset.
+    #[must_use]
+    pub fn append_at(&self, value: Option<Vec<u8>>, timestamp: SystemTime) -> Offset {
         let mut partition = self.partition();
         let offset = partition.end.next_offset();
         partition.insert(TopicRecord {
             offset,
             value,
+            timestamp,
             traceparent: None,
         });
         offset
@@ -152,6 +160,15 @@ impl StaticTopic {
         self.partition().read(position)
     }
 
+    /// The offset of the first record, in offset order, whose timestamp is at or after `time`.
+    fn first_at_or_after(&self, time: SystemTime) -> Option<Cursor> {
+        self.partition()
+            .records
+            .iter()
+            .find(|record| record.timestamp >= time)
+            .map(|record| Cursor::new(record.offset.value()))
+    }
+
     fn current_watermarks(&self) -> Watermarks {
         let partition = self.partition();
         Watermarks {
@@ -182,6 +199,10 @@ impl TopicProbe for StaticTopic {
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
         Ok(self.current_watermarks())
+    }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        Ok(self.first_at_or_after(time))
     }
 }
 

@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
+use test_support::clock::FixedClock;
 
 use axum::Router;
 use axum::body::Body;
@@ -17,7 +19,7 @@ use event_stream_application::{
     Hub, HubSettings, ReplaySettings, StatusSource, StreamSettings, Subscriptions, TailState,
     Window,
 };
-use event_stream_domain::Cursor;
+use event_stream_domain::{Cursor, NoIamMetrics};
 use futures_util::StreamExt as _;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -74,10 +76,13 @@ fn started_state() -> EventStreamState {
 /// The state of a node whose hub has no position yet: a subscription is refused with the 503
 /// problem `the node is starting`.
 fn unstarted_state() -> EventStreamState {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 4,
-        buffer: 8,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 8,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     let window = Arc::new(Window::new(16, usize::MAX));
     let (_tail, tail_state) = watch::channel(TailState::default());
     let subscriptions = Subscriptions::new(
@@ -104,6 +109,7 @@ fn unstarted_state() -> EventStreamState {
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 
@@ -1747,6 +1753,22 @@ fn the_post_entry_documents_the_body_both_transports_and_the_problems() {
         ["200", "400", "413", "415", "422", "503", "default"]
     );
     assert_eq!(post["parameters"][0]["name"], "Last-Event-ID");
+    let principal: Vec<&str> = post["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|parameter| parameter["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        principal,
+        [
+            "X-IAM-Subject",
+            "X-IAM-Subject-Kind",
+            "X-IAM-Session",
+            "X-IAM-Policy-Version"
+        ]
+    );
 }
 
 /// `number` with a space between each group of three digits, as the documents write a bound.
@@ -1810,6 +1832,10 @@ fn the_get_entry_documents_the_query_string_both_answers_and_the_problems() {
             ("variables", false),
             ("extensions", false),
             ("Last-Event-ID", false),
+            ("X-IAM-Subject", false),
+            ("X-IAM-Subject-Kind", false),
+            ("X-IAM-Session", false),
+            ("X-IAM-Policy-Version", false),
         ]
     );
     for index in [2, 3] {
@@ -1907,4 +1933,135 @@ async fn a_get_without_sse_on_a_schema_without_the_explorer_flag_is_the_405_prob
         assert_eq!(answer.body, METHOD_NOT_ALLOWED_BODY, "{accept:?}");
     }
     assert_eq!(state.hub.subscriber_count(), 0);
+}
+
+/// The principal headers of the gateway for the session `sid-1` on policy version 5, and the
+/// event-stream `Accept`.
+const GATEWAY_HEADERS: [(&str, &str); 5] = [
+    ("accept", "text/event-stream"),
+    ("x-iam-subject", "user-1"),
+    ("x-iam-subject-kind", "user"),
+    ("x-iam-session", "sid-1"),
+    ("x-iam-policy-version", "5"),
+];
+
+/// The closure of the session `sid-1` by a policy version above that of the streams.
+fn closure_of_sid_1() -> event_stream_domain::Closure {
+    event_stream_domain::Closure::new(
+        event_stream_domain::ClosureTarget::Session(
+            event_stream_domain::PrincipalText::new("sid-1".to_owned()).unwrap(),
+        ),
+        SystemTime::UNIX_EPOCH,
+        Some(event_stream_domain::PolicyVersion::from_i64(6).unwrap()),
+    )
+}
+
+/// The next chunk of `body` within [`LIMIT`]; `None` when it ended.
+async fn next_chunk(body: &mut Body) -> Option<String> {
+    tokio::time::timeout(LIMIT, body.frame())
+        .await
+        .expect("the body answers in time")
+        .map(|frame| String::from_utf8(frame.unwrap().into_data().unwrap().to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn the_principal_headers_of_a_post_travel_to_the_subscription_and_a_closure_ends_it() {
+    use event_stream_application::StreamCloser as _;
+    let state = started_state();
+    let body = json!({ "query": EVENTS }).to_string();
+
+    let response = respond_to(
+        &state,
+        post_with("application/json", &body, &GATEWAY_HEADERS),
+    )
+    .await;
+    let mut stream = response.into_body();
+    assert_eq!(next_chunk(&mut stream).await.as_deref(), Some(":\n\n"));
+    assert_eq!(state.hub.subscriber_count(), 1);
+    let ended = state.hub.close_streams(
+        &closure_of_sid_1(),
+        event_stream_domain::CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    );
+
+    assert_eq!(ended, 1);
+    assert_eq!(next_chunk(&mut stream).await, None);
+}
+
+#[tokio::test]
+async fn the_principal_headers_of_a_get_travel_to_the_subscription_and_a_closure_ends_it() {
+    use event_stream_application::StreamCloser as _;
+    let state = started_state();
+
+    let response = get_response(
+        limited(&state),
+        Mode::Other,
+        get_with(&query_of(EVENTS), &GATEWAY_HEADERS),
+    )
+    .await;
+    let mut stream = response.into_body();
+    assert_eq!(next_chunk(&mut stream).await.as_deref(), Some(":\n\n"));
+    assert_eq!(state.hub.subscriber_count(), 1);
+    let ended = state.hub.close_streams(
+        &closure_of_sid_1(),
+        event_stream_domain::CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    );
+
+    assert_eq!(ended, 1);
+    assert_eq!(next_chunk(&mut stream).await, None);
+}
+
+#[tokio::test]
+async fn a_subscription_without_the_principal_headers_is_not_ended_by_a_session_closure() {
+    use event_stream_application::StreamCloser as _;
+    let state = started_state();
+    let body = json!({ "query": EVENTS }).to_string();
+    let response = respond_to(
+        &state,
+        post_with(
+            "application/json",
+            &body,
+            &[("accept", "text/event-stream")],
+        ),
+    )
+    .await;
+    let mut stream = response.into_body();
+    assert_eq!(next_chunk(&mut stream).await.as_deref(), Some(":\n\n"));
+
+    let ended = state.hub.close_streams(
+        &closure_of_sid_1(),
+        event_stream_domain::CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    );
+
+    assert_eq!(ended, 0);
+    assert_eq!(state.hub.subscriber_count(), 1);
+}
+
+#[tokio::test]
+async fn an_invalid_principal_header_of_a_request_is_counted_and_the_subscription_opens() {
+    let metrics = test_support::metrics::RecordingIamMetrics::new();
+    let state = EventStreamState {
+        iam_metrics: Arc::new(metrics.clone()),
+        ..started_state()
+    };
+    let body = json!({ "query": EVENTS }).to_string();
+
+    let response = respond_to(
+        &state,
+        post_with(
+            "application/json",
+            &body,
+            &[("accept", "text/event-stream"), ("x-iam-session", "a b")],
+        ),
+    )
+    .await;
+    let mut stream = response.into_body();
+
+    assert_eq!(next_chunk(&mut stream).await.as_deref(), Some(":\n\n"));
+    assert_eq!(state.hub.subscriber_count(), 1);
+    assert_eq!(
+        metrics.calls(),
+        vec![test_support::metrics::IamCall::HeaderInvalid(
+            event_stream_domain::IamHeader::Session
+        )]
+    );
 }

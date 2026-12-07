@@ -17,6 +17,8 @@ pub mod event_stream_probe;
 pub mod graphql;
 pub mod history;
 pub mod http;
+pub mod iam;
+pub mod iam_events_probe;
 pub mod openapi;
 pub mod otel;
 pub mod telemetry;

@@ -1,6 +1,8 @@
 use rstest::rstest;
 
-use super::{InvalidCatchUpCursor, InvalidCursor, InvalidEvent};
+use super::{
+    InvalidCatchUpCursor, InvalidCursor, InvalidEvent, InvalidPolicyVersion, InvalidPrincipalText,
+};
 
 #[rstest]
 #[case(InvalidEvent::TypeLength, "length")]
@@ -47,5 +49,21 @@ fn an_invalid_catch_up_cursor_states_the_rule_without_a_value() {
     assert_eq!(
         InvalidCatchUpCursor.to_string(),
         "A notification cursor must be 0 or n1.<16 hexadecimal digits>.<key>, the key at most 9007199254740991."
+    );
+}
+
+#[test]
+fn an_invalid_principal_text_states_the_rule_without_a_value() {
+    assert_eq!(
+        InvalidPrincipalText.to_string(),
+        "A principal text must contain between 1 and 255 visible ASCII characters."
+    );
+}
+
+#[test]
+fn an_invalid_policy_version_states_the_rule_without_a_value() {
+    assert_eq!(
+        InvalidPolicyVersion.to_string(),
+        "A policy version must be a decimal integer from 0 to 9223372036854775807."
     );
 }

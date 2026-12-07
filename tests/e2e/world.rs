@@ -40,11 +40,29 @@ use crate::wire::{self, Chunks, SseEvent, SseStream, StreamBlock, WebSocket};
 
 mod catch_up;
 mod history;
+mod iam;
 
 pub(crate) use catch_up::InProject;
+pub(crate) use iam::{Principal, Transport, names};
+
+/// What makes the names of the topics, the consumer groups and the users of one run unique. The
+/// process id alone repeats across runs against the same stack (a pid is reused within minutes),
+/// and a user, a group or a topic of an earlier run that carries the same name brings its stored
+/// notifications, tombstones and committed offsets into the new run.
+pub(crate) static RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        jiff::Timestamp::now().as_millisecond()
+    )
+});
 
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counter that makes the consumer groups of the application instances without a topic of their
+/// own unique.
+static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
 /// The topic of the broker of the stack.
 const STACK_TOPIC: &str = "notifications";
@@ -171,6 +189,11 @@ struct Broker {
 impl Broker {
     /// Creates `topic` with one partition, and a producer that waits for every replica.
     async fn create(topic: &str) -> Self {
+        Self::create_partitioned(topic, 1).await
+    }
+
+    /// Creates `topic` with `partitions` partitions, and a producer that waits for every replica.
+    async fn create_partitioned(topic: &str, partitions: i32) -> Self {
         let kafka = bounded(
             Kafka::builder(stack_broker())
                 .client_id("e2e-tests")
@@ -180,7 +203,7 @@ impl Broker {
         .await
         .expect("the broker of the stack is reachable");
         let created = bounded(kafka.admin().create_topics(
-            [NewTopic::new(topic, 1, 1).expect("a valid topic")],
+            [NewTopic::new(topic, partitions, 1).expect("a valid topic")],
             CreateTopicsOptions::default(),
         ))
         .await
@@ -188,6 +211,7 @@ impl Broker {
         created[topic]
             .clone()
             .expect("the topic of the scenario is created");
+        Self::wait_until_served(&kafka, topic, partitions).await;
         let producer = bounded(
             kafka
                 .producer()
@@ -198,6 +222,27 @@ impl Broker {
         .await
         .expect("a producer");
         Self { kafka, producer }
+    }
+
+    /// Waits until the broker serves every partition of `topic`. The answer to the creation comes
+    /// from the controller; the broker applies the topic a moment later, on a slow machine a few
+    /// hundred milliseconds. A node that joins its consumer group inside that moment is assigned
+    /// no partition, because the group leader finds the topic unknown, and the group never
+    /// assigns it one afterwards: the node reads nothing for the rest of the scenario.
+    async fn wait_until_served(kafka: &Kafka, topic: &str, partitions: i32) {
+        let consumer = bounded(kafka.consumer_without_group().metrics_push(false).build())
+            .await
+            .expect("a consumer that asks for the offsets of the topic");
+        bounded(async {
+            for partition in 0..partitions {
+                while consumer.fetch_watermarks(topic, partition).await.is_err() {
+                    tokio::time::sleep(STATUS_POLL).await;
+                }
+            }
+        })
+        .await;
+        drop(bounded(consumer.close()).await);
+        drop(consumer);
     }
 
     /// Writes `value` to partition 0 of `topic` and returns the offset of the record.
@@ -341,6 +386,8 @@ pub(crate) struct AppWorld {
     history: history::HistoryWorld,
     /// The cursors, tags and pages the scenario keeps by name.
     catch_up: catch_up::CatchUpWorld,
+    /// The IAM topic, the streams of the principals and the records of the revocations.
+    iam: iam::IamWorld,
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -528,6 +575,7 @@ impl AppWorld {
         self.sse = None;
         self.websocket = None;
         self.graphql = None;
+        self.iam.close_streams();
         if let Some(node) = self.second.take() {
             node.stop().await;
         }
@@ -537,6 +585,7 @@ impl AppWorld {
         if let (Some(broker), Some(topic)) = (self.broker.take(), self.topic.as_deref()) {
             broker.delete(topic).await;
         }
+        self.end_iam_topic().await;
     }
 
     /// The flags of the configured event types and variables.
@@ -549,7 +598,33 @@ impl AppWorld {
             .variables
             .iter()
             .flat_map(|(flag, value)| [flag.clone(), value.clone()]);
-        event_types.chain(variables).collect()
+        event_types
+            .chain(variables)
+            .chain(self.history_group())
+            .collect()
+    }
+
+    /// The `--history-consumer-group` flag and its value for a node whose scenario names no
+    /// group. Every node reads the history with a consumer group, so a node that took the default
+    /// group would join the one group of the stack with the nodes of every scenario that runs
+    /// beside it. The stack is shared and a node ends within a request or a scenario: a member that
+    /// is cut while its join is in flight leaves nothing behind that tells the group, so the group
+    /// waits for it for the session time-out before it can rebalance for the next node. The group
+    /// is that of the topic of the scenario, which its second node shares, or of the application
+    /// instance when the scenario has no topic.
+    fn history_group(&self) -> Vec<String> {
+        let flag = serve_flag("HISTORY_CONSUMER_GROUP");
+        if self.variables.iter().any(|(name, _)| *name == flag) {
+            return Vec::new();
+        }
+        let group = self.topic.clone().unwrap_or_else(|| {
+            format!(
+                "e2e-instance.{}.{}",
+                *RUN,
+                INSTANCES.fetch_add(1, Ordering::SeqCst)
+            )
+        });
+        vec![flag, group]
     }
 
     /// The configuration of a node of the scenario: the configured flags.
@@ -656,11 +731,7 @@ impl AppWorld {
 
     /// A topic name no other scenario and no earlier run of this process uses.
     fn name_topic(&mut self) -> String {
-        let topic = format!(
-            "e2e.{}.{}",
-            std::process::id(),
-            TOPICS.fetch_add(1, Ordering::SeqCst)
-        );
+        let topic = format!("e2e.{}.{}", *RUN, TOPICS.fetch_add(1, Ordering::SeqCst));
         self.topic = Some(topic.clone());
         topic
     }
@@ -670,6 +741,7 @@ impl AppWorld {
         assert!(self.node.is_none(), "the scenario already has a node");
         let mut config = self.config();
         config.kafka.topic = topic;
+        self.use_iam_topic(&mut config);
         let adapters = self.adapters(&config).await;
         self.node = Some(Node::start(adapters, &config).await);
     }
@@ -684,6 +756,7 @@ impl AppWorld {
         let topic = self.topic.clone().expect("the first node has a topic");
         let mut config = self.config();
         config.kafka.topic = topic;
+        self.use_iam_topic(&mut config);
         let adapters = self.adapters(&config).await;
         let node = Node::start(adapters, &config).await;
         wait_until_ready(&node.router).await;
@@ -815,9 +888,23 @@ impl AppWorld {
     /// Opens an SSE stream on `path` of the node, with `last_event_id` in the `Last-Event-ID`
     /// header when given; the answer must be 200.
     pub(crate) async fn open_sse(&mut self, path: &str, last_event_id: Option<&str>) {
+        self.open_sse_with(path, last_event_id, &[]).await;
+    }
+
+    /// [`Self::open_sse`] with the extra request `headers`, such as the principal headers that the
+    /// gateway sets.
+    pub(crate) async fn open_sse_with(
+        &mut self,
+        path: &str,
+        last_event_id: Option<&str>,
+        headers: &[(&str, &str)],
+    ) {
         let mut request = Request::get(path);
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         let request = request.body(Body::empty()).expect("valid request");
         let response = bounded(self.node().router.clone().oneshot(request))

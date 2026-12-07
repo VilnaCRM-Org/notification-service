@@ -12,6 +12,7 @@ tests:
   - it: alerts on availability and restarts of the Deployment
     set:
       prometheusRule.enabled: true
+      iamEvents.enabled: false
     asserts:
       - lengthEqual:
           path: spec.groups[0].rules
@@ -30,6 +31,7 @@ tests:
     set:
       prometheusRule.enabled: true
       serviceMonitor.enabled: true
+      iamEvents.enabled: false
     asserts:
       - lengthEqual:
           path: spec.groups[0].rules
@@ -69,3 +71,35 @@ tests:
       - equal:
           path: metadata.labels.release
           value: prometheus
+
+  - it: adds the alerts of the IAM tail while it is enabled
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 4
+      - equal:
+          path: spec.groups[0].rules[2].alert
+          value: NotificationIamEventsDown
+      - equal:
+          path: spec.groups[0].rules[2].expr
+          value: notification_iam_events_tail_up{namespace="NAMESPACE",pod=~"RELEASE-NAME-notification-service-.+"} == 0
+      - equal:
+          path: spec.groups[0].rules[2].for
+          value: 5m
+      - equal:
+          path: spec.groups[0].rules[3].alert
+          value: NotificationIamEventsRestarting
+      - equal:
+          path: spec.groups[0].rules[3].expr
+          value: increase(notification_iam_events_restarts_total{namespace="NAMESPACE",pod=~"RELEASE-NAME-notification-service-.+"}[10m]) > 2.5
+
+  - it: renders no alert of the IAM tail while it is disabled
+    set:
+      prometheusRule.enabled: true
+      iamEvents.enabled: false
+    asserts:
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 2

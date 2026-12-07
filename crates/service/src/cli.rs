@@ -133,6 +133,9 @@ pub struct ServeArgs {
     /// Settings of the notification history.
     #[command(flatten)]
     pub history: HistoryArgs,
+    /// Settings of the IAM events that end the streams of revoked access.
+    #[command(flatten)]
+    pub iam: IamArgs,
     /// `*`, or comma-separated origins such as `https://app.example.com` whose pages may use the
     /// service (default: none).
     #[arg(
@@ -368,6 +371,50 @@ pub struct StreamArgs {
         hide_env_values = true
     )]
     pub catch_up_store_wait: Option<String>,
+}
+
+/// Settings of the IAM tail, which ends the streams that an IAM event revokes.
+#[derive(Debug, Clone, Default, Args)]
+pub struct IamArgs {
+    /// Whether the node reads the IAM topic, `true` or `false` (default `true`).
+    #[arg(
+        long = "iam-events-enabled",
+        env = "IAM_EVENTS_ENABLED",
+        hide_env_values = true
+    )]
+    pub enabled: Option<String>,
+    /// The topic of the IAM events: a Kafka topic name other than `KAFKA_TOPIC` (default
+    /// `iam.events.v1`).
+    #[arg(
+        long = "iam-events-topic",
+        env = "IAM_EVENTS_TOPIC",
+        hide_env_values = true
+    )]
+    pub events_topic: Option<String>,
+    /// How far before the start of the node the first read begins, `0s` to `168h` (default 15m);
+    /// it must not be shorter than `IAM_CLOSE_GRACE`.
+    #[arg(
+        long = "iam-events-lookback",
+        env = "IAM_EVENTS_LOOKBACK",
+        hide_env_values = true
+    )]
+    pub lookback: Option<String>,
+    /// How long after a closure a stream without a policy version still counts as opened before
+    /// it, `0s` to `10m` (default 30s).
+    #[arg(
+        long = "iam-close-grace",
+        env = "IAM_CLOSE_GRACE",
+        hide_env_values = true
+    )]
+    pub close_grace: Option<String>,
+    /// Whether `GET /api/health` fails while the IAM tail is not ready, `true` or `false` (default
+    /// `false`).
+    #[arg(
+        long = "iam-events-required",
+        env = "IAM_EVENTS_REQUIRED",
+        hide_env_values = true
+    )]
+    pub required: Option<String>,
 }
 
 /// Settings of the notification history. They only matter while `VALKEY_URLS` is set; they are
