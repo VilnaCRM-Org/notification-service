@@ -22,8 +22,6 @@ mod pins;
 #[cfg(test)]
 mod producer;
 #[cfg(test)]
-mod recorder;
-#[cfg(test)]
 mod report;
 #[cfg(test)]
 mod run_dir;

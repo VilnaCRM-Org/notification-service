@@ -31,6 +31,9 @@ mod producer;
 #[cfg(test)]
 mod recorder;
 #[cfg(test)]
+#[path = "recorder/tests.rs"]
+mod recorder_tests;
+#[cfg(test)]
 mod report;
 #[cfg(test)]
 mod run_dir;
