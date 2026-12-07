@@ -116,11 +116,16 @@ struct Entry {
 impl Entry {
     /// The route of this connection's queue, or `None` while it has no queue.
     fn armed(&self) -> Option<Route> {
-        self.sender.clone().map(|sender| Route {
+        self.sender.clone().map(|sender| self.route_to(sender))
+    }
+
+    /// The route of `sender`, a queue of this connection.
+    fn route_to(&self, sender: FrameSender) -> Route {
+        Route {
             scope: Arc::clone(&self.scope),
             sender,
             signal: Arc::clone(&self.signal),
-        })
+        }
     }
 
     /// True when `closure` ends this connection: it is not revoked yet and the rule of D5 holds.
@@ -276,9 +281,7 @@ impl Registry {
     /// Takes the dead routes (their signal fired) from under `event_type`; a map left empty goes.
     /// The routes are handed back so that the caller drops them after the mutex.
     fn prune(&mut self, event_type: &EventType) -> Vec<Route> {
-        let Some(routes) = self.by_type.get_mut(event_type) else {
-            return Vec::new();
-        };
+        let routes = self.by_type.entry(event_type.clone()).or_default();
         let dead = routes
             .extract_if(.., |_id, route| route.signal.is_revoked())
             .map(|(_id, route)| route)
@@ -772,12 +775,10 @@ impl Subscriber {
         let position = registry.position.unwrap_or(self.position);
         let (sender, receiver) = mpsc::channel(self.hub.buffer());
         if let Some(entry) = registry.subscribers.get_mut(&self.id) {
-            entry.sender = Some(sender);
+            entry.sender = Some(sender.clone());
             let types = entry.types.clone();
-            let route = entry.armed();
-            if let Some(route) = route {
-                registry.index(self.id, &types, &route);
-            }
+            let route = entry.route_to(sender);
+            registry.index(self.id, &types, &route);
         }
         drop(registry);
         self.receiver = receiver;
