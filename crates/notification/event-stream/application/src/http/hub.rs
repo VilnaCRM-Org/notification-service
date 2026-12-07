@@ -298,9 +298,7 @@ impl Registry {
     /// rebuilt from the live routes, which come in id order and are built in bulk, so the cost
     /// follows the size of the map and not the number of removals: no threshold, no second path.
     fn prune(&mut self, event_type: &EventType) -> Vec<Route> {
-        let Some(routes) = self.by_type.remove(event_type) else {
-            return Vec::new();
-        };
+        let routes = self.by_type.remove(event_type).unwrap_or_default();
         let (live, dead): (Vec<_>, Vec<_>) = routes
             .into_iter()
             .partition(|(_id, route)| !route.signal.is_revoked());
