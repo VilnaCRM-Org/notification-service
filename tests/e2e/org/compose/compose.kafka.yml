@@ -6,7 +6,12 @@ services:
   # the run directory is new for every run and the authority is per run.
   kafka-tls-setup:
     image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
-    entrypoint: ['bash', '/setup/kafka-tls-setup.sh']
+    # The script writes the authority, the second authority and the broker's keystore into /certs. Only the two
+    # authorities are copied to /ca, the directory that the clients mount: the keystore (server.p12, with its key)
+    # stays with the broker.
+    entrypoint: ['bash', '-euc']
+    command:
+      - bash /setup/kafka-tls-setup.sh && install -m 0644 /certs/ca.pem /certs/other-ca.pem /ca/
     user: '${HOST_UID:-1000}:${HOST_GID:-1000}'
     environment:
       CERTS_DIR: /certs
@@ -18,6 +23,11 @@ services:
       - type: bind
         source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-tls
         target: /certs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca
+        target: /ca
         bind:
           create_host_path: false
     tmpfs: [/tmp]

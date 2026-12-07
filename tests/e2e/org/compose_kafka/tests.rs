@@ -193,6 +193,39 @@ fn the_health_check_wants_the_three_topics_and_the_six_users() {
 }
 
 #[test]
+fn only_the_authority_reaches_the_clients_and_the_keystore_stays_with_the_broker() {
+    let setup = service("kafka-tls-setup");
+    let copy = setup["command"][0].as_str().expect("the setup command");
+    assert!(
+        copy.contains("install -m 0644 /certs/ca.pem /certs/other-ca.pem /ca/")
+            && !copy.contains("server.p12"),
+        "{copy}"
+    );
+    let authority = setup["volumes"][2]["source"]
+        .as_str()
+        .expect("the /ca mount");
+    assert!(authority.ends_with("/kafka-ca"), "{authority}");
+    assert_eq!(setup["volumes"][2]["target"].as_str(), Some("/ca"));
+    // No client of the broker mounts the directory that holds the keystore.
+    for (file, text) in [
+        (
+            "compose.service.yml",
+            include_str!("../compose/compose.service.yml"),
+        ),
+        (
+            "compose.iam.yml",
+            include_str!("../compose/compose.iam.yml"),
+        ),
+    ] {
+        assert!(
+            !text.contains("}/kafka-tls\n"),
+            "{file} mounts the keystore directory"
+        );
+        assert!(text.contains("}/kafka-ca\n"), "{file}");
+    }
+}
+
+#[test]
 fn the_certificate_job_runs_the_script_of_the_repository_into_the_run_directory() {
     let setup = service("kafka-tls-setup");
     let script = setup["volumes"][0]["source"]

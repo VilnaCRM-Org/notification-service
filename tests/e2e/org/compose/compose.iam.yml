@@ -153,7 +153,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${ORG_E2E_RUN_DIR}/kafka-tls
+        source: ${ORG_E2E_RUN_DIR}/kafka-ca
         target: /etc/kafka-ca
         read_only: true
         bind:
@@ -222,7 +222,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${ORG_E2E_RUN_DIR}/kafka-tls
+        source: ${ORG_E2E_RUN_DIR}/kafka-ca
         target: /etc/kafka-ca
         read_only: true
         bind:

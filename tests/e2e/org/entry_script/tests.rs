@@ -169,7 +169,7 @@ fn up_makes_the_run_directory_the_credentials_and_the_directories_of_the_contain
             .trim(),
         dir.to_str().expect("text")
     );
-    for entry in ["kafka-tls", "endpoints"] {
+    for entry in ["kafka-tls", "kafka-ca", "endpoints"] {
         assert!(dir.join(entry).is_dir(), "{entry}");
     }
     for file in [

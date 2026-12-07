@@ -88,7 +88,7 @@ component_of() {
 new_run_dir() {
   local dir
   dir="${base}/run/$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  mkdir -p "${dir}/kafka-tls" "${dir}/endpoints"
+  mkdir -p "${dir}/kafka-tls" "${dir}/kafka-ca" "${dir}/endpoints"
   printf '%s\n' "${dir}" >"${base}/current"
   ORG_E2E_RUN_DIR="${dir}"
   export ORG_E2E_RUN_DIR

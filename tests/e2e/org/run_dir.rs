@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// How many run directories stay after a new one is made.
 pub(crate) const KEEP: usize = 3;
 /// The directories that containers write into, made with the run directory.
-pub(crate) const SUBDIRECTORIES: [&str; 2] = ["kafka-tls", "endpoints"];
+pub(crate) const SUBDIRECTORIES: [&str; 3] = ["kafka-tls", "kafka-ca", "endpoints"];
 
 /// The name of a run directory: `<UTC timestamp>-<pid>`, which sorts by time.
 pub(crate) fn run_name(stamp: &str, pid: u32) -> String {

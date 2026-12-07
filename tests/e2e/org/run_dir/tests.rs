@@ -37,6 +37,7 @@ fn a_new_run_gets_its_own_directory_with_the_subdirectories_and_is_recorded() {
     assert!(first.ends_with("run/20261207T120000Z-1"));
     for dir in [&first, &second] {
         assert!(dir.join("kafka-tls").is_dir());
+        assert!(dir.join("kafka-ca").is_dir());
         assert!(dir.join("endpoints").is_dir());
     }
     assert_eq!(current(&base).expect("current"), second);

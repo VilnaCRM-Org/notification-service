@@ -107,7 +107,7 @@ fn the_service_reaches_the_broker_over_tls_with_scram() {
         mount["source"]
             .as_str()
             .expect("a source")
-            .ends_with("/kafka-tls")
+            .ends_with("/kafka-ca")
     );
 }
 

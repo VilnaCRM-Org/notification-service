@@ -2,7 +2,7 @@
 # The service is the checkout under test, built by scripts/e2e-org-build.sh service (lock entry [source.service]). It
 # runs as an operator runs it behind the gateway: the production image, TLS and SCRAM to the broker of
 # compose.kafka.yml, and the three-master cluster of docker-compose.yml. The password of the run is
-# ORG_E2E_KAFKA_PASSWORD; nothing here is a secret. The authority is mounted as the directory kafka-tls of the run,
+# ORG_E2E_KAFKA_PASSWORD; nothing here is a secret. The authority (ca.pem only, never the keystore of the broker) is mounted as the directory kafka-ca of the run,
 # because the certificate job makes ca.pem after the containers are created (a file mount would fail).
 x-hardening: &hardening
   read_only: true
@@ -107,7 +107,7 @@ services:
       IAM_EVENTS_ENABLED: 'false'
     volumes:
       - type: bind
-        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-tls
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca
         target: /etc/kafka-ca
         read_only: true
         bind:
