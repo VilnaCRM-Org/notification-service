@@ -1,1 +1,530 @@
 //! The headless clients that connect through the gateway on SSE, WebSocket and GraphQL over SSE (story 3.2a).
+//!
+//! A client sends the bearer token of a principal and the route host of the seed (`gw.org.test`) to the gateway that
+//! listens on loopback, and reads the answer with the shared wire module. A refused open fails with the component
+//! `gateway`; a frame that does not arrive within its deadline fails with the component `notification-service`, the
+//! one that should have produced it. Nothing here sleeps: every wait is a deadline.
+
+pub(crate) mod body;
+pub(crate) mod frames;
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{self, Error as WsError};
+use tokio_tungstenite::{MaybeTlsStream, client_async};
+
+use crate::gateway_seed::GATEWAY_HOST;
+use crate::gateway_seed::http::{CallError, Client, Reply, Request, connect};
+use crate::tokens::Token;
+use crate::wire::{SocketEnd, SseStream, StreamBlock, WebSocket, next_text};
+pub(crate) use frames::{Frame, Item};
+
+/// How long a frame may take to arrive (D14).
+pub(crate) const FRAME_DEADLINE: Duration = Duration::from_secs(15);
+/// How long an open, a request or a handshake may take.
+pub(crate) const OPEN_LIMIT: Duration = Duration::from_secs(15);
+/// The frame waits that one scenario may spend (the budget of D8 counts them, see `tokens::budget_fits`).
+pub(crate) const MAX_FRAME_WAITS: u32 = 12;
+/// The longest part of a refusal that an error keeps.
+const EXCERPT: usize = 500;
+/// The component that a missing frame is blamed on.
+const SERVICE: &str = "notification-service";
+
+/// What went wrong, in the form of the report (D15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientError {
+    /// The component that failed: `gateway`, `notification-service` or `client`.
+    pub(crate) component: &'static str,
+    /// What was wanted or what came back; it never holds a token.
+    pub(crate) what: String,
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.component, self.what)
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// The error of a frame that did not come: the service should have produced it.
+fn missing(deadline: Duration) -> ClientError {
+    ClientError {
+        component: SERVICE,
+        what: format!("no frame within {} ms", deadline.as_millis()),
+    }
+}
+
+fn gateway_error(what: String) -> ClientError {
+    ClientError {
+        component: "gateway",
+        what,
+    }
+}
+
+fn client_error(what: String) -> ClientError {
+    ClientError {
+        component: "client",
+        what,
+    }
+}
+
+/// The extras of a request through the gateway.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Extras<'a> {
+    /// The token of the `Authorization` header.
+    pub(crate) token: Option<&'a Token>,
+    /// The `Origin` header.
+    pub(crate) origin: Option<&'a str>,
+    /// Any other headers.
+    pub(crate) headers: &'a [(&'a str, &'a str)],
+}
+
+/// The gateway, reached on loopback with the route host.
+#[derive(Debug, Clone)]
+pub(crate) struct Gateway {
+    address: SocketAddr,
+    client: Client,
+}
+
+impl Gateway {
+    /// The gateway that listens on `address`.
+    pub(crate) fn new(address: SocketAddr) -> Self {
+        Self {
+            address,
+            client: Client::new(address, GATEWAY_HOST, OPEN_LIMIT),
+        }
+    }
+
+    /// The address that the connection goes to.
+    pub(crate) const fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// A `GET` of `target`.
+    pub(crate) async fn get(&self, target: &str, extras: Extras<'_>) -> Result<Reply, ClientError> {
+        self.send("GET", target, None, extras).await
+    }
+
+    /// An `OPTIONS` of `target`.
+    pub(crate) async fn options(
+        &self,
+        target: &str,
+        extras: Extras<'_>,
+    ) -> Result<Reply, ClientError> {
+        self.send("OPTIONS", target, None, extras).await
+    }
+
+    /// A `POST` of `body` to `target`.
+    pub(crate) async fn post(
+        &self,
+        target: &str,
+        body: &str,
+        extras: Extras<'_>,
+    ) -> Result<Reply, ClientError> {
+        self.send("POST", target, Some(body), extras).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&str>,
+        extras: Extras<'_>,
+    ) -> Result<Reply, ClientError> {
+        let request = Request {
+            method,
+            target,
+            headers: headers_of(extras),
+            body,
+        };
+        self.client
+            .send(&request)
+            .await
+            .map_err(|error: CallError| gateway_error(format!("{method} {target}: {error}")))
+    }
+}
+
+fn headers_of(extras: Extras<'_>) -> Vec<(&str, String)> {
+    let mut headers: Vec<(&str, String)> = extras
+        .headers
+        .iter()
+        .map(|(name, value)| (*name, (*value).to_owned()))
+        .collect();
+    if let Some(token) = extras.token {
+        headers.push(("Authorization", format!("Bearer {}", token.as_str())));
+    }
+    if let Some(origin) = extras.origin {
+        headers.push(("Origin", origin.to_owned()));
+    }
+    headers
+}
+
+/// The way that a client reads the events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Transport {
+    /// `GET /api/events/stream`.
+    Sse,
+    /// `GET /api/events/ws`.
+    WebSocket,
+    /// `POST /api/graphql` with a subscription, answered as an event stream.
+    GraphQl,
+}
+
+/// What a client subscribes to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Subscription {
+    /// The event types.
+    pub(crate) types: Vec<String>,
+    /// The `userId` of the scope.
+    pub(crate) user_id: Option<String>,
+    /// The `projectId` of the scope.
+    pub(crate) project_id: Option<String>,
+}
+
+/// Where a connection resumes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Resume {
+    /// From the live end.
+    #[default]
+    None,
+    /// After this id, sent as `Last-Event-ID`.
+    LastEventId(String),
+    /// After this cursor of the notification history, sent as `notificationCursor`.
+    Cursor(String),
+}
+
+/// The characters that a query value may keep as they are.
+pub(crate) fn percent_encode(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            write!(out, "%{byte:02X}").expect("a String takes any text");
+        }
+    }
+    out
+}
+
+/// The query of the SSE and WebSocket routes.
+pub(crate) fn query_of(subscription: &Subscription, resume: &Resume) -> String {
+    let mut pairs = vec![format!(
+        "types={}",
+        percent_encode(&subscription.types.join(","))
+    )];
+    if let Some(user) = &subscription.user_id {
+        pairs.push(format!("userId={}", percent_encode(user)));
+    }
+    if let Some(project) = &subscription.project_id {
+        pairs.push(format!("projectId={}", percent_encode(project)));
+    }
+    if let Resume::Cursor(cursor) = resume {
+        pairs.push(format!("notificationCursor={}", percent_encode(cursor)));
+    }
+    pairs.join("&")
+}
+
+/// The subscription document of the GraphQL path.
+pub(crate) fn document_of(subscription: &Subscription, resume: &Resume) -> String {
+    let literal = |text: &str| json!(text).to_string();
+    let types: Vec<String> = subscription
+        .types
+        .iter()
+        .map(|name| literal(name))
+        .collect();
+    let mut arguments = vec![format!("types: [{}]", types.join(", "))];
+    if let Some(user) = &subscription.user_id {
+        arguments.push(format!("userId: {}", literal(user)));
+    }
+    if let Some(project) = &subscription.project_id {
+        arguments.push(format!("projectId: {}", literal(project)));
+    }
+    if let Resume::Cursor(cursor) = resume {
+        arguments.push(format!("notificationCursor: {}", literal(cursor)));
+    }
+    format!(
+        "subscription {{ events({}) {{ id type data }} }}",
+        arguments.join(", ")
+    )
+}
+
+/// The body of an open client.
+enum Body {
+    Blocks(SseStream),
+    Socket(Box<WebSocket>),
+}
+
+impl fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Blocks(_) => "Body::Blocks",
+            Self::Socket(_) => "Body::Socket",
+        })
+    }
+}
+
+/// An open event stream of one principal.
+#[derive(Debug)]
+pub(crate) struct EventClient {
+    transport: Transport,
+    subscription: Subscription,
+    body: Body,
+    last_id: Option<String>,
+}
+
+impl EventClient {
+    /// Opens a stream for `subscription` with the token, resuming as `resume` says. A refusal (any answer but 200 for
+    /// a stream, 101 for a WebSocket) or a connection that fails is the component `gateway`.
+    pub(crate) async fn open(
+        gateway: &Gateway,
+        transport: Transport,
+        token: &Token,
+        subscription: &Subscription,
+        resume: &Resume,
+    ) -> Result<Self, ClientError> {
+        let body = match transport {
+            Transport::WebSocket => open_socket(gateway, token, subscription, resume).await?,
+            Transport::Sse | Transport::GraphQl => {
+                open_blocks(gateway, transport, token, subscription, resume).await?
+            }
+        };
+        Ok(Self {
+            transport,
+            subscription: subscription.clone(),
+            body,
+            last_id: None,
+        })
+    }
+
+    /// The transport of the client.
+    pub(crate) const fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// The id of the last frame that carried one.
+    pub(crate) fn last_id(&self) -> Option<&str> {
+        self.last_id.as_deref()
+    }
+
+    /// Opens the stream again after the last id that was received (`Last-Event-ID`).
+    pub(crate) async fn reconnect_after_last_id(
+        &mut self,
+        gateway: &Gateway,
+        token: &Token,
+    ) -> Result<(), ClientError> {
+        let id = self
+            .last_id
+            .clone()
+            .ok_or_else(|| client_error("no frame with an id was received yet".to_owned()))?;
+        self.reconnect(gateway, token, &Resume::LastEventId(id))
+            .await
+    }
+
+    /// Opens the stream again after `cursor` of the notification history (`notificationCursor`).
+    pub(crate) async fn reconnect_after_cursor(
+        &mut self,
+        gateway: &Gateway,
+        token: &Token,
+        cursor: &str,
+    ) -> Result<(), ClientError> {
+        self.reconnect(gateway, token, &Resume::Cursor(cursor.to_owned()))
+            .await
+    }
+
+    async fn reconnect(
+        &mut self,
+        gateway: &Gateway,
+        token: &Token,
+        resume: &Resume,
+    ) -> Result<(), ClientError> {
+        let fresh = Self::open(gateway, self.transport, token, &self.subscription, resume).await?;
+        self.body = fresh.body;
+        Ok(())
+    }
+
+    /// The next thing on the stream within `deadline`. A WebSocket reports no keep-alive: the wire reader passes
+    /// pings over.
+    pub(crate) async fn next_item(&mut self, deadline: Duration) -> Result<Item, ClientError> {
+        let item = match &mut self.body {
+            Body::Blocks(stream) => {
+                let block = tokio::time::timeout(deadline, stream.next_block())
+                    .await
+                    .map_err(|_elapsed| missing(deadline))?
+                    .map_err(|error| client_error(error.to_string()))?;
+                block_item(self.transport, block)?
+            }
+            Body::Socket(socket) => {
+                let text = tokio::time::timeout(deadline, next_text(socket))
+                    .await
+                    .map_err(|_elapsed| missing(deadline))?;
+                text_item(text)?
+            }
+        };
+        if let Item::Frame(Frame { id: Some(id), .. }) = &item {
+            self.last_id = Some(id.clone());
+        }
+        Ok(item)
+    }
+
+    /// The next event within `deadline` (the whole wait, keep-alives passed over). The stream's end is an error.
+    pub(crate) async fn next_frame(&mut self, deadline: Duration) -> Result<Frame, ClientError> {
+        tokio::time::timeout(deadline, self.frame(deadline))
+            .await
+            .map_err(|_elapsed| missing(deadline))?
+    }
+
+    async fn frame(&mut self, deadline: Duration) -> Result<Frame, ClientError> {
+        loop {
+            match self.next_item(deadline).await? {
+                Item::Frame(frame) => return Ok(frame),
+                Item::KeepAlive => {}
+                Item::Ended { close_code } => {
+                    return Err(ClientError {
+                        component: SERVICE,
+                        what: format!(
+                            "the stream ended where a frame was due (close code {close_code:?})"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Closes the connection: a WebSocket sends its close frame first, within the open limit.
+    pub(crate) async fn close(self) {
+        if let Body::Socket(mut socket) = self.body {
+            drop(tokio::time::timeout(OPEN_LIMIT, socket.close(None)).await);
+        }
+    }
+}
+
+fn block_item(transport: Transport, block: Option<String>) -> Result<Item, ClientError> {
+    let Some(text) = block else {
+        return Ok(Item::Ended { close_code: None });
+    };
+    let block = StreamBlock::parse(text).map_err(|error| client_error(error.to_string()))?;
+    let item = if transport == Transport::GraphQl {
+        frames::graphql_item(&block)
+    } else {
+        frames::sse_item(&block)
+    };
+    item.map_err(client_error)
+}
+
+fn text_item(text: Result<String, SocketEnd>) -> Result<Item, ClientError> {
+    match text {
+        Ok(text) => frames::text_item(&text).map_err(client_error),
+        Err(SocketEnd::Closed(code)) => Ok(Item::Ended { close_code: code }),
+        Err(SocketEnd::Ended) => Ok(Item::Ended { close_code: None }),
+        Err(other) => Err(client_error(other.to_string())),
+    }
+}
+
+fn excerpt(body: &[u8], token: &Token) -> String {
+    let text = String::from_utf8_lossy(body);
+    let cut: String = text.chars().take(EXCERPT).collect();
+    cut.replace(token.as_str(), "[redacted]")
+}
+
+async fn open_blocks(
+    gateway: &Gateway,
+    transport: Transport,
+    token: &Token,
+    subscription: &Subscription,
+    resume: &Resume,
+) -> Result<Body, ClientError> {
+    let (method, target, payload) = if transport == Transport::GraphQl {
+        let body = json!({"query": document_of(subscription, resume)}).to_string();
+        ("POST", "/api/graphql".to_owned(), Some(body))
+    } else {
+        (
+            "GET",
+            format!("/api/events/stream?{}", query_of(subscription, resume)),
+            None,
+        )
+    };
+    let mut headers = vec![
+        ("Authorization", format!("Bearer {}", token.as_str())),
+        ("Accept", "text/event-stream".to_owned()),
+    ];
+    if payload.is_some() {
+        headers.push(("Content-Type", "application/json".to_owned()));
+    }
+    if let Resume::LastEventId(id) = resume {
+        headers.push(("Last-Event-ID", id.clone()));
+    }
+    let request = Request {
+        method,
+        target: &target,
+        headers,
+        body: payload.as_deref(),
+    };
+    let opened = body::open(gateway.address, &gateway.client, &request, OPEN_LIMIT)
+        .await
+        .map_err(|error| gateway_error(format!("{method} {target}: {error}")))?;
+    if opened.head.status != 200 {
+        let status = opened.head.status;
+        let mut refusal = Vec::new();
+        let mut chunks = opened.chunks;
+        let read = async {
+            use futures_util::StreamExt as _;
+            while let Some(chunk) = chunks.next().await {
+                refusal.extend_from_slice(&chunk);
+                if refusal.len() >= EXCERPT {
+                    break;
+                }
+            }
+        };
+        drop(tokio::time::timeout(OPEN_LIMIT, read).await);
+        return Err(gateway_error(format!(
+            "{method} {target} answered {status}: {}",
+            excerpt(&refusal, token)
+        )));
+    }
+    Ok(Body::Blocks(SseStream::new(opened.chunks)))
+}
+
+async fn open_socket(
+    gateway: &Gateway,
+    token: &Token,
+    subscription: &Subscription,
+    resume: &Resume,
+) -> Result<Body, ClientError> {
+    let target = format!("/api/events/ws?{}", query_of(subscription, resume));
+    let refuse = |what: String| gateway_error(format!("WebSocket {target}: {what}"));
+    let mut request = format!("ws://{GATEWAY_HOST}{target}")
+        .into_client_request()
+        .map_err(|error| refuse(error.to_string()))?;
+    let bearer = HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
+        .map_err(|_error| refuse("the token is not a header value".to_owned()))?;
+    request.headers_mut().insert("Authorization", bearer);
+    if let Resume::LastEventId(id) = resume {
+        let value = HeaderValue::from_str(id)
+            .map_err(|_error| refuse("the id is not a header value".to_owned()))?;
+        request.headers_mut().insert("Last-Event-ID", value);
+    }
+    let handshake = async {
+        let socket = connect(gateway.address).await.map_err(WsError::Io)?;
+        client_async(request, MaybeTlsStream::Plain(socket)).await
+    };
+    let (socket, _response) = tokio::time::timeout(OPEN_LIMIT, handshake)
+        .await
+        .map_err(|_elapsed| refuse(format!("no handshake within {} ms", OPEN_LIMIT.as_millis())))?
+        .map_err(|error| refuse(refusal_of(&error, token)))?;
+    Ok(Body::Socket(Box::new(socket)))
+}
+
+fn refusal_of(error: &tungstenite::Error, token: &Token) -> String {
+    if let WsError::Http(response) = error {
+        format!("answered {}", response.status())
+    } else {
+        error.to_string().replace(token.as_str(), "[redacted]")
+    }
+}

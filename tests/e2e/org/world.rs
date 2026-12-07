@@ -1,1 +1,295 @@
 //! The world of one scenario: its principals, its ids and its clients (story 3.2a).
+//!
+//! The pieces that every scenario shares (the run directory, the principals, the endpoints, the recorder and the
+//! result of the seed) are made once by the runner and held in a [`Suite`]; a world holds the part that belongs to
+//! one scenario: its tokens, its open clients and the ids that it made.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use crate::clients::{ClientError, EventClient, Gateway, Resume, Subscription, Transport};
+use crate::gateway_seed::Seeded;
+use crate::recorder::Recorder;
+use crate::tokens::{
+    Clock, Credentials, Principal, RunnerStderr, StderrSink, TokenError, Tokens, WallClock,
+};
+
+/// The service name of the administrator, the subject of its token.
+pub(crate) const ADMINISTRATOR: &str = "org-admin";
+/// The service name of the operator.
+pub(crate) const OPERATOR: &str = "org-operator";
+/// The service name of the principal without a role.
+pub(crate) const NOBODY: &str = "org-nobody";
+
+/// The published ports of the stack and of the recorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ports {
+    /// The data plane of the gateway (`ORG_E2E_GATEWAY_PORT`).
+    pub(crate) gateway: u16,
+    /// The control plane of IAM (`ORG_E2E_IAM_PORT`).
+    pub(crate) iam: u16,
+    /// The service itself (`ORG_E2E_SERVICE_PORT`).
+    pub(crate) service: u16,
+    /// The TLS and SCRAM listener of the broker (`ORG_E2E_KAFKA_PORT`).
+    pub(crate) broker: u16,
+    /// The recorder, the upstream of the gateway (`ORG_E2E_RECORDER_PORT`).
+    pub(crate) recorder: u16,
+}
+
+impl Ports {
+    /// The ports of the environment `lookup` reads; each default is the one of the compose files.
+    pub(crate) fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let port = |name: &str, default: u16| {
+            lookup(name).map_or(Ok(default), |text| match text.trim().parse::<u16>() {
+                Ok(port) if port > 0 => Ok(port),
+                _ => Err(format!("{name} is not a port number (1 to 65535): {text}")),
+            })
+        };
+        Ok(Self {
+            gateway: port("ORG_E2E_GATEWAY_PORT", 18443)?,
+            iam: port("ORG_E2E_IAM_PORT", 18082)?,
+            service: port("ORG_E2E_SERVICE_PORT", 18081)?,
+            broker: port("ORG_E2E_KAFKA_PORT", 19097)?,
+            recorder: port("ORG_E2E_RECORDER_PORT", 18095)?,
+        })
+    }
+}
+
+/// Where everything is, as the runner reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Endpoints {
+    /// The data plane of the gateway.
+    pub(crate) gateway: SocketAddr,
+    /// The control plane of IAM.
+    pub(crate) iam: SocketAddr,
+    /// The service.
+    pub(crate) service: SocketAddr,
+    /// The broker.
+    pub(crate) broker: SocketAddr,
+    /// The recorder.
+    pub(crate) recorder: SocketAddr,
+}
+
+impl Endpoints {
+    /// The endpoints of `ports` on loopback, with the recorder where it listens.
+    pub(crate) const fn new(ports: Ports, recorder: SocketAddr) -> Self {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Self {
+            gateway: SocketAddr::new(loopback, ports.gateway),
+            iam: SocketAddr::new(loopback, ports.iam),
+            service: SocketAddr::new(loopback, ports.service),
+            broker: SocketAddr::new(loopback, ports.broker),
+            recorder,
+        }
+    }
+}
+
+/// The subjects of the principals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Principals {
+    /// The user id of user A.
+    pub(crate) user_a: String,
+    /// The user id of user B.
+    pub(crate) user_b: String,
+}
+
+impl Principals {
+    /// Reads `principals.env` of the run directory `run_dir`, which `scripts/e2e-org-credentials.sh init` wrote.
+    pub(crate) fn read(run_dir: &Path) -> Result<Self, String> {
+        let path = run_dir.join("principals.env");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        Self::parse(&text)
+    }
+
+    /// The ids of the lines `ORG_E2E_USER_A_ID=` and `ORG_E2E_USER_B_ID=` of `text`.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let value = |name: &str| {
+            text.lines()
+                .find_map(|line| {
+                    line.strip_prefix(name)
+                        .and_then(|rest| rest.strip_prefix('='))
+                })
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("principals.env has no {name}"))
+        };
+        Ok(Self {
+            user_a: value("ORG_E2E_USER_A_ID")?,
+            user_b: value("ORG_E2E_USER_B_ID")?,
+        })
+    }
+}
+
+/// What every scenario shares, made once by the runner before the first scenario.
+#[derive(Debug)]
+pub(crate) struct Suite {
+    /// The directory of the run.
+    pub(crate) run_dir: PathBuf,
+    /// The users.
+    pub(crate) principals: Principals,
+    /// The addresses.
+    pub(crate) endpoints: Endpoints,
+    /// The credentials script of the run.
+    pub(crate) credentials: Credentials,
+    /// The recorder, which logs what reaches the service through the gateway.
+    pub(crate) recorder: Recorder,
+    /// The ids that the seed made.
+    pub(crate) seeded: Seeded,
+}
+
+static SUITE: OnceLock<Arc<Suite>> = OnceLock::new();
+
+/// Makes `suite` the one that every world uses; false when one was set already.
+pub(crate) fn install(suite: Arc<Suite>) -> bool {
+    SUITE.set(suite).is_ok()
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// The world of one scenario.
+#[derive(Debug, cucumber::World)]
+#[world(init = Self::installed)]
+pub(crate) struct OrgWorld {
+    suite: Arc<Suite>,
+    gateway: Gateway,
+    tokens: Option<Tokens>,
+    clients: Vec<EventClient>,
+    ids: Vec<String>,
+}
+
+impl OrgWorld {
+    /// A world on the suite that the runner installed.
+    pub(crate) fn installed() -> Self {
+        let suite = SUITE
+            .get()
+            .cloned()
+            .expect("the runner installs the suite before the first scenario");
+        Self::on(suite)
+    }
+
+    /// A world on `suite`.
+    pub(crate) fn on(suite: Arc<Suite>) -> Self {
+        Self {
+            gateway: Gateway::new(suite.endpoints.gateway),
+            suite,
+            tokens: None,
+            clients: Vec::new(),
+            ids: Vec::new(),
+        }
+    }
+
+    /// The run directory.
+    pub(crate) fn run_dir(&self) -> &Path {
+        &self.suite.run_dir
+    }
+
+    /// The endpoints.
+    pub(crate) fn endpoints(&self) -> &Endpoints {
+        &self.suite.endpoints
+    }
+
+    /// The principals of the run.
+    pub(crate) fn principals(&self) -> &Principals {
+        &self.suite.principals
+    }
+
+    /// The recorder of the run.
+    pub(crate) fn recorder(&self) -> &Recorder {
+        &self.suite.recorder
+    }
+
+    /// The gateway.
+    pub(crate) const fn gateway(&self) -> &Gateway {
+        &self.gateway
+    }
+
+    /// The subject of `principal`: a user id, or the name of a service principal.
+    pub(crate) fn subject(&self, principal: Principal) -> String {
+        match principal {
+            Principal::UserA => self.suite.principals.user_a.clone(),
+            Principal::UserB => self.suite.principals.user_b.clone(),
+            Principal::Administrator => ADMINISTRATOR.to_owned(),
+            Principal::Operator => OPERATOR.to_owned(),
+            Principal::Nobody => NOBODY.to_owned(),
+        }
+    }
+
+    /// Mints the tokens of every principal again; the `before` hook of the runner calls it, and a scenario that
+    /// reconnects after more than five minutes calls it too. A failure is the component `harness`.
+    pub(crate) async fn refresh_tokens(&mut self) -> Result<(), TokenError> {
+        self.refresh_tokens_with(&WallClock, &mut RunnerStderr)
+            .await
+    }
+
+    /// [`Self::refresh_tokens`] with the clock and the sink of the standard error of the script given.
+    pub(crate) async fn refresh_tokens_with(
+        &mut self,
+        clock: &dyn Clock,
+        stderr: &mut dyn StderrSink,
+    ) -> Result<(), TokenError> {
+        let tokens = Tokens::mint_all(&self.suite.credentials, clock, stderr).await?;
+        self.tokens = Some(tokens);
+        Ok(())
+    }
+
+    /// The tokens of the scenario.
+    pub(crate) fn tokens(&self) -> &Tokens {
+        self.tokens
+            .as_ref()
+            .expect("the before hook mints the tokens")
+    }
+
+    /// An id that no other scenario of the run has: `<prefix>-<run>-<number>`.
+    pub(crate) fn new_id(&mut self, prefix: &str) -> String {
+        let number = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let id = format!("{prefix}-{}-{number}", std::process::id());
+        self.ids.push(id.clone());
+        id
+    }
+
+    /// The ids that the scenario made.
+    pub(crate) fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    /// Opens a client of `transport` for `principal` and keeps it; the number is its place for [`Self::client`].
+    pub(crate) async fn open_client(
+        &mut self,
+        transport: Transport,
+        principal: Principal,
+        subscription: &Subscription,
+    ) -> Result<usize, ClientError> {
+        let token = self.tokens().get(principal).clone();
+        let client = EventClient::open(
+            &self.gateway,
+            transport,
+            &token,
+            subscription,
+            &Resume::None,
+        )
+        .await?;
+        self.clients.push(client);
+        Ok(self.clients.len().saturating_sub(1))
+    }
+
+    /// The open client number `index`.
+    pub(crate) fn client(&mut self, index: usize) -> &mut EventClient {
+        &mut self.clients[index]
+    }
+
+    /// How many clients are open.
+    pub(crate) fn open_clients(&self) -> usize {
+        self.clients.len()
+    }
+
+    /// Closes every client; the `after` hook of the runner calls it.
+    pub(crate) async fn close_clients(&mut self) {
+        for client in std::mem::take(&mut self.clients) {
+            client.close().await;
+        }
+    }
+}

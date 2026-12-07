@@ -7,6 +7,9 @@
 #[cfg(test)]
 mod clients;
 #[cfg(test)]
+#[path = "clients/tests.rs"]
+mod clients_tests;
+#[cfg(test)]
 mod compose_iam;
 #[cfg(test)]
 #[path = "compose_iam/tests.rs"]
@@ -64,6 +67,9 @@ mod steps;
 #[cfg(test)]
 mod tokens;
 #[cfg(test)]
+#[path = "tokens/tests.rs"]
+mod tokens_tests;
+#[cfg(test)]
 #[path = "../wire/mod.rs"]
 mod wire;
 #[cfg(test)]
@@ -71,3 +77,6 @@ mod wire;
 mod wire_tests;
 #[cfg(test)]
 mod world;
+#[cfg(test)]
+#[path = "world/tests.rs"]
+mod world_tests;

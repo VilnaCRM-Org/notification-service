@@ -95,7 +95,7 @@ pub(crate) struct Client {
     clippy::disallowed_methods,
     reason = "the client of the seed calls IAM and the gateway on their published loopback ports"
 )]
-async fn connect(address: SocketAddr) -> io::Result<TcpStream> {
+pub(crate) async fn connect(address: SocketAddr) -> io::Result<TcpStream> {
     TcpStream::connect(address).await
 }
 
@@ -124,7 +124,8 @@ impl Client {
         parse(&raw)
     }
 
-    fn encode(&self, request: &Request<'_>) -> Vec<u8> {
+    /// The bytes of `request` as this client sends them.
+    pub(crate) fn encode(&self, request: &Request<'_>) -> Vec<u8> {
         let mut head = format!(
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             request.method, request.target, self.host
@@ -143,8 +144,30 @@ impl Client {
     }
 }
 
-/// Reads the bytes of one answer.
-pub(crate) fn parse(raw: &[u8]) -> Result<Reply, CallError> {
+/// The head of an answer: its status, its headers and where its body starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Head {
+    /// The status code.
+    pub(crate) status: u16,
+    /// The headers, by the names that were sent.
+    pub(crate) headers: Vec<(String, String)>,
+    /// The offset of the first byte of the body in the bytes that were parsed.
+    pub(crate) body_at: usize,
+}
+
+impl Head {
+    /// The value of the first header called `name`, compared without regard to case.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(sent, _value)| sent.eq_ignore_ascii_case(name))
+            .map(|(_name, value)| value.as_str())
+    }
+}
+
+/// Reads the head of an answer from the bytes received so far; `Malformed("no end of the head")` while the empty
+/// line has not arrived.
+pub(crate) fn parse_head(raw: &[u8]) -> Result<Head, CallError> {
     let end = find(raw, HEAD_END).ok_or(CallError::Malformed("no end of the head"))?;
     let head = std::str::from_utf8(&raw[..end])
         .map_err(|_error| CallError::Malformed("the head is not text"))?;
@@ -158,9 +181,21 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Reply, CallError> {
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
         .collect();
-    let rest = raw
-        .get(end.saturating_add(HEAD_END.len())..)
-        .unwrap_or_default();
+    Ok(Head {
+        status,
+        headers,
+        body_at: end.saturating_add(HEAD_END.len()),
+    })
+}
+
+/// Reads the bytes of one answer.
+pub(crate) fn parse(raw: &[u8]) -> Result<Reply, CallError> {
+    let Head {
+        status,
+        headers,
+        body_at,
+    } = parse_head(raw)?;
+    let rest = raw.get(body_at..).unwrap_or_default();
     let chunked = headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked")
     });
