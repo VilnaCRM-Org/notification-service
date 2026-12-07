@@ -28,7 +28,8 @@ services:
     networks: [org]
 
   # SECURE (kafka-tls:9096) serves the compose network and SECURE_HOST (127.0.0.1:19097) the host, both SASL_SSL with
-  # SCRAM-SHA-512; INTERNAL is plaintext on localhost of the container and serves kafka-init (the network namespace
+  # SCRAM-SHA-512; INTERNAL and CONTROLLER are plaintext and bound to 127.0.0.1 of the container, so that no other
+  # container of the network can reach them; INTERNAL serves kafka-init (the network namespace
   # of the broker) and the health check. SECURE_HOST is advertised as the port that is published, so that the
   # metadata that the host-side producer reads leads back to the published port. The broker has no authorizer.
   kafka-tls:
@@ -42,7 +43,7 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_LISTENERS: INTERNAL://:9094,CONTROLLER://:9093,SECURE://:9096,SECURE_HOST://:9097
+      KAFKA_LISTENERS: INTERNAL://127.0.0.1:9094,CONTROLLER://127.0.0.1:9093,SECURE://:9096,SECURE_HOST://:9097
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://localhost:9094,SECURE://kafka-tls:9096,SECURE_HOST://localhost:${ORG_E2E_KAFKA_PORT:-19097}
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,SECURE:SASL_SSL,SECURE_HOST:SASL_SSL
       KAFKA_SASL_ENABLED_MECHANISMS: SCRAM-SHA-512

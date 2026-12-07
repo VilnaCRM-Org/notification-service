@@ -92,6 +92,16 @@ fn the_file_has_the_broker_its_certificate_job_and_its_initialisation_job() {
 fn the_broker_serves_scram_over_tls_on_two_listeners() {
     assert!(env("kafka-tls", "KAFKA_LISTENERS").contains("SECURE://:9096"));
     assert!(env("kafka-tls", "KAFKA_LISTENERS").contains("SECURE_HOST://:9097"));
+    // The two plaintext listeners are not reachable from the other containers of the network (D5, NFR-8).
+    let listeners = env("kafka-tls", "KAFKA_LISTENERS");
+    let plaintext: Vec<&str> = listeners
+        .split(',')
+        .filter(|listener| listener.starts_with("INTERNAL:") || listener.starts_with("CONTROLLER:"))
+        .collect();
+    assert_eq!(
+        plaintext,
+        ["INTERNAL://127.0.0.1:9094", "CONTROLLER://127.0.0.1:9093"]
+    );
     let map = env("kafka-tls", "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP");
     assert!(map.contains("SECURE:SASL_SSL") && map.contains("SECURE_HOST:SASL_SSL"));
     assert_eq!(
