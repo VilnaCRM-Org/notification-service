@@ -5,7 +5,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
             "structurizr.groupSeparator" "/"
         }
         apiClient = person "API client" "A person or program that calls the REST and GraphQL API and subscribes to events over Server-Sent Events, WebSocket, or GraphQL subscriptions over Server-Sent Events."
-        kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic." {
+        kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic and, from the IAM cluster, the IAM topic iam.events.v1." {
             tags "External"
         }
         valkeyCluster = softwareSystem "Valkey Cluster" "The store of the notification history (one day, the newest 100 notifications of a user, with the arrival index of their catch-up and the progress mark of the consumer); optional, the delivery of events does not need it." {
@@ -122,7 +122,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
             }
         }
         apiClient -> system.service "Calls the REST and GraphQL API and subscribes to events over SSE, WebSocket and GraphQL subscriptions over SSE" "HTTP, JSON, Server-Sent Events, WebSocket"
-        system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic from" "Kafka protocol, krafka"
+        system.service.eventStreamInfrastructure -> kafka "Reads the notifications topic and the IAM topic iam.events.v1 (a second reader, the IAM tail) from" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Reads the notifications topic in a consumer group and commits its offsets after the notifications are stored" "Kafka protocol, krafka"
         system.service.historyInfrastructure -> kafka "Writes the unread count of an owner to the notifications topic as a notification.unread-count record, after every change of the history" "Kafka protocol, krafka"
         system.service.compositionRoot -> valkeyCluster "Reads the owner's notifications for the catch-up of a stream, through the OwnerNotifications port that it implements over the notification repository and the progress mark of the history consumer" "RESP over TCP, optionally TLS, redis crate cluster client"

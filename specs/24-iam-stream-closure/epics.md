@@ -250,6 +250,8 @@ As an operator, I want the IAM tail running beside delivery and visible in the s
 
 **Depends on:** 2.3, 3.4, 4.1
 
+**Deviations (wave 6):** the idle log with the broker down gains the entry `IAM tail failed` (`warn`, once, the error chain); the spawned-binary tests in `crates/service/tests/integration/serve.rs` find entries by message, because the two tails are tasks and their fault entries have no fixed order. The shutdown joins the IAM supervisor without a timer: the stop flag cuts the task in flight at its next await (`until_stopped` drops a stuck metadata call or long poll), as for the event tail; `an_iam_tail_stuck_in_a_broker_call_never_delays_the_shutdown` proves it under paused time with a silent probe and with a long poll in flight (the shutdown takes no time).
+
 ### Story 4.3: Chart, KafkaUser and alert
 
 As a platform operator, I want the deployment artefacts to carry the new requirement, so that the service can read the IAM topic in the cluster.
@@ -266,6 +268,8 @@ As a platform operator, I want the deployment artefacts to carry the new require
 **Tests:** chart unit tests and schema tests; `make validate-helm-chart` (needs Docker); the observability rule tests; `make docs-check`.
 
 **Depends on:** 4.1
+
+**Deviations (wave 6):** the chart also renders `NotificationIamEventsRestarting` (the note below) next to `NotificationIamEventsDown`, both only with `iamEvents.enabled`; `ci/smoke-values.yaml` and `tests/Load/k8s/capacity/values.yaml` set `iamEvents.enabled: false` because `iam.events.v1` belongs to the IAM cluster and `deploy/strimzi/kafkatopic.yaml` holds the topic of the events only; the chart's `lookback` and `closeGrace` patterns refuse the `ms` unit that the service parses; `every_alert_has_a_severity_and_the_three_annotations` counts nine alerts.
 
 **Implementation notes (review W4, n5):**
 

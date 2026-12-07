@@ -452,6 +452,8 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
 | `NotificationHistoryDown` | warning | the history Valkey Cluster is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
+| `NotificationIamEventsDown` | warning | `notification_iam_events_tail_up` is 0 for 5 minutes | [below](#notificationiameventsdown) |
+| `NotificationIamEventsRestarting` | warning | the IAM task was restarted more than twice in 10 minutes | [below](#notificationiameventsrestarting) |
 
 The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
 
@@ -521,6 +523,23 @@ The notification history of a node cannot reach its Valkey Cluster, or its consu
 4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
 
 The alert clears when both Valkey and the consumer have been up for one evaluation.
+
+#### NotificationIamEventsDown
+
+The IAM tail of a node has not read its topic `IAM_EVENTS_TOPIC` for 5 minutes, so the streams that an IAM revocation concerns stay open on this node until it reads again. Event delivery, the history and `GET /api/health` are not affected (with `IAM_EVENTS_REQUIRED=true` the health answer is 500 with `iam_events` as well, and the pod leaves the load balancer). The alert is a warning. A node with `IAM_EVENTS_ENABLED=false` exports `notification_iam_events_tail_up` 0 too: the static rule of `deploy/observability` does not tell it from a down tail, so apply it only to deployments that read the topic; the Helm chart renders the alert only with `iamEvents.enabled`.
+
+1. `GET /api/events/status` on the pod shows `iamEvents.state` and the fixed `reason`: `the topic is unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has {n}`, a refusal of the broker for its security, or `the IAM tail failed` (the task panicked and waits to be started again).
+2. A missing topic or a refused ACL: the principal needs `Read` and `Describe` on the literal topic `iam.events.v1` and no group ACL ([deployment.md](deployment.md#the-iam-topic)); the topic must have exactly one partition.
+3. `the IAM tail failed` with `notification_iam_events_restarts_total` rising: read the log of the pod, see [NotificationIamEventsRestarting](#notificationiameventsrestarting).
+4. The tail applies the closures of the last `IAM_EVENTS_LOOKBACK` when it reads again, so a closure that happened during the outage is applied late and not lost, while the topic still holds its record.
+
+#### NotificationIamEventsRestarting
+
+The task of the IAM tail panicked more than twice in 10 minutes. The supervisor logs each panic, counts it in `notification_iam_events_restarts_total`, publishes `down` with `the IAM tail failed` and starts the task again after `KAFKA_RETRY_DELAY` from its last position, with the boot instant it had. Nothing else of the node is affected.
+
+1. Read the log of the pod around the entry of the panic; a record that makes the task panic is read again after each restart, so the restarts repeat until the record is skipped or the topic is fixed.
+2. Compare `notification_iam_events_in_total{outcome="rejected"}` and the status member `iamEvents.rejectedRecords`: a producer that writes records which break the contract is the usual cause.
+3. Report the entry to the maintainers: a panic is a bug of the service.
 
 ### Tracing
 

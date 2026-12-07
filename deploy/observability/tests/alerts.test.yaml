@@ -290,3 +290,58 @@ tests:
       - eval_time: 25m
         alertname: NotificationHistoryDown
         exp_alerts: []
+
+  - name: iam events down fires after 5 minutes without the tail and not before
+    interval: 1m
+    input_series:
+      - series: notification_iam_events_tail_up{namespace="notifications",pod="notification-0"}
+        values: '1 1 0 0 0 0 0 0 0 0 0 0'
+      - series: notification_iam_events_tail_up{namespace="notifications",pod="notification-1"}
+        values: '1+0x11'
+      - series: notification_iam_events_tail_up{namespace="notifications",pod="notification-2"}
+        values: '0 1 0 1 0 1 0 1 0 1 0 1'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NotificationIamEventsDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: NotificationIamEventsDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The IAM tail of a node is not reading its topic.
+              description: >-
+                notification-0 has not read the IAM topic for 5 minutes: the streams that an IAM
+                revocation concerns stay open on this node. Event delivery is not affected.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsdown
+
+  - name: iam events restarting fires above two restarts in 10 minutes
+    interval: 1m
+    input_series:
+      - series: notification_iam_events_restarts_total{namespace="notifications",pod="notification-0"}
+        values: '0 0 1 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'
+      - series: notification_iam_events_restarts_total{namespace="notifications",pod="notification-1"}
+        values: '0 0 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NotificationIamEventsRestarting
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: NotificationIamEventsRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: The task of the IAM tail keeps panicking.
+              description: >-
+                The IAM task of notification-0 was restarted more than twice in 10 minutes after a
+                panic; read the log of the pod.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsrestarting
+      - eval_time: 20m
+        alertname: NotificationIamEventsRestarting
+        exp_alerts: []

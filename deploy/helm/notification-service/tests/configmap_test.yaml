@@ -13,6 +13,11 @@ tests:
             EVENT_WINDOW_MAX_BYTES: '16777216'
             EVENT_WINDOW_MAX_EVENTS: '20000'
             EVENT_WINDOW_START_EVENTS: '20000'
+            IAM_CLOSE_GRACE: 30s
+            IAM_EVENTS_ENABLED: 'true'
+            IAM_EVENTS_LOOKBACK: 15m
+            IAM_EVENTS_REQUIRED: 'false'
+            IAM_EVENTS_TOPIC: iam.events.v1
             KAFKA_BOOTSTRAP_SERVERS: kafka-kafka-bootstrap.kafka.svc:9093
             KAFKA_SASL_MECHANISM: SCRAM-SHA-512
             KAFKA_SASL_USERNAME: notification-service
@@ -298,3 +303,87 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: cap
+
+  - it: passes the five settings of the IAM tail with their defaults
+    asserts:
+      - equal:
+          path: data.IAM_EVENTS_ENABLED
+          value: 'true'
+      - equal:
+          path: data.IAM_EVENTS_TOPIC
+          value: iam.events.v1
+      - equal:
+          path: data.IAM_EVENTS_LOOKBACK
+          value: 15m
+      - equal:
+          path: data.IAM_CLOSE_GRACE
+          value: 30s
+      - equal:
+          path: data.IAM_EVENTS_REQUIRED
+          value: 'false'
+
+  - it: passes the overrides of the IAM tail
+    set:
+      iamEvents.enabled: false
+      iamEvents.topic: iam.events.v2
+      iamEvents.lookback: 168h
+      iamEvents.closeGrace: 10m
+      iamEvents.required: true
+    asserts:
+      - equal:
+          path: data.IAM_EVENTS_ENABLED
+          value: 'false'
+      - equal:
+          path: data.IAM_EVENTS_TOPIC
+          value: iam.events.v2
+      - equal:
+          path: data.IAM_EVENTS_LOOKBACK
+          value: 168h
+      - equal:
+          path: data.IAM_CLOSE_GRACE
+          value: 10m
+      - equal:
+          path: data.IAM_EVENTS_REQUIRED
+          value: 'true'
+
+  - it: refuses an IAM setting in config, because iamEvents sets it
+    set:
+      config.IAM_EVENTS_TOPIC: other
+    asserts:
+      - failedTemplate:
+          errorPattern: config.IAM_EVENTS_TOPIC is set by the chart
+
+  - it: refuses a lookback above 168h and a day unit through the values schema
+    set:
+      iamEvents.lookback: 169h
+    asserts:
+      - failedTemplate:
+          errorPattern: lookback
+
+  - it: refuses the lookback in days through the values schema
+    set:
+      iamEvents.lookback: 7d
+    asserts:
+      - failedTemplate:
+          errorPattern: lookback
+
+  - it: refuses a close grace above 10m through the values schema
+    set:
+      iamEvents.closeGrace: 11m
+    asserts:
+      - failedTemplate:
+          errorPattern: closeGrace
+
+  - it: refuses an unknown key of iamEvents through the values schema
+    set:
+      iamEvents.extra: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: extra
+
+  - it: refuses a topic outside the Kafka grammar through the values schema
+    set:
+      iamEvents.topic: not/a/topic
+    asserts:
+      - failedTemplate:
+          errorPattern: topic

@@ -414,7 +414,7 @@ fn the_example_scrape_reads_the_metrics_route_often_enough_for_the_alerts() {
 fn every_alert_has_a_severity_and_the_three_annotations() {
     let alerts = RULES.matches("- alert: ").count();
 
-    assert_eq!(alerts, 7);
+    assert_eq!(alerts, 9);
     assert_eq!(RULES.matches("severity: ").count(), alerts);
     assert_eq!(RULES.matches("summary: ").count(), alerts);
     assert_eq!(RULES.matches("description: ").count(), alerts);
