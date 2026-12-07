@@ -26,9 +26,11 @@
 //!   (M1): without the gate the closure waits for seconds for the mutex, with it for one delivery.
 //!
 //! The closure's time is split. `wait` is the time to the mutex, read from the instant the hub
-//! asked its clock, which it does right after it got the mutex; `hold` runs from there to the first
-//! probe of the mutex that was blocked meanwhile; `after` is what follows (the wakes and the
-//! drops of the senders, outside the mutex).
+//! asked its clock, which it does right after it got the mutex. `hold` runs from there to the
+//! instant the first connection of the hub, a probe that is registered before all the others and
+//! awaits its revocation, is woken: the hub wakes the awaits right after it released the mutex, in
+//! the order of the connections. `after` is what follows (the other wakes and the drops of the
+//! senders, outside the mutex).
 
 #[cfg(test)]
 mod hub_closure {
@@ -131,19 +133,6 @@ mod hub_closure {
         (spans, behind)
     }
 
-    /// Takes the registry mutex briefly every 50 us and records when it got it: the probe that
-    /// was blocked by the closure returns when the closure released the mutex.
-    fn probe_until(hub: &Hub, stop: &AtomicBool) -> Spans {
-        let mut spans = Vec::new();
-        while !stop.load(Ordering::Acquire) {
-            let started = Instant::now();
-            let _types = hub.type_count();
-            spans.push((started, Instant::now()));
-            std::thread::sleep(Duration::from_micros(50));
-        }
-        spans
-    }
-
     fn median(mut values: Vec<Duration>) -> Duration {
         values.sort();
         values.get(values.len() / 2).copied().unwrap_or_default()
@@ -159,23 +148,25 @@ mod hub_closure {
         let stamp = Arc::new(Mutex::new(Instant::now()));
         let hub = Hub::with_metrics(
             HubSettings {
-                max_subscribers: subscribers,
+                max_subscribers: subscribers.saturating_add(1),
                 buffer: BUFFER,
             },
             Arc::new(test_support::metrics::RecordingMetrics::new()),
             Arc::new(StampingClock(Arc::clone(&stamp))),
         );
         hub.start(Cursor::new(0));
+        // The probe is the first connection, so the closure wakes it first, after the unlock.
+        let probe = register(&hub, 1, held, false).remove(0);
         let streams = register(&hub, subscribers, held, survivors);
         let stop = Arc::new(AtomicBool::new(false));
         let delivering = {
             let (hub, stop) = (Arc::clone(&hub), Arc::clone(&stop));
             tokio::task::spawn_blocking(move || deliver_until(&hub, &stop, paced))
         };
-        let probing = {
-            let (hub, stop) = (Arc::clone(&hub), Arc::clone(&stop));
-            tokio::task::spawn_blocking(move || probe_until(&hub, &stop))
-        };
+        let probing = tokio::spawn(async move {
+            let revoked = probe.race(std::future::pending::<()>()).await;
+            (Instant::now(), revoked.is_err(), probe)
+        });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let types_before = hub.type_count();
         let closure = Closure::new(
@@ -192,15 +183,15 @@ mod hub_closure {
         let acquired = *stamp.lock().unwrap_or_else(PoisonError::into_inner);
         stop.store(true, Ordering::Release);
         let (deliveries, behind) = delivering.await.unwrap();
-        let probes = probing.await.unwrap();
+        let (woken, _revoked, probe) = probing.await.unwrap();
         report(
             config,
             (types_before, ended, behind),
             (started, acquired, finished),
             &deliveries,
-            &probes,
+            woken,
         );
-        drop(streams);
+        drop((probe, streams));
     }
 
     fn report(
@@ -208,7 +199,7 @@ mod hub_closure {
         counts: (usize, usize, usize),
         closure: (Instant, Instant, Instant),
         deliveries: &Spans,
-        probes: &Spans,
+        woken: Instant,
     ) {
         let Config {
             subscribers,
@@ -217,14 +208,10 @@ mod hub_closure {
             paced,
         } = config;
         let (types_before, ended, behind) = counts;
+        let ended = ended.saturating_sub(1);
         let (started, acquired, finished) = closure;
-        let released = probes
-            .iter()
-            .filter(|(_, end)| *end > acquired)
-            .map(|(_, end)| *end)
-            .min();
-        let locked = released.map(|at| at.saturating_duration_since(acquired));
-        let after = released.map(|at| finished.saturating_duration_since(at));
+        let locked = woken.saturating_duration_since(acquired);
+        let after = finished.saturating_duration_since(woken);
         let (overlapping, others): (Vec<_>, Vec<_>) = deliveries
             .iter()
             .partition(|(begin, end)| *begin <= finished && *end >= started);
