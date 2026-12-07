@@ -44,6 +44,18 @@ mod iam;
 pub(crate) use catch_up::InProject;
 pub(crate) use iam::{Principal, Transport, names};
 
+/// What makes the names of the topics, the consumer groups and the users of one run unique. The
+/// process id alone repeats across runs against the same stack (a pid is reused within minutes),
+/// and a user, a group or a topic of an earlier run that carries the same name brings its stored
+/// notifications, tombstones and committed offsets into the new run.
+pub(crate) static RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        jiff::Timestamp::now().as_millisecond()
+    )
+});
+
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
 
@@ -405,6 +417,7 @@ impl Broker {
         created[topic]
             .clone()
             .expect("the topic of the scenario is created");
+        Self::wait_until_served(&kafka, topic, partitions).await;
         let producer = bounded(
             kafka
                 .producer()
@@ -415,6 +428,27 @@ impl Broker {
         .await
         .expect("a producer");
         Self { kafka, producer }
+    }
+
+    /// Waits until the broker serves every partition of `topic`. The answer to the creation comes
+    /// from the controller; the broker applies the topic a moment later, on a slow machine a few
+    /// hundred milliseconds. A node that joins its consumer group inside that moment is assigned
+    /// no partition, because the group leader finds the topic unknown, and the group never
+    /// assigns it one afterwards: the node reads nothing for the rest of the scenario.
+    async fn wait_until_served(kafka: &Kafka, topic: &str, partitions: i32) {
+        let consumer = bounded(kafka.consumer_without_group().metrics_push(false).build())
+            .await
+            .expect("a consumer that asks for the offsets of the topic");
+        bounded(async {
+            for partition in 0..partitions {
+                while consumer.fetch_watermarks(topic, partition).await.is_err() {
+                    tokio::time::sleep(STATUS_POLL).await;
+                }
+            }
+        })
+        .await;
+        drop(bounded(consumer.close()).await);
+        drop(consumer);
     }
 
     /// Writes `value` to partition 0 of `topic` and returns the offset of the record.
@@ -776,7 +810,7 @@ impl AppWorld {
         let group = self.topic.clone().unwrap_or_else(|| {
             format!(
                 "e2e-instance.{}.{}",
-                std::process::id(),
+                *RUN,
                 INSTANCES.fetch_add(1, Ordering::SeqCst)
             )
         });
@@ -887,11 +921,7 @@ impl AppWorld {
 
     /// A topic name no other scenario and no earlier run of this process uses.
     fn name_topic(&mut self) -> String {
-        let topic = format!(
-            "e2e.{}.{}",
-            std::process::id(),
-            TOPICS.fetch_add(1, Ordering::SeqCst)
-        );
+        let topic = format!("e2e.{}.{}", *RUN, TOPICS.fetch_add(1, Ordering::SeqCst));
         self.topic = Some(topic.clone());
         topic
     }
