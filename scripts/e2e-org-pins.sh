@@ -45,13 +45,15 @@ value() {
   ' "${lock}"
 }
 
+tmp="" # the temporary file of `rewrite`, removed on every exit
+
 # rewrite <section> <key> <new value>: change that one line and the `bumped` date, write the file in place.
 rewrite() {
-  local today tmp
+  local today
   today="$(date -u +%F)"
   tmp="$(mktemp "${lock}.XXXXXX")"
   # A failed awk must not leave the temporary file next to the lock.
-  trap "rm -f '${tmp}'" EXIT
+  trap 'rm -f "${tmp}"' EXIT
   awk -v header="[$1]" -v key="$2" -v new="$3" -v today="${today}" '
     /^\[/ { in_table = ($0 == header); in_meta = ($0 == "[meta]") }
     in_table && $1 == key && $2 == "=" { print key " = \"" new "\""; next }
