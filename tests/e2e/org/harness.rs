@@ -16,6 +16,9 @@ mod compose_kafka_tests;
 #[cfg(test)]
 mod compose_service;
 #[cfg(test)]
+#[path = "compose_service/tests.rs"]
+mod compose_service_tests;
+#[cfg(test)]
 mod contract;
 #[cfg(test)]
 mod gateway_seed;
