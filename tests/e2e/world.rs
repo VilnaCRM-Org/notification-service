@@ -39,8 +39,10 @@ use tower::ServiceExt as _;
 
 mod catch_up;
 mod history;
+mod iam;
 
 pub(crate) use catch_up::InProject;
+pub(crate) use iam::{Principal, Transport, names};
 
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
@@ -531,6 +533,8 @@ pub(crate) struct AppWorld {
     history: history::HistoryWorld,
     /// The cursors, tags and pages the scenario keeps by name.
     catch_up: catch_up::CatchUpWorld,
+    /// The IAM topic, the streams of the principals and the records of the revocations.
+    iam: iam::IamWorld,
 }
 
 /// The configuration as the binary reads it from the environment and the extra flags.
@@ -718,6 +722,7 @@ impl AppWorld {
         self.sse = None;
         self.websocket = None;
         self.graphql = None;
+        self.iam.close_streams();
         if let Some(node) = self.second.take() {
             node.stop().await;
         }
@@ -727,6 +732,7 @@ impl AppWorld {
         if let (Some(broker), Some(topic)) = (self.broker.take(), self.topic.as_deref()) {
             broker.delete(topic).await;
         }
+        self.end_iam_topic().await;
     }
 
     /// The flags of the configured event types and variables.
@@ -860,6 +866,7 @@ impl AppWorld {
         assert!(self.node.is_none(), "the scenario already has a node");
         let mut config = self.config();
         config.kafka.topic = topic;
+        self.use_iam_topic(&mut config);
         let adapters = self.adapters(&config).await;
         self.node = Some(Node::start(adapters, &config).await);
     }
@@ -874,6 +881,7 @@ impl AppWorld {
         let topic = self.topic.clone().expect("the first node has a topic");
         let mut config = self.config();
         config.kafka.topic = topic;
+        self.use_iam_topic(&mut config);
         let adapters = self.adapters(&config).await;
         let node = Node::start(adapters, &config).await;
         wait_until_ready(&node.router).await;
@@ -1005,9 +1013,23 @@ impl AppWorld {
     /// Opens an SSE stream on `path` of the node, with `last_event_id` in the `Last-Event-ID`
     /// header when given; the answer must be 200.
     pub(crate) async fn open_sse(&mut self, path: &str, last_event_id: Option<&str>) {
+        self.open_sse_with(path, last_event_id, &[]).await;
+    }
+
+    /// [`Self::open_sse`] with the extra request `headers`, such as the principal headers that the
+    /// gateway sets.
+    pub(crate) async fn open_sse_with(
+        &mut self,
+        path: &str,
+        last_event_id: Option<&str>,
+        headers: &[(&str, &str)],
+    ) {
         let mut request = Request::get(path);
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         let request = request.body(Body::empty()).expect("valid request");
         let response = bounded(self.node().router.clone().oneshot(request))

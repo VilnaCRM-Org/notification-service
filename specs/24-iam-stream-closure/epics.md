@@ -294,6 +294,8 @@ As a reviewer, I want the acceptance criteria proven against real brokers, so th
 
 **Tests:** `features/iam_stream_closure.feature` with its steps in `tests/e2e`; each wait bounded by a deadline; the 2 s measured from the producer's commit acknowledgement.
 
+**Deviation (wave 7, catch-up scenarios):** a replay is never several pages: `HISTORY_CAP` is at most 100 and a replay page is 100, so the replay is one page written as one chunk, and the SSE body is lazy (the client polls it). The two catch-up scenarios therefore cut the stream (a) before the client polls its body, which proves the revoked end without the `CatchUp` signal and that no notification of the dropped page is delivered, and (b) in the live phase after the stream showed notifications, followed by a reconnect with the `cursor` member of the last notification it showed (a notification cursor, not the SSE `id`), which resumes without a loss and without a duplicate.
+
 **Depends on:** 4.2, 4.3
 
 ### Story 5.2: Documentation, model and guidance
