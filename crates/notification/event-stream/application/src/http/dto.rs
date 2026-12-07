@@ -245,6 +245,44 @@ impl IntoParams for CursorHeader {
     }
 }
 
+/// The description of the four principal headers, the words of D15.
+pub const PRINCIPAL_HEADERS_TEXT: &str = "Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.";
+
+/// The names and the examples of the four principal headers, in the order of the document.
+const PRINCIPAL_HEADERS: [(&str, &str); 4] = [
+    ("X-IAM-Subject", "user-1"),
+    ("X-IAM-Subject-Kind", "user"),
+    ("X-IAM-Session", "session-1"),
+    ("X-IAM-Policy-Version", "42"),
+];
+
+/// The four principal headers of the gateway as optional parameters of the document.
+///
+/// They are `X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session` and `X-IAM-Policy-Version`, on
+/// every route that opens a stream. A documentation type: the handlers read the headers, and every
+/// value is accepted (an invalid one counts as absent).
+#[derive(Debug)]
+pub struct PrincipalHeaders;
+
+impl IntoParams for PrincipalHeaders {
+    /// Four optional string header parameters with the description of D15.
+    fn into_params(_parameter_in: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
+        PRINCIPAL_HEADERS
+            .into_iter()
+            .map(|(name, example)| {
+                ParameterBuilder::new()
+                    .name(name)
+                    .parameter_in(ParameterIn::Header)
+                    .required(Required::False)
+                    .description(Some(PRINCIPAL_HEADERS_TEXT))
+                    .schema(Some(text_schema(None)))
+                    .example(Some(json!(example)))
+                    .build()
+            })
+            .collect()
+    }
+}
+
 /// The handshake headers of the WebSocket route, as parameters of the document: each schema
 /// admits exactly the values the upgrade accepts. A documentation type: the upgrade extractor
 /// reads the headers.

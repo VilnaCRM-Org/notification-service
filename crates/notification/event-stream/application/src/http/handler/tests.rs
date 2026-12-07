@@ -16,8 +16,8 @@ use axum::http::header::{
 use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use event_stream_domain::{
-    Cursor, EventType, Offset, Scope, StoredEvent, StreamIdentity, TopicError, TopicRecord,
-    TopicReplay,
+    Cursor, EventType, NoIamMetrics, Offset, Scope, StoredEvent, StreamIdentity, TopicError,
+    TopicRecord, TopicReplay,
 };
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -53,6 +53,7 @@ use crate::tail::{EventPublisher as _, TailState, TopicFault};
 use crate::window::Window;
 
 mod catch_up;
+mod identity;
 mod json_schema;
 
 const PROBLEM: &str = "application/problem+json";
@@ -138,6 +139,7 @@ fn state_on(
         settings: StreamSettings {
             keep_alive: KEEP_ALIVE,
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 
@@ -1983,6 +1985,10 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
             ("lastEventId", "query", false),
             ("notificationCursor", "query", false),
             ("Last-Event-ID", "header", false),
+            ("X-IAM-Subject", "header", false),
+            ("X-IAM-Subject-Kind", "header", false),
+            ("X-IAM-Session", "header", false),
+            ("X-IAM-Policy-Version", "header", false),
         ])
     );
     let responses = &operation["responses"];
@@ -2073,6 +2079,10 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
             ("Sec-WebSocket-Version", "header", true),
             ("Sec-WebSocket-Key", "header", true),
             ("Last-Event-ID", "header", false),
+            ("X-IAM-Subject", "header", false),
+            ("X-IAM-Subject-Kind", "header", false),
+            ("X-IAM-Session", "header", false),
+            ("X-IAM-Policy-Version", "header", false),
         ])
     );
     let responses = &operation["responses"];

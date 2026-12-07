@@ -171,6 +171,21 @@ impl Node {
         Session::new(self.open_on(Transport::Ws, types, Scope::default(), cursor))
     }
 
+    /// The session of a WebSocket connection of `types` of `identity`.
+    pub(crate) fn session_as(&self, types: &[&str], identity: StreamIdentity) -> Session {
+        Session::new(
+            self.subscriptions
+                .open(SubscriptionRequest {
+                    types: names(types),
+                    cursor: None,
+                    transport: Transport::Ws,
+                    scope: Scope::default(),
+                    identity,
+                })
+                .unwrap(),
+        )
+    }
+
     /// What the tail does with a valid event: the window first, then the hub.
     pub(crate) fn pass(&self, id: u64, event_type: &str) {
         self.pass_event(&stored_event(id, event_type, &event_json(id)));

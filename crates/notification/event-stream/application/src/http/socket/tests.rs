@@ -1,13 +1,14 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
 use event_stream_domain::{
-    Batch, CatchUpCursor, Cursor, EventType, Scope, ScopeId, TopicError, TopicReplay, Transport,
+    Batch, CatchUpCursor, CloseWindow, Closure, ClosureTarget, Cursor, EventType, PrincipalText,
+    Scope, ScopeId, StreamIdentity, TopicError, TopicReplay, Transport,
 };
 use test_support::catch_up::metrics::RecordingCatchUpMetrics;
 use test_support::catch_up::{FakeNotification, FakeOwnerNotifications};
@@ -24,6 +25,7 @@ use super::{CLOSE_TIMEOUT, Connection, MAX_BATCH_BYTES, MAX_BATCH_FRAMES, serve}
 use crate::http::catch_up::{CatchUpFeed, CatchUpRequest};
 use crate::http::frame::Frame;
 use crate::http::handler::{MAX_FRAME_BYTES, MAX_WRITE_BUFFER_BYTES, WRITE_BUFFER_BYTES};
+use crate::http::hub::StreamCloser as _;
 use crate::http::session::{Inbound, Session};
 use crate::http::subscription::Step;
 use crate::http::test_node::{Node, POSITION, event_json, node, node_with};
@@ -943,6 +945,38 @@ async fn a_closed_hub_writes_the_queued_frames_then_close_code_1001_and_lingers(
     pump.hang_up();
     pump.join().await;
     assert_eq!(recorder.lines(), Vec::<LogLine>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_connection_writes_close_code_1008_without_the_queued_frames_and_lingers() {
+    let node = node();
+    let identity = StreamIdentity::new(
+        None,
+        Some(PrincipalText::new("sid".to_owned()).unwrap()),
+        None,
+    );
+    let mut pump = spawn(node.session_as(&["user.created"], identity)).await;
+    node.pass(1_001, "user.created");
+    assert_eq!(pump.written().await, [frame(1_001, "user.created")]);
+
+    let ended = node.hub.close_streams(
+        &Closure::new(
+            ClosureTarget::Session(PrincipalText::new("sid".to_owned()).unwrap()),
+            SystemTime::UNIX_EPOCH,
+            None,
+        ),
+        CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600)),
+    );
+    node.pass(1_002, "user.created");
+
+    assert_eq!(ended, 1);
+    assert_eq!(
+        pump.written().await,
+        [frame(1_001, "user.created"), close(1_008)]
+    );
+    assert!(!pump.ended().await);
+    pump.hang_up();
+    pump.join().await;
 }
 
 #[tokio::test(start_paused = true)]

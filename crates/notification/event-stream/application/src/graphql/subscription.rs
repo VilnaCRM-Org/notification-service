@@ -21,7 +21,7 @@ use async_graphql::{
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{
-    CatchUpCursor, Cursor, EventType, ScopeId, Sequence, StreamIdentity, Transport,
+    CatchUpCursor, Cursor, EventType, IamMetrics, ScopeId, Sequence, Transport,
 };
 use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use shared_application::graphql::problem_to_error;
@@ -40,6 +40,7 @@ use crate::http::dto::{
 use crate::http::frame::Frame;
 use crate::http::handler::CATCH_UP_UNAVAILABLE;
 use crate::http::hub::HubError;
+use crate::http::identity::IamHeaders;
 use crate::http::subscription::{Subscription, SubscriptionRequest, log_replay_failed};
 
 /// The transport that `replay failed` names for a GraphQL subscription (FR-19 (c), FR-22).
@@ -69,6 +70,8 @@ pub struct StreamLink {
 struct LinkInner {
     /// The `Last-Event-ID` header of the request, read by the field (FR-11).
     last_event_id: Option<HeaderValue>,
+    /// The principal headers of the request, read by the field (D8).
+    iam_headers: IamHeaders,
     /// `Pending` -> `Opened` -> `Released`, or `Pending` -> `Refused`.
     phase: watch::Sender<StreamPhase>,
     /// The event id behind the last result the field yielded; 0 when none.
@@ -78,12 +81,21 @@ struct LinkInner {
 }
 
 impl StreamLink {
-    /// A `Pending` link carrying the `Last-Event-ID` header of the request.
+    /// A `Pending` link carrying the `Last-Event-ID` header of the request and no principal
+    /// header.
     #[must_use]
     pub fn new(last_event_id: Option<HeaderValue>) -> Self {
+        Self::with_iam_headers(last_event_id, IamHeaders::default())
+    }
+
+    /// A `Pending` link carrying the `Last-Event-ID` header and the principal headers of the
+    /// request, which the field reads like the cursor (D8).
+    #[must_use]
+    pub fn with_iam_headers(last_event_id: Option<HeaderValue>, iam_headers: IamHeaders) -> Self {
         Self {
             inner: Arc::new(LinkInner {
                 last_event_id,
+                iam_headers,
                 phase: watch::Sender::new(StreamPhase::Pending),
                 delivered: AtomicU64::new(0),
                 completes: AtomicBool::new(false),
@@ -132,6 +144,11 @@ impl StreamLink {
     /// The `Last-Event-ID` header of the request.
     pub(crate) fn last_event_id(&self) -> Option<&HeaderValue> {
         self.inner.last_event_id.as_ref()
+    }
+
+    /// The principal headers of the request.
+    pub(crate) fn iam_headers(&self) -> &IamHeaders {
+        &self.inner.iam_headers
     }
 
     /// The results end with `complete`.
@@ -283,6 +300,7 @@ fn request(
     scope: (Option<&str>, Option<&str>),
     link: &StreamLink,
     last_event_id: Option<&str>,
+    iam_metrics: &dyn IamMetrics,
 ) -> Result<SubscriptionRequest, Problem> {
     let types = parse_names(types.iter().map(String::as_str)).map_err(types_problem)?;
     let scope = parse_scope(scope.0, scope.1)?;
@@ -293,7 +311,7 @@ fn request(
         cursor,
         transport: Transport::GraphqlSse,
         scope,
-        identity: StreamIdentity::unknown(),
+        identity: link.iam_headers().identity(iam_metrics),
     })
 }
 
@@ -571,6 +589,7 @@ impl Events {
             arguments.scope(),
             link,
             arguments.last_event_id.as_deref(),
+            state.iam_metrics.as_ref(),
         )
         .map_err(problem_to_error)?;
         let resumed =

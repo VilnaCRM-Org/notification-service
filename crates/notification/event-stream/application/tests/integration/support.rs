@@ -14,7 +14,7 @@ use event_stream_application::{
     EventPublisher as _, Hub, HubSettings, ReplaySettings, StatusSource, Subscriptions, TailState,
     Window,
 };
-use event_stream_domain::{Cursor, TopicReplay};
+use event_stream_domain::{Cursor, NoIamMetrics, TopicReplay};
 use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
 use test_support::catch_up::FakeOwnerNotifications;
@@ -141,6 +141,7 @@ async fn node_serving(
         settings: StreamSettings {
             keep_alive: settings.keep_alive,
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     };
     let (routes, _document) = router::<EventStreamState>().split_for_parts();
     let listener = listen().await;
@@ -274,6 +275,16 @@ impl Node {
     /// Opens a WebSocket on `/events/ws` with `query` (empty or starting with `?`) and, when
     /// given, the `Last-Event-ID` header; returns the client and the status of the handshake.
     pub(crate) async fn connect(&self, query: &str, last_event_id: Option<&str>) -> (Client, u16) {
+        self.connect_as(query, last_event_id, &[]).await
+    }
+
+    /// [`Node::connect`] with the principal headers `headers` of the gateway besides.
+    pub(crate) async fn connect_as(
+        &self,
+        query: &str,
+        last_event_id: Option<&str>,
+        headers: &[(&'static str, &str)],
+    ) -> (Client, u16) {
         let mut request = format!("ws://{}/events/ws{query}", self.address)
             .into_client_request()
             .unwrap();
@@ -281,6 +292,9 @@ impl Node {
             request
                 .headers_mut()
                 .insert("last-event-id", id.parse().unwrap());
+        }
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
         }
         let stream = dial(self.address).await;
         let (client, response) = bounded(client_async(request, stream)).await.unwrap();

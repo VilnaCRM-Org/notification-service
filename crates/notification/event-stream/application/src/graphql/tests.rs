@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
-use event_stream_domain::{Cursor, EventType, Scope, StreamIdentity};
+use event_stream_domain::{Cursor, EventType, NoIamMetrics, Scope, StreamIdentity};
 use rstest::rstest;
 use serde_json::{Value, json};
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
@@ -98,6 +98,7 @@ fn state_with(
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 

@@ -115,6 +115,12 @@ As a client behind the gateway, I want my stream to end in the resumable way whe
 
 **Depends on:** 2.2, 3.4
 
+**Implementation notes (wave 3):**
+
+- The identity is read in `http/identity.rs` (`stream_identity` over a `HeaderMap`, `IamHeaders` as the copy the GraphQL link carries) and `EventStreamState` gains `iam_metrics`. The headers are read after the arguments of the request were validated, so a request that a route refuses with a 4xx or a GraphQL error result counts no invalid header. A header that occurs twice is invalid, like a value that is not visible ASCII; a kind other than `user` and `service` is an invalid `subject_kind`.
+- The four parameters are documented by `PrincipalHeaders` as plain `string` schemas without a pattern, so that Schemathesis may send any value; the three stream routes and `/api/graphql` (GET and POST) list them. The GraphQL snapshot does not change.
+- Schemathesis was not run in this wave (it needs the delivery stack); the schemas accept every value and the service accepts every value.
+
 ## Epic 3: The IAM tail
 
 ### Story 3.1: Record checks and the mapping of IAM types
@@ -132,6 +138,13 @@ As a node, I want each IAM record turned into a closure, an ignore or a reject, 
 **Tests:** table-driven unit tests over every type and every malformed field, with samples copied from the field layout of `gateway:crates/authorization/iam/infrastructure/src/persistence/event_encoding.rs`; both sides of the cutoff comparison; property test that no input outside the table yields a closure; mutation on every arm.
 
 **Depends on:** 2.1
+
+**Implementation notes (wave 3):**
+
+- `parse_iam_record(Option<&[u8]>) -> Result<IamRecord, IamRejectReason>` lives in `iam.rs`; `IamRecord` is `Close(Closure)` or `Ignored`. The effective time is the `E` of FR-4 (the later of `tokensValidAfter` and `occurredAt` for the cutoffs); story 3.3 applies the maximum with the record timestamp and the clamp of D5.
+- The seven reasons of D3 have no reason for an invalid `occurredAt`; it is reported as `not a JSON object with the envelope members`. The shared check is `envelope::check_members` (id, type, occurredAt in this order); `envelope::occurred_at_time` turns the validated text into an instant.
+- A role event reads `subject.kind` first: a `service` subject is ignored before `subject.id` and `policyVersion` are read, an unknown or malformed kind is `invalid data`. `tokensValidAfter` must be a non-negative JSON integer (a float or a negative number is `invalid data`).
+- The samples of the tests follow the field layout of `architecture.md` D4 and `prd.md` FR-4; the gateway source is not in this checkout, so they are not copied from `event_encoding.rs`.
 
 ### Story 3.2: Looking up an offset by time
 

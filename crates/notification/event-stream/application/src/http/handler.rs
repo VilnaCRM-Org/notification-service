@@ -28,11 +28,12 @@ use super::catch_up::{CatchUpFeed, CatchUpRequest, FeedItem};
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams,
-    SseStreamFrame, StreamParams, TypesError, WsParams, cursor_conflict_problem, parse_cursor,
-    parse_notification_cursor, parse_scope, parse_types, types_problem,
+    PrincipalHeaders, SseStreamFrame, StreamParams, TypesError, WsParams, cursor_conflict_problem,
+    parse_cursor, parse_notification_cursor, parse_scope, parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
+use super::identity::stream_identity;
 use super::keep_alive::with_keep_alive;
 use super::session::Session;
 use super::socket;
@@ -226,7 +227,7 @@ pub async fn event_stream_status(
     tag = "EventStream",
     summary = "Opens an event stream of the listed event types.",
     description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
-    params(StreamParams, CursorHeader),
+    params(StreamParams, CursorHeader, PrincipalHeaders),
     responses(
         (status = 200, description = STREAM_OPENED, body = SseStreamFrame, content_type = "text/event-stream",
             headers(
@@ -255,10 +256,11 @@ pub async fn stream(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
+    let identity = stream_identity(&headers, state.iam_metrics.as_ref());
     let keep_alive = state.settings.keep_alive;
     let chunks = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
-        let feed = open_feed(&state, Transport::Sse, types, scope, request)?;
+        let feed = open_feed(&state, Transport::Sse, (types, scope, identity), request)?;
         with_keep_alive(stream::unfold(feed, next_feed_chunk), keep_alive).boxed()
     } else {
         let subscription = state.subscriptions.open(SubscriptionRequest {
@@ -266,7 +268,7 @@ pub async fn stream(
             cursor,
             transport: Transport::Sse,
             scope,
-            identity: StreamIdentity::unknown(),
+            identity,
         })?;
         with_keep_alive(stream::unfold(subscription, next_chunk), keep_alive).boxed()
     };
@@ -303,7 +305,7 @@ pub async fn stream(
     tag = "EventStream",
     summary = "Upgrades to a WebSocket subscription of the listed event types.",
     description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
-    params(WsParams, HandshakeHeaders, CursorHeader),
+    params(WsParams, HandshakeHeaders, CursorHeader, PrincipalHeaders),
     responses(
         (status = 101, description = WS_UPGRADED,
             headers(
@@ -340,16 +342,22 @@ pub async fn ws(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
+    let identity = stream_identity(&headers, state.iam_metrics.as_ref());
     let session = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
-        Session::catching_up(open_feed(&state, Transport::Ws, types, scope, request)?)
+        Session::catching_up(open_feed(
+            &state,
+            Transport::Ws,
+            (types, scope, identity),
+            request,
+        )?)
     } else {
         Session::new(state.subscriptions.open(SubscriptionRequest {
             types,
             cursor,
             transport: Transport::Ws,
             scope,
-            identity: StreamIdentity::unknown(),
+            identity,
         })?)
     };
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
@@ -375,8 +383,7 @@ pub(crate) const CATCH_UP_UNAVAILABLE: &str = "the notification catch-up is unav
 fn open_feed(
     state: &EventStreamState,
     transport: Transport,
-    types: BTreeSet<EventType>,
-    scope: Scope,
+    (types, scope, identity): (BTreeSet<EventType>, Scope, StreamIdentity),
     request: CatchUpRequest,
 ) -> Result<CatchUpFeed, Problem> {
     let catch_up = state.catch_up.as_ref().ok_or_else(|| {
@@ -387,7 +394,7 @@ fn open_feed(
         cursor: None,
         transport,
         scope,
-        identity: StreamIdentity::unknown(),
+        identity,
     })?;
     Ok(catch_up.feed(subscription, request))
 }

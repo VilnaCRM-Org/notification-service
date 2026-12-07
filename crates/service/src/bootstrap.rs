@@ -15,7 +15,9 @@ use event_stream_application::{
     RejectReason, ReplaySettings, StatusSource, StreamSettings, Subscriptions, TailPorts,
     TailSettings, TailState, TraceLink, Window,
 };
-use event_stream_domain::{EventType, StreamMetrics, TopicProbe, TopicReplay, TopicTail};
+use event_stream_domain::{
+    EventType, IamMetrics, StreamMetrics, TopicProbe, TopicReplay, TopicTail,
+};
 use event_stream_infrastructure::{KafkaTopic, PrometheusMetrics};
 use health_check_application::HealthCheckState;
 use health_check_application::HealthService;
@@ -188,6 +190,18 @@ fn tail_events(
     TailEvents::new(ports, Arc::clone(window), publisher, settings)
 }
 
+/// The hub of this node's subscribers, which records to `recorder` and reads the clock of `ports`.
+fn hub(streams: &StreamConfig, recorder: &Arc<dyn StreamMetrics>, ports: &TailPorts) -> Arc<Hub> {
+    Hub::with_metrics(
+        HubSettings {
+            max_subscribers: streams.max_subscribers,
+            buffer: streams.buffer,
+        },
+        Arc::clone(recorder),
+        Arc::clone(&ports.clock),
+    )
+}
+
 /// The subscriptions of the streaming routes; their replays read `replay`.
 fn subscriptions(
     streams: &StreamConfig,
@@ -223,19 +237,13 @@ fn event_stream(
         metrics,
         trace_link,
     } = observability;
+    let iam_metrics: Arc<dyn IamMetrics> = Arc::<PrometheusMetrics>::clone(&metrics);
     let recorder: Arc<dyn StreamMetrics> = metrics;
     let window = Arc::new(Window::new(
         streams.window_max_events,
         streams.window_max_bytes,
     ));
-    let hub = Hub::with_metrics(
-        HubSettings {
-            max_subscribers: streams.max_subscribers,
-            buffer: streams.buffer,
-        },
-        Arc::clone(&recorder),
-        Arc::clone(&ports.clock),
-    );
+    let hub = hub(streams, &recorder, &ports);
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
     let tail = tail
         .with_metrics(Arc::clone(&recorder))
@@ -257,6 +265,7 @@ fn event_stream(
         settings: StreamSettings {
             keep_alive: streams.keep_alive,
         },
+        iam_metrics,
     };
     EventStream {
         state,

@@ -1619,6 +1619,7 @@ fn router_around_a_pending_query_bus(config: &Config, limit: Option<QueryStringL
         settings: StreamSettings {
             keep_alive: config.streams.keep_alive,
         },
+        iam_metrics: Arc::new(event_stream_domain::NoIamMetrics),
     };
     let health_check = health_check_application::HealthCheckState {
         service: Arc::new(health_check_application::HealthService::new(

@@ -14,7 +14,7 @@ use async_graphql::{
 };
 use axum::http::HeaderValue;
 use event_stream_domain::{
-    Cursor, Offset, Sequence, StoredEvent, TopicError, TopicRecord, TopicReplay,
+    Cursor, NoIamMetrics, Offset, Sequence, StoredEvent, TopicError, TopicRecord, TopicReplay,
 };
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -272,6 +272,7 @@ async fn every_object_of_a_frame_resolves_the_one_shared_value() {
 }
 
 mod catch_up;
+mod identity;
 
 // ---- the Event type in a schema ----
 
@@ -604,6 +605,7 @@ fn state_of(
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 

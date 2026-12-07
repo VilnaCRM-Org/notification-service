@@ -11,13 +11,13 @@ use test_support::catch_up::{FakeNotification, FakeOwnerNotifications};
 const EPOCH: &str = "0123456789abcdef";
 const DISABLED: &str = "the notification catch-up is unavailable";
 
-fn cursor_of(key: u64) -> String {
+pub(super) fn cursor_of(key: u64) -> String {
     format!("n1.{EPOCH}.{key}")
 }
 
 /// A node at `position` whose history is the fake store `store`, which keeps `order.paid` and
 /// whose mark is at `position`.
-fn catching(position: u64, store: &FakeOwnerNotifications) -> Node {
+pub(super) fn catching(position: u64, store: &FakeOwnerNotifications) -> Node {
     store.keep(&["order.paid"]);
     store.set_mark(Some(Cursor::new(position)));
     let mut node = ready(position);
@@ -29,12 +29,12 @@ fn catching(position: u64, store: &FakeOwnerNotifications) -> Node {
     node
 }
 
-fn stream_uri(cursor: &str) -> String {
+pub(super) fn stream_uri(cursor: &str) -> String {
     format!("/events/stream?types=order.paid&userId=u1&notificationCursor={cursor}")
 }
 
 /// The blocks of the stream that arrived, read until `count` of them were read.
-async fn blocks(body: &mut Body, count: usize) -> Vec<String> {
+pub(super) async fn blocks(body: &mut Body, count: usize) -> Vec<String> {
     let mut text = String::new();
     let mut found: Vec<String> = Vec::new();
     while found.len() < count {
@@ -60,7 +60,7 @@ fn id_of(block: &str) -> Option<&str> {
     block.lines().find_map(|line| line.strip_prefix("id: "))
 }
 
-fn store_of(keys: impl IntoIterator<Item = u64>) -> FakeOwnerNotifications {
+pub(super) fn store_of(keys: impl IntoIterator<Item = u64>) -> FakeOwnerNotifications {
     let store = FakeOwnerNotifications::new();
     for key in keys {
         store.insert(FakeNotification::new(key, "order.paid"));

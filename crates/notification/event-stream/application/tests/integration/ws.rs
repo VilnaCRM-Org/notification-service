@@ -518,3 +518,81 @@ async fn a_notification_cursor_without_a_history_is_a_503_problem_and_opens_no_s
     assert_eq!(content_type, "application/problem+json");
     assert_eq!(node.hub.subscriber_count(), 0);
 }
+
+/// The principal headers of the gateway for the session `session` on policy version 5.
+fn principal(session: &str) -> [(&'static str, &str); 4] {
+    [
+        ("x-iam-subject", "user-1"),
+        ("x-iam-subject-kind", "user"),
+        ("x-iam-session", session),
+        ("x-iam-policy-version", "5"),
+    ]
+}
+
+/// The closure of the session `session` by a policy version above that of the streams.
+fn closure_of(session: &str) -> event_stream_domain::Closure {
+    event_stream_domain::Closure::new(
+        event_stream_domain::ClosureTarget::Session(
+            event_stream_domain::PrincipalText::new(session.to_owned()).unwrap(),
+        ),
+        std::time::SystemTime::UNIX_EPOCH,
+        Some(event_stream_domain::PolicyVersion::from_i64(6).unwrap()),
+    )
+}
+
+const WINDOW: event_stream_domain::CloseWindow =
+    event_stream_domain::CloseWindow::new(Duration::from_secs(30), Duration::from_secs(600));
+
+#[tokio::test]
+async fn a_revoked_socket_gets_close_code_1008_with_an_empty_reason_and_the_others_go_on() {
+    use event_stream_application::StreamCloser as _;
+    let node = node(Settings::default()).await;
+    let (mut revoked, _status) = node
+        .connect_as("?types=user.created", None, &principal("sid-1"))
+        .await;
+    let (mut other, _status) = node
+        .connect_as("?types=user.created", None, &principal("sid-2"))
+        .await;
+    node.pass(901, "user.created");
+    assert_eq!(text(&mut revoked).await, frame(901, "user.created"));
+    assert_eq!(text(&mut other).await, frame(901, "user.created"));
+
+    let ended = node.hub.close_streams(&closure_of("sid-1"), WINDOW);
+    node.pass(902, "user.created");
+
+    assert_eq!(ended, 1);
+    match next(&mut revoked).await {
+        Some(Ok(Message::Close(Some(close)))) => {
+            assert_eq!(close.code, CloseCode::Policy);
+            assert_eq!(close.reason.as_str(), "");
+        }
+        other => panic!("not the close frame 1008: {other:?}"),
+    }
+    assert!(next(&mut revoked).await.is_none());
+    assert_eq!(text(&mut other).await, frame(902, "user.created"));
+}
+
+#[tokio::test]
+async fn a_revoked_catch_up_socket_gets_close_code_1008_and_no_other_close() {
+    use event_stream_application::StreamCloser as _;
+    let store = FakeOwnerNotifications::new();
+    store.insert(FakeNotification::new(1, "order.paid"));
+    let node = node_catching(Settings::default(), &store).await;
+    let query = "?types=order.paid&userId=u1&notificationCursor=0";
+    let (mut client, status) = node.connect_as(query, None, &principal("sid-1")).await;
+    let replayed = texts(&mut client, 2).await;
+
+    let ended = node.hub.close_streams(&closure_of("sid-1"), WINDOW);
+
+    assert_eq!(status, 101);
+    assert_eq!(replayed.len(), 2);
+    assert_eq!(ended, 1);
+    match next(&mut client).await {
+        Some(Ok(Message::Close(Some(close)))) => {
+            assert_eq!(close.code, CloseCode::Policy);
+            assert_eq!(close.reason.as_str(), "");
+        }
+        other => panic!("not the close frame 1008: {other:?}"),
+    }
+    assert!(next(&mut client).await.is_none());
+}
