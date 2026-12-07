@@ -121,13 +121,18 @@ services:
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
-      # Creates the topic the service reads and is healthy only when it exists with exactly one partition.
+      # Creates the topics the service reads, `notifications` and the IAM topic `iam.events.v1`, and is healthy only
+      # when each exists with exactly one partition.
       test:
         - CMD-SHELL
         - >-
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --create --if-not-exists
           --topic notifications --partitions 1 --replication-factor 1 > /dev/null
+          && /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --create --if-not-exists
+          --topic iam.events.v1 --partitions 1 --replication-factor 1 > /dev/null
           && /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --describe --topic notifications
+          | grep -Eq 'PartitionCount:[[:space:]]*1[[:space:]]'
+          && /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --describe --topic iam.events.v1
           | grep -Eq 'PartitionCount:[[:space:]]*1[[:space:]]'
       interval: 10s
       timeout: 30s

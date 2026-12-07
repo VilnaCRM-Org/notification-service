@@ -271,11 +271,12 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
              valkey: {valkey:?}, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
-             history: {:?}, \
+             history: {:?}, iam: {:?}, \
              cors_allowed_origins: Some(\"*\"), otel_exporter_otlp_endpoint: None, \
              otel_traces_sampler_arg: None }}",
             StreamArgs::default(),
-            HistoryArgs::default()
+            HistoryArgs::default(),
+            IamArgs::default()
         )
     );
 }
@@ -452,6 +453,11 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "HISTORY_TTL",
         "HTTP_MAX_BODY_BYTES",
         "HTTP_REQUEST_TIMEOUT",
+        "IAM_CLOSE_GRACE",
+        "IAM_EVENTS_ENABLED",
+        "IAM_EVENTS_LOOKBACK",
+        "IAM_EVENTS_REQUIRED",
+        "IAM_EVENTS_TOPIC",
         "KAFKA_BOOTSTRAP_SERVERS",
         "KAFKA_CLIENT_ID",
         "KAFKA_CONNECT_TIMEOUT",

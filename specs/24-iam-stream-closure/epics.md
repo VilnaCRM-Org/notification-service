@@ -222,6 +222,16 @@ As an operator, I want the five settings validated and the topic present locally
 
 **Depends on:** 3.3
 
+**Implementation notes (wave 5):**
+
+- The settings are `IamArgs` in `cli.rs` (flattened into `ServeArgs`; the field `events_topic` is not `topic`, which `KafkaArgs` already uses as a clap argument id) and `IamEventsConfig { enabled, topic, settings: IamSettings, required }` in `config/iam.rs`, built by `Config::from_args` as `Config::iam` and validated while the tail is disabled too.
+- **Deviation (lookback range):** the duration parser refuses units of days, so the upper bound `7d` of FR-13 is written `168h`, like `HISTORY_TTL`; the reason reads `must be a duration from 0s to 168h`.
+- **Deviation (`IamSettings`):** the 65 536-byte bound is no longer a field (wave 5, review W4 n2), so `IamSettings` is built from the lookback and the grace only; the bound is `MAX_IAM_RECORD_BYTES`.
+- Flags accept exactly `true` and `false`. The two rules between variables (`IAM_EVENTS_TOPIC` different from `KAFKA_TOPIC`, `IAM_EVENTS_LOOKBACK` not shorter than `IAM_CLOSE_GRACE`) come last, are skipped when either variable is invalid and name the variable that must change.
+- The topic is created by the health check of the `kafka` service of `docker-compose.yml` (which the load-test override inherits, so it needs no change of its own); the health check also asserts one partition for each topic. The test broker `kafka-tls` keeps `notifications` only, because nothing reads the IAM topic through it.
+- `.env` holds the five defaults; `.env.test` needs none. `docs/environment.md` has the five rows. The Helm chart and the KafkaUser are story 4.3.
+- `make docs-check` reports only the pre-existing rule 3 findings of ADR 0032 (cited gateway paths that do not exist in this repository; pending fix M1 of the wave 2 review).
+
 ### Story 4.2: The composition root runs the IAM tail and reports it
 
 As an operator, I want the IAM tail running beside delivery and visible in the status, so that its outage is reported while events keep flowing.

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use rstest::rstest;
 
 use super::*;
-use crate::cli::{HistoryArgs, ValkeyArgs};
+use crate::cli::{HistoryArgs, IamArgs, ValkeyArgs};
 
 /// The arguments with the Valkey seeds and the required `KAFKA_BOOTSTRAP_SERVERS` set.
 fn valid() -> ServeArgs {
@@ -126,6 +126,18 @@ fn the_defaults_are_the_documented_ones() {
             store_wait: StoreWait::DEFAULT,
         }
     );
+    assert_eq!(
+        config.iam,
+        IamEventsConfig {
+            enabled: true,
+            topic: "iam.events.v1".to_owned(),
+            settings: IamSettings {
+                lookback: Duration::from_mins(15),
+                grace: Duration::from_secs(30),
+            },
+            required: false,
+        }
+    );
     assert_eq!(config.allowed_origins, AllowedOrigins::NoOrigin);
 }
 
@@ -182,6 +194,13 @@ fn every_variable_accepts_a_valid_value() {
             ttl: some("10m"),
             cap: some("20"),
             progress_refresh: some("2s"),
+        },
+        iam: IamArgs {
+            enabled: some("false"),
+            events_topic: some("iam.events.v2"),
+            lookback: some("2h"),
+            close_grace: some("1m"),
+            required: some("true"),
         },
         cors_allowed_origins: some("https://app.example.com"),
         otel_exporter_otlp_endpoint: some("https://otel.example.com:4318/"),
@@ -242,6 +261,18 @@ fn every_variable_accepts_a_valid_value() {
             request_timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(5),
             fetch_wait: Duration::from_secs(1),
+        }
+    );
+    assert_eq!(
+        config.iam,
+        IamEventsConfig {
+            enabled: false,
+            topic: "iam.events.v2".to_owned(),
+            settings: IamSettings {
+                lookback: Duration::from_hours(2),
+                grace: Duration::from_mins(1),
+            },
+            required: true,
         }
     );
     assert_eq!(config.streams.max_data_bytes, 1024);
@@ -820,7 +851,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 45] = [
+const FIELDS: [(&str, Mutator, &str); 50] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -996,6 +1027,31 @@ const FIELDS: [(&str, Mutator, &str); 45] = [
         "HISTORY_PROGRESS_REFRESH",
     ),
     (
+        "IAM_EVENTS_ENABLED",
+        |a| a.iam.enabled = some("x"),
+        "IAM_EVENTS_ENABLED",
+    ),
+    (
+        "IAM_EVENTS_TOPIC",
+        |a| a.iam.events_topic = some(".."),
+        "IAM_EVENTS_TOPIC",
+    ),
+    (
+        "IAM_EVENTS_LOOKBACK",
+        |a| a.iam.lookback = some("x"),
+        "IAM_EVENTS_LOOKBACK",
+    ),
+    (
+        "IAM_CLOSE_GRACE",
+        |a| a.iam.close_grace = some("x"),
+        "IAM_CLOSE_GRACE",
+    ),
+    (
+        "IAM_EVENTS_REQUIRED",
+        |a| a.iam.required = some("x"),
+        "IAM_EVENTS_REQUIRED",
+    ),
+    (
         "CORS_ALLOWED_ORIGINS",
         |a| a.cors_allowed_origins = some("x"),
         "CORS_ALLOWED_ORIGINS",
@@ -1036,6 +1092,7 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
 
 mod env_file;
 mod history;
+mod iam;
 mod kafka;
 mod origins;
 mod streams;
