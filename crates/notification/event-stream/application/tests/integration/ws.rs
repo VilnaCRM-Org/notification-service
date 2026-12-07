@@ -596,3 +596,25 @@ async fn a_revoked_catch_up_socket_gets_close_code_1008_and_no_other_close() {
     }
     assert!(next(&mut client).await.is_none());
 }
+
+#[tokio::test]
+async fn an_invalid_header_is_counted_once_when_the_socket_opens_and_not_when_the_upgrade_is_refused()
+ {
+    let node = node(Settings::default()).await;
+
+    let refused = node
+        .refused_upgrade("?types=user.created", "x-iam-session: a b\r\n")
+        .await;
+    let (_client, status) = node
+        .connect_as("?types=user.created", None, &[("x-iam-session", "a b")])
+        .await;
+
+    assert_eq!(refused, 400);
+    assert_eq!(status, 101);
+    assert_eq!(
+        node.iam_metrics.calls(),
+        vec![test_support::metrics::IamCall::HeaderInvalid(
+            event_stream_domain::IamHeader::Session
+        )]
+    );
+}

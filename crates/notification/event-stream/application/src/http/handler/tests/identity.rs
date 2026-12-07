@@ -151,7 +151,7 @@ async fn a_stream_without_the_headers_has_no_identity_and_opens() {
 #[case::session("x-iam-session", "a b", IamHeader::Session)]
 #[case::version("x-iam-policy-version", "-1", IamHeader::PolicyVersion)]
 #[tokio::test(start_paused = true)]
-async fn an_invalid_header_is_counted_and_the_stream_opens_on_both_streaming_routes(
+async fn an_invalid_header_is_counted_when_an_sse_stream_opens_and_not_when_a_socket_is_refused(
     #[case] name: &str,
     #[case] value: &str,
     #[case] header: IamHeader,
@@ -174,7 +174,7 @@ async fn an_invalid_header_is_counted_and_the_stream_opens_on_both_streaming_rou
     )
     .await;
     assert_eq!(reply.status, StatusCode::UPGRADE_REQUIRED);
-    assert_eq!(metrics.calls(), vec![IamCall::HeaderInvalid(header)]);
+    assert_eq!(metrics.calls(), vec![]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -200,6 +200,67 @@ async fn an_invalid_header_does_not_refuse_the_stream_and_a_request_the_route_re
         metrics.calls(),
         vec![IamCall::HeaderInvalid(IamHeader::Session)]
     );
+}
+
+#[rstest]
+#[case::sse_cursor_without_user("/events/stream?types=a&notificationCursor=0")]
+#[case::sse_bad_cursor("/events/stream?types=a&userId=u1&notificationCursor=zz")]
+#[case::sse_no_history("/events/stream?types=a&userId=u1&notificationCursor=0")]
+#[case::sse_bad_types("/events/stream?types=Bad")]
+#[tokio::test(start_paused = true)]
+async fn an_sse_request_that_a_check_refuses_counts_no_invalid_header(#[case] uri: &str) {
+    let node = ready(1_000);
+    let metrics = RecordingIamMetrics::new();
+
+    let reply = send_request(
+        reporting(&node, &metrics),
+        get_with(uri, &[("x-iam-session", "a b")]),
+    )
+    .await;
+
+    assert!(reply.status.is_client_error() || reply.status == StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(node.hub.subscriber_count(), 0);
+    assert_eq!(metrics.calls(), vec![]);
+}
+
+#[rstest]
+#[case::sse("/events/stream?types=a")]
+#[case::ws("/events/ws?types=a")]
+#[tokio::test(start_paused = true)]
+async fn a_request_the_node_refuses_with_503_counts_no_invalid_header(#[case] uri: &str) {
+    let metrics = RecordingIamMetrics::new();
+    let state = EventStreamState {
+        iam_metrics: Arc::new(metrics.clone()),
+        ..three()
+    };
+    let request = if uri.starts_with("/events/ws") {
+        handshake_with(uri, &[("x-iam-session", "a b")])
+    } else {
+        get_with(uri, &[("x-iam-session", "a b")])
+    };
+
+    let reply = send_request(state, request).await;
+
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(metrics.calls(), vec![]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_request_without_a_history_counts_no_invalid_header_on_a_socket() {
+    let node = ready(1_000);
+    let metrics = RecordingIamMetrics::new();
+
+    let reply = send_request(
+        reporting(&node, &metrics),
+        handshake_with(
+            "/events/ws?types=a&userId=u1&notificationCursor=0",
+            &[("x-iam-session", "a b")],
+        ),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(metrics.calls(), vec![]);
 }
 
 #[tokio::test(start_paused = true)]

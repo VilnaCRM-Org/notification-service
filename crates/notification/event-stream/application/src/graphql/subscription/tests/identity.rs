@@ -136,6 +136,34 @@ async fn a_subscription_that_fails_its_arguments_reads_no_header() {
     assert_eq!(metrics.calls(), vec![]);
 }
 
+#[rstest::rstest]
+#[case::malformed_cursor(
+    r#"subscription { events(types: ["a"], userId: "u1", notificationCursor: "zz") { id } }"#
+)]
+#[case::cursor_without_user(
+    r#"subscription { events(types: ["a"], notificationCursor: "0") { id } }"#
+)]
+#[case::no_history(
+    r#"subscription { events(types: ["a"], userId: "u1", notificationCursor: "0") { id } }"#
+)]
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_a_check_refuses_after_the_arguments_counts_no_invalid_header(
+    #[case] document: &str,
+) {
+    let metrics = RecordingIamMetrics::new();
+    let fixture = reporting(&metrics);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-iam-session", header("a b"));
+    let link = StreamLink::with_iam_headers(None, IamHeaders::of(&headers));
+
+    let mut responses = fixture.subscribe(document, &link);
+    let answer = next(&mut responses).await.unwrap();
+
+    assert!(answer["errors"].is_array());
+    assert_eq!(fixture.subscribers(), 0);
+    assert_eq!(metrics.calls(), vec![]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_revoked_subscription_ends_without_another_result_and_without_complete() {
     let fixture = Fixture::ready();

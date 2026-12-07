@@ -5,7 +5,9 @@ use event_stream_domain::{IamHeader, PolicyVersion, PrincipalText, StreamIdentit
 use rstest::rstest;
 use test_support::metrics::{IamCall, RecordingIamMetrics};
 
-use super::{IamHeaders, POLICY_VERSION, SESSION, SUBJECT, SUBJECT_KIND, stream_identity};
+use super::{
+    IamHeaders, POLICY_VERSION, SESSION, SUBJECT, SUBJECT_KIND, read_identity, stream_identity,
+};
 
 fn headers(pairs: &[(&HeaderName, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
@@ -71,6 +73,36 @@ fn a_service_subject_is_not_kept_but_its_session_and_version_are() {
         StreamIdentity::new(None, Some(text("sid")), Some(version("0")))
     );
     assert_eq!(metrics.calls(), vec![]);
+}
+
+#[test]
+fn a_service_subject_is_neither_checked_nor_counted() {
+    let metrics = RecordingIamMetrics::new();
+    let request = headers(&[(&SUBJECT, "a b"), (&SUBJECT_KIND, "service")]);
+
+    let identity = stream_identity(&request, &metrics);
+
+    assert_eq!(identity, StreamIdentity::unknown());
+    assert_eq!(metrics.calls(), vec![]);
+}
+
+#[test]
+fn reading_the_identity_counts_nothing_until_it_is_reported() {
+    let metrics = RecordingIamMetrics::new();
+    let request = headers(&[(&SUBJECT_KIND, "robot"), (&SESSION, "a b")]);
+
+    let (identity, invalid) = read_identity(&request);
+
+    assert_eq!(identity, StreamIdentity::unknown());
+    assert_eq!(metrics.calls(), vec![]);
+    invalid.report(&metrics);
+    assert_eq!(
+        metrics.calls(),
+        vec![
+            IamCall::HeaderInvalid(IamHeader::SubjectKind),
+            IamCall::HeaderInvalid(IamHeader::Session),
+        ]
+    );
 }
 
 #[test]
@@ -221,8 +253,10 @@ fn the_carried_headers_keep_only_the_four_and_read_like_the_request() {
 
     assert_eq!(carried.0.len(), 5);
     assert!(!carried.0.contains_key(&other));
+    let (identity, invalid) = carried.read();
+    invalid.report(&metrics);
     assert_eq!(
-        carried.identity(&metrics),
+        identity,
         StreamIdentity::new(Some(text("user-1")), None, Some(version("42")))
     );
     assert_eq!(
@@ -235,10 +269,9 @@ fn the_carried_headers_keep_only_the_four_and_read_like_the_request() {
 fn headers_that_carry_nothing_are_the_unknown_identity() {
     let metrics = RecordingIamMetrics::new();
 
-    assert_eq!(
-        IamHeaders::default().identity(&metrics),
-        StreamIdentity::unknown()
-    );
+    let (identity, invalid) = IamHeaders::default().read();
+    invalid.report(&metrics);
+    assert_eq!(identity, StreamIdentity::unknown());
     assert_eq!(metrics.calls(), vec![]);
 }
 

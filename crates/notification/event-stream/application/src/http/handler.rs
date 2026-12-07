@@ -33,7 +33,7 @@ use super::dto::{
 };
 use super::frame::Frame;
 use super::hub::HubError;
-use super::identity::stream_identity;
+use super::identity::read_identity;
 use super::keep_alive::with_keep_alive;
 use super::session::Session;
 use super::socket;
@@ -256,7 +256,7 @@ pub async fn stream(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
-    let identity = stream_identity(&headers, state.iam_metrics.as_ref());
+    let (identity, invalid) = read_identity(&headers);
     let keep_alive = state.settings.keep_alive;
     let chunks = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
@@ -272,6 +272,7 @@ pub async fn stream(
         })?;
         with_keep_alive(stream::unfold(subscription, next_chunk), keep_alive).boxed()
     };
+    invalid.report(state.iam_metrics.as_ref());
     Ok((
         [
             (CONTENT_TYPE, HeaderValue::from_static("text/event-stream")),
@@ -342,7 +343,7 @@ pub async fn ws(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
-    let identity = stream_identity(&headers, state.iam_metrics.as_ref());
+    let (identity, invalid) = read_identity(&headers);
     let session = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
         Session::catching_up(open_feed(
@@ -361,6 +362,7 @@ pub async fn ws(
         })?)
     };
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
+    invalid.report(state.iam_metrics.as_ref());
     let keep_alive = state.settings.keep_alive;
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)

@@ -62,41 +62,71 @@ impl IamHeaders {
         Self(kept)
     }
 
-    /// The identity the headers state; see [`stream_identity`].
+    /// The identity the headers state and the headers that were present and not valid; see
+    /// [`read_identity`].
     #[must_use]
-    pub fn identity(&self, metrics: &dyn IamMetrics) -> StreamIdentity {
-        stream_identity(&self.0, metrics)
+    pub fn read(&self) -> (StreamIdentity, InvalidHeaders) {
+        read_identity(&self.0)
     }
 }
 
-/// The identity of the stream that `headers` open.
+/// The headers of a request that were present and not valid, in the order of the document.
 ///
-/// The subject is kept only for the kind `user`; the session and the policy version are kept as
-/// sent. Each header that is present and not valid is counted once in `metrics` and read as
-/// absent; a missing header is absent and not counted.
+/// Reading the identity counts nothing: a transport reports them with [`Self::report`] once the
+/// request passed its checks, so a refused request counts no header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidHeaders(Vec<IamHeader>);
+
+impl InvalidHeaders {
+    /// Counts each invalid header once in `metrics`.
+    pub fn report(&self, metrics: &dyn IamMetrics) {
+        for header in &self.0 {
+            metrics.iam_header_invalid(*header);
+        }
+    }
+}
+
+/// The identity of the stream that `headers` open, and the headers that were not valid.
+///
+/// The subject is kept only for the kind `user`, and the subject of a `service` is neither
+/// checked nor reported, because it is discarded; the session and the policy version are kept as
+/// sent. A header that is present and not valid is read as absent and listed once; a missing
+/// header is absent and not listed. Nothing is counted here.
 #[must_use]
-pub fn stream_identity(headers: &HeaderMap, metrics: &dyn IamMetrics) -> StreamIdentity {
-    let subject = read(headers, &SUBJECT, IamHeader::Subject, metrics, principal);
-    let kind = read(
-        headers,
-        &SUBJECT_KIND,
-        IamHeader::SubjectKind,
-        metrics,
-        SubjectKind::parse,
-    );
-    let session = read(headers, &SESSION, IamHeader::Session, metrics, principal);
-    let policy_version = read(
-        headers,
-        &POLICY_VERSION,
-        IamHeader::PolicyVersion,
-        metrics,
-        |text| PolicyVersion::new(text).ok(),
-    );
-    StreamIdentity::new(
+pub fn read_identity(headers: &HeaderMap) -> (StreamIdentity, InvalidHeaders) {
+    let (kind, kind_invalid) = read(headers, &SUBJECT_KIND, SubjectKind::parse);
+    let (subject, subject_invalid) = if kind == Some(SubjectKind::Service) {
+        (None, false)
+    } else {
+        read(headers, &SUBJECT, principal)
+    };
+    let (session, session_invalid) = read(headers, &SESSION, principal);
+    let (policy_version, version_invalid) = read(headers, &POLICY_VERSION, |text| {
+        PolicyVersion::new(text).ok()
+    });
+    let invalid = [
+        (IamHeader::Subject, subject_invalid),
+        (IamHeader::SubjectKind, kind_invalid),
+        (IamHeader::Session, session_invalid),
+        (IamHeader::PolicyVersion, version_invalid),
+    ]
+    .into_iter()
+    .filter_map(|(header, invalid)| invalid.then_some(header))
+    .collect();
+    let identity = StreamIdentity::new(
         subject.filter(|_subject| kind == Some(SubjectKind::User)),
         session,
         policy_version,
-    )
+    );
+    (identity, InvalidHeaders(invalid))
+}
+
+/// The identity of `headers`, its invalid headers counted at once in `metrics`.
+#[cfg(test)]
+fn stream_identity(headers: &HeaderMap, metrics: &dyn IamMetrics) -> StreamIdentity {
+    let (identity, invalid) = read_identity(headers);
+    invalid.report(metrics);
+    identity
 }
 
 /// 1 to 255 visible ASCII characters.
@@ -104,26 +134,24 @@ fn principal(text: &str) -> Option<PrincipalText> {
     PrincipalText::new(text.to_owned()).ok()
 }
 
-/// The value of the header `name` that `parse` accepts. A header that is present and has more
-/// than one value, a value that is not text, or one that `parse` refuses is counted as invalid.
+/// The value of the header `name` that `parse` accepts, and whether the header is present and
+/// invalid: it has more than one value, a value that is not text, or one that `parse` refuses.
 fn read<T>(
     headers: &HeaderMap,
     name: &HeaderName,
-    which: IamHeader,
-    metrics: &dyn IamMetrics,
     parse: impl FnOnce(&str) -> Option<T>,
-) -> Option<T> {
+) -> (Option<T>, bool) {
     let mut values = headers.get_all(name).iter();
-    let first = values.next()?;
+    let Some(first) = values.next() else {
+        return (None, false);
+    };
     let parsed = if values.next().is_some() {
         None
     } else {
         first.to_str().ok().and_then(parse)
     };
-    if parsed.is_none() {
-        metrics.iam_header_invalid(which);
-    }
-    parsed
+    let invalid = parsed.is_none();
+    (parsed, invalid)
 }
 
 #[cfg(test)]
