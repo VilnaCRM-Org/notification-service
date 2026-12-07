@@ -82,7 +82,7 @@ PRETTIER_REPO_ARGS = --config /repo/.prettierrc.yml --ignore-path /repo/.gitigno
 PNPM_INSTALL = corepack pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
 # The registry gate (G32): event-types.yaml, the table of docs/producer-contract.md and every EVENT_TYPES set in a configuration file.
-EVENT_TYPES_CMD = cargo run --locked --quiet -p xtask --bin event-types -- check $(foreach file,.env .env.test docker-compose.yml docker-compose.override.yml docker-compose.prod.yml docker-compose.kafka-host.yml docker-compose.load_test.override.yml,--config-file $(file))
+EVENT_TYPES_CMD = cargo run --locked --quiet -p xtask --bin event-types -- check $(foreach file,.env .env.test docker-compose.yml docker-compose.override.yml docker-compose.prod.yml docker-compose.kafka-host.yml docker-compose.load_test.override.yml tests/e2e/org/compose/compose.service.yml,--config-file $(file))
 
 # The seven stages of `make ci` (DD-02), in order; `ci-list` prints the targets of all of them.
 CI_PREFLIGHT_TARGETS := validate-configuration validate-invariants secrets-scan lint-repo lint-load-tests validate-architecture-model

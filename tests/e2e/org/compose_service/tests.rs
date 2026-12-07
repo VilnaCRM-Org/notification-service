@@ -204,3 +204,16 @@ fn the_file_holds_no_secret_and_follows_the_container_rules() {
         assert_eq!(value["networks"][0].as_str(), Some("org"), "{name}");
     }
 }
+
+#[test]
+fn the_registry_gate_reads_the_event_types_of_this_file() {
+    let makefile = include_str!("../../../../Makefile");
+    let command = makefile
+        .lines()
+        .find(|line| line.starts_with("EVENT_TYPES_CMD"))
+        .expect("the Makefile defines EVENT_TYPES_CMD");
+    assert!(
+        command.contains("tests/e2e/org/compose/compose.service.yml"),
+        "the gate G32 must read the org compose file: {command}"
+    );
+}
