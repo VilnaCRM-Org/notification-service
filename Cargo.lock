@@ -942,12 +942,15 @@ dependencies = [
  "http-body-util",
  "jiff",
  "krafka",
+ "serde",
  "serde_json",
  "service",
  "test-support",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml",
  "tower",
+ "yaml_serde",
 ]
 
 [[package]]
