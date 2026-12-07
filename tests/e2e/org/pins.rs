@@ -51,6 +51,8 @@ pub(crate) enum PinError {
     UnknownVariable { file: String, variable: String },
     /// A lock entry that no compose file uses.
     UnusedEntry { entry: String },
+    /// A service builds an image itself. First-party images come from `scripts/e2e-org-build.sh` (D3).
+    BuildInCompose { file: String, service: String },
 }
 
 impl fmt::Display for PinError {
@@ -98,6 +100,10 @@ impl fmt::Display for PinError {
             Self::UnusedEntry { entry } => write!(
                 f,
                 "images.lock: the entry `{entry}` is used by no compose file"
+            ),
+            Self::BuildInCompose { file, service } => write!(
+                f,
+                "{file}: the service `{service}` has a build: key, and first-party images come from scripts/e2e-org-build.sh"
             ),
         }
     }
@@ -190,11 +196,13 @@ fn read(path: &Path) -> Result<String, PinError> {
 }
 
 fn read_compose_files(dir: &Path) -> Result<Vec<(String, String)>, PinError> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(Vec::new());
+    let unreadable = |error: std::io::Error| PinError::Unreadable {
+        path: dir.display().to_string(),
+        reason: error.to_string(),
     };
     let mut files = Vec::new();
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("compose.")
             && Path::new(&name).extension().is_some_and(|ext| ext == "yml")
@@ -210,7 +218,12 @@ fn parse_lock(text: &str) -> Result<RawLock, PinError> {
     toml::from_str::<RawLock>(text).map_err(|error| {
         let reason = error.message().to_owned();
         if reason.contains("duplicate") {
-            PinError::Duplicate { entry: reason }
+            PinError::Duplicate {
+                entry: error
+                    .span()
+                    .and_then(|span| text.get(span))
+                    .map_or(reason, |key| key.trim().trim_matches('"').to_owned()),
+            }
         } else {
             PinError::Malformed { reason }
         }
@@ -345,19 +358,53 @@ fn check_compose(
     used: &mut BTreeSet<String>,
     errors: &mut Vec<PinError>,
 ) {
-    let document: yaml_serde::Value = match yaml_serde::from_str(text) {
+    let document = match parse_compose(text) {
         Ok(document) => document,
-        Err(error) => {
+        Err(reason) => {
             errors.push(PinError::Unreadable {
                 path: file.to_owned(),
-                reason: error.to_string(),
+                reason,
             });
             return;
         }
     };
+    for service in services_with_build(&document) {
+        errors.push(PinError::BuildInCompose {
+            file: file.to_owned(),
+            service,
+        });
+    }
     for image in service_images(&document) {
         check_image(file, &image, lock, used, errors);
     }
+}
+
+/// The names of the services that have a `build:` key.
+fn services_with_build(document: &yaml_serde::Value) -> Vec<String> {
+    let Some(services) = document
+        .get("services")
+        .and_then(yaml_serde::Value::as_mapping)
+    else {
+        return Vec::new();
+    };
+    services
+        .iter()
+        .filter(|(_, service)| service.get("build").is_some())
+        .filter_map(|(name, _)| name.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Parses a compose document and resolves its `<<:` merge keys, which `yaml_serde` leaves as plain keys. Two
+/// passes, because an anchor may merge another anchor (`x-valkey-node` merges `x-hardening`). Without them, an
+/// image that a service takes from an anchor would not be seen by the pin rules.
+pub(crate) fn parse_compose(text: &str) -> Result<yaml_serde::Value, String> {
+    let mut document: yaml_serde::Value = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
+    for _ in 0..2 {
+        document
+            .apply_merge()
+            .map_err(|error| format!("a merge key does not resolve: {error}"))?;
+    }
+    Ok(document)
 }
 
 /// The `image:` value of every service of a compose document.

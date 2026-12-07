@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::pins::{PinError, check, check_directory, service_images};
+use crate::pins::{PinError, check, check_directory, parse_compose, service_images};
 
 const HEX: &str = "169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
 const DIGEST: &str = "sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
@@ -293,9 +293,11 @@ fn an_entry_written_twice_is_a_duplicate() {
         "[source.gateway]\nrepository = \"https://example.test/g.git\"\ncommit = \"{COMMIT}\"\n\n"
     );
     let errors = check(&lock_with(&format!("{entry}{entry}")), &[]);
-    assert!(
-        matches!(errors.as_slice(), [PinError::Duplicate { .. }]),
-        "{errors:?}"
+    assert_eq!(
+        errors,
+        vec![PinError::Duplicate {
+            entry: "gateway".to_owned()
+        }]
     );
 }
 
@@ -337,11 +339,26 @@ fn a_compose_file_that_is_not_yaml_is_reported_with_its_name() {
 }
 
 #[test]
+fn a_service_with_a_build_key_is_rejected() {
+    let files = vec![(
+        "compose.a.yml".to_owned(),
+        "services:\n  built:\n    build: .\n    image: valkey/valkey:9@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8\n".to_owned(),
+    )];
+    assert_eq!(
+        check(&lock_with(""), &files),
+        vec![PinError::BuildInCompose {
+            file: "compose.a.yml".to_owned(),
+            service: "built".to_owned()
+        }]
+    );
+}
+
+#[test]
 fn a_service_without_an_image_and_a_file_without_services_are_ignored() {
     let files = vec![
         (
             "compose.a.yml".to_owned(),
-            "services:\n  build-only:\n    build: .\n".to_owned(),
+            "services:\n  no-image:\n    command: [true]\n".to_owned(),
         ),
         (
             "compose.b.yml".to_owned(),
@@ -349,6 +366,45 @@ fn a_service_without_an_image_and_a_file_without_services_are_ignored() {
         ),
     ];
     assert_eq!(check(&lock_with(""), &files), Vec::new());
+}
+
+#[test]
+fn an_image_that_a_service_takes_from_a_merge_key_is_checked() {
+    let anchor = |image: &str| {
+        vec![(
+            "compose.merge.yml".to_owned(),
+            format!(
+                "x-node: &node\n  image: {image}\nservices:\n  a:\n    <<: *node\n    restart: 'no'\n"
+            ),
+        )]
+    };
+    let floating = check(&lock_with(""), &anchor("valkey/valkey:latest"));
+    assert!(
+        matches!(floating.as_slice(), [PinError::FloatingTag { reference, .. }] if reference == "valkey/valkey:latest"),
+        "{floating:?}"
+    );
+    let undigested = check(&lock_with(""), &anchor("valkey/valkey:9.2.1"));
+    assert!(
+        matches!(undigested.as_slice(), [PinError::MissingDigest { .. }]),
+        "{undigested:?}"
+    );
+    let pinned = check(
+        &lock_with(""),
+        &anchor(&format!("valkey/valkey:9.2.1@{DIGEST}")),
+    );
+    assert_eq!(pinned, Vec::new());
+}
+
+#[test]
+fn an_anchor_that_merges_another_anchor_is_resolved() {
+    let text =
+        "x-a: &a\n  image: valkey/valkey:latest\nx-b: &b\n  <<: *a\nservices:\n  s:\n    <<: *b\n";
+    let files = vec![("compose.nested.yml".to_owned(), text.to_owned())];
+    let errors = check(&lock_with(""), &files);
+    assert!(
+        matches!(errors.as_slice(), [PinError::FloatingTag { .. }]),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -368,8 +424,7 @@ fn every_violation_is_reported_with_its_place() {
 fn the_pinned_references_of_the_root_compose_file_are_accepted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker-compose.yml");
     let text = std::fs::read_to_string(root).expect("docker-compose.yml is readable");
-    let document: yaml_serde::Value =
-        yaml_serde::from_str(&text).expect("docker-compose.yml is YAML");
+    let document = parse_compose(&text).expect("docker-compose.yml is YAML");
     let images = service_images(&document);
     let literal: Vec<&str> = images
         .iter()
@@ -385,6 +440,19 @@ fn the_pinned_references_of_the_root_compose_file_are_accepted() {
 fn the_lock_and_the_compose_files_of_the_repository_pass() {
     let org = Path::new(env!("CARGO_MANIFEST_DIR")).join("org");
     assert_eq!(check_directory(&org), Ok(()));
+}
+
+#[test]
+fn a_missing_compose_directory_is_reported_and_not_taken_for_no_files() {
+    let dir = std::env::temp_dir().join(format!("org-pins-nodir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temporary directory");
+    std::fs::write(dir.join("images.lock"), lock_with("")).expect("lock");
+    let errors = check_directory(&dir).expect_err("no compose directory");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert!(
+        matches!(errors.as_slice(), [PinError::Unreadable { path, .. }] if path.ends_with("compose")),
+        "{errors:?}"
+    );
 }
 
 #[test]
