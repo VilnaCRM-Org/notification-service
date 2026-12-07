@@ -101,7 +101,10 @@
         },
         "topic": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9._-]{1,249}$"
+          "pattern": "^[A-Za-z0-9._-]{1,249}$",
+          "not": {
+            "enum": [".", ".."]
+          }
         },
         "securityProtocol": {
           "enum": ["plaintext", "ssl", "sasl_plaintext", "sasl_ssl"]
@@ -231,6 +234,33 @@
         "catchUpStoreWait": {
           "type": "string",
           "pattern": "^([0-9]+(ms|s|m|h))?$"
+        }
+      }
+    },
+    "iamEvents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "topic": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,249}$",
+          "not": {
+            "enum": [".", ".."]
+          }
+        },
+        "lookback": {
+          "type": "string",
+          "pattern": "^((0|[1-9][0-9]?|1[0-5][0-9]|16[0-8])h|(0|[1-9][0-9]{0,3}|100[0-7][0-9]|10080)m|(0|[1-9][0-9]{0,4}|[1-5][0-9]{5}|60[0-3][0-9]{3}|604[0-7][0-9]{2}|604800)s)$"
+        },
+        "closeGrace": {
+          "type": "string",
+          "pattern": "^((0|[1-9][0-9]?|[1-5][0-9]{2}|600)s|(0|[1-9]|10)m|0h)$"
+        },
+        "required": {
+          "type": "boolean"
         }
       }
     },

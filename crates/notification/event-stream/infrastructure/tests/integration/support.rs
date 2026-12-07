@@ -16,7 +16,7 @@ use krafka::admin::{
 };
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::consumer::TopicPartition;
-use krafka::producer::{Acks, Producer, Record};
+use krafka::producer::{Acks, Producer, Record, TransactionalProducer};
 
 /// The limit of every awaited call of a test.
 pub(crate) const TEST_LIMIT: Duration = Duration::from_secs(60);
@@ -243,6 +243,24 @@ impl TestTopic {
         drop(producer);
     }
 
+    /// Produces each `(value, timestamp)` as one record of partition 0 with the Kafka create time
+    /// `timestamp` in milliseconds since the Unix epoch, `acks` all.
+    pub(crate) async fn produce_at(&self, records: &[(String, i64)]) {
+        let producer = self.producer().await;
+        let mut deliveries = Vec::with_capacity(records.len());
+        for (value, timestamp) in records {
+            let record = Record::new(self.name.as_str(), value.clone().into_bytes())
+                .partition(0)
+                .timestamp(*timestamp);
+            deliveries.push(bounded(producer.enqueue(record)).await.unwrap());
+        }
+        for delivery in deliveries {
+            assert_eq!(bounded(delivery).await.unwrap().partition, 0);
+        }
+        bounded(producer.close()).await.unwrap();
+        drop(producer);
+    }
+
     /// Produces `values` (at least one) in one transaction of id `id`, then commits it or aborts
     /// it, and waits until the end of partition 0 passes the transaction marker.
     pub(crate) async fn produce_in_transaction(&self, id: &str, values: &[&str], commit: bool) {
@@ -268,6 +286,32 @@ impl TestTopic {
         let last = last.expect("a transaction holds at least one record");
         // The marker takes the offset after the last record; the end follows the marker.
         self.wait_for_end(Cursor::new(last.saturating_add(2))).await;
+    }
+
+    /// Begins a transaction of id `id` that holds `values` and leaves it open: the records are
+    /// confirmed by the broker but neither committed nor aborted. The caller ends it with
+    /// [`Self::abort_open_transaction`].
+    pub(crate) async fn open_transaction(
+        &self,
+        id: &str,
+        values: &[&str],
+    ) -> TransactionalProducer {
+        let transactional_id = format!("{}.{id}", self.name);
+        let producer = bounded(self.kafka.producer().build_transactional(transactional_id))
+            .await
+            .unwrap();
+        producer.begin().unwrap();
+        for value in values {
+            let record = Record::new(self.name.as_str(), value.as_bytes().to_vec()).partition(0);
+            assert_eq!(bounded(producer.send(record)).await.unwrap().partition, 0);
+        }
+        producer
+    }
+
+    /// Aborts and closes a transaction that [`Self::open_transaction`] left open.
+    pub(crate) async fn abort_open_transaction(&self, producer: &TransactionalProducer) {
+        bounded(producer.abort()).await.unwrap();
+        bounded(producer.close()).await.unwrap();
     }
 
     /// Waits until the end of partition 0 reaches `end`. Kafka answers a commit or an abort

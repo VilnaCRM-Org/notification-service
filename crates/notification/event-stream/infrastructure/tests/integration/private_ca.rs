@@ -101,6 +101,17 @@ async fn a_ca_file_that_did_not_sign_the_broker_is_a_tls_refusal() {
 }
 
 #[tokio::test]
+async fn the_offset_at_a_time_with_a_ca_file_that_did_not_sign_the_broker_is_a_tls_refusal() {
+    let other = certificate("other-ca.pem");
+    let probe = KafkaTopic::new(trusting("notifications", &other)).probe();
+
+    let result = bounded(probe.offset_at(std::time::SystemTime::UNIX_EPOCH)).await;
+    drop(probe);
+
+    assert_eq!(refusal_of(result), Some(Refusal::Tls));
+}
+
+#[tokio::test]
 async fn the_public_roots_do_not_trust_the_private_authority() {
     let settings = KafkaSettings {
         tls_ca_file: None,

@@ -7,3 +7,4 @@ mod graphql;
 mod health_check;
 mod history;
 mod http;
+mod iam;

@@ -9,6 +9,7 @@ pub mod dto;
 pub mod frame;
 pub mod handler;
 pub mod hub;
+pub mod identity;
 pub mod keep_alive;
 mod session;
 mod socket;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::FromRef;
+use event_stream_domain::IamMetrics;
 use shared_domain::QueryBus;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -52,6 +54,8 @@ pub struct EventStreamState {
     pub catch_up: Option<CatchUpState>,
     /// The timing of the streaming transports.
     pub settings: StreamSettings,
+    /// Counts the identity headers of a request that are not valid (FR-12).
+    pub iam_metrics: Arc<dyn IamMetrics>,
 }
 
 /// The routes of the event stream, to be nested under `/api`.

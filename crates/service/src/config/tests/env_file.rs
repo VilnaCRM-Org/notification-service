@@ -23,7 +23,7 @@ const LOCAL_BROKER: &str = "localhost:9095";
 const LOCAL_VALKEY: &str = "redis://localhost:7001,redis://localhost:7002,redis://localhost:7003";
 
 /// The FR-29 variables that have a default, and the required `KAFKA_BOOTSTRAP_SERVERS`.
-const DEFAULTED: [&str; 18] = [
+const DEFAULTED: [&str; 23] = [
     "KAFKA_BOOTSTRAP_SERVERS",
     "KAFKA_TOPIC",
     "KAFKA_SECURITY_PROTOCOL",
@@ -42,6 +42,11 @@ const DEFAULTED: [&str; 18] = [
     "SUBSCRIBER_BUFFER",
     "MAX_SUBSCRIBERS",
     "STREAM_KEEP_ALIVE",
+    "IAM_EVENTS_ENABLED",
+    "IAM_EVENTS_TOPIC",
+    "IAM_EVENTS_LOOKBACK",
+    "IAM_CLOSE_GRACE",
+    "IAM_EVENTS_REQUIRED",
 ];
 
 /// The FR-29 variables without a default.
@@ -87,14 +92,15 @@ fn serve_args_with(variable: &str, value: &str) -> ServeArgs {
     ServeArgs::from_arg_matches(&matches).unwrap()
 }
 
-/// Whether the line `variable=value` alone leaves the Kafka and stream settings at their defaults,
-/// with the local broker in `KAFKA_BOOTSTRAP_SERVERS`.
+/// Whether the line `variable=value` alone leaves the Kafka, stream and IAM settings at their
+/// defaults, with the local broker in `KAFKA_BOOTSTRAP_SERVERS`.
 fn holds_its_default(variable: &str, value: &str) -> bool {
     let defaults = Config::from_args(valid()).unwrap();
     let mut kafka = defaults.kafka;
     LOCAL_BROKER.clone_into(&mut kafka.bootstrap_servers);
-    Config::from_args(serve_args_with(variable, value))
-        .is_ok_and(|config| config.kafka == kafka && config.streams == defaults.streams)
+    Config::from_args(serve_args_with(variable, value)).is_ok_and(|config| {
+        config.kafka == kafka && config.streams == defaults.streams && config.iam == defaults.iam
+    })
 }
 
 /// The FR-29 variables an env file gets wrong: first each variable with a default whose line is
@@ -142,6 +148,8 @@ fn the_env_file_points_the_valkey_urls_at_the_local_cluster() {
 #[case::a_sasl_username_line(None, "KAFKA_SASL_USERNAME=reader", &["KAFKA_SASL_USERNAME"])]
 #[case::a_sasl_password_line(None, "KAFKA_SASL_PASSWORD=x", &["KAFKA_SASL_PASSWORD"])]
 #[case::a_tls_ca_file_line(None, "KAFKA_TLS_CA_FILE=/etc/ca.pem", &["KAFKA_TLS_CA_FILE"])]
+#[case::a_changed_iam_default(None, "IAM_EVENTS_LOOKBACK=20m", &["IAM_EVENTS_LOOKBACK"])]
+#[case::a_missing_iam_line(Some("IAM_CLOSE_GRACE"), "", &["IAM_CLOSE_GRACE"])]
 #[case::a_cors_line(None, "CORS_ALLOWED_ORIGINS=*", &["CORS_ALLOWED_ORIGINS"])]
 fn a_drifted_env_file_names_the_drifted_variable(
     #[case] removed: Option<&str>,

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use event_stream_domain::{EventType, Offset, Scope, ScopeId, StoredEvent};
 use serde::Serialize;
@@ -17,6 +18,12 @@ const SECONDS_END: usize = 19;
 /// The separators of `YYYY-MM-DDTHH:MM:SS` at their byte positions; every other byte before
 /// [`SECONDS_END`] is a digit.
 const SEPARATORS: [(usize, u8); 5] = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+
+/// The seconds of a day, leap seconds ignored.
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// The digits of a fraction of a second that are kept: nanoseconds.
+const NANO_DIGITS: usize = 9;
 
 /// The first year of an `occurredAt`.
 const FIRST_YEAR: u16 = 1970;
@@ -122,11 +129,7 @@ struct Envelope {
 impl Envelope {
     /// Checks the rules of `id`, `type`, `occurredAt` and the scope, and writes the event object.
     fn into_event(self, offset: Offset) -> Result<StoredEvent, RejectReason> {
-        let id = parse_id(&self.id)?;
-        let event_type = EventType::new(self.r#type).map_err(|_error| RejectReason::Type)?;
-        if !is_utc_time(&self.occurred_at) {
-            return Err(RejectReason::OccurredAt);
-        }
+        let (id, event_type) = check_members(&self.id, self.r#type, &self.occurred_at)?;
         let scope = Scope::new(scope_id(self.user_id)?, scope_id(self.project_id)?);
         let mut buffer = Uuid::encode_buffer();
         let object = EventObject {
@@ -147,6 +150,65 @@ impl Envelope {
             json,
         })
     }
+}
+
+/// The checks of `id`, `type` and `occurredAt` that the event tail and the IAM tail share, in
+/// this order; the first rule broken is returned.
+pub(crate) fn check_members(
+    id: &str,
+    event_type: String,
+    occurred_at: &str,
+) -> Result<(Uuid, EventType), RejectReason> {
+    let id = parse_id(id)?;
+    let event_type = EventType::new(event_type).map_err(|_error| RejectReason::Type)?;
+    if !is_utc_time(occurred_at) {
+        return Err(RejectReason::OccurredAt);
+    }
+    Ok((id, event_type))
+}
+
+/// The instant that a UTC `occurredAt` names, as a [`SystemTime`]; `None` for a text that is not
+/// of the form `YYYY-MM-DDTHH:MM:SS`, an optional fraction and `Z` or `+00:00`, and for a day
+/// outside the calendar. A fraction is read to the nanosecond and cut after it; a leap second
+/// (`:60`) counts as 60 seconds.
+pub(crate) fn occurred_at_time(text: &str) -> Option<SystemTime> {
+    if !is_utc_time(text) {
+        return None;
+    }
+    let body = text.as_bytes();
+    let year = digits(body, 0..4)?;
+    let month = digits(body, 5..7)?;
+    let day = digits(body, 8..10)?;
+    let whole_days: u64 = (FIRST_YEAR..year).map(days_in_year).sum();
+    let month_days: u64 = (1..month)
+        .map(|earlier| u64::from(days_in_month(year, earlier)))
+        .sum();
+    let days = whole_days
+        .saturating_add(month_days)
+        .saturating_add(u64::from(day.saturating_sub(1)));
+    let seconds = days
+        .saturating_mul(SECONDS_PER_DAY)
+        .saturating_add(u64::from(digits(body, 11..13)?).saturating_mul(3_600))
+        .saturating_add(u64::from(digits(body, 14..16)?).saturating_mul(60))
+        .saturating_add(u64::from(digits(body, 17..SECONDS_END)?));
+    let nanos = fraction_nanos(body.get(SECONDS_END..)?);
+    UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
+}
+
+/// The nanoseconds of the fraction at the start of `rest` (`.123Z`): the first nine digits, the
+/// missing ones read as zero; zero when `rest` holds no fraction. The digits end at the suffix.
+fn fraction_nanos(rest: &[u8]) -> u32 {
+    let mut digits = rest
+        .strip_prefix(b".")
+        .unwrap_or_default()
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit());
+    (0..NANO_DIGITS).fold(0_u32, |nanos, _position| {
+        let digit = digits
+            .next()
+            .map_or(0, |byte| u32::from(byte.saturating_sub(b'0')));
+        nanos.saturating_mul(10).saturating_add(digit)
+    })
 }
 
 impl<'de> Deserialize<'de> for Envelope {
@@ -313,6 +375,11 @@ const fn days_in_month(year: u16, month: u16) -> u16 {
         2 => 28,
         _ => 0,
     }
+}
+
+/// The days of `year`.
+const fn days_in_year(year: u16) -> u64 {
+    if is_leap_year(year) { 366 } else { 365 }
 }
 
 /// Divisible by 4 and not by 100, or divisible by 400.

@@ -145,7 +145,7 @@ fn json_document() -> Value {
     "get",
     "api_health_get",
     "HealthCheck",
-    ("Checks the health of the service.", "Returns 204 when the cache responds and the event stream of the node is ready. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
+    ("Checks the health of the service.", "Returns 204 when the cache responds and the event stream of the node is ready. With IAM_EVENTS_REQUIRED=true the IAM event stream (`iam_events`) must be ready too; by default it is reported by the status route and the metrics only. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
 )]
 #[case(
     "/api/event-types",
@@ -982,6 +982,7 @@ fn defines_exactly_the_schemas_of_the_table() {
             "GraphQLEvent",
             "GraphQLRequest",
             "GraphQLResponse",
+            "IamEventsStatus",
             "Notification",
             "NotificationHistoryStatus",
             "NotificationPage",
@@ -1011,7 +1012,7 @@ fn the_event_type_schema_carries_the_grammar_of_the_names() {
 }
 
 #[test]
-fn the_status_schema_carries_the_twelve_fields_and_the_status_route_returns_it() {
+fn the_status_schema_carries_the_thirteen_fields_and_the_status_route_returns_it() {
     let json = json_document();
 
     let schema = &json["components"]["schemas"]["EventStreamStatus"];
@@ -1027,6 +1028,7 @@ fn the_status_schema_carries_the_twelve_fields_and_the_status_route_returns_it()
         [
             "brokerReachable",
             "endOffset",
+            "iamEvents",
             "lag",
             "position",
             "reason",

@@ -18,7 +18,7 @@ use axum::extract::ws::rejection::{
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use event_stream_domain::{EventType, Scope, Transport};
+use event_stream_domain::{EventType, Scope, StreamIdentity, Transport};
 use futures_util::stream::{self, StreamExt as _};
 use shared_application::http::{Problem, ValidatedQuery};
 use shared_domain::InvalidPageRequest;
@@ -28,11 +28,12 @@ use super::catch_up::{CatchUpFeed, CatchUpRequest, FeedItem};
 use super::dto::{
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
     EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, ListEventTypesParams,
-    SseStreamFrame, StreamParams, TypesError, WsParams, cursor_conflict_problem, parse_cursor,
-    parse_notification_cursor, parse_scope, parse_types, types_problem,
+    PrincipalHeaders, SseStreamFrame, StreamParams, TypesError, WsParams, cursor_conflict_problem,
+    parse_cursor, parse_notification_cursor, parse_scope, parse_types, types_problem,
 };
 use super::frame::Frame;
 use super::hub::HubError;
+use super::identity::read_identity;
 use super::keep_alive::with_keep_alive;
 use super::session::Session;
 use super::socket;
@@ -76,8 +77,8 @@ pub(crate) const MAX_CHUNK_BYTES: usize = 32_768;
 const STREAM_OPENED: &str = "The event stream: one frame per event of the listed types, in \
     strictly increasing id order with gaps, and the comment line `:` followed by an empty line \
     when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The \
-    response stays open; it ends without a final frame when the node shuts down or a replay \
-    below the memory window cannot read Kafka, and the client then reconnects with its last id.";
+    response stays open; it ends without a final frame when the node shuts down, when a replay \
+    below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.";
 
 /// The description of the 400 problem of the SSE route.
 const STREAM_BAD_REQUEST: &str = "The query string cannot be read (`types` missing, or a \
@@ -125,7 +126,7 @@ const WS_UPGRADED: &str = r#"Switching Protocols: the connection is a WebSocket.
 
 `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 
-An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
+The connection closes with the close code 1008 when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them); the client then reconnects with a fresh token. An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
 
 **Catch-up.** With `notificationCursor` the frames of the missed notifications come first, each event object with its `cursor`, then one text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}`; `{"catchUp":{"status":"behind","cursor":"..."}}` says that the history is behind and the connection goes on live without cursors; `{"catchUp":{"status":"reset"}}` says that the cursor is unknown and is followed by the close code 1000. A store that cannot be read closes with 1011. The `cursor` of the live frames stops with the first command, and after a command the signal cursor belongs to the opening view: a client whose view changed lists from scratch.
 
@@ -195,7 +196,11 @@ pub async fn list_event_types(
             example = json!({
                 "state": "ready", "reason": null, "brokerReachable": true, "position": EXAMPLE_CURSOR,
                 "endOffset": EXAMPLE_CURSOR, "lag": "0", "windowFirst": "0", "windowLast": EXAMPLE_CURSOR,
-                "subscribers": 2, "rejectedRecords": "0", "retentionLosses": "0", "replayCapped": "0"
+                "subscribers": 2, "rejectedRecords": "0", "retentionLosses": "0", "replayCapped": "0",
+                "iamEvents": {
+                    "state": "running", "reason": null, "position": EXAMPLE_CURSOR, "endOffset": EXAMPLE_CURSOR,
+                    "lag": "0", "rejectedRecords": "0", "closedStreams": "0"
+                }
             })),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json",
             example = json!(Problem::new(StatusCode::INTERNAL_SERVER_ERROR))),
@@ -226,7 +231,7 @@ pub async fn event_stream_status(
     tag = "EventStream",
     summary = "Opens an event stream of the listed event types.",
     description = "Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.",
-    params(StreamParams, CursorHeader),
+    params(StreamParams, CursorHeader, PrincipalHeaders),
     responses(
         (status = 200, description = STREAM_OPENED, body = SseStreamFrame, content_type = "text/event-stream",
             headers(
@@ -255,10 +260,11 @@ pub async fn stream(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
+    let (identity, invalid) = read_identity(&headers);
     let keep_alive = state.settings.keep_alive;
     let chunks = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
-        let feed = open_feed(&state, Transport::Sse, types, scope, request)?;
+        let feed = open_feed(&state, Transport::Sse, (types, scope, identity), request)?;
         with_keep_alive(stream::unfold(feed, next_feed_chunk), keep_alive).boxed()
     } else {
         let subscription = state.subscriptions.open(SubscriptionRequest {
@@ -266,9 +272,11 @@ pub async fn stream(
             cursor,
             transport: Transport::Sse,
             scope,
+            identity,
         })?;
         with_keep_alive(stream::unfold(subscription, next_chunk), keep_alive).boxed()
     };
+    invalid.report(state.iam_metrics.as_ref());
     Ok((
         [
             (CONTENT_TYPE, HeaderValue::from_static("text/event-stream")),
@@ -302,7 +310,7 @@ pub async fn stream(
     tag = "EventStream",
     summary = "Upgrades to a WebSocket subscription of the listed event types.",
     description = "Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.",
-    params(WsParams, HandshakeHeaders, CursorHeader),
+    params(WsParams, HandshakeHeaders, CursorHeader, PrincipalHeaders),
     responses(
         (status = 101, description = WS_UPGRADED,
             headers(
@@ -339,18 +347,26 @@ pub async fn ws(
     let scope = parse_scope(params.user_id.as_deref(), params.project_id.as_deref())?;
     let cursor = parse_cursor(&headers, params.last_event_id.as_deref())?;
     let catch_up = parse_notification_cursor(&scope, params.notification_cursor.as_deref())?;
+    let (identity, invalid) = read_identity(&headers);
     let session = if let Some((owner, notification_cursor)) = catch_up {
         let request = CatchUpRequest::new(owner, &types, &scope, notification_cursor, cursor);
-        Session::catching_up(open_feed(&state, Transport::Ws, types, scope, request)?)
+        Session::catching_up(open_feed(
+            &state,
+            Transport::Ws,
+            (types, scope, identity),
+            request,
+        )?)
     } else {
         Session::new(state.subscriptions.open(SubscriptionRequest {
             types,
             cursor,
             transport: Transport::Ws,
             scope,
+            identity,
         })?)
     };
     let upgrade = upgrade.map_err(|rejection| upgrade_problem(&rejection))?;
+    invalid.report(state.iam_metrics.as_ref());
     let keep_alive = state.settings.keep_alive;
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
@@ -373,8 +389,7 @@ pub(crate) const CATCH_UP_UNAVAILABLE: &str = "the notification catch-up is unav
 fn open_feed(
     state: &EventStreamState,
     transport: Transport,
-    types: BTreeSet<EventType>,
-    scope: Scope,
+    (types, scope, identity): (BTreeSet<EventType>, Scope, StreamIdentity),
     request: CatchUpRequest,
 ) -> Result<CatchUpFeed, Problem> {
     let catch_up = state.catch_up.as_ref().ok_or_else(|| {
@@ -385,6 +400,7 @@ fn open_feed(
         cursor: None,
         transport,
         scope,
+        identity,
     })?;
     Ok(catch_up.feed(subscription, request))
 }

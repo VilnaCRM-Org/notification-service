@@ -3,12 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use event_stream_application::IamSettings;
 use event_stream_application::tail::TailEvents;
 use event_stream_application::{
     EventPublisher, Hub, HubError, HubSettings, TailPorts, TailSettings, TailState, Window,
 };
 use event_stream_domain::{
-    Batch, Cursor, EventType, Scope, TopicError, TopicProbe, TopicTail, Watermarks,
+    Batch, Cursor, EventType, Scope, StreamIdentity, TopicError, TopicProbe, TopicTail, Watermarks,
 };
 use history_domain::NoMetrics;
 use history_infrastructure::PrometheusHistoryMetrics;
@@ -25,8 +26,9 @@ use super::{
     after_round,
 };
 use crate::cli::{KafkaArgs, ServeArgs};
-use crate::config::Config;
+use crate::config::{Config, IamEventsConfig};
 use crate::history::{HistoryAdapters, HistoryBackground, HistoryHealth, SourceFactory, wire};
+use crate::iam::{IamAdapters, IamInputs, TailSource};
 
 /// `KAFKA_RETRY_DELAY` of the tests.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -89,6 +91,11 @@ impl TopicProbe for TimedProbe {
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
         self.timeline.note("watermarks".to_owned());
         self.inner.watermarks().await
+    }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.timeline.note("offset_at".to_owned());
+        self.inner.offset_at(time).await
     }
 }
 
@@ -159,10 +166,13 @@ struct Node {
 }
 
 fn node(ports: TailPorts) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 4,
-        buffer: 4,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 4,
+            buffer: 4,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     let publisher: Arc<dyn EventPublisher> = Arc::<Hub>::clone(&hub);
     let (tail, state) = TailEvents::new(
         ports,
@@ -179,6 +189,7 @@ fn node(ports: TailPorts) -> Node {
             hub: Arc::clone(&hub),
             retry_delay: RETRY_DELAY,
             history: None,
+            iam: None,
         },
         hub,
         state,
@@ -455,7 +466,10 @@ async fn the_shutdown_closes_the_hub_and_waits_for_the_streams_at_most_the_drain
     let fakes = Fakes::new();
     let node = node(fakes.ports());
     node.hub.start(Cursor::START);
-    let mut stalled = node.hub.register(&types(), &Scope::default()).unwrap();
+    let mut stalled = node
+        .hub
+        .register(&types(), &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
     let running = node.background.spawn();
 
     let took = timed_shutdown(running).await;
@@ -463,7 +477,9 @@ async fn the_shutdown_closes_the_hub_and_waits_for_the_streams_at_most_the_drain
     assert_eq!(took, STREAM_DRAIN_TIMEOUT);
     assert!(node.hub.is_closed());
     assert_eq!(
-        node.hub.register(&types(), &Scope::default()).unwrap_err(),
+        node.hub
+            .register(&types(), &Scope::default(), StreamIdentity::unknown())
+            .unwrap_err(),
         HubError::Closed
     );
     assert!(timeout(LIMIT, stalled.recv()).await.unwrap().is_none());
@@ -474,7 +490,10 @@ async fn the_shutdown_ends_when_the_last_stream_ends() {
     let fakes = Fakes::new();
     let node = node(fakes.ports());
     node.hub.start(Cursor::START);
-    let subscriber = node.hub.register(&types(), &Scope::default()).unwrap();
+    let subscriber = node
+        .hub
+        .register(&types(), &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
     let running = node.background.spawn();
     let ending = Duration::from_millis(500);
     let stream = tokio::spawn(async move {
@@ -570,4 +589,189 @@ async fn a_stuck_history_task_is_aborted_when_its_wait_ends() {
     settle().await;
 
     assert_eq!(Arc::strong_count(&stuck), 1, "the stuck task was dropped");
+}
+
+/// A probe whose calls never answer, as a broker that holds a metadata request open.
+#[derive(Debug)]
+struct SilentProbe(Witness);
+
+impl SilentProbe {
+    /// A call that never answers; it is a stuck call for as long as it is not dropped.
+    async fn hold<T>(&self) -> T {
+        let _held = self.0.call();
+        std::future::pending().await
+    }
+}
+
+/// Records, for each stuck call that is dropped, whether the hub was closed at that moment.
+#[derive(Debug, Clone)]
+struct Witness {
+    hub: Arc<Hub>,
+    dropped: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Witness {
+    fn new(hub: &Arc<Hub>) -> Self {
+        Self {
+            hub: Arc::clone(hub),
+            dropped: Arc::default(),
+        }
+    }
+
+    fn call(&self) -> StuckCall {
+        StuckCall(self.clone())
+    }
+
+    /// `hub.is_closed()` at the drop of each stuck call, in order.
+    fn dropped(&self) -> Vec<bool> {
+        self.dropped.lock().unwrap().clone()
+    }
+}
+
+/// A call in flight; dropping it notes whether the hub was closed.
+struct StuckCall(Witness);
+
+impl Drop for StuckCall {
+    fn drop(&mut self) {
+        let closed = self.0.hub.is_closed();
+        self.0.dropped.lock().unwrap().push(closed);
+    }
+}
+
+#[async_trait]
+impl TopicProbe for SilentProbe {
+    async fn partition_count(&self) -> Result<Option<u32>, TopicError> {
+        self.hold().await
+    }
+
+    async fn watermarks(&self) -> Result<Watermarks, TopicError> {
+        self.hold().await
+    }
+
+    async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.hold().await
+    }
+}
+
+/// A probe that answers, with a reader whose fetch never returns: a long poll in flight.
+#[derive(Debug)]
+struct LongPollProbe;
+
+#[async_trait]
+impl TopicProbe for LongPollProbe {
+    async fn partition_count(&self) -> Result<Option<u32>, TopicError> {
+        Ok(Some(1))
+    }
+
+    async fn watermarks(&self) -> Result<Watermarks, TopicError> {
+        Ok(marks(0, 0))
+    }
+
+    async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        Ok(None)
+    }
+}
+
+#[derive(Debug)]
+struct LongPollTail(Witness);
+
+#[async_trait]
+impl TopicTail for LongPollTail {
+    async fn seek(&mut self, _position: Cursor) -> Result<(), TopicError> {
+        Ok(())
+    }
+
+    async fn fetch(&mut self) -> Result<Batch, TopicError> {
+        let _held = self.0.call();
+        std::future::pending().await
+    }
+}
+
+#[derive(Debug)]
+struct LongPollSource(Witness);
+
+impl TailSource for LongPollSource {
+    fn new_tail(&self) -> Box<dyn TopicTail> {
+        Box::new(LongPollTail(self.0.clone()))
+    }
+}
+
+/// The IAM background on `probe` and a reader that long-polls.
+fn stuck_iam(
+    probe: Arc<dyn TopicProbe>,
+    reader: Witness,
+    hub: &Arc<Hub>,
+) -> crate::iam::IamBackground {
+    let iam = crate::iam::wire(
+        &IamEventsConfig {
+            enabled: true,
+            topic: "iam.events.v1".to_owned(),
+            settings: IamSettings {
+                lookback: Duration::from_mins(15),
+                grace: Duration::from_secs(30),
+            },
+            required: false,
+        },
+        IamInputs {
+            adapters: IamAdapters {
+                probe,
+                tails: Arc::new(LongPollSource(reader)),
+            },
+            hub: Arc::clone(hub),
+            metrics: Arc::new(test_support::metrics::RecordingIamMetrics::new()),
+            clock: Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+            retry_delay: RETRY_DELAY,
+            stale_after: Duration::from_secs(10),
+        },
+    );
+    iam.background.unwrap()
+}
+
+#[rstest::rstest]
+#[case::metadata_call_that_does_not_answer(true)]
+#[case::long_poll_in_flight(false)]
+#[tokio::test(start_paused = true)]
+async fn an_iam_tail_stuck_in_a_broker_call_never_delays_the_shutdown(#[case] silent: bool) {
+    let fakes = Fakes::new();
+    let mut node = node(fakes.ports());
+    let witness = Witness::new(&node.hub);
+    let probe: Arc<dyn TopicProbe> = if silent {
+        Arc::new(SilentProbe(witness.clone()))
+    } else {
+        Arc::new(LongPollProbe)
+    };
+    node.background.iam = Some(stuck_iam(probe, witness.clone(), &node.hub));
+
+    let mut running = node.background.spawn();
+    settle().await;
+    assert_eq!(
+        witness.dropped(),
+        Vec::<bool>::new(),
+        "the stuck call is in flight"
+    );
+    // Without the event tail the shutdown has nothing to wait for before the IAM join: if that join
+    // were removed, the hub would close first and the stuck call would be dropped after it.
+    running.tasks.abort_all();
+    while running.tasks.join_next().await.is_some() {}
+    let took = timed_shutdown(running).await;
+
+    assert!(node.hub.is_closed());
+    assert_eq!(took, Duration::ZERO, "the IAM task is cut at once");
+    // The stuck call was dropped, and before the hub closed: the shutdown joined the IAM task.
+    assert_eq!(witness.dropped(), [false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timed_probe_notes_a_lookup_by_time_and_answers_from_its_script() {
+    let fakes = Fakes::new();
+    fakes.probe.push_offset_at(Ok(Some(Cursor::new(3))));
+    let probe = TimedProbe {
+        inner: fakes.probe.clone(),
+        timeline: fakes.timeline.clone(),
+    };
+
+    let answer = probe.offset_at(SystemTime::UNIX_EPOCH).await;
+
+    assert_eq!(answer.unwrap(), Some(Cursor::new(3)));
+    assert_eq!(fakes.timeline.entries(), expected(&[("offset_at", 0)]));
 }

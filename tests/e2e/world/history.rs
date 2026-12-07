@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use super::{AppWorld, Route, STATUS_POLL, STREAM_TIMEOUT, percent_encoded};
+use super::{AppWorld, RUN, Route, STATUS_POLL, STREAM_TIMEOUT, percent_encoded};
 
 /// Counter that makes the users and the consumer groups of the scenarios of one process unique.
 static SCENARIOS: AtomicUsize = AtomicUsize::new(0);
@@ -96,13 +96,7 @@ impl AppWorld {
     fn history_suffix(&mut self) -> String {
         self.history
             .suffix
-            .get_or_insert_with(|| {
-                format!(
-                    "{}-{}",
-                    std::process::id(),
-                    SCENARIOS.fetch_add(1, Ordering::SeqCst)
-                )
-            })
+            .get_or_insert_with(|| format!("{}-{}", *RUN, SCENARIOS.fetch_add(1, Ordering::SeqCst)))
             .clone()
     }
 

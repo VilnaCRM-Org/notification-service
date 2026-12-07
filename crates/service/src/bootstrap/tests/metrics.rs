@@ -3,6 +3,7 @@
 
 use super::history::{config_with_history, exporting_adapters};
 use super::*;
+use std::time::SystemTime;
 use test_support::history::ScriptedEventSource;
 
 /// A node with the history enabled, over the fakes, with the Prometheus registry of the history.
@@ -44,6 +45,7 @@ fn mixed_topic() -> StaticTopic {
     let record_at = |offset: u64, value: Option<Vec<u8>>| TopicRecord {
         offset: Offset::new(offset),
         value,
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     };
     StaticTopic::new(
@@ -412,7 +414,7 @@ fn the_example_scrape_reads_the_metrics_route_often_enough_for_the_alerts() {
 fn every_alert_has_a_severity_and_the_three_annotations() {
     let alerts = RULES.matches("- alert: ").count();
 
-    assert_eq!(alerts, 7);
+    assert_eq!(alerts, 9);
     assert_eq!(RULES.matches("severity: ").count(), alerts);
     assert_eq!(RULES.matches("summary: ").count(), alerts);
     assert_eq!(RULES.matches("description: ").count(), alerts);

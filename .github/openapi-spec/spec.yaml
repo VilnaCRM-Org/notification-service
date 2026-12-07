@@ -233,6 +233,14 @@ paths:
               example:
                 brokerReachable: true
                 endOffset: '1043'
+                iamEvents:
+                  closedStreams: '0'
+                  endOffset: '1043'
+                  lag: '0'
+                  position: '1043'
+                  reason: null
+                  rejectedRecords: '0'
+                  state: running
                 lag: '0'
                 position: '1043'
                 reason: null
@@ -322,9 +330,37 @@ paths:
           type: string
           pattern: ^0*([0-9]{1,19}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-5])$
         example: '1043'
+      - name: X-IAM-Subject
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
+      - name: X-IAM-Subject-Kind
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: user
+      - name: X-IAM-Session
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: session-1
+      - name: X-IAM-Policy-Version
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: '42'
       responses:
         '200':
-          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down or a replay below the memory window cannot read Kafka, and the client then reconnects with its last id.'
+          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down, when a replay below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.'
           headers:
             cache-control:
               schema:
@@ -505,6 +541,34 @@ paths:
           type: string
           pattern: ^0*([0-9]{1,19}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-5])$
         example: '1043'
+      - name: X-IAM-Subject
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
+      - name: X-IAM-Subject-Kind
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: user
+      - name: X-IAM-Session
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: session-1
+      - name: X-IAM-Policy-Version
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: '42'
       responses:
         '101':
           description: |-
@@ -514,7 +578,7 @@ paths:
 
             `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 
-            An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
+            The connection closes with the close code 1008 when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them); the client then reconnects with a fresh token. An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
 
             **Catch-up.** With `notificationCursor` the frames of the missed notifications come first, each event object with its `cursor`, then one text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}`; `{"catchUp":{"status":"behind","cursor":"..."}}` says that the history is behind and the connection goes on live without cursors; `{"catchUp":{"status":"reset"}}` says that the cursor is unknown and is followed by the close code 1000. A store that cannot be read closes with 1011. The `cursor` of the live frames stops with the first command, and after a command the signal cursor belongs to the opening view: a client whose view changed lists from scratch.
 
@@ -675,6 +739,34 @@ paths:
         schema:
           type: string
         example: '1043'
+      - name: X-IAM-Subject
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
+      - name: X-IAM-Subject-Kind
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: user
+      - name: X-IAM-Session
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: session-1
+      - name: X-IAM-Policy-Version
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: '42'
       responses:
         '200':
           description: 'The event stream, as on POST: the comment line `:` first, then one `next` block per execution result, each subscription result with the event id; `complete` follows a single result only. Its schema describes one event. In `dev` only, a GET that does not negotiate the event stream gets the explorer page as `text/html`.'
@@ -785,6 +877,34 @@ paths:
         schema:
           type: string
         example: '1043'
+      - name: X-IAM-Subject
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
+      - name: X-IAM-Subject-Kind
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: user
+      - name: X-IAM-Session
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: session-1
+      - name: X-IAM-Policy-Version
+        in: header
+        description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
+        required: false
+        schema:
+          type: string
+        example: '42'
       requestBody:
         description: One GraphQL operation.
         content:
@@ -804,7 +924,7 @@ paths:
         required: true
       responses:
         '200':
-          description: 'The execution result as `application/json`, operation errors included; or, when `Accept` negotiates it, the event stream: the comment line `:` first, then one `next` block per execution result, each subscription result with the event id; `complete` follows a single result only. A subscription stream stays open, writes the comment whenever `STREAM_KEEP_ALIVE` passes without a block, and ends without `complete` when the node shuts down or a replay cannot read Kafka. The schema of the event stream describes one event.'
+          description: 'The execution result as `application/json`, operation errors included; or, when `Accept` negotiates it, the event stream: the comment line `:` first, then one `next` block per execution result, each subscription result with the event id; `complete` follows a single result only. A subscription stream stays open, writes the comment whenever `STREAM_KEEP_ALIVE` passes without a block, and ends without `complete` when the node shuts down, a replay cannot read Kafka or IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them). The schema of the event stream describes one event.'
           content:
             application/json:
               schema:
@@ -898,7 +1018,7 @@ paths:
       tags:
       - HealthCheck
       summary: Checks the health of the service.
-      description: Returns 204 when the cache responds and the event stream of the node is ready. Returns a 500 problem document that lists every failing dependency otherwise.
+      description: Returns 204 when the cache responds and the event stream of the node is ready. With IAM_EVENTS_REQUIRED=true the IAM event stream (`iam_events`) must be ready too; by default it is reported by the status route and the metrics only. Returns a 500 problem document that lists every failing dependency otherwise.
       operationId: api_health_get
       responses:
         '204':
@@ -1644,6 +1764,7 @@ components:
       - rejectedRecords
       - retentionLosses
       - replayCapped
+      - iamEvents
       properties:
         brokerReachable:
           type: boolean
@@ -1654,6 +1775,9 @@ components:
           - 'null'
           description: End of the topic at the last successful watermark read; `null` before it.
           example: '42'
+        iamEvents:
+          $ref: '#/components/schemas/IamEventsStatus'
+          description: The tail of the IAM topic, which ends the streams whose access was revoked.
         lag:
           type:
           - string
@@ -1820,6 +1944,65 @@ components:
         extensions:
           type: object
           description: Protocol extensions of the result.
+    IamEventsStatus:
+      type: object
+      description: |-
+        The status of the IAM tail on the answering instance. It names no user, session or record
+        content. The 64-bit counters and positions are decimal strings; an unknown value is `null`.
+      required:
+      - state
+      - reason
+      - position
+      - endOffset
+      - lag
+      - rejectedRecords
+      - closedStreams
+      properties:
+        closedStreams:
+          type: string
+          description: |-
+            Streams ended by a revocation, including those a remembered revocation ended when they
+            registered.
+          example: '0'
+        endOffset:
+          type:
+          - string
+          - 'null'
+          description: End of the IAM topic at the last successful watermark read; `null` before it.
+          example: '42'
+        lag:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Records between the position and the end of the IAM topic; `null` while either is unknown.
+            It counts aborted records and transaction markers too, so it may overstate the records
+            left to read.
+          example: '0'
+        position:
+          type:
+          - string
+          - 'null'
+          description: The next offset the tail reads; `null` before its first lookup.
+          example: '42'
+        reason:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Why the tail is not plainly running, a fixed text: `the IAM tail is starting`, `the topic is
+            unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has
+            {n}`, a refusal of the broker, or `the IAM tail task died`; `null` when it runs and while the
+            feature is off.
+          example: the topic does not exist
+        rejectedRecords:
+          type: string
+          description: Records of the IAM topic skipped as invalid.
+          example: '0'
+        state:
+          type: string
+          description: 'Where the tail stands: `disabled` (the feature is off), `starting`, `running` or `down`.'
+          example: running
     Notification:
       type: object
       description: |-

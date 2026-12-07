@@ -7,6 +7,7 @@ use std::sync::Arc;
 use event_stream_domain::{Cursor, Sequence};
 use tokio::sync::watch;
 
+use crate::iam_tail::{IamReason, IamState, IamTailState};
 use crate::tail::{TailState, TopicFault};
 use crate::window::Window;
 
@@ -32,6 +33,27 @@ pub enum StartReason {
     PartitionCount,
     /// The tail reads the topic and has not reached its start goal yet.
     CatchingUp,
+}
+
+/// Where the IAM tail stands, as the status shows it (D9). Nothing here names a user, a session or
+/// the content of a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IamStatus {
+    /// The state of the tail; `None` while the feature is off (`disabled`).
+    pub state: Option<IamState>,
+    /// Why the tail is not plainly running, a fixed text.
+    pub reason: Option<IamReason>,
+    /// The next offset the tail reads; `None` before its first lookup.
+    pub position: Option<Cursor>,
+    /// The end of the IAM topic at the last successful watermark read.
+    pub end_offset: Option<Cursor>,
+    /// How far the position is below the end; `None` while either is unknown.
+    pub lag: Option<u64>,
+    /// Records the tail skipped as invalid.
+    pub rejected_records: u64,
+    /// Streams ended by a closure: the tail's closures plus the registrations that a remembered
+    /// closure ended at once.
+    pub closed_streams: u64,
 }
 
 /// The status of this node.
@@ -61,6 +83,12 @@ pub struct NodeStatus {
     pub retention_losses: u64,
     /// Replays that reached their cap.
     pub replay_capped: u64,
+    /// The IAM tail.
+    pub iam: IamStatus,
+    /// Marks of recent closures evicted into the floor (the metrics read it).
+    pub recent_closures_evicted: u64,
+    /// Registrations ended at once by a remembered closure (the metrics read it).
+    pub registrations_revoked: u64,
 }
 
 /// What the status reads of the hub, without a broker call (FR-4).
@@ -73,6 +101,12 @@ pub trait SubscriberCount: Debug + Send + Sync {
 
     /// The number of replays that reached their cap.
     fn replay_capped(&self) -> u64;
+
+    /// The marks of recent closures that were evicted into the floor.
+    fn recent_closures_evicted(&self) -> u64;
+
+    /// The registrations that a remembered closure ended at once.
+    fn revoked_at_registration(&self) -> u64;
 }
 
 /// Computes the status of this node from the tail state, the window and the hub.
@@ -81,6 +115,7 @@ pub struct StatusSource {
     tail: watch::Receiver<TailState>,
     window: Arc<Window>,
     hub: Arc<dyn SubscriberCount>,
+    iam: Option<watch::Receiver<IamTailState>>,
 }
 
 impl StatusSource {
@@ -91,7 +126,20 @@ impl StatusSource {
         window: Arc<Window>,
         hub: Arc<dyn SubscriberCount>,
     ) -> Self {
-        Self { tail, window, hub }
+        Self {
+            tail,
+            window,
+            hub,
+            iam: None,
+        }
+    }
+
+    /// The source that also reports the IAM tail whose state `iam` publishes; without it the
+    /// status shows the feature as disabled.
+    #[must_use]
+    pub fn with_iam(mut self, iam: watch::Receiver<IamTailState>) -> Self {
+        self.iam = Some(iam);
+        self
     }
 
     /// The status of this node now; reads only the state the node holds.
@@ -115,6 +163,39 @@ impl StatusSource {
             rejected_records: tail.rejected,
             retention_losses: tail.retention_losses,
             replay_capped: self.hub.replay_capped(),
+            iam: self.iam_status(),
+            recent_closures_evicted: self.hub.recent_closures_evicted(),
+            registrations_revoked: self.hub.revoked_at_registration(),
+        }
+    }
+
+    /// The IAM tail as the status shows it; the registrations the hub ended at once are part of
+    /// `closed_streams`, also while the feature is off.
+    fn iam_status(&self) -> IamStatus {
+        let revoked = self.hub.revoked_at_registration();
+        let Some(iam) = &self.iam else {
+            return IamStatus {
+                state: None,
+                reason: None,
+                position: None,
+                end_offset: None,
+                lag: None,
+                rejected_records: 0,
+                closed_streams: revoked,
+            };
+        };
+        let tail = iam.borrow().clone();
+        IamStatus {
+            state: Some(tail.state),
+            reason: tail.reason,
+            position: tail.position,
+            end_offset: tail.end,
+            lag: tail
+                .end
+                .zip(tail.position)
+                .map(|(end, position)| end.distance_from(position)),
+            rejected_records: tail.rejected,
+            closed_streams: tail.closed_streams.saturating_add(revoked),
         }
     }
 }

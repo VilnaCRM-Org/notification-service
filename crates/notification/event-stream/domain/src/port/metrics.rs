@@ -145,5 +145,139 @@ impl StreamMetrics for NoMetrics {
     fn replay_dequeued(&self) {}
 }
 
+/// What the tail did with one record of the IAM topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IamOutcome {
+    /// The record closed streams or was recorded as a closure.
+    Applied,
+    /// The record is valid but concerns nothing this node closes.
+    Ignored,
+    /// The record is not a valid IAM event and was skipped.
+    Rejected,
+}
+
+impl IamOutcome {
+    /// Every outcome.
+    pub const ALL: [Self; 3] = [Self::Applied, Self::Ignored, Self::Rejected];
+
+    /// The label value: `applied`, `ignored` or `rejected`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Ignored => "ignored",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// Why streams were closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IamClosureReason {
+    /// A session was revoked.
+    Session,
+    /// Every session of a user was revoked.
+    User,
+    /// Every stream of the node was closed.
+    Global,
+    /// The tail lost records, so every stream was closed.
+    Gap,
+}
+
+impl IamClosureReason {
+    /// Every reason.
+    pub const ALL: [Self; 4] = [Self::Gap, Self::Global, Self::Session, Self::User];
+
+    /// The label value: `session`, `user`, `global` or `gap`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::User => "user",
+            Self::Global => "global",
+            Self::Gap => "gap",
+        }
+    }
+}
+
+/// The identity header that was present but not valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IamHeader {
+    /// The subject.
+    Subject,
+    /// The kind of the subject.
+    SubjectKind,
+    /// The session.
+    Session,
+    /// The policy version.
+    PolicyVersion,
+}
+
+impl IamHeader {
+    /// Every header.
+    pub const ALL: [Self; 4] = [
+        Self::PolicyVersion,
+        Self::Session,
+        Self::Subject,
+        Self::SubjectKind,
+    ];
+
+    /// The label value: `subject`, `subject_kind`, `session` or `policy_version`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Subject => "subject",
+            Self::SubjectKind => "subject_kind",
+            Self::Session => "session",
+            Self::PolicyVersion => "policy_version",
+        }
+    }
+}
+
+/// What the IAM tail records. Every label is of a fixed set, so no value of a record, a user or
+/// a session is ever a label. Every method is a plain update that never waits and never fails.
+pub trait IamMetrics: Debug + Send + Sync {
+    /// The tail handled one record with this outcome.
+    fn iam_event(&self, outcome: IamOutcome);
+
+    /// `count` streams were closed for this reason.
+    fn iam_streams_closed(&self, reason: IamClosureReason, count: usize);
+
+    /// Whether the tail is reading the topic.
+    fn iam_tail_up(&self, up: bool);
+
+    /// The records between the tail and the end of the topic.
+    fn iam_lag(&self, records: u64);
+
+    /// One record took `elapsed` from its read to the return of the closing call.
+    fn iam_close_duration(&self, elapsed: Duration);
+
+    /// The IAM task restarted after a panic.
+    fn iam_restarted(&self);
+
+    /// A request carried an identity header that is not valid.
+    fn iam_header_invalid(&self, header: IamHeader);
+}
+
+/// The IAM metrics that record nothing: the default of a node wired without an exporter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoIamMetrics;
+
+impl IamMetrics for NoIamMetrics {
+    fn iam_event(&self, _outcome: IamOutcome) {}
+
+    fn iam_streams_closed(&self, _reason: IamClosureReason, _count: usize) {}
+
+    fn iam_tail_up(&self, _up: bool) {}
+
+    fn iam_lag(&self, _records: u64) {}
+
+    fn iam_close_duration(&self, _elapsed: Duration) {}
+
+    fn iam_restarted(&self) {}
+
+    fn iam_header_invalid(&self, _header: IamHeader) {}
+}
+
 #[cfg(test)]
 mod tests;

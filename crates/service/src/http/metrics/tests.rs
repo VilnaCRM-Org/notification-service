@@ -1,5 +1,8 @@
+use event_stream_application::{IamStatus, NodeState, NodeStatus};
+use event_stream_infrastructure::Exposition;
 use serde_json::{Value, json};
 
+use super::write_iam_counters;
 use crate::openapi::document;
 
 fn entry() -> Value {
@@ -37,4 +40,45 @@ fn the_tag_is_described() {
         .unwrap();
 
     assert!(tag["description"].as_str().unwrap().contains("Prometheus"));
+}
+
+fn status(evicted: u64, revoked: u64) -> NodeStatus {
+    NodeStatus {
+        state: NodeState::Ready,
+        reason: None,
+        broker_reachable: true,
+        position: None,
+        end_offset: None,
+        lag: None,
+        window_first: None,
+        window_last: None,
+        subscribers: 0,
+        rejected_records: 0,
+        retention_losses: 0,
+        replay_capped: 0,
+        iam: IamStatus {
+            state: None,
+            reason: None,
+            position: None,
+            end_offset: None,
+            lag: None,
+            rejected_records: 0,
+            closed_streams: 0,
+        },
+        recent_closures_evicted: evicted,
+        registrations_revoked: revoked,
+    }
+}
+
+#[test]
+fn the_two_counters_of_the_hub_are_exposed_with_the_counts_it_reports() {
+    let mut out = Exposition::new();
+
+    write_iam_counters(&mut out, &status(3, 5));
+    let text = out.finish();
+
+    assert!(text.contains("# TYPE notification_iam_recent_closures_evicted_total counter\n"));
+    assert!(text.contains("\nnotification_iam_recent_closures_evicted_total 3\n"));
+    assert!(text.contains("# TYPE notification_iam_registrations_revoked_total counter\n"));
+    assert!(text.contains("\nnotification_iam_registrations_revoked_total 5\n"));
 }

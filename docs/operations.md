@@ -79,7 +79,7 @@ When more than one probe fails, `detail` lists all messages in registration orde
 
 ### Starting without dependencies
 
-`serve` does not wait for dependencies. With the Kafka broker down, `/ping` answers at once and `/api/health` answers with the problem document naming the event stream, and the log shows `event topic unreachable` once. This is the intended behaviour, not a failure of the service.
+`serve` does not wait for dependencies. With the Kafka broker down, `/ping` answers at once and `/api/health` answers with the problem document naming the event stream, and the log shows `event topic unreachable` once, and with the IAM tail enabled (the default) `IAM tail failed` once as well. This is the intended behaviour, not a failure of the service.
 
 ## Logs and request ids
 
@@ -117,6 +117,14 @@ Fixed messages:
 | `event tail recovered` | INFO | `position` | the first successful round after `event tail failed` |
 | `events lost to retention` | ERROR | `from`, `to`, `distance` | retention removed records the tail had not read yet; the tail jumped to the earliest retained offset, and the `distance` events between were lost for every client of this node; counted in `retentionLosses` |
 | `event record rejected` | WARN | `offset`, `reason` | a record that is not a valid event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members`, `invalid id`, `invalid type`, `invalid occurredAt` or `invalid scope` (a `userId` or `projectId` that is not a string of 1 to 128 characters of `A-Z a-z 0-9 . _ : -`); the value, key and headers are never logged; counted in `rejectedRecords` |
+| `iam event applied` | INFO | `type`, `offset`, `closed` | the tail applied an IAM record of the type `type` that ended `closed` streams of this node (0 when none was open); one entry for each applied record, counted in `notification_iam_events_in_total{outcome="applied"}` |
+| `IAM record rejected` | WARN | `offset`, `reason` | a record of the IAM topic that is not a valid IAM event was skipped; `reason` is `missing value`, `value too large`, `not a JSON object with the envelope members` (a bad `occurredAt` counts here), `invalid id`, `invalid type`, `not an IAM type` or `invalid data`; counted in `notification_iam_events_in_total{outcome="rejected"}` |
+| `IAM events lost to retention` | WARN | `from`, `to`, `distance` | retention removed records of the IAM topic that the tail had not read; every stream of the node is ended (`reason` `gap`) and the tail continues from the earliest retained offset |
+| `IAM topic invalid, reading partition 0` | ERROR | `topic`, `partitions` | the IAM topic has not exactly one partition; the tail reads partition 0 and reports `down` |
+| `IAM topic valid again` | INFO | `topic`, `partitions` (1) | the IAM topic has one partition again |
+| `IAM tail failed` | WARN | `error` | the first failed round of the IAM tail, at start or after a successful round (broker or topic unreachable, a refused ACL); written once per outage |
+| `IAM tail recovered` | INFO | none | the first successful round after `IAM tail failed` |
+| `IAM tail task died, restarting` | ERROR | none | the IAM task panicked; the supervisor starts it again after `KAFKA_RETRY_DELAY` |
 | `replay capped` | INFO | `from`, `to` | a resume started at the replay floor instead of its cursor, because the cursor was more than `EVENT_REPLAY_MAX_EVENTS` below the tail; counted in `replayCapped` |
 | `replay failed` | WARN | `transport` (`sse`, `ws`, `graphql-sse`), `error` | a replay below the memory window could not read Kafka, and its stream ended (WebSocket close code 1011; a GraphQL subscription ends without `complete`); the client reconnects |
 | `subscribers fell behind` | WARN | `count` | once per batch of the tail in which subscribers fell more than `SUBSCRIBER_BUFFER` events behind; they catch up on their own connections |
@@ -146,7 +154,7 @@ A client that reports a problem should quote the `x-request-id` of the response;
 ## Shutdown sequence
 
 1. At t = 0 the process receives SIGTERM or SIGINT and logs `shutdown signal received`. The listener closes: new connections are refused within about 10 milliseconds. In-flight requests continue.
-2. The tail loop stops at once; a broker call in flight is cut.
+2. The tail loop and the IAM tail stop at once; a broker call in flight is cut.
 3. The hub closes: every SSE response ends after its queued events, every WebSocket gets its queued frames and the close code 1001, and a subscription request answers the 503 problem `the node is shutting down`. The process waits at most 2 seconds for the streams to end; a WebSocket client that takes no data is then left behind and cut without its close frame when the process exits.
 4. When the last in-flight request has completed, the process logs `stopped` and exits with status 0. An idle service exits within 2 seconds, also with the broker down.
 5. At t = `SHUTDOWN_GRACE_PERIOD` (default 30 seconds) with a connection still open, the process logs `grace period elapsed, forcing shutdown` at `WARN`, drops the remaining connections and exits with status 1 within 2 seconds.
@@ -335,6 +343,20 @@ A proxy that caches answers must honour the `Vary: accept` of the answers to a G
 
 The send bound of the service acts on the connection the proxy opened to it. It ends the stream of a stalled client only when the proxy passes the back-pressure through (no response buffering) on its own HTTP/1.1 connection to the service per stream; otherwise the proxy's time-outs must end a client that takes no data.
 
+### The IAM tail
+
+A second tail of the node reads the IAM topic `IAM_EVENTS_TOPIC` (`iam.events.v1`) and ends the streams that an IAM revocation concerns ([ADR 0032](adr/0032-streams-are-closed-on-iam-revocation-events.md); the protocol side is in [Revocation by IAM](streaming-protocol.md#revocation-by-iam)). It runs beside the event tail, has its own supervisor and shares nothing with the delivery path: whatever happens to it, events are delivered, the history is served and `GET /api/health` answers as before (unless `IAM_EVENTS_REQUIRED=true`). `GET /api/events/status` shows it as `iamEvents` (`state`, `reason`, the position, the lag, the counters, `closedStreams`).
+
+- **Closures of a node.** The streams that the node ended are the sum of `notification_iam_streams_closed_total` (streams that were open when the record was applied) and `notification_iam_registrations_revoked_total` (streams that opened after a closure that the node remembers and ended when they registered). `iamEvents.closedStreams` is the same sum.
+- **A node with the feature disabled.** With `IAM_EVENTS_ENABLED=false` the node reads no IAM topic and ends no stream; `notification_iam_events_tail_up` is 0 on it. An alert on that gauge must not apply to such a node: use the Helm chart, which renders it only with `iamEvents.enabled`, or silence it (architecture D11, no extra metric).
+- **The outage of the tail.** While the IAM broker or topic cannot be read, the tail reports `down` with a fixed reason, tries again every `KAFKA_RETRY_DELAY` and delivery goes on; the streams that a revocation concerns stay open on this node. When the tail reads again it continues from its position, so a revocation committed during the outage is applied late, and not lost, while the topic still holds its record (see the retention gap below); a stream that the gateway admitted after enforcing the change stays open. See [NotificationIamEventsDown](#notificationiameventsdown).
+- **A node that restarts.** A node holds no stream before it starts, so it applies only the records of the last `IAM_EVENTS_LOOKBACK` before its start (15 minutes by default, never less than `IAM_CLOSE_GRACE`) and then reads on. Every client of the old node reconnects through the gateway, which authorizes the new streams.
+- **Panics.** A panic of the IAM task is logged (`IAM tail task died, restarting`), counted in `notification_iam_events_restarts_total` and the task starts again from its last position after `KAFKA_RETRY_DELAY`; the state is `down` with `the IAM tail task died` until the next round. See [NotificationIamEventsRestarting](#notificationiameventsrestarting).
+- **A retention gap.** When the broker removed records the tail had not read (an outage longer than the retention of the topic, 7 days by default), the tail cannot know which revocations were lost. It logs `IAM events lost to retention`, ends every stream that is open on that node (`reason` `gap`) and continues from the earliest retained record. The clients reconnect through the gateway, which refuses the revoked ones.
+- **The reconnect wave of a global cut-off.** `iam.global_tokens.cut_off` ends every stream of the older policy on every node within about 2 seconds, and the clients reconnect together. The clients reconnect with the growing, randomized delay of the [reconnect rule](streaming-protocol.md#reconnecting); the node accepts the wave up to `MAX_SUBSCRIBERS` and answers the rest with the 503 `the node is at its subscriber capacity`, and the gateway rate limits apply. Plan the capacity of the gateway and of the nodes for all clients returning at once, and do not issue a global cut-off for a single account.
+- **A position that stands still.** The tail reads committed records only. IAM's relay writes its records in a transaction, and a reader that reads committed records stops before the first open transaction, so the position of the tail may stand still for up to IAM's `KAFKA_TRANSACTION_TIMEOUT` (10 seconds by default) when a relay died in the middle of one, until the broker aborts it. A revocation behind the open transaction is applied after that. This is not an outage: `tail_up` stays 1.
+- **A lag that overstates.** `notification_iam_events_lag` is measured against the high watermark of the partition. The aborted records and the transaction markers occupy offsets that carry no record to read, so the lag may stay above 0 on an idle topic or overstate the records still to read; read the trend, not the absolute value.
+
 ### How far back a replay reaches
 
 A client that resumes with a cursor receives the events above it from the node's memory window or, below the window, from Kafka. How far back that reaches is the lower of two limits:
@@ -412,6 +434,15 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_kafka_read_errors_total` | counter | `operation` (`metadata`, `watermarks`, `fetch`, `seek`, `replay`) | failed reads of the topic |
 | `notification_replay_queue_depth` | gauge | none | replays waiting for one of the `EVENT_REPLAY_PERMITS` permits to read Kafka |
 | `notification_replays_capped_total` | counter | none | replays that started at the replay floor (`replayCapped`) |
+| `notification_iam_events_in_total` | counter | `outcome` (`applied`, `ignored`, `rejected`) | records of the IAM topic the tail handled |
+| `notification_iam_streams_closed_total` | counter | `reason` (`session`, `user`, `global`, `gap`) | streams closed by a record of the IAM topic |
+| `notification_iam_events_tail_up` | gauge | none | 1 while the IAM tail is reading its topic, 0 otherwise |
+| `notification_iam_events_lag` | gauge | none | records between the IAM tail and the end of its topic |
+| `notification_iam_close_duration_seconds` | histogram | `le` | time from the read of an IAM record to the return of the closing call for it, with the buckets of the fan-out histogram |
+| `notification_iam_events_restarts_total` | counter | none | restarts of the IAM task after a panic |
+| `notification_iam_identity_headers_invalid_total` | counter | `header` (`subject`, `subject_kind`, `session`, `policy_version`) | identity headers that were present but not valid |
+| `notification_iam_recent_closures_evicted_total` | counter | none | marks of recent IAM closures that the hub evicted into its floor because 1 024 targets were remembered |
+| `notification_iam_registrations_revoked_total` | counter | none | streams that a remembered IAM closure ended when they registered; `notification_iam_streams_closed_total` does not count them, so the closures of a node are the sum of both |
 | `notification_tail_lag_offsets` | gauge | none | offsets between the position of the tail and the end of the topic at its last watermark read; absent before the first read |
 | `notification_tail_lag_seconds` | gauge | none | seconds since the tail was last at the end of the topic, read when the route is scraped; a tail that hangs makes it grow, and readiness fails when it passes `EVENT_TAIL_STALE_AFTER` |
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |
@@ -443,6 +474,8 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
 | `NotificationHistoryDown` | warning | the history Valkey Cluster is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
+| `NotificationIamEventsDown` | warning | `notification_iam_events_tail_up` is 0 for 5 minutes | [below](#notificationiameventsdown) |
+| `NotificationIamEventsRestarting` | warning | the IAM task was restarted more than twice in 10 minutes | [below](#notificationiameventsrestarting) |
 
 The thresholds are in the expressions of the rule file. The lag of 10 seconds is the default of `EVENT_TAIL_STALE_AFTER`; when a deployment sets another bound, change the rule, its test and the table together. Log entries are found with `kubectl logs <pod> | jq -c 'select(.message == "<message>")'`.
 
@@ -512,6 +545,23 @@ The notification history of a node cannot reach its Valkey Cluster, or its consu
 4. When the cluster returns, the consumer continues from the committed offsets and `notification_history_consumer_lag` falls to 0 once it has committed them. A node that was down longer than the retention of the topic lost the records that Kafka had already deleted.
 
 The alert clears when both Valkey and the consumer have been up for one evaluation.
+
+#### NotificationIamEventsDown
+
+The IAM tail of a node has not read its topic `IAM_EVENTS_TOPIC` for 5 minutes, so the streams that an IAM revocation concerns stay open on this node until it reads again. Event delivery, the history and `GET /api/health` are not affected (with `IAM_EVENTS_REQUIRED=true` the health answer is 500 with `iam_events` as well, and the pod leaves the load balancer). The alert is a warning. A node with `IAM_EVENTS_ENABLED=false` exports `notification_iam_events_tail_up` 0 too: the static rule of `deploy/observability` does not tell it from a down tail, so apply it only to deployments that read the topic. The decision (architecture D11) is to keep the static rule and add no metric: on a node with the feature disabled, deploy with the Helm chart, which renders the alert only with `iamEvents.enabled`, or silence the alert for that node.
+
+1. `GET /api/events/status` on the pod shows `iamEvents.state` and the fixed `reason`: `the topic is unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has {n}`, a refusal of the broker for its security, or `the IAM tail task died` (the task panicked and waits to be started again).
+2. A missing topic or a refused ACL: the principal needs `Read` and `Describe` on the literal topic `iam.events.v1` and no group ACL ([deployment.md](deployment.md#the-iam-topic)); the topic must have exactly one partition.
+3. `the IAM tail task died` with `notification_iam_events_restarts_total` rising: read the ERROR entry `IAM tail task died, restarting` in the log of the pod (a broker problem is the WARN `IAM tail failed`, not this), see [NotificationIamEventsRestarting](#notificationiameventsrestarting).
+4. The tail applies the closures of the last `IAM_EVENTS_LOOKBACK` when it reads again, so a closure that happened during the outage is applied late and not lost, while the topic still holds its record.
+
+#### NotificationIamEventsRestarting
+
+The task of the IAM tail panicked three or more times in 10 minutes (the alert uses `increase(...) > 2.5`, because `increase` extrapolates to the edges of the window and two restarts of a pod that has been up for a while read about 2.2). The supervisor logs each panic, counts it in `notification_iam_events_restarts_total`, publishes `down` with `the IAM tail task died` and starts the task again after `KAFKA_RETRY_DELAY` from its last position, with the boot instant it had. Nothing else of the node is affected.
+
+1. Read the log of the pod around the entry of the panic; a record that makes the task panic is read again after each restart, so the restarts repeat until the record is skipped or the topic is fixed.
+2. Compare `notification_iam_events_in_total{outcome="rejected"}` and the status member `iamEvents.rejectedRecords`: a producer that writes records which break the contract is the usual cause.
+3. Report the entry to the maintainers: a panic is a bug of the service.
 
 ### Tracing
 

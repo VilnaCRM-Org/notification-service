@@ -109,7 +109,7 @@ pub struct RoundFailed;
 
 /// Why a round failed: a read of the topic, or a topic that cannot be used (start-up only).
 #[derive(Debug, thiserror::Error)]
-enum RoundError {
+pub(crate) enum RoundError {
     /// A read of the topic failed.
     #[error(transparent)]
     Read(#[from] TopicError),
@@ -120,7 +120,7 @@ enum RoundError {
 
 impl RoundError {
     /// The fault of the topic that a failed start-up round shows.
-    const fn fault(&self) -> TopicFault {
+    pub(crate) const fn fault(&self) -> TopicFault {
         match self {
             Self::Read(_) => TopicFault::Unreachable,
             Self::Fault(fault) => *fault,
@@ -128,7 +128,7 @@ impl RoundError {
     }
 
     /// The security refusal behind a failed read, if there is one.
-    fn refusal(&self) -> Option<Refusal> {
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
         match self {
             Self::Read(error) => error.refusal(),
             Self::Fault(_) => None,

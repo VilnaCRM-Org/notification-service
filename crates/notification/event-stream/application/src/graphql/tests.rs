@@ -1,21 +1,22 @@
 use std::any::TypeId;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
-use event_stream_domain::{Cursor, EventType, Scope};
+use event_stream_domain::{Cursor, EventType, NoIamMetrics, Scope, StreamIdentity};
 use rstest::rstest;
 use serde_json::{Value, json};
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
 use test_support::bus::FakeQueryBus;
+use test_support::clock::FixedClock;
 use test_support::fixture::stored_event;
 use test_support::static_topic::StaticTopic;
 use tokio::sync::watch;
 
-use super::{EventStreamQuery, EventStreamStatusObject, EventTypeObject};
+use super::{EventStreamQuery, EventStreamStatusObject, EventTypeObject, IamEventsStatusObject};
 use crate::catalog::EventCatalog;
-use crate::http::dto::EventStreamStatusResponse;
+use crate::http::dto::{EventStreamStatusResponse, IamEventsStatusResponse};
 use crate::http::hub::{Hub, HubSettings};
 use crate::http::subscription::{ReplaySettings, Subscriptions};
 use crate::http::{EventStreamState, StreamSettings};
@@ -36,7 +37,8 @@ const SETTINGS: HubSettings = HubSettings {
 };
 
 const ALL_FIELDS: &str = "state reason brokerReachable position endOffset lag windowFirst \
-    windowLast subscribers rejectedRecords retentionLosses replayCapped";
+    windowLast subscribers rejectedRecords retentionLosses replayCapped \
+    iamEvents { state reason position endOffset lag rejectedRecords closedStreams }";
 
 /// Asks the real handler, as the in-memory bus does.
 #[derive(Debug)]
@@ -97,6 +99,7 @@ fn state_with(
         settings: StreamSettings {
             keep_alive: Duration::from_secs(15),
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 
@@ -105,7 +108,7 @@ fn starting(query_bus: Arc<dyn QueryBus>) -> EventStreamState {
         query_bus,
         TailState::default(),
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     )
 }
 
@@ -251,7 +254,16 @@ async fn event_stream_status_of_a_starting_node_has_the_nulls_of_an_unknown_posi
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }
@@ -261,10 +273,12 @@ async fn event_stream_status_returns_the_values_of_the_rest_answer() {
     let window = Arc::new(Window::new(10, usize::MAX));
     window.restart(Cursor::new(30));
     window.push(Arc::new(stored_event(35, "user.created", "{}")));
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _subscriber = hub.register(&types, &Scope::default()).unwrap();
+    let _subscriber = hub
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,
@@ -310,7 +324,7 @@ async fn event_stream_status_names_the_reason(
         catalog_bus(&[]),
         tail,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     );
 
     let response = run(&schema(state), "{ eventStreamStatus { state reason } }").await;
@@ -323,7 +337,7 @@ async fn event_stream_status_names_the_reason(
 
 #[tokio::test]
 async fn event_stream_status_of_a_closed_hub_is_shutting_down() {
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.close();
     let state = state_with(
         catalog_bus(&[]),
@@ -354,6 +368,15 @@ fn response_with(subscribers: usize) -> EventStreamStatusResponse {
         rejected_records: "6".to_owned(),
         retention_losses: "7".to_owned(),
         replay_capped: "8".to_owned(),
+        iam_events: IamEventsStatusResponse {
+            state: "running".to_owned(),
+            reason: Some("the IAM tail is starting".to_owned()),
+            position: Some("10".to_owned()),
+            end_offset: Some("12".to_owned()),
+            lag: Some("2".to_owned()),
+            rejected_records: "1".to_owned(),
+            closed_streams: "3".to_owned(),
+        },
     }
 }
 
@@ -376,6 +399,15 @@ fn the_status_object_copies_every_field_of_the_rest_answer() {
             rejected_records: "6".to_owned(),
             retention_losses: "7".to_owned(),
             replay_capped: "8".to_owned(),
+            iam_events: IamEventsStatusObject {
+                state: "running".to_owned(),
+                reason: Some("the IAM tail is starting".to_owned()),
+                position: Some("10".to_owned()),
+                end_offset: Some("12".to_owned()),
+                lag: Some("2".to_owned()),
+                rejected_records: "1".to_owned(),
+                closed_streams: "3".to_owned(),
+            },
         }
     );
 }

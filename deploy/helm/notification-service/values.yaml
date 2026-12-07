@@ -112,9 +112,23 @@ history:
   # service refuses to start (exit status 2), so raise it together with progressRefresh. Empty leaves the variable unset (3s).
   catchUpStoreWait: ''
 
+# The IAM tail (ADR 0032) reads the IAM topic of the same cluster with the credentials of the event tail and ends the
+# streams that an IAM revocation event concerns. The settings are the IAM_* variables of docs/environment.md and carry
+# their defaults. The principal of the service needs Read and Describe on the topic (deploy/strimzi/kafkauser.yaml).
+# With enabled false the node reads nothing and the alert of the tail is not rendered.
+iamEvents:
+  enabled: true
+  topic: iam.events.v1
+  # How far before its start the first read begins (0s to 168h) and how long after a closure a stream without a policy
+  # version still counts as opened before it (0s to 10m). The lookback must not be shorter than the grace.
+  lookback: 15m
+  closeGrace: 30s
+  # true makes GET /api/health fail (iam_events) while the IAM tail is down or stale; true with enabled false is refused.
+  required: false
+
 # Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are
 # strings or integers. The names the chart sets (APP_PORT, KAFKA_*, SHUTDOWN_GRACE_PERIOD, STREAM_KEEP_ALIVE, VALKEY_* and
-# HISTORY_* and CATCH_UP_STORE_WAIT, HISTORY_SESSION_TIMEOUT and HISTORY_PROGRESS_REFRESH included) are refused here.
+# HISTORY_* and CATCH_UP_STORE_WAIT, HISTORY_SESSION_TIMEOUT and HISTORY_PROGRESS_REFRESH, IAM_* included) are refused here.
 config:
   LOG_LEVEL: info
   MAX_SUBSCRIBERS: '5000'

@@ -13,3 +13,5 @@ kafka:
   sasl:
     username: notification-service
     existingSecret: notification-service
+# iamEvents keeps its default (enabled): scripts/ci/helm-smoke.sh creates the topic iam.events.v1 and asserts that the
+# status route reports iamEvents.state running, which exercises the KafkaUser ACL and the settings of the ConfigMap.

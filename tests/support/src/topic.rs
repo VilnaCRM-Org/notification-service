@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -39,16 +40,19 @@ pub enum ProbeCall {
     PartitionCount,
     /// `watermarks`.
     Watermarks,
+    /// `offset_at` the time.
+    OffsetAt(SystemTime),
 }
 
 #[derive(Debug, Default)]
 struct ProbeScript {
     partition_counts: Mutex<VecDeque<Result<Option<u32>, TopicError>>>,
     watermarks: Mutex<VecDeque<Result<Watermarks, TopicError>>>,
+    offsets_at: Mutex<VecDeque<Result<Option<Cursor>, TopicError>>>,
     calls: Mutex<Vec<ProbeCall>>,
 }
 
-/// A [`TopicProbe`] that answers from two scripts, one per method.
+/// A [`TopicProbe`] that answers from three scripts, one per method.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedTopicProbe(Arc<ProbeScript>);
 
@@ -67,6 +71,11 @@ impl ScriptedTopicProbe {
     /// Adds the next answer of `watermarks`.
     pub fn push_watermarks(&self, answer: Result<Watermarks, TopicError>) {
         locked(&self.0.watermarks).push_back(answer);
+    }
+
+    /// Adds the next answer of `offset_at`.
+    pub fn push_offset_at(&self, answer: Result<Option<Cursor>, TopicError>) {
+        locked(&self.0.offsets_at).push_back(answer);
     }
 
     /// Every call so far, in order.
@@ -92,6 +101,15 @@ impl ScriptedTopicProbe {
         ))
         .await
     }
+
+    async fn next_offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        answer(record_and_take(
+            &self.0.calls,
+            ProbeCall::OffsetAt(time),
+            &self.0.offsets_at,
+        ))
+        .await
+    }
 }
 
 #[async_trait]
@@ -102,6 +120,10 @@ impl TopicProbe for ScriptedTopicProbe {
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
         self.next_watermarks().await
+    }
+
+    async fn offset_at(&self, time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        self.next_offset_at(time).await
     }
 }
 
@@ -122,6 +144,10 @@ impl TopicProbe for PanickingTopicProbe {
     }
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
+        Self::panic()
+    }
+
+    async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
         Self::panic()
     }
 }

@@ -215,7 +215,7 @@ fn the_route_documents_the_health_operation() {
     assert_eq!(operation["summary"], "Checks the health of the service.");
     assert_eq!(
         operation["description"],
-        "Returns 204 when the cache responds and the event stream of the node is ready. Returns a 500 problem document that lists every failing dependency otherwise."
+        "Returns 204 when the cache responds and the event stream of the node is ready. With IAM_EVENTS_REQUIRED=true the IAM event stream (`iam_events`) must be ready too; by default it is reported by the status route and the metrics only. Returns a 500 problem document that lists every failing dependency otherwise."
     );
     let responses = operation["responses"].as_object().unwrap();
     assert_eq!(responses.len(), 3);

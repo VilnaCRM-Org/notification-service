@@ -1,8 +1,11 @@
 use std::time::Duration;
 
-use event_stream_domain::{EventType, ReadOperation, StreamMetrics as _, Transport};
+use event_stream_domain::{
+    EventType, IamClosureReason, IamHeader, IamMetrics as _, IamOutcome, ReadOperation,
+    StreamMetrics as _, Transport,
+};
 
-use super::{MetricCall, RecordingMetrics};
+use super::{IamCall, MetricCall, RecordingIamMetrics, RecordingMetrics};
 
 #[test]
 fn every_call_is_recorded_in_order_and_a_clone_sees_it() {
@@ -42,4 +45,31 @@ fn every_call_is_recorded_in_order_and_a_clone_sees_it() {
     );
     assert_eq!(metrics.count(&MetricCall::RetentionLoss), 1);
     assert_eq!(metrics.count(&MetricCall::ReplayQueued), 1);
+}
+
+#[test]
+fn every_iam_call_is_recorded_in_order_and_a_clone_sees_it() {
+    let metrics = RecordingIamMetrics::new();
+    let clone = metrics.clone();
+
+    clone.iam_event(IamOutcome::Applied);
+    clone.iam_streams_closed(IamClosureReason::User, 3);
+    clone.iam_tail_up(true);
+    clone.iam_lag(7);
+    clone.iam_close_duration(Duration::ZERO);
+    clone.iam_restarted();
+    clone.iam_header_invalid(IamHeader::Session);
+
+    assert_eq!(
+        metrics.calls(),
+        vec![
+            IamCall::Event(IamOutcome::Applied),
+            IamCall::StreamsClosed(IamClosureReason::User, 3),
+            IamCall::TailUp(true),
+            IamCall::Lag(7),
+            IamCall::CloseDuration,
+            IamCall::Restarted,
+            IamCall::HeaderInvalid(IamHeader::Session),
+        ]
+    );
 }

@@ -5,7 +5,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
@@ -16,7 +16,8 @@ use axum::http::header::{
 use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use event_stream_domain::{
-    Cursor, EventType, Offset, Scope, StoredEvent, TopicError, TopicRecord, TopicReplay,
+    Cursor, EventType, NoIamMetrics, Offset, Scope, StoredEvent, StreamIdentity, TopicError,
+    TopicRecord, TopicReplay,
 };
 use http_body_util::BodyExt as _;
 use rstest::rstest;
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 use shared_application::http::Problem;
 use shared_domain::{ErasedBusError, ErasedMessage, QueryBus, QueryHandler as _};
 use test_support::bus::FakeQueryBus;
+use test_support::clock::FixedClock;
 use test_support::fixture::{scope, stored_event};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::static_topic::StaticTopic;
@@ -51,6 +53,7 @@ use crate::tail::{EventPublisher as _, TailState, TopicFault};
 use crate::window::Window;
 
 mod catch_up;
+mod identity;
 mod json_schema;
 
 const PROBLEM: &str = "application/problem+json";
@@ -136,6 +139,7 @@ fn state_on(
         settings: StreamSettings {
             keep_alive: KEEP_ALIVE,
         },
+        iam_metrics: Arc::new(NoIamMetrics),
     }
 }
 
@@ -162,7 +166,7 @@ fn starting(query_bus: Arc<dyn QueryBus>) -> EventStreamState {
         query_bus,
         TailState::default(),
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     )
 }
 
@@ -374,9 +378,10 @@ async fn the_router_serves_only_the_registered_method_and_path() {
 
 // ---- status ----
 
-const STATUS_FIELDS: [&str; 12] = [
+const STATUS_FIELDS: [&str; 13] = [
     "brokerReachable",
     "endOffset",
+    "iamEvents",
     "lag",
     "position",
     "reason",
@@ -425,7 +430,16 @@ async fn a_starting_node_answers_200_with_the_nulls_of_an_unknown_position() {
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
     assert_eq!(queries.asked(), Vec::<&str>::new());
@@ -436,11 +450,15 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
     let window = Arc::new(Window::new(10, usize::MAX));
     window.restart(Cursor::new(30));
     window.push(Arc::new(stored_event(35, "user.created", "{}")));
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(35));
     let types = BTreeSet::from([EventType::new("user.created".to_owned()).unwrap()]);
-    let _first = hub.register(&types, &Scope::default()).unwrap();
-    let _second = hub.register(&types, &Scope::default()).unwrap();
+    let _first = hub
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
+    let _second = hub
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
     let tail = TailState {
         started: true,
         broker_reachable: true,
@@ -468,7 +486,16 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
             "subscribers": 2,
             "rejectedRecords": "3",
             "retentionLosses": "2",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }
@@ -488,7 +515,7 @@ async fn a_starting_node_names_its_reason(#[case] fault: Option<TopicFault>, #[c
         idle_bus(),
         tail,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
     );
 
     let reply = send(state, "/events/status").await;
@@ -502,7 +529,7 @@ async fn a_starting_node_names_its_reason(#[case] fault: Option<TopicFault>, #[c
 
 #[tokio::test]
 async fn a_closed_hub_answers_200_shutting_down_and_not_a_503() {
-    let hub = Hub::new(SETTINGS);
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.close();
     let tail = TailState {
         started: true,
@@ -526,7 +553,7 @@ async fn the_status_reads_the_tail_state_at_each_request() {
         idle_bus(),
         &receiver,
         Arc::new(Window::new(10, usize::MAX)),
-        Hub::new(SETTINGS),
+        Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH))),
         Arc::new(StaticTopic::empty()),
     );
 
@@ -599,7 +626,7 @@ struct Node {
 }
 
 fn node_on(position: u64, replay: Arc<dyn TopicReplay>, settings: HubSettings) -> Node {
-    let hub = Hub::new(settings);
+    let hub = Hub::new(settings, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
     hub.start(Cursor::new(position));
     let window = Arc::new(Window::new(100, usize::MAX));
     window.restart(Cursor::new(position));
@@ -773,6 +800,7 @@ fn multi_line_record() -> TopicRecord {
     TopicRecord {
         offset: Offset::new(0),
         value: Some(value.as_bytes().to_vec()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -1372,10 +1400,13 @@ enum Life {
 
 /// A node whose hub has the cap `max_subscribers` and went through `life`.
 fn refusing(max_subscribers: usize, life: Life) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers,
-        buffer: 4,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers,
+            buffer: 4,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     if matches!(life, Life::Started | Life::ClosedStarted) {
         hub.start(Cursor::START);
     }
@@ -1973,6 +2004,10 @@ fn the_stream_operation_documents_its_parameters_and_every_answer() {
             ("lastEventId", "query", false),
             ("notificationCursor", "query", false),
             ("Last-Event-ID", "header", false),
+            ("X-IAM-Subject", "header", false),
+            ("X-IAM-Subject-Kind", "header", false),
+            ("X-IAM-Session", "header", false),
+            ("X-IAM-Policy-Version", "header", false),
         ])
     );
     let responses = &operation["responses"];
@@ -2063,6 +2098,10 @@ fn the_websocket_operation_documents_its_handshake_its_frames_and_every_answer()
             ("Sec-WebSocket-Version", "header", true),
             ("Sec-WebSocket-Key", "header", true),
             ("Last-Event-ID", "header", false),
+            ("X-IAM-Subject", "header", false),
+            ("X-IAM-Subject-Kind", "header", false),
+            ("X-IAM-Session", "header", false),
+            ("X-IAM-Policy-Version", "header", false),
         ])
     );
     let responses = &operation["responses"];
@@ -2872,6 +2911,7 @@ fn the_status_operation_matches_the_contract() {
         [
             "brokerReachable",
             "endOffset",
+            "iamEvents",
             "lag",
             "position",
             "reason",

@@ -1,11 +1,11 @@
 //! Log capture for tests: a minimal `tracing` subscriber that records the events of one thread.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::DefaultGuard;
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
 /// One recorded event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,13 +61,35 @@ impl Visit for Collected {
     }
 }
 
+/// The dispatcher that is never dropped, see [`install_subscriber`].
+static KEEP_ALIVE: OnceLock<Dispatch> = OnceLock::new();
+
+/// Installs `subscriber` as the default subscriber of this thread, for as long as the guard lives.
+///
+/// Every test that records events must install its subscriber through this function. `tracing`
+/// registers a callsite, on its first event, only against the dispatchers that are alive then,
+/// and when a single dispatcher is alive it asks the dispatcher of the thread that hits the
+/// callsite. A thread that has no subscriber (a test that records nothing) therefore caches the
+/// interest `never` for a callsite that a parallel test is about to record, and that event is
+/// lost. A dispatcher that stays alive for the whole process keeps the registry out of that
+/// single-dispatcher mode, so every callsite is registered against every live dispatcher and
+/// every thread's own subscriber decides.
+#[must_use]
+pub fn install_subscriber<S>(subscriber: S) -> DefaultGuard
+where
+    S: Subscriber + Send + Sync + 'static,
+{
+    KEEP_ALIVE.get_or_init(|| Dispatch::new(LogRecorder::default()));
+    tracing::subscriber::set_default(subscriber)
+}
+
 impl LogRecorder {
     /// Installs a recorder as the default subscriber of this thread; events of other threads are
     /// not recorded.
     #[must_use]
     pub fn install() -> (Self, DefaultGuard) {
         let recorder = Self::default();
-        let guard = tracing::subscriber::set_default(recorder.clone());
+        let guard = install_subscriber(recorder.clone());
         (recorder, guard)
     }
 

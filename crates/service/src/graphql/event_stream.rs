@@ -25,6 +25,7 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use event_stream_application::graphql::{StreamLink, StreamPhase};
 use event_stream_application::http::EventStreamState;
+use event_stream_application::http::identity::IamHeaders;
 use event_stream_application::http::keep_alive::{COMMENT, with_keep_alive};
 use event_stream_domain::Sequence;
 use futures_util::future::{self, FutureExt as _};
@@ -78,7 +79,8 @@ struct MissingStreamState;
 /// FR-22). A mutation is never run on an event stream: it is answered as a single result with the
 /// document error of a schema without a mutation root, as before the root existed (ADR 0030).
 ///
-/// The link carries `last_event_id` to the field and reports its phase back. Dropping this future
+/// The link carries `last_event_id` and the principal headers `iam_headers` to the field and
+/// reports its phase back. Dropping this future
 /// before it answers, as the request budget does, drops the operation and with it any subscriber
 /// the field registered (FR-9). The budget bounds only this future: the body of a subscription
 /// outlives it.
@@ -86,6 +88,7 @@ pub(crate) async fn respond(
     schema: &ApiSchema,
     mut request: async_graphql::Request,
     last_event_id: Option<HeaderValue>,
+    iam_headers: IamHeaders,
 ) -> Response {
     let Some(state) = schema.data::<EventStreamState>() else {
         return Problem::internal(&MissingStreamState).into_response();
@@ -99,7 +102,7 @@ pub(crate) async fn respond(
         let result = async_graphql::Response::from_errors(vec![error]);
         return stream_answer(single_result(Some(result)));
     }
-    let link = StreamLink::new(last_event_id);
+    let link = StreamLink::with_iam_headers(last_event_id, iam_headers);
     let mut responses = schema.execute_stream(request.data(link.clone()));
     let first = tokio::select! {
         biased;

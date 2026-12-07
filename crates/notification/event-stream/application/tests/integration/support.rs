@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use axum::extract::DefaultBodyLimit;
 use event_stream_application::StoreWait;
@@ -18,7 +19,9 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
 use test_support::catch_up::FakeOwnerNotifications;
 use test_support::catch_up::metrics::RecordingCatchUpMetrics;
+use test_support::clock::FixedClock;
 use test_support::fixture::{scoped_event, stored_event};
+use test_support::metrics::RecordingIamMetrics;
 use test_support::static_topic::StaticTopic;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -67,6 +70,8 @@ impl Default for Settings {
 /// A started node at [`START`] whose routes are served on `address` behind [`BODY_LIMIT`].
 pub(crate) struct Node {
     pub(crate) hub: Arc<Hub>,
+    /// The IAM metrics the routes of the node report to.
+    pub(crate) iam_metrics: RecordingIamMetrics,
     window: Arc<Window>,
     _tail: watch::Sender<TailState>,
     pub(crate) address: SocketAddr,
@@ -101,10 +106,13 @@ async fn node_serving(
     replay: Arc<dyn TopicReplay>,
     catch_up: Option<CatchUpState>,
 ) -> Node {
-    let hub = Hub::new(HubSettings {
-        max_subscribers: 16,
-        buffer: settings.buffer,
-    });
+    let hub = Hub::new(
+        HubSettings {
+            max_subscribers: 16,
+            buffer: settings.buffer,
+        },
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    );
     hub.start(Cursor::new(START));
     let window = Arc::new(Window::new(1_000, usize::MAX));
     window.restart(Cursor::new(START));
@@ -123,6 +131,7 @@ async fn node_serving(
             permits: 4,
         },
     );
+    let iam_metrics = RecordingIamMetrics::new();
     let state = EventStreamState {
         query_bus: Arc::new(FakeQueryBus::unregistered()),
         subscriptions: Arc::new(subscriptions),
@@ -136,6 +145,7 @@ async fn node_serving(
         settings: StreamSettings {
             keep_alive: settings.keep_alive,
         },
+        iam_metrics: Arc::new(iam_metrics.clone()),
     };
     let (routes, _document) = router::<EventStreamState>().split_for_parts();
     let listener = listen().await;
@@ -148,6 +158,7 @@ async fn node_serving(
     });
     Node {
         hub,
+        iam_metrics,
         window,
         _tail: tail,
         address,
@@ -266,9 +277,38 @@ impl Node {
         (status, content_type, String::from_utf8(body).unwrap())
     }
 
+    /// Sends a plain GET of `/events/ws` with `query` and the raw header lines `headers` (each
+    /// ending in CRLF), without the upgrade headers, and returns the status of the answer.
+    pub(crate) async fn refused_upgrade(&self, query: &str, headers: &str) -> u16 {
+        let request = format!(
+            "GET /events/ws{query} HTTP/1.1\r\nHost: {}\r\n{headers}Connection: close\r\n\r\n",
+            self.address,
+        );
+        let mut stream = dial(self.address).await;
+        bounded(stream.write_all(request.as_bytes())).await.unwrap();
+        let mut raw = Vec::new();
+        bounded(stream.read_to_end(&mut raw)).await.unwrap();
+        String::from_utf8(raw)
+            .unwrap()
+            .split(' ')
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status line")
+    }
+
     /// Opens a WebSocket on `/events/ws` with `query` (empty or starting with `?`) and, when
     /// given, the `Last-Event-ID` header; returns the client and the status of the handshake.
     pub(crate) async fn connect(&self, query: &str, last_event_id: Option<&str>) -> (Client, u16) {
+        self.connect_as(query, last_event_id, &[]).await
+    }
+
+    /// [`Node::connect`] with the principal headers `headers` of the gateway besides.
+    pub(crate) async fn connect_as(
+        &self,
+        query: &str,
+        last_event_id: Option<&str>,
+        headers: &[(&'static str, &str)],
+    ) -> (Client, u16) {
         let mut request = format!("ws://{}/events/ws{query}", self.address)
             .into_client_request()
             .unwrap();
@@ -276,6 +316,9 @@ impl Node {
             request
                 .headers_mut()
                 .insert("last-event-id", id.parse().unwrap());
+        }
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
         }
         let stream = dial(self.address).await;
         let (client, response) = bounded(client_async(request, stream)).await.unwrap();

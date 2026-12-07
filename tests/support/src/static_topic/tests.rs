@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
     Batch, Cursor, Offset, TopicError, TopicProbe as _, TopicRecord, TopicReplay as _,
@@ -28,6 +29,7 @@ fn record(offset: u64) -> TopicRecord {
     TopicRecord {
         offset: Offset::new(offset),
         value: Some(format!("value {offset}").into_bytes()),
+        timestamp: SystemTime::UNIX_EPOCH,
         traceparent: None,
     }
 }
@@ -175,11 +177,13 @@ fn append_writes_at_the_end_through_any_handle() {
             TopicRecord {
                 offset: Offset::new(8),
                 value: Some(b"nine".to_vec()),
+                timestamp: SystemTime::UNIX_EPOCH,
                 traceparent: None,
             },
             TopicRecord {
                 offset: Offset::new(9),
                 value: None,
+                timestamp: SystemTime::UNIX_EPOCH,
                 traceparent: None,
             },
         ]
@@ -332,4 +336,57 @@ fn yield_once_is_pending_once_after_a_wake_then_ready() {
     assert_eq!(waker.0.load(Ordering::SeqCst), 1);
     assert!(future.as_mut().poll(&mut context).is_ready());
     assert_eq!(waker.0.load(Ordering::SeqCst), 1);
+}
+
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .unwrap()
+}
+
+#[test]
+fn append_stamps_the_unix_epoch_and_append_at_the_given_time() {
+    let topic = StaticTopic::empty();
+
+    let plain = topic.append(None);
+    let stamped = topic.append_at(None, at(50));
+
+    let page = block_on(topic.page(Cursor::START)).unwrap();
+    assert_eq!((plain, stamped), (Offset::new(0), Offset::new(1)));
+    assert_eq!(page.records[0].timestamp, SystemTime::UNIX_EPOCH);
+    assert_eq!(page.records[1].timestamp, at(50));
+}
+
+#[test]
+fn the_offset_at_a_time_is_the_first_record_stamped_at_or_after_it() {
+    let topic = StaticTopic::empty();
+    assert_eq!(topic.append_at(None, at(10)), Offset::new(0));
+    assert_eq!(topic.append_at(None, at(30)), Offset::new(1));
+    assert_eq!(topic.append_at(None, at(30)), Offset::new(2));
+
+    assert_eq!(
+        block_on(topic.offset_at(at(0))).unwrap(),
+        Some(Cursor::new(0))
+    );
+    assert_eq!(
+        block_on(topic.offset_at(at(10))).unwrap(),
+        Some(Cursor::new(0))
+    );
+    assert_eq!(
+        block_on(topic.offset_at(at(11))).unwrap(),
+        Some(Cursor::new(1))
+    );
+    assert_eq!(
+        block_on(topic.offset_at(at(30))).unwrap(),
+        Some(Cursor::new(1))
+    );
+    assert_eq!(block_on(topic.offset_at(at(31))).unwrap(), None);
+}
+
+#[test]
+fn the_offset_at_a_time_of_an_empty_topic_is_none() {
+    assert_eq!(
+        block_on(StaticTopic::empty().offset_at(at(0))).unwrap(),
+        None
+    );
 }

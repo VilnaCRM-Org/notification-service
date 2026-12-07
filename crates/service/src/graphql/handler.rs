@@ -19,6 +19,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::header::{ALLOW, CONTENT_SECURITY_POLICY};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse as _, Response};
+use event_stream_application::http::dto::PrincipalHeaders;
+use event_stream_application::http::identity::IamHeaders;
 use serde_json::{Map, Value};
 use shared_application::http::{ApiJson, Problem, Violation};
 
@@ -99,7 +101,7 @@ const POST_OK_TEXT: &str = "The execution result as `application/json`, operatio
     then one `next` block per execution result, each subscription result with the event id; \
     `complete` follows a single result only. A subscription stream stays open, writes the \
     comment whenever `STREAM_KEEP_ALIVE` passes without a block, and ends without `complete` \
-    when the node shuts down or a replay cannot read Kafka. The schema of the event stream \
+    when the node shuts down, a replay cannot read Kafka or IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them). The schema of the event stream \
     describes one event.";
 
 /// The description of the 200 answer of `GET /api/graphql`.
@@ -164,7 +166,7 @@ const UNAVAILABLE_TEXT: &str = "A subscription the node cannot take, because it 
     tag = "GraphQL",
     summary = "Executes a GraphQL operation, answered as JSON or as an event stream.",
     description = POST_TEXT,
-    params(CursorHeader),
+    params(CursorHeader, PrincipalHeaders),
     request_body(
         content = GraphQLRequest,
         content_type = "application/json",
@@ -204,7 +206,13 @@ pub async fn execute(
 ) -> Result<Response, Problem> {
     let request = to_request(body)?;
     if negotiates_event_stream(&headers) {
-        return Ok(event_stream::respond(&schema, request, last_event_id(&headers)).await);
+        return Ok(event_stream::respond(
+            &schema,
+            request,
+            last_event_id(&headers),
+            IamHeaders::of(&headers),
+        )
+        .await);
     }
     Ok(Json(schema.execute(request).await).into_response())
 }
@@ -227,7 +235,7 @@ pub async fn execute(
     tag = "GraphQL",
     summary = "Runs the GraphQL operation of the query string as an event stream.",
     description = GET_TEXT,
-    params(GetParams, CursorHeader),
+    params(GetParams, CursorHeader, PrincipalHeaders),
     responses(
         (status = 200, description = GET_OK_TEXT, content(
             (GraphQLEvent = "text/event-stream", examples(
@@ -288,7 +296,15 @@ async fn stream_query_string(
     query: Option<&str>,
 ) -> Response {
     match get_request(schema, query) {
-        Ok(request) => event_stream::respond(schema, request, last_event_id(headers)).await,
+        Ok(request) => {
+            event_stream::respond(
+                schema,
+                request,
+                last_event_id(headers),
+                IamHeaders::of(headers),
+            )
+            .await
+        }
         Err(problem) => problem.into_response(),
     }
 }

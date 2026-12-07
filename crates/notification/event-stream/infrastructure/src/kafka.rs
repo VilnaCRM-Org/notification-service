@@ -12,9 +12,10 @@ pub mod probe;
 pub mod replay;
 pub mod tail;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
     Batch, Cursor, Offset, Refusal, Refused, TopicError, TopicRecord, TraceParent, Watermarks,
@@ -215,6 +216,21 @@ impl Connector {
             earliest: Cursor::new(to_position(low)?),
             end: Cursor::new(to_position(high)?),
         })
+    }
+
+    /// The first offset of partition 0 whose timestamp is at or after `time`, `None` when no
+    /// record is that new, within the request time-out.
+    async fn offset_at(
+        &self,
+        reader: &Reader,
+        time: SystemTime,
+    ) -> Result<Option<Cursor>, TopicError> {
+        let partitions = [(self.settings.topic.as_str(), PARTITION)];
+        let lookup = reader.0.offsets_for_times(&partitions, millis(time));
+        let answers = tokio::time::timeout(self.settings.request_timeout, lookup)
+            .await
+            .map_err(unavailable)?;
+        resolved(answers, &self.settings.topic)
     }
 
     /// Moves the reader to `position`; the client also clears its fetch backoff.
@@ -477,6 +493,51 @@ fn refused(refusal: Refusal, error: KrafkaError) -> TopicError {
 #[error("the client returned the negative offset {0}")]
 struct NegativeOffset(i64);
 
+/// The client answered a lookup for the time of an offset without the partition asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("the client answered the offset lookup without the partition")]
+struct MissingAnswer;
+
+/// The milliseconds since the Unix epoch of `time`, as the client takes them: a time before the
+/// epoch is 0 and one beyond `i64::MAX` milliseconds is `i64::MAX`.
+fn millis(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The time of a record timestamp of the client, in milliseconds since the Unix epoch; a negative
+/// one is the epoch.
+fn instant(timestamp: i64) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_millis(u64::try_from(timestamp).unwrap_or(0)))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// The answer for partition 0 of `topic` among the `answers` of a lookup by time.
+fn resolved(
+    mut answers: HashMap<(String, i32), Result<i64, KrafkaError>>,
+    topic: &str,
+) -> Result<Option<Cursor>, TopicError> {
+    let answer = answers
+        .remove(&(topic.to_owned(), PARTITION))
+        .ok_or_else(|| unavailable(MissingAnswer))?;
+    first_offset(answer.map_err(failed)?)
+}
+
+/// The answer of a lookup by time: `-1` is "no record that new", any other negative offset is
+/// `Unavailable`.
+fn first_offset(offset: i64) -> Result<Option<Cursor>, TopicError> {
+    if offset == NO_RECORD {
+        return Ok(None);
+    }
+    to_position(offset).map(|position| Some(Cursor::new(position)))
+}
+
+/// The answer of a lookup by time when no record is that new.
+const NO_RECORD: i64 = -1;
+
 /// An offset of the client as a position; a negative one is `Unavailable`.
 fn to_position(offset: i64) -> Result<u64, TopicError> {
     u64::try_from(offset)
@@ -511,6 +572,7 @@ fn batch(
             next = next.max(Cursor::new(offset).advanced_by(1));
             kept.push(TopicRecord {
                 offset: Offset::new(offset),
+                timestamp: instant(record.timestamp),
                 traceparent: traceparent_of(&record.headers),
                 // Takes the allocation over when the record owns it alone, else copies it.
                 value: record.value.map(Vec::from),

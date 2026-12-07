@@ -24,9 +24,12 @@ use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
 
 mod history;
 
+mod iam;
+
 mod valkey;
 
 pub use history::HistoryConfig;
+pub use iam::IamEventsConfig;
 pub use valkey::ValkeySettings;
 
 /// Deployment environment.
@@ -91,6 +94,8 @@ pub struct Config {
     pub streams: StreamConfig,
     /// Settings of the notification history, validated while the history is disabled too.
     pub history: HistoryConfig,
+    /// Settings of the IAM tail, validated while it is disabled too.
+    pub iam: IamEventsConfig,
     /// The browser origins whose pages may use the service (`CORS_ALLOWED_ORIGINS`).
     pub allowed_origins: AllowedOrigins,
     /// The trace export, `None` while `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
@@ -179,6 +184,7 @@ impl Config {
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
         let history = history::history_settings(&mut collector, &args.history);
+        let parsed_iam = iam::iam_settings(&mut collector, &args.iam);
         let allowed_origins = allowed_origins(&mut collector, &args);
         let tracing = tracing_config(&mut collector, &args);
         collector.cross_field_rules(
@@ -193,6 +199,10 @@ impl Config {
             streams.as_ref().map(|streams| streams.store_wait),
             history.as_ref().map(|history| history.progress_refresh),
         );
+        collector.iam_topic_differs(parsed_iam.topic.as_deref(), kafka.topic.as_deref());
+        collector.lookback_not_below_grace(parsed_iam.lookback, parsed_iam.grace);
+        collector.required_needs_enabled(parsed_iam.enabled, parsed_iam.required);
+        let iam = parsed_iam.build();
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
             server,
@@ -200,6 +210,7 @@ impl Config {
             limits,
             streams,
             history,
+            iam,
             allowed_origins,
             tracing,
         };
@@ -218,6 +229,7 @@ struct Parts {
     kafka: Option<KafkaSettings>,
     streams: Option<StreamConfig>,
     history: Option<HistoryConfig>,
+    iam: Option<IamEventsConfig>,
     allowed_origins: Option<AllowedOrigins>,
     tracing: Option<Export>,
 }
@@ -239,6 +251,7 @@ impl Parts {
             kafka: self.kafka?,
             streams: self.streams?,
             history: self.history?,
+            iam: self.iam?,
             allowed_origins: self.allowed_origins?,
             tracing: self.tracing?.into_config(),
         })
@@ -315,6 +328,48 @@ impl Collector {
                 reason: "must be longer than HISTORY_PROGRESS_REFRESH, so that the progress mark \
                          can move while a catch-up stream waits for it"
                     .to_owned(),
+            });
+        }
+    }
+
+    /// `IAM_EVENTS_TOPIC` must differ from `KAFKA_TOPIC`: with the same topic a notification record
+    /// would be read as an IAM record. Skipped when either is invalid.
+    fn iam_topic_differs(&mut self, iam: Option<&str>, notifications: Option<&str>) {
+        if let (Some(iam), Some(notifications)) = (iam, notifications)
+            && iam == notifications
+        {
+            self.problems.push(ConfigProblem {
+                variable: "IAM_EVENTS_TOPIC",
+                reason: "must differ from KAFKA_TOPIC, so that a notification record is never \
+                         read as an IAM record"
+                    .to_owned(),
+            });
+        }
+    }
+
+    /// `IAM_EVENTS_LOOKBACK` must not be shorter than `IAM_CLOSE_GRACE`: the hub keeps the version
+    /// part of a closure for the lookback, and the time part for the grace. Skipped when either is
+    /// invalid.
+    fn lookback_not_below_grace(&mut self, lookback: Option<Duration>, grace: Option<Duration>) {
+        if let (Some(lookback), Some(grace)) = (lookback, grace)
+            && lookback < grace
+        {
+            self.problems.push(ConfigProblem {
+                variable: "IAM_EVENTS_LOOKBACK",
+                reason: "must not be shorter than IAM_CLOSE_GRACE".to_owned(),
+            });
+        }
+    }
+
+    /// `IAM_EVENTS_REQUIRED` must be `false` while `IAM_EVENTS_ENABLED` is `false`: a node that does
+    /// not read the topic can never be ready for it, and silently ignoring the flag would leave an
+    /// operator who switched the tail off believing that streams are still revoked. Skipped when
+    /// either is invalid.
+    fn required_needs_enabled(&mut self, enabled: Option<bool>, required: Option<bool>) {
+        if enabled == Some(false) && required == Some(true) {
+            self.problems.push(ConfigProblem {
+                variable: "IAM_EVENTS_REQUIRED",
+                reason: "must be false while IAM_EVENTS_ENABLED is false".to_owned(),
             });
         }
     }
@@ -934,7 +989,12 @@ const MAX_TOPIC_LENGTH: usize = 249;
 
 /// `KAFKA_TOPIC`: 1 to 249 characters of `A-Za-z0-9._-`, neither `.` nor `..`.
 fn topic(raw: Option<&str>) -> Parsed<String> {
-    let value = raw.unwrap_or("notifications");
+    topic_named(raw, "notifications")
+}
+
+/// A Kafka topic name, `default` when unset.
+fn topic_named(raw: Option<&str>, default: &str) -> Parsed<String> {
+    let value = raw.unwrap_or(default);
     let valid = (1..=MAX_TOPIC_LENGTH).contains(&value.len())
         && value
             .bytes()

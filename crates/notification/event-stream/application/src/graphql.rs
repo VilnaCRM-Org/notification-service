@@ -15,7 +15,7 @@ use shared_application::graphql::problem_to_error;
 use shared_application::http::Problem;
 
 use crate::http::EventStreamState;
-use crate::http::dto::{EventStreamStatusResponse, ListEventTypesParams};
+use crate::http::dto::{EventStreamStatusResponse, IamEventsStatusResponse, ListEventTypesParams};
 use crate::http::handler::list_types;
 use crate::query::EventTypeView;
 pub use subscription::{EventObject, EventStreamSubscription, StreamLink, StreamPhase};
@@ -62,6 +62,42 @@ pub struct EventStreamStatusObject {
     pub retention_losses: String,
     /// Replays that reached their cap.
     pub replay_capped: String,
+    /// The tail of the IAM topic, which ends the streams whose access was revoked.
+    pub iam_events: IamEventsStatusObject,
+}
+
+/// The status of the IAM tail; it names no user, session or record content.
+#[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "IamEventsStatus")]
+pub struct IamEventsStatusObject {
+    /// Where the tail stands: disabled, starting, running or down.
+    pub state: String,
+    /// Why the tail is not plainly running, a fixed text; null when it runs.
+    pub reason: Option<String>,
+    /// The next offset the tail reads; null before its first lookup.
+    pub position: Option<String>,
+    /// End of the IAM topic at the last successful watermark read.
+    pub end_offset: Option<String>,
+    /// Records between the position and the end of the IAM topic; it may overstate the records left to read.
+    pub lag: Option<String>,
+    /// Records of the IAM topic skipped as invalid.
+    pub rejected_records: String,
+    /// Streams ended by a revocation, those a remembered revocation ended at registration included.
+    pub closed_streams: String,
+}
+
+impl From<IamEventsStatusResponse> for IamEventsStatusObject {
+    fn from(response: IamEventsStatusResponse) -> Self {
+        Self {
+            state: response.state,
+            reason: response.reason,
+            position: response.position,
+            end_offset: response.end_offset,
+            lag: response.lag,
+            rejected_records: response.rejected_records,
+            closed_streams: response.closed_streams,
+        }
+    }
 }
 
 impl From<EventStreamStatusResponse> for EventStreamStatusObject {
@@ -80,6 +116,7 @@ impl From<EventStreamStatusResponse> for EventStreamStatusObject {
             rejected_records: response.rejected_records,
             retention_losses: response.retention_losses,
             replay_capped: response.replay_capped,
+            iam_events: response.iam_events.into(),
         }
     }
 }

@@ -1,5 +1,7 @@
 # 0025. Scoped subscriptions
 
+> Amended by [ADR 0032](0032-streams-are-closed-on-iam-revocation-events.md): the service now reads the principal headers (`X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session`, `X-IAM-Policy-Version`) that the gateway sets, to close the streams of revoked principals. The sentence of point 6 "The service does not verify tokens or permissions and cannot tell whether a client may subscribe for the scope it states" is unchanged for the scope, but the service is no longer blind to the gateway's decision about the principal; the headers are not a token and nothing is verified.
+
 Planning decisions: issue #16 (deliver events by type, user id and project id) and the owner's decisions that the API gateway with IAM authorizes who may subscribe for which user or project, that the service only filters, and that the pods are reachable only from the gateway. Amends [ADR 0017](0017-at-least-once-with-client-side-deduplication.md) and [ADR 0021](0021-graphql-subscriptions-over-server-sent-events.md) in the one point named below.
 
 ## Context

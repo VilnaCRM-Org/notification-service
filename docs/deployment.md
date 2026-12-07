@@ -35,10 +35,18 @@ Secrets are namespaced. Strimzi writes the secret of a `KafkaUser` and the secre
 | File | Object | What it fixes |
 | --- | --- | --- |
 | `deploy/strimzi/kafkatopic.yaml` | `KafkaTopic` `notifications` | exactly one partition ([ADR 0015](adr/0015-one-topic-one-partition.md)), three replicas with two in sync, `cleanup.policy` `delete`, seven days of retention. The service never creates the topic and never adds partitions |
-| `deploy/strimzi/kafkauser.yaml` | `KafkaUser` `notification-service` | SCRAM-SHA-512, and `Describe` and `Read` on the topic, nothing else |
+| `deploy/strimzi/kafkauser.yaml` | `KafkaUser` `notification-service` | SCRAM-SHA-512, and `Describe` and `Read` on the topics `notifications` and `iam.events.v1`, nothing else |
 | `deploy/strimzi/kafka.yaml` | `Kafka` and `KafkaNodePool` `kafka` | a single-node cluster for a test cluster only; the kind smoke test installs it |
 
 The objects use `kafka.strimzi.io/v1`, served by Strimzi 0.49 and later. An older operator serves `kafka.strimzi.io/v1beta2` only: change the `apiVersion` line of the two files.
+
+### The IAM topic
+
+The IAM tail ([ADR 0032](adr/0032-streams-are-closed-on-iam-revocation-events.md)) reads the topic `iam.events.v1` of the same cluster with the credentials of the event tail. The Strimzi cluster is named `iam` and holds both `iam.events.v1` and `notifications`. The principal needs `Read` and `Describe` on the literal topic `iam.events.v1`, and no group ACL: the tail assigns its partition by hand and commits no offset. `deploy/strimzi/kafkauser.yaml` grants both topics.
+
+The platform manifest of the gateway, `gateway:deploy/platform/strimzi/kafkausers.yaml` (lines 101 to 123, the path is relative to the root of the gateway repository), is the single owner of the `notification-service` `KafkaUser` there. The `deploy/strimzi/kafkauser.yaml` of this repository, for a cluster named `kafka`, is for a standalone cluster: never apply it beside the platform manifest, two owners of one user overwrite each other.
+
+The topic has exactly one partition; with another count the tail reports `down` and the alert `NotificationIamEventsDown` fires. The group of the notification history ([The notification history](#the-notification-history)) has no group ACL in the platform manifest yet; that is a follow-up and not part of this change. With `iamEvents.enabled: false` the chart still passes the five settings, which the service validates with `IAM_EVENTS_ENABLED=false`, renders no IAM alert, and the principal needs no ACL on the topic.
 
 ## Install
 
@@ -90,7 +98,8 @@ To check what the chart would create, `helm template` with the same values print
 | `history.enabled` | `false` | turns the history on; without it the chart renders a delivery-only deployment (no `VALKEY_URLS`, no Valkey egress). With it, rendering fails when `valkeyUrlsSecret.name` is empty |
 | `history.consumerGroup`, `batchMaxRecords`, `eventTypes`, `ttl`, `cap`, `sessionTimeout`, `progressRefresh` | empty | the `HISTORY_*` settings of [`environment.md`](environment.md) (`progressRefresh` is `HISTORY_PROGRESS_REFRESH`); an empty value leaves the variable unset, so the default of the service applies (`eventTypes` unset stores nothing) |
 | `history.catchUpStoreWait` | empty | `CATCH_UP_STORE_WAIT` of [`environment.md`](environment.md), how long a catch-up stream waits for the progress mark of the history consumer; it must stay longer than `history.progressRefresh`, or the service refuses to start (exit status 2). Both are rendered only with `history.enabled` |
-| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`VALKEY_*`, `HISTORY_*` and `CATCH_UP_STORE_WAIT` included) are refused here |
+| `iamEvents.enabled`, `.topic`, `.lookback`, `.closeGrace`, `.required` | `true`, `iam.events.v1`, `15m`, `30s`, `false` | the `IAM_EVENTS_*` and `IAM_CLOSE_GRACE` settings of [`environment.md`](environment.md); the schema bounds the lookback to `0s` to `168h` (no day unit) and the grace to `0s` to `10m`; `enabled: false` also drops the alerts of the tail. The chart checks less than the service: a duration is one number with the unit `h`, `m` or `s` (the service also takes `ms`, compound values such as `1h30m`, a bare `0` and leading zeros; the chart refuses all of these), and the topic is checked against the Kafka grammar, so `.` and `..` are refused. The chart also refuses what the service refuses at start with exit status 2: `iamEvents.required` with `iamEvents.enabled: false`, `iamEvents.topic` equal to `kafka.topic`, and a lookback shorter than the grace |
+| `config.*` | the sizing below | any other variable of [`environment.md`](environment.md); the names the chart sets itself (`VALKEY_*`, `HISTORY_*`, `IAM_*` and `CATCH_UP_STORE_WAIT` included) are refused here |
 | `lifecycle.*` | 10 s preStop, 30 s grace, 15 s keep-alive, 5 s margin | the shutdown budget, see below |
 | `networkPolicy.*` | enabled | gateway ingress, Kafka and DNS egress |
 | `podDisruptionBudget`, `topologySpread`, `autoscaling` | on, on, off | availability and placement |

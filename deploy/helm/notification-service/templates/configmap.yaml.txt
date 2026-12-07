@@ -1,4 +1,5 @@
 {{- include "notification-service.kafkaChecks" . -}}
+{{- include "notification-service.iamChecks" . -}}
 {{- include "notification-service.historyChecks" . -}}
 {{- $k := .Values.kafka -}}
 {{- $reserved := splitList " " (include "notification-service.reservedEnv" .) -}}
@@ -23,6 +24,12 @@
 {{- end -}}
 {{- $_ := set $env "SHUTDOWN_GRACE_PERIOD" (printf "%ds" (int .Values.lifecycle.shutdownGracePeriodSeconds)) -}}
 {{- $_ := set $env "STREAM_KEEP_ALIVE" (printf "%ds" (int .Values.lifecycle.streamKeepAliveSeconds)) -}}
+{{- $i := .Values.iamEvents -}}
+{{- $_ := set $env "IAM_EVENTS_ENABLED" (toString $i.enabled) -}}
+{{- $_ := set $env "IAM_EVENTS_TOPIC" (toString $i.topic) -}}
+{{- $_ := set $env "IAM_EVENTS_LOOKBACK" (toString $i.lookback) -}}
+{{- $_ := set $env "IAM_CLOSE_GRACE" (toString $i.closeGrace) -}}
+{{- $_ := set $env "IAM_EVENTS_REQUIRED" (toString $i.required) -}}
 {{- if .Values.history.enabled -}}
 {{- $h := .Values.history -}}
 {{- with $h.consumerGroup }}{{ $_ := set $env "HISTORY_CONSUMER_GROUP" (toString .) }}{{ end -}}

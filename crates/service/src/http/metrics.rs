@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::{IntoResponse as _, Response};
-use event_stream_application::{NodeState, StatusSource, TailState};
+use event_stream_application::{NodeState, NodeStatus, StatusSource, TailState};
 use event_stream_infrastructure::{
     CONTENT_TYPE as EXPOSITION_TYPE, Exposition, Kind, PrometheusMetrics,
 };
@@ -124,6 +124,7 @@ impl MetricsSource {
             Kind::Counter,
             &status.replay_capped,
         );
+        write_iam_counters(out, &status);
         write_build_info(out);
     }
 
@@ -138,6 +139,23 @@ impl MetricsSource {
                 .unwrap_or(Duration::ZERO),
         )
     }
+}
+
+/// The two counters of the hub that belong to the IAM closures (D11).
+fn write_iam_counters(out: &mut Exposition, status: &NodeStatus) {
+    out.single(
+        "notification_iam_recent_closures_evicted_total",
+        "Marks of recent IAM closures that were evicted into the floor of the hub.",
+        Kind::Counter,
+        &status.recent_closures_evicted,
+    );
+    out.single(
+        "notification_iam_registrations_revoked_total",
+        "Registrations that a remembered IAM closure ended at once; the closures of a node are \
+         these and notification_iam_streams_closed_total.",
+        Kind::Counter,
+        &status.registrations_revoked,
+    );
 }
 
 /// The family `notification_build_info`: one series with the version as its label.
