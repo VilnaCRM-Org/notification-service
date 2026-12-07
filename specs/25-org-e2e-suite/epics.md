@@ -226,6 +226,8 @@ As the author of a scenario, I want a world with ready clients and fresh princip
 
 **Depends on:** 1.2, 2.4a, 2.4b, 3.1
 
+
+
 ### Story 3.2b: The stand-in producer, the contract preflight and the smoke feature
 
 As the author of a scenario, I want a producer and a contract check, so that a scenario writes valid events and a renamed type fails first.
@@ -393,6 +395,9 @@ As a developer, I want `make e2e-org`, `make e2e-org-down` and `make e2e-org-che
 - **Given** `ORG_E2E_TAGS=@S1`, **When** the target runs against the stack, **Then** only scenario 1 runs and the report lists the others as `skipped (filtered)` with the reason "filtered" [stack].
 
 **Depends on:** 3.1
+
+**Result (wave 5):** `make/service.mk` gains `e2e-org`, `e2e-org-down` (both `$(REQUIRE_DOCKER)` first) and `e2e-org-check`, one-line wrappers of `scripts/e2e-org.sh run`, `down` and `check`; `docs/make-targets-service.md` gains their three rows and a paragraph with the variables (the ports `ORG_E2E_GATEWAY_PORT`, `ORG_E2E_GATEWAY_INTERNAL_PORT`, `ORG_E2E_IAM_PORT`, `ORG_E2E_SERVICE_PORT`, `ORG_E2E_KAFKA_PORT` and `ORG_E2E_RECORDER_PORT` are listed besides the ones of the criterion). `make/service.mk` and `docs/make-targets-service.md` are not on `protected-config.toml`; `make/gates.mk` was not touched. Proved: `make help` lists the three, none is in `make ci-list`, `make e2e-org DOCKER=false` and `make e2e-org-down DOCKER=false` exit 2 with the repository's message and start nothing, `make e2e-org-check` exits 0 (the 281 harness tests and `docker compose config --quiet`), `make docs-check` and `make validate-invariants` pass. G31 only constrains the workflows, so the targets raise nothing. Not proved: the `[stack]` criterion (`ORG_E2E_TAGS=@S1` runs only scenario 1 and reports the others `skipped (filtered)`), because the filter is story 3.3a and the report story 3.3b.
+
 
 ### Story 5.2: The workflow, the harness check and the dependency bumps
 
