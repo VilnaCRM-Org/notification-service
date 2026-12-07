@@ -103,10 +103,7 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,249}$",
           "not": {
-            "enum": [
-              ".",
-              ".."
-            ]
+            "enum": [".", ".."]
           }
         },
         "securityProtocol": {
@@ -251,10 +248,7 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,249}$",
           "not": {
-            "enum": [
-              ".",
-              ".."
-            ]
+            "enum": [".", ".."]
           }
         },
         "lookback": {
