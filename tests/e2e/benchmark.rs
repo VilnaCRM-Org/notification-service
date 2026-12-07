@@ -20,17 +20,27 @@
 //!
 //! - `paced`: one delivery every 200 us. The closure does not have to win the registry mutex from a
 //!   deliverer that relocks at once, so its time is the time of its work. The delivery that
-//!   overlaps the closure is reported as `overlap`, apart from the `fan-out` of the deliveries that
-//!   do not overlap it.
+//!   overlaps the closure is reported as `overlap` (the wait for the closure plus, after a closure
+//!   that left some streams, the prune of the first type), apart from the `fan-out` of the
+//!   deliveries that do not overlap it.
 //! - `unpaced`: deliveries back to back, no sleep. This is the regression check of the writer gate
 //!   (M1): without the gate the closure waits for seconds for the mutex, with it for one delivery.
 //!
 //! The closure's time is split. `wait` is the time to the mutex, read from the instant the hub
 //! asked its clock, which it does right after it got the mutex. `hold` runs from there to the
 //! instant the first connection of the hub, a probe that is registered before all the others and
-//! awaits its revocation, is woken: the hub wakes the awaits right after it released the mutex, in
-//! the order of the connections. `after` is what follows (the other wakes and the drops of the
-//! senders, outside the mutex).
+//! awaits its revocation, is polled again: the hub wakes the awaits right after it released the
+//! mutex, in the order of the connections. It is an upper bound of the hold (`hold <=`): it
+//! includes the scheduling delay of the probe's task, so on a short closure it can exceed the
+//! total. `after` is what follows (the other wakes and the drops of the senders, outside the
+//! mutex); it is `n/a` when the probe was polled after the closure returned.
+//!
+//! The first delivery of each type after a closure is the cost the closure left behind: after a
+//! closure that left some streams (`partial`) it prunes the dead routes of its type under the
+//! mutex and drops them after it. `first delivery` is reported for every type but the first (the
+//! first is pruned by the `overlap` delivery of the run, which is reported apart); `n/a` for one
+//! type. After a closure that ended every stream (`all`) the indices went whole and there is
+//! nothing to prune.
 
 #[cfg(test)]
 mod hub_closure {
@@ -108,6 +118,14 @@ mod hub_closure {
 
     type Spans = Vec<(Instant, Instant)>;
 
+    /// What the run measured besides the closure itself: the spans of the deliveries, when the
+    /// probe was polled again and the first delivery of each type after the closure.
+    struct Measured {
+        deliveries: Spans,
+        woken: Instant,
+        first: Vec<Duration>,
+    }
+
     /// Delivers events of the first type, at most `EVENT_BUDGET`, until `stop`, paced or back to
     /// back; returns the span of each delivery and how many subscribers fell behind.
     fn deliver_until(hub: &Hub, stop: &AtomicBool, paced: bool) -> (Spans, usize) {
@@ -133,9 +151,45 @@ mod hub_closure {
         (spans, behind)
     }
 
+    /// The first delivery of each type but the first after the closure, with the time it took.
+    fn first_deliveries(hub: &Hub, held: usize) -> Vec<Duration> {
+        (1..held)
+            .zip(EVENT_BUDGET.saturating_add(1)..)
+            .map(|(index, sequence)| {
+                let event = stored_event(sequence, &format!("bench.t{index}"), r#"{"n":1}"#);
+                let started = Instant::now();
+                hub.deliver(&event);
+                started.elapsed()
+            })
+            .collect()
+    }
+
+    /// The global closure of the runs: it ends every stream that carries policy version 1.
+    fn global_closure() -> Closure {
+        Closure::new(
+            ClosureTarget::All,
+            SystemTime::UNIX_EPOCH,
+            Some(PolicyVersion::from_i64(2).unwrap()),
+        )
+    }
+
     fn median(mut values: Vec<Duration>) -> Duration {
         values.sort();
         values.get(values.len() / 2).copied().unwrap_or_default()
+    }
+
+    /// A started hub that has room for `subscribers` and the probe, on the stamping clock.
+    fn started_hub(subscribers: usize, stamp: &Arc<Mutex<Instant>>) -> Arc<Hub> {
+        let hub = Hub::with_metrics(
+            HubSettings {
+                max_subscribers: subscribers.saturating_add(1),
+                buffer: BUFFER,
+            },
+            Arc::new(test_support::metrics::RecordingMetrics::new()),
+            Arc::new(StampingClock(Arc::clone(stamp))),
+        );
+        hub.start(Cursor::new(0));
+        hub
     }
 
     async fn run(config: Config) {
@@ -146,15 +200,7 @@ mod hub_closure {
             paced,
         } = config;
         let stamp = Arc::new(Mutex::new(Instant::now()));
-        let hub = Hub::with_metrics(
-            HubSettings {
-                max_subscribers: subscribers.saturating_add(1),
-                buffer: BUFFER,
-            },
-            Arc::new(test_support::metrics::RecordingMetrics::new()),
-            Arc::new(StampingClock(Arc::clone(&stamp))),
-        );
-        hub.start(Cursor::new(0));
+        let hub = started_hub(subscribers, &stamp);
         // The probe is the first connection, so the closure wakes it first, after the unlock.
         let probe = register(&hub, 1, held, false).remove(0);
         let streams = register(&hub, subscribers, held, survivors);
@@ -169,11 +215,7 @@ mod hub_closure {
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let types_before = hub.type_count();
-        let closure = Closure::new(
-            ClosureTarget::All,
-            SystemTime::UNIX_EPOCH,
-            Some(PolicyVersion::from_i64(2).unwrap()),
-        );
+        let closure = global_closure();
         let started = Instant::now();
         let ended = hub.close_streams(
             &closure,
@@ -184,12 +226,16 @@ mod hub_closure {
         stop.store(true, Ordering::Release);
         let (deliveries, behind) = delivering.await.unwrap();
         let (woken, _revoked, probe) = probing.await.unwrap();
+        let measured = Measured {
+            deliveries,
+            woken,
+            first: first_deliveries(&hub, held),
+        };
         report(
             config,
             (types_before, ended, behind),
             (started, acquired, finished),
-            &deliveries,
-            woken,
+            &measured,
         );
         drop((probe, streams));
     }
@@ -198,9 +244,14 @@ mod hub_closure {
         config: Config,
         counts: (usize, usize, usize),
         closure: (Instant, Instant, Instant),
-        deliveries: &Spans,
-        woken: Instant,
+        measured: &Measured,
     ) {
+        let Measured {
+            deliveries,
+            woken,
+            first,
+        } = measured;
+        let woken = *woken;
         let Config {
             subscribers,
             held,
@@ -211,7 +262,8 @@ mod hub_closure {
         let ended = ended.saturating_sub(1);
         let (started, acquired, finished) = closure;
         let locked = woken.saturating_duration_since(acquired);
-        let after = finished.saturating_duration_since(woken);
+        let after = (woken <= finished).then(|| finished.duration_since(woken));
+        let after = after.map_or_else(|| "n/a".to_owned(), |after| format!("{after:?}"));
         let (overlapping, others): (Vec<_>, Vec<_>) = deliveries
             .iter()
             .partition(|(begin, end)| *begin <= finished && *end >= started);
@@ -229,11 +281,15 @@ mod hub_closure {
         let mode = if paced { "paced" } else { "unpaced" };
         println!(
             "{subscribers:>6} subs, {held:>2} types, {share:<7} {mode:<7}: closed {ended} ({types_before} types routed before), \
-             closure total {total:?} = wait {wait:?} + hold {locked:?} + after {after:?}; \
+             closure total {total:?} = wait {wait:?} + hold <= {locked:?} + after {after}; \
              overlap delivery {overlap:?}; fan-out of the others median {own_median:?} max {own_max:?}; \
-             {behind} fell behind",
+             first delivery of the other types {first_max}; {behind} fell behind",
             total = finished.duration_since(started),
             wait = acquired.saturating_duration_since(started),
+            first_max = first
+                .iter()
+                .max()
+                .map_or_else(|| "n/a".to_owned(), |longest| format!("max {longest:?}")),
         );
     }
 
