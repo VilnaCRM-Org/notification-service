@@ -296,6 +296,8 @@ As a reviewer, I want the acceptance criteria proven against real brokers, so th
 
 **Deviation (wave 7, catch-up scenarios):** a replay is never several pages: `HISTORY_CAP` is at most 100 and a replay page is 100, so the replay is one page written as one chunk, and the SSE body is lazy (the client polls it). The two catch-up scenarios therefore cut the stream (a) before the client polls its body, which proves the revoked end without the `CatchUp` signal and that no notification of the dropped page is delivered, and (b) in the live phase after the stream showed notifications, followed by a reconnect with the `cursor` member of the last notification it showed (a notification cursor, not the SSE `id`), which resumes without a loss and without a duplicate.
 
+**Deviation (wave 8, boot scenarios):** the two boot-instant scenarios wait for `iamEvents.state` `running` on the status route after the topic is created and before the record is committed, so the 2 s start from a tail that already reads (the rounds that failed while the topic was missing sleep `KAFKA_RETRY_DELAY` each); the 2 s bound is kept. They prove the time rule for a record dated before the boot and within the grace of the stream, not the lookup instant: with a lookback of 15 min a lookup made for the time of the connection would find the same record, and that the first lookup is made for `B` is proven by the unit test `the_boot_instant_is_read_once_from_the_clock_of_the_adapters_in_application`. The records carry the key of IAM's relay (the aggregate id: the session, the user, or `global`) and the `aggregateId` member, and the clock of the 2 s starts at the commit acknowledgement, before the producer closes.
+
 **Depends on:** 4.2, 4.3
 
 ### Story 5.2: Documentation, model and guidance
@@ -325,6 +327,8 @@ As a maintainer, I want evidence that the second tail costs delivery nothing, so
 
 **Result (wave 7):** `make smoke-load-tests` passed (exit 0) on the production image of this branch with the stack's own settings: `IAM_EVENTS_ENABLED=true` (the default) and the topic `iam.events.v1` created by the broker of `docker-compose.yml`. The three scenarios `health`, `history` and `subscriptions` kept their thresholds: `health` `checks` 100.00 % (above 0.99) and `http_req_duration` p(99) 4.68 ms (below 50 ms); `history` `thresholds crossed: none`, 3 489 checks passed, 0 failed; `subscriptions` `checks` 100.00 % (700 of 700), `event_delivery_latency` p(99) 18.84 ms and `http_req_duration` p(99) 17.71 ms (both below 50 ms); the reports are `tests/Load/results/smoke-health.html`, `smoke-history.html` and `smoke-subscriptions.html` (git-ignored). No budget or threshold file changed. **Deviations (sandbox only, nothing committed):** the image build of `make smoke-load-tests` fails in this sandbox because the build container does not trust the proxy CA, so the image was built from a copy of the `Dockerfile` outside the repository that adds the CA bundle (`--build-context`) and passed with `BUILD_IMAGE=0 APP_IMAGE=...`; and the sandbox's hard limit of 20 000 open files refuses the 1 048 576 of `ulimits.nofile`, so the run used a temporary edit of `docker-compose.yml` to 20 000 that was reverted (`git checkout`) after the run. The status of the IAM tail on the run was not read (the smoke scenarios do not read it); the e2e scenarios and `scripts/ci/helm-smoke.sh` assert it.
 
+**Result (wave 8, re-run with the status of the IAM tail read):** `make smoke-load-tests` passed again (exit 0) on the production image of the branch head (same sandbox-only deviations: the image from a copy of the `Dockerfile` outside the repository that adds the CA bundle, `BUILD_IMAGE=0`, and a temporary `nofile` of 20 000 in `docker-compose.yml` reverted with `git checkout`; nothing committed). `health`: `checks` 100.00 % (101 of 101), `http_req_duration` p(99) 4.13 ms; `history`: `thresholds crossed: none`, 3 489 checks passed, 0 failed; `subscriptions`: `checks` 100.00 % (707 of 707), `event_delivery_latency` p(99) 22.82 ms and `http_req_duration` p(99) 20.68 ms (budget 50 ms). `GET /api/events/status` `.iamEvents` was read once a second from outside the stack during the whole run (74 reads, from the first one after the stack was healthy to the last one before it was removed): every read was `{"state":"running","reason":null,"position":"0","endOffset":"0","lag":"0","rejectedRecords":"0","closedStreams":"0"}`, so the IAM tail was running before, during and after the run, on the empty topic `iam.events.v1` (position 0, end offset 0, nothing closed). That is the evidence that the second tail ran and cost the three scenarios nothing: no scenario writes IAM records, so the cost of applying a record is the subject of the benchmark of story 6.1.
+
 **Depends on:** 4.2
 
 ## Epic 6: Verification
@@ -339,5 +343,60 @@ As a maintainer, I want the whole verification list run once on the finished bra
 - **Given** the pull-request body, **When** it is written, **Then** it states the reading of AC3 (default: health 204 and the status route, the metric and the alert report; opt-in: health 500) and carries the result of the `#[ignore]` closure benchmark of story 2.2 (closure time and delivery stall for 100 000 and 5 000 subscribers with 1 and 10 types, against the 50 ms target; `tests/e2e/benchmark.rs`, run by hand with `cargo test --locked -p e2e-tests --test benchmark -- --ignored` in the development container).
 
 **Tests:** the verification list.
+
+**Result (wave 8, head of the branch after the review fixes of wave 7, `make -o ensure-deps` against the compose stack of the development environment, strictly serial):**
+
+AC 1, the verification list of `AGENTS.md` in order:
+
+| Target | Result |
+| --- | --- |
+| `validate-configuration`, `validate-invariants`, `secrets-scan` | pass |
+| `lint-repo` | `lint-actions`, `lint-markdown`, `lint-shell`, `lint-docker`, `lint-toml`, `lint-spelling` pass; `lint-yaml` and `lint-prettier` fail only because the sandbox proxy CA is not trusted by the pip and npm containers (environment) |
+| `lint-load-tests` | fails the same way (npm in the container does not trust the proxy CA; environment) |
+| `validate-architecture-model`, `format-check`, `validate-manifest`, `check-crate-isolation`, `static-analysis`, `complexity`, `architecture`, `check-security`, `unused-dependencies`, `check-requirements`, `check-event-types`, `docs-check` | pass |
+| `tests-with-coverage` | pass: lines 100.00 % (15 981 of 15 981), functions 100.00 % (2 683 of 2 683), regions 98.60 % (not gated) |
+| `doc-tests` | pass |
+| `e2e-tests` | pass: 104 scenarios, 867 steps; 7 consecutive green runs after the wave 7 fixes (5 in a row for the whole suite, which holds `features/iam_stream_closure.feature`) |
+| `integration-tests` | pass: 377 tests |
+| `validate-contract-snapshots`, `validate-openapi-spec`, `openapi-diff` | pass |
+| `graphql-diff` | fails: the npm container does not trust the proxy CA (environment) |
+| `mutation-tests-diff` (base `origin/main`) | pass: 404 mutants, 274 caught, 130 unviable, 0 missed, 0 timeouts (59 min) |
+| full mutation of `iam.rs`, `iam_tail.rs` and `iam_tail/**` (`make mutation-tests` with the file filter) | pass: 87 mutants, 64 caught, 23 unviable, 0 missed, 0 timeouts: `iam.rs` 10 caught and 11 unviable, `iam_tail.rs` 44 and 9, `iam_tail/state.rs` 8 and 3, `iam_tail/supervisor.rs` 2 and 0 |
+| `build-prod-image` | fails in the sandbox (the build container does not trust the proxy CA); the image was built from a copy of the `Dockerfile` outside the repository with the CA bundle and used for the three targets below |
+| `image-scan` | not run: the Trivy image cannot be pulled (Docker Hub answers 429 for the sandbox; environment) |
+| `schemathesis-validate` | pass: 634 test cases generated, 634 passed, 18 of 19 operations tested (the WebSocket operation is excluded by the target; `DELETE /api/notifications/{id}` and `PUT /api/notifications/{id}/read` returned 404 for lack of stored data, a warning) |
+| `smoke-load-tests` | pass, see story 5.3 |
+| `bats` | 460 tests ok; the failures are the Docker-bound tests that build the image or run `graphql-diff` (G20 x2, G21, `make start` and its group, 17 tests not run after `setup_file` failed): environment |
+| `validate-helm-chart` (the `deploy/` change) | `helm lint` and the 116 chart unit tests pass; `kubeconform` fails because it cannot download its schemas through the proxy (environment) |
+
+The headers of the principal in Schemathesis: the OpenAPI snapshot declares the four `X-IAM-*` headers as plain strings, so the target generates arbitrary values for them. In addition a probe against the production image of the load-test stack sent, to SSE, WebSocket, GraphQL GET and GraphQL POST (plain and as a stream), 31 header cases each: the three text headers with a valid value, an empty one, 255, 256 and 1 000 characters, non-ASCII text and a blank; `X-IAM-Policy-Version` with 7, 0, empty, `-1`, `abc`, `1.5`, 40 digits and a non-ASCII digit; all four valid and all four invalid. Every status equals the status of the same request without the headers (SSE 200, WebSocket 101, GraphQL 200), no case was a 4xx, and `notification_iam_identity_headers_invalid_total` rose only for the invalid ones (`subject` 24, `subject_kind` 32, `session` 24, `policy_version` 28 over the four routes that read the headers; the plain JSON POST of GraphQL does not read them).
+
+AC 2, the pull-request body states:
+
+- **AC3.** The reading by default: with the IAM topic missing, `GET /api/health` answers 204, events are delivered, and the status route reports `iamEvents.state` `down` with its reason, the metric `notification_iam_events_tail_up` 0 and the alert `NotificationIamEventsDown`; with `IAM_EVENTS_REQUIRED=true` (opt-in) `GET /api/health` answers 500 and lists `iam_events`.
+- **The closure benchmark of story 2.2** (`scripts/with-env.sh .env .env.test -- cargo test --release --locked -p e2e-tests --test benchmark -- --ignored --nocapture`, wave 8 run, 4 cores, sandbox). Closure total = wait + hold under the mutex + after; the target is 50 ms for a global closure of 100 000 subscribers.
+
+| Subscribers | Types | Closed | Paced | Closure total | Hold under the mutex | Overlap delivery | Fan-out of the others, median | Fell behind |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 000 | 1 | 90 000 | yes | 15.49 ms | <= 9.37 ms | 28.14 ms | 14.67 ms | 0 |
+| 100 000 | 1 | 100 000 | yes | 33.06 ms | <= 11.45 ms | 11.41 ms | 20.63 ms | 0 |
+| 100 000 | 1 | 90 000 | no | 17.00 ms | <= 9.81 ms | 29.87 ms | 7.89 ms | 0 |
+| 100 000 | 1 | 100 000 | no | 22.68 ms | <= 6.86 ms | 7.09 ms | 6.88 ms | 0 |
+| 100 000 | 10 | 90 000 | yes | 13.04 ms | <= 8.11 ms | 17.36 ms | 16.18 ms | 0 |
+| 100 000 | 10 | 100 000 | yes | 111.90 ms | <= 7.36 ms | 7.07 ms | 16.50 ms | 0 |
+| 100 000 | 10 | 90 000 | no | 12.96 ms | <= 8.02 ms | 16.01 ms | 7.43 ms | 0 |
+| 100 000 | 10 | 100 000 | no | 91.10 ms | <= 8.35 ms | 18.09 ms | 7.71 ms | 0 |
+| 5 000 | 1 | 4 500 | yes | 0.43 ms | <= 0.45 ms | 0.52 ms | 0.36 ms | 0 |
+| 5 000 | 1 | 5 000 | yes | 0.91 ms | <= 0.92 ms | 0.00 ms | 0.35 ms | 0 |
+| 5 000 | 1 | 4 500 | no | 0.41 ms | <= 0.24 ms | 0.75 ms | 0.31 ms | 0 |
+| 5 000 | 1 | 5 000 | no | 1.14 ms | <= 2.86 ms | 1.54 ms | 0.38 ms | 0 |
+| 5 000 | 10 | 4 500 | yes | 0.80 ms | <= 0.69 ms | 0.96 ms | 0.37 ms | 0 |
+| 5 000 | 10 | 5 000 | yes | 3.63 ms | <= 3.06 ms | 0.00 ms | 0.34 ms | 0 |
+| 5 000 | 10 | 4 500 | no | 2.47 ms | <= 0.35 ms | 2.35 ms | 0.32 ms | 0 |
+| 5 000 | 10 | 5 000 | no | 3.68 ms | <= 0.39 ms | 0.53 ms | 0.40 ms | 0 |
+
+Reading: the work under the mutex (hold) is at most 11.5 ms in every row, and no delivery fell behind. The closure total is under 50 ms in 14 of 16 rows; the two rows over it (100 000 subscribers, 10 types, all closed: 111.9 ms paced and 91.1 ms unpaced) are dominated by the `after` part (104.5 ms and 82.7 ms), what follows the hold, outside the mutex: the wake of the other streams and the drops of the senders of 100 000 closed streams (the delivery of the other streams overlapped by 7.1 ms and 18.1 ms). The benchmark is evidence, not an assertion.
+
+AC 1 and AC 2 are met with these reasons for the environment failures; the failing targets above are the only ones that did not pass, and none of them can pass in this sandbox.
 
 **Depends on:** 5.1, 5.2, 5.3
