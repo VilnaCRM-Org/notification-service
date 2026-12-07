@@ -4,7 +4,8 @@
 //! subscribers whose scope it reaches, counts the connections against the subscriber cap and lets
 //! a subscriber whose queue overflowed fall behind and re-arm on the same connection (FR-24,
 //! FR-25, NFR-1, NFR-2, NFR-10). `advance` is the method of [`EventPublisher`] and
-//! `replay_capped` the method of [`SubscriberCount`], so that each name has one definition.
+//! `replay_capped`, `recent_closures_evicted` and `revoked_at_registration` the methods of
+//! [`SubscriberCount`], so that each name has one definition.
 //!
 //! Every method that reads or changes the registry is one synchronous section under the registry
 //! mutex; no lock is held across an await, and a poisoned mutex is taken over. The count of
@@ -492,18 +493,6 @@ impl Hub {
         })
     }
 
-    /// The marks of recent closures that were evicted into the floor.
-    #[must_use]
-    pub fn recent_closures_evicted(&self) -> u64 {
-        self.recent_closures_evicted.load(Ordering::Relaxed)
-    }
-
-    /// The registrations that a remembered closure ended at once.
-    #[must_use]
-    pub fn revoked_at_registration(&self) -> u64 {
-        self.revoked_at_registration.load(Ordering::Relaxed)
-    }
-
     /// Under one lock, in this order: `Closed`, `NotReady`, `AtCapacity` (FR-25's precedence),
     /// then registers a subscriber of `types`, `scope` and `identity` at the hub position and
     /// publishes the new count. The subscriber receives the events of its types whose scope reaches
@@ -736,6 +725,16 @@ impl SubscriberCount for Hub {
     /// Replays whose floor the cap of `EVENT_REPLAY_MAX_EVENTS` raised (no lock).
     fn replay_capped(&self) -> u64 {
         self.replay_capped.load(Ordering::Relaxed)
+    }
+
+    /// The marks of recent closures that were evicted into the floor (no lock).
+    fn recent_closures_evicted(&self) -> u64 {
+        self.recent_closures_evicted.load(Ordering::Relaxed)
+    }
+
+    /// The registrations that a remembered closure ended at once (no lock).
+    fn revoked_at_registration(&self) -> u64 {
+        self.revoked_at_registration.load(Ordering::Relaxed)
     }
 }
 

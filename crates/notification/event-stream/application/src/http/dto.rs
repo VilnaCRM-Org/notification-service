@@ -24,9 +24,10 @@ use utoipa::{IntoParams, ToSchema};
 use validator::Validate;
 
 use crate::http::subscription::Subscription;
+use crate::iam_tail::IamState;
 use crate::query::EventTypeView;
 use crate::query::list_event_types::ListEventTypes;
-use crate::status::{NodeState, NodeStatus, StartReason};
+use crate::status::{IamStatus, NodeState, NodeStatus, StartReason};
 
 /// The header that carries the cursor of a resume; it wins over a valid [`CURSOR_PARAMETER`].
 const CURSOR_HEADER: &str = "Last-Event-ID";
@@ -135,6 +136,57 @@ pub struct EventStreamStatusResponse {
     /// Replays that reached their cap.
     #[schema(example = "0")]
     pub replay_capped: String,
+    /// The tail of the IAM topic, which ends the streams whose access was revoked.
+    pub iam_events: IamEventsStatusResponse,
+}
+
+/// The status of the IAM tail on the answering instance. It names no user, session or record
+/// content. The 64-bit counters and positions are decimal strings; an unknown value is `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = IamEventsStatus)]
+pub struct IamEventsStatusResponse {
+    /// Where the tail stands: `disabled` (the feature is off), `starting`, `running` or `down`.
+    #[schema(example = "running")]
+    pub state: String,
+    /// Why the tail is not plainly running, a fixed text: `the IAM tail is starting`, `the topic is
+    /// unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has
+    /// {n}`, a refusal of the broker, or `the IAM tail failed`; `null` when it runs and while the
+    /// feature is off.
+    #[schema(required = true, example = "the topic does not exist")]
+    pub reason: Option<String>,
+    /// The next offset the tail reads; `null` before its first lookup.
+    #[schema(required = true, example = "42")]
+    pub position: Option<String>,
+    /// End of the IAM topic at the last successful watermark read; `null` before it.
+    #[schema(required = true, example = "42")]
+    pub end_offset: Option<String>,
+    /// Records between the position and the end of the IAM topic; `null` while either is unknown.
+    /// It counts aborted records and transaction markers too, so it may overstate the records
+    /// left to read.
+    #[schema(required = true, example = "0")]
+    pub lag: Option<String>,
+    /// Records of the IAM topic skipped as invalid.
+    #[schema(example = "0")]
+    pub rejected_records: String,
+    /// Streams ended by a revocation, including those a remembered revocation ended when they
+    /// registered.
+    #[schema(example = "0")]
+    pub closed_streams: String,
+}
+
+impl From<IamStatus> for IamEventsStatusResponse {
+    fn from(status: IamStatus) -> Self {
+        Self {
+            state: iam_state_name(status.state).to_owned(),
+            reason: status.reason.map(|reason| reason.to_string()),
+            position: status.position.map(|cursor| cursor.to_string()),
+            end_offset: status.end_offset.map(|cursor| cursor.to_string()),
+            lag: status.lag.map(|lag| lag.to_string()),
+            rejected_records: status.rejected_records.to_string(),
+            closed_streams: status.closed_streams.to_string(),
+        }
+    }
 }
 
 impl From<NodeStatus> for EventStreamStatusResponse {
@@ -152,6 +204,7 @@ impl From<NodeStatus> for EventStreamStatusResponse {
             rejected_records: status.rejected_records.to_string(),
             retention_losses: status.retention_losses.to_string(),
             replay_capped: status.replay_capped.to_string(),
+            iam_events: status.iam.into(),
         }
     }
 }
@@ -1073,6 +1126,16 @@ const fn state_name(state: NodeState) -> &'static str {
         NodeState::Starting => "starting",
         NodeState::Ready => "ready",
         NodeState::ShuttingDown => "shutting-down",
+    }
+}
+
+/// The wire name of the state of the IAM tail; `None` is the feature switched off.
+const fn iam_state_name(state: Option<IamState>) -> &'static str {
+    match state {
+        None => "disabled",
+        Some(IamState::Starting) => "starting",
+        Some(IamState::Running) => "running",
+        Some(IamState::Down) => "down",
     }
 }
 

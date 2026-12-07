@@ -14,9 +14,9 @@ use test_support::fixture::stored_event;
 use test_support::static_topic::StaticTopic;
 use tokio::sync::watch;
 
-use super::{EventStreamQuery, EventStreamStatusObject, EventTypeObject};
+use super::{EventStreamQuery, EventStreamStatusObject, EventTypeObject, IamEventsStatusObject};
 use crate::catalog::EventCatalog;
-use crate::http::dto::EventStreamStatusResponse;
+use crate::http::dto::{EventStreamStatusResponse, IamEventsStatusResponse};
 use crate::http::hub::{Hub, HubSettings};
 use crate::http::subscription::{ReplaySettings, Subscriptions};
 use crate::http::{EventStreamState, StreamSettings};
@@ -37,7 +37,8 @@ const SETTINGS: HubSettings = HubSettings {
 };
 
 const ALL_FIELDS: &str = "state reason brokerReachable position endOffset lag windowFirst \
-    windowLast subscribers rejectedRecords retentionLosses replayCapped";
+    windowLast subscribers rejectedRecords retentionLosses replayCapped \
+    iamEvents { state reason position endOffset lag rejectedRecords closedStreams }";
 
 /// Asks the real handler, as the in-memory bus does.
 #[derive(Debug)]
@@ -253,7 +254,16 @@ async fn event_stream_status_of_a_starting_node_has_the_nulls_of_an_unknown_posi
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }
@@ -358,6 +368,15 @@ fn response_with(subscribers: usize) -> EventStreamStatusResponse {
         rejected_records: "6".to_owned(),
         retention_losses: "7".to_owned(),
         replay_capped: "8".to_owned(),
+        iam_events: IamEventsStatusResponse {
+            state: "running".to_owned(),
+            reason: Some("the IAM tail is starting".to_owned()),
+            position: Some("10".to_owned()),
+            end_offset: Some("12".to_owned()),
+            lag: Some("2".to_owned()),
+            rejected_records: "1".to_owned(),
+            closed_streams: "3".to_owned(),
+        },
     }
 }
 
@@ -380,6 +399,15 @@ fn the_status_object_copies_every_field_of_the_rest_answer() {
             rejected_records: "6".to_owned(),
             retention_losses: "7".to_owned(),
             replay_capped: "8".to_owned(),
+            iam_events: IamEventsStatusObject {
+                state: "running".to_owned(),
+                reason: Some("the IAM tail is starting".to_owned()),
+                position: Some("10".to_owned()),
+                end_offset: Some("12".to_owned()),
+                lag: Some("2".to_owned()),
+                rejected_records: "1".to_owned(),
+                closed_streams: "3".to_owned(),
+            },
         }
     );
 }

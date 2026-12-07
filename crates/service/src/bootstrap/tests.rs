@@ -1,4 +1,5 @@
 mod history;
+mod iam;
 mod metrics;
 pub(crate) mod wiring;
 
@@ -8,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, Response, StatusCode, header};
-use event_stream_application::{EventCatalog, ListEventTypesHandler};
+use event_stream_application::{EventCatalog, Hub, ListEventTypesHandler};
 use event_stream_domain::{Batch, Cursor, Offset, TopicError, TopicRecord, Watermarks};
 use health_check_domain::Dependency;
 use health_check_infrastructure::CacheProbe;
@@ -108,7 +109,14 @@ async fn ready(adapters: Adapters) -> (Router, Running) {
 
 /// [`ready`] with `config`.
 async fn ready_with(adapters: Adapters, config: &Config) -> (Router, Running) {
+    let (router, running, _hub) = ready_with_hub(adapters, config).await;
+    (router, running)
+}
+
+/// [`ready_with`], and the hub of the node.
+async fn ready_with_hub(adapters: Adapters, config: &Config) -> (Router, Running, Arc<Hub>) {
     let application = application(adapters, config).unwrap();
+    let hub = Arc::clone(&application.background.hub);
     let running = application.background.spawn();
     let router = application.router;
     tokio::time::timeout(LIMIT, async {
@@ -122,7 +130,7 @@ async fn ready_with(adapters: Adapters, config: &Config) -> (Router, Running) {
     })
     .await
     .expect("the node becomes ready");
-    (router, running)
+    (router, running, hub)
 }
 
 /// Ends the background work within [`LIMIT`].
@@ -707,7 +715,16 @@ async fn the_status_of_a_node_without_a_tail_is_starting_and_catching_up() {
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "starting",
+                "reason": "the IAM tail is starting",
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }

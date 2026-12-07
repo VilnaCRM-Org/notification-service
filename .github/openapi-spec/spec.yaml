@@ -233,6 +233,14 @@ paths:
               example:
                 brokerReachable: true
                 endOffset: '1043'
+                iamEvents:
+                  closedStreams: '0'
+                  endOffset: '1043'
+                  lag: '0'
+                  position: '1043'
+                  reason: null
+                  rejectedRecords: '0'
+                  state: running
                 lag: '0'
                 position: '1043'
                 reason: null
@@ -1010,7 +1018,7 @@ paths:
       tags:
       - HealthCheck
       summary: Checks the health of the service.
-      description: Returns 204 when the cache responds and the event stream of the node is ready. Returns a 500 problem document that lists every failing dependency otherwise.
+      description: Returns 204 when the cache responds and the event stream of the node is ready. With IAM_EVENTS_REQUIRED=true the IAM event stream (`iam_events`) must be ready too; by default it is reported by the status route and the metrics only. Returns a 500 problem document that lists every failing dependency otherwise.
       operationId: api_health_get
       responses:
         '204':
@@ -1756,6 +1764,7 @@ components:
       - rejectedRecords
       - retentionLosses
       - replayCapped
+      - iamEvents
       properties:
         brokerReachable:
           type: boolean
@@ -1766,6 +1775,9 @@ components:
           - 'null'
           description: End of the topic at the last successful watermark read; `null` before it.
           example: '42'
+        iamEvents:
+          $ref: '#/components/schemas/IamEventsStatus'
+          description: The tail of the IAM topic, which ends the streams whose access was revoked.
         lag:
           type:
           - string
@@ -1932,6 +1944,65 @@ components:
         extensions:
           type: object
           description: Protocol extensions of the result.
+    IamEventsStatus:
+      type: object
+      description: |-
+        The status of the IAM tail on the answering instance. It names no user, session or record
+        content. The 64-bit counters and positions are decimal strings; an unknown value is `null`.
+      required:
+      - state
+      - reason
+      - position
+      - endOffset
+      - lag
+      - rejectedRecords
+      - closedStreams
+      properties:
+        closedStreams:
+          type: string
+          description: |-
+            Streams ended by a revocation, including those a remembered revocation ended when they
+            registered.
+          example: '0'
+        endOffset:
+          type:
+          - string
+          - 'null'
+          description: End of the IAM topic at the last successful watermark read; `null` before it.
+          example: '42'
+        lag:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Records between the position and the end of the IAM topic; `null` while either is unknown.
+            It counts aborted records and transaction markers too, so it may overstate the records
+            left to read.
+          example: '0'
+        position:
+          type:
+          - string
+          - 'null'
+          description: The next offset the tail reads; `null` before its first lookup.
+          example: '42'
+        reason:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Why the tail is not plainly running, a fixed text: `the IAM tail is starting`, `the topic is
+            unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has
+            {n}`, a refusal of the broker, or `the IAM tail failed`; `null` when it runs and while the
+            feature is off.
+          example: the topic does not exist
+        rejectedRecords:
+          type: string
+          description: Records of the IAM topic skipped as invalid.
+          example: '0'
+        state:
+          type: string
+          description: 'Where the tail stands: `disabled` (the feature is off), `starting`, `running` or `down`.'
+          example: running
     Notification:
       type: object
       description: |-

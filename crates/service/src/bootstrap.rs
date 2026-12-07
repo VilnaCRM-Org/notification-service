@@ -5,15 +5,16 @@
 //! assigning a field or calling [`Adapters::with_probe`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use event_stream_application::http::EventStreamState;
 use event_stream_application::http::catch_up::CatchUpState;
 use event_stream_application::tail::TailEvents;
 use event_stream_application::{
-    EventCatalog, EventPublisher, Hub, HubSettings, ListEventTypesHandler, NoTraceLink,
-    RejectReason, ReplaySettings, StatusSource, StreamSettings, Subscriptions, TailPorts,
-    TailSettings, TailState, TraceLink, Window,
+    EventCatalog, EventPublisher, Hub, HubSettings, IamTailState, ListEventTypesHandler,
+    NoTraceLink, RejectReason, ReplaySettings, StatusSource, StreamSettings, Subscriptions,
+    TailPorts, TailSettings, TailState, TraceLink, Window,
 };
 use event_stream_domain::{
     EventType, IamMetrics, StreamMetrics, TopicProbe, TopicReplay, TopicTail,
@@ -33,7 +34,7 @@ use tokio::sync::watch;
 
 use crate::background::Background;
 use crate::catch_up::CatchUp;
-use crate::config::{Config, StreamConfig};
+use crate::config::{Config, IamEventsConfig, StreamConfig};
 use crate::event_stream_probe::EventStreamProbe;
 use crate::graphql::handler::ExplorerPage;
 use crate::graphql::{QueryStringLimit, schema};
@@ -41,6 +42,8 @@ use crate::history::{self, HistoryAdapters};
 use crate::http::AppState;
 use crate::http::metrics::{MetricsPorts, MetricsSource, MetricsState};
 use crate::http::router::assemble;
+use crate::iam::{self, Iam, IamAdapters, IamInputs};
+use crate::iam_events_probe::IamEventsProbe;
 use crate::otel::OtelTraceLink;
 
 /// Every driven port of the application.
@@ -61,6 +64,8 @@ pub struct Adapters {
     pub topic_tail: Box<dyn TopicTail>,
     /// Reader of pages of older records of the event topic, shared by the replays.
     pub topic_replay: Arc<dyn TopicReplay>,
+    /// The ports of the IAM topic, used while `IAM_EVENTS_ENABLED` is `true`.
+    pub iam: IamAdapters,
     /// The ports of the notification history; `None` while `VALKEY_URLS` is unset, which
     /// disables the history without touching delivery.
     pub history: Option<HistoryAdapters>,
@@ -79,8 +84,8 @@ pub enum BootstrapError {
 
 impl Adapters {
     /// The production wiring: an in-process cache behind the cache probe, the in-process event
-    /// bus, the three readers of the event topic and, with `VALKEY_URLS`, the adapters of the
-    /// notification history.
+    /// bus, the three readers of the event topic, the readers of the IAM topic and, with
+    /// `VALKEY_URLS`, the adapters of the notification history.
     ///
     /// Nothing here touches the network, so the future is ready at once; each reader of the topic
     /// connects when it is first called and the cluster client of the history is lazy. The start-up path
@@ -108,6 +113,7 @@ impl Adapters {
             topic_probe: Arc::new(topic.probe()),
             topic_tail: Box::new(topic.tail()),
             topic_replay: Arc::new(topic.replay()),
+            iam: IamAdapters::kafka(config),
             history,
         })
     }
@@ -148,13 +154,22 @@ struct EventStream {
     state: EventStreamState,
     tail_state: watch::Receiver<TailState>,
     background: Background,
+    iam_probe: Option<IamEventsProbe>,
 }
 
-/// What the event stream reports about itself: the registry of its metrics and the link of its
-/// delivery spans to the trace of the producer.
+/// What the event stream reports about itself: the registry of its metrics, the link of its
+/// delivery spans to the trace of the producer and the IAM tail that reports beside it.
 struct Observability {
     metrics: Arc<PrometheusMetrics>,
     trace_link: Arc<dyn TraceLink>,
+    iam: IamWiring,
+}
+
+/// The IAM tail of the node: its ports, its settings and the bound of its optional probe.
+struct IamWiring {
+    adapters: IamAdapters,
+    config: IamEventsConfig,
+    stale_after: Duration,
 }
 
 /// The registry of the node: a series for each event type of the catalog and for each reason a
@@ -224,8 +239,44 @@ fn subscriptions(
     )
 }
 
-/// Wires the window, the hub, the tail on `ports`, the subscriptions on `replay`, the status and
-/// the background work of the event stream.
+/// The IAM tail that ends the streams of `hub`, or nothing while the feature is off. The boot
+/// instant is read from the clock of `ports` here, once.
+fn wire_iam(
+    iam: IamWiring,
+    hub: &Arc<Hub>,
+    metrics: &Arc<dyn IamMetrics>,
+    ports: &TailPorts,
+    streams: &StreamConfig,
+) -> Iam {
+    iam::wire(
+        &iam.config,
+        IamInputs {
+            adapters: iam.adapters,
+            hub: Arc::clone(hub),
+            metrics: Arc::clone(metrics),
+            clock: Arc::clone(&ports.clock),
+            retry_delay: streams.retry_delay,
+            stale_after: iam.stale_after,
+        },
+    )
+}
+
+/// The status of the node: the tail, the window and the hub, and the IAM tail when it runs.
+fn status_source(
+    tail_state: &watch::Receiver<TailState>,
+    window: Arc<Window>,
+    hub: &Arc<Hub>,
+    iam: Option<watch::Receiver<IamTailState>>,
+) -> Arc<StatusSource> {
+    let status = StatusSource::new(tail_state.clone(), window, Arc::<Hub>::clone(hub));
+    Arc::new(match iam {
+        Some(state) => status.with_iam(state),
+        None => status,
+    })
+}
+
+/// Wires the window, the hub, the tail on `ports`, the subscriptions on `replay`, the IAM tail
+/// that ends the streams of the hub, the status and the background work of the event stream.
 fn event_stream(
     query_bus: Arc<dyn QueryBus>,
     streams: &StreamConfig,
@@ -236,6 +287,7 @@ fn event_stream(
     let Observability {
         metrics,
         trace_link,
+        iam,
     } = observability;
     let iam_metrics: Arc<dyn IamMetrics> = Arc::<PrometheusMetrics>::clone(&metrics);
     let recorder: Arc<dyn StreamMetrics> = metrics;
@@ -244,6 +296,7 @@ fn event_stream(
         streams.window_max_bytes,
     ));
     let hub = hub(streams, &recorder, &ports);
+    let iam = wire_iam(iam, &hub, &iam_metrics, &ports, streams);
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
     let tail = tail
         .with_metrics(Arc::clone(&recorder))
@@ -251,11 +304,7 @@ fn event_stream(
     let subscriptions =
         subscriptions(streams, &hub, &window, replay, &tail_state).with_metrics(recorder);
     let subscriptions = Arc::new(subscriptions);
-    let status = Arc::new(StatusSource::new(
-        tail_state.clone(),
-        window,
-        Arc::<Hub>::clone(&hub),
-    ));
+    let status = status_source(&tail_state, window, &hub, iam.state);
     let state = EventStreamState {
         query_bus,
         subscriptions,
@@ -275,7 +324,9 @@ fn event_stream(
             hub,
             retry_delay: streams.retry_delay,
             history: None,
+            iam: iam.background,
         },
+        iam_probe: iam.probe,
     }
 }
 
@@ -317,15 +368,14 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         Observability {
             metrics: Arc::clone(&registry),
             trace_link: trace_link(config),
+            iam: IamWiring {
+                adapters: adapters.iam,
+                config: config.iam.clone(),
+                stale_after: config.streams.stale_after,
+            },
         },
     );
-    let probe = || {
-        EventStreamProbe::new(
-            stream.tail_state.clone(),
-            Arc::clone(&adapters.clock),
-            config.streams.stale_after,
-        )
-    };
+    let probe = || stream_probe(&stream.tail_state, &adapters.clock, config);
     let metrics = MetricsState {
         source: Arc::new(MetricsSource::new(
             MetricsPorts {
@@ -340,10 +390,33 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
         )),
     };
     let states = States::assemble(stream.state, history.catch_up, history.api, metrics);
-    let router = assemble_router(states, adapters.probes, probe(), config);
+    let readiness = readiness_probes(probe(), stream.iam_probe);
+    let router = assemble_router(states, adapters.probes, readiness, config);
     let mut background = stream.background;
     background.history = history.background;
     Ok(Application { router, background })
+}
+
+/// The readiness probe of the event stream whose tail publishes `tail`, aged by `clock`.
+fn stream_probe(
+    tail: &watch::Receiver<TailState>,
+    clock: &Arc<dyn Clock>,
+    config: &Config,
+) -> EventStreamProbe {
+    EventStreamProbe::new(tail.clone(), Arc::clone(clock), config.streams.stale_after)
+}
+
+/// The probes that follow the probes of the adapters in the health answer: the event stream and,
+/// with `IAM_EVENTS_REQUIRED`, the IAM tail.
+fn readiness_probes(
+    stream: EventStreamProbe,
+    iam: Option<IamEventsProbe>,
+) -> Vec<Arc<dyn HealthProbe>> {
+    let mut probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(stream)];
+    if let Some(iam) = iam {
+        probes.push(Arc::new(iam));
+    }
+    probes
 }
 
 /// The state of the routes of the contexts and of the metrics route.
@@ -373,7 +446,8 @@ impl States {
     }
 }
 
-/// The health service over `probes` and the probe of the event stream, the `GraphQL` schema and
+/// The health service over `probes` followed by the probes of `readiness` (the event stream and,
+/// with `IAM_EVENTS_REQUIRED`, the IAM tail), the `GraphQL` schema and
 /// the router with its middleware. The schema data holds the state of the event stream and of the
 /// history, the bound
 /// of a GET query string, `HTTP_MAX_BODY_BYTES` (FR-4), which applies below the 65 521 bytes the
@@ -382,7 +456,7 @@ impl States {
 fn assemble_router(
     states: States,
     mut probes: Vec<Arc<dyn HealthProbe>>,
-    readiness: EventStreamProbe,
+    readiness: Vec<Arc<dyn HealthProbe>>,
     config: &Config,
 ) -> Router {
     let States {
@@ -390,7 +464,7 @@ fn assemble_router(
         history,
         metrics,
     } = states;
-    probes.push(Arc::new(readiness));
+    probes.extend(readiness);
     let service = HealthService::new(probes, config.health_probe_timeout);
     let health_check = HealthCheckState {
         service: Arc::new(service),

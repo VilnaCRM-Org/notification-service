@@ -38,7 +38,7 @@ pub use iam_tail::{
 pub use query::EventTypeView;
 pub use query::list_event_types::{ListEventTypes, ListEventTypesHandler};
 pub use settings::{InvalidSetting, StoreWait};
-pub use status::{NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
+pub use status::{IamStatus, NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
 pub use tail::{EventPublisher, RoundFailed, TailPorts, TailSettings, TailState, TopicFault};
 pub use trace::{NoTraceLink, TraceLink};
 pub use window::{Interest, Window, WindowRead};

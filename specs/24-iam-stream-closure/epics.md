@@ -246,6 +246,8 @@ As an operator, I want the IAM tail running beside delivery and visible in the s
 
 **Tests:** bootstrap and background tests with fakes (`B` read from the adapters' fake clock in `application()`, failure isolation, shutdown order; a panicking task restarted under paused time from its last position with the same `B`, its state, `tail_up` and restart count); status DTO and GraphQL tests (`closedStreams` includes the registrations revoked at once); exposition tests of both hub counters; probe tests both ways; contract diff.
 
+**Implementation notes (wave 6):** `IAM_EVENTS_REQUIRED=true` registers the probe only while `IAM_EVENTS_ENABLED=true` (a node that does not read the topic has nothing to wait for). The status member `iamEvents.state` is `disabled` when the feature is off (the tail publishes nothing then); `closedStreams` shows the registrations that a remembered closure ended at once also while it is off. The static alert rule of `deploy/observability` cannot tell a disabled node from a down one because `notification_iam_events_tail_up` is 0 in both; the chart renders the rule only when `iamEvents.enabled` (story 4.3). The shutdown joins the IAM supervisor without a bound before the hub closes, because its stop cuts the round in flight at once.
+
 **Depends on:** 2.3, 3.4, 4.1
 
 ### Story 4.3: Chart, KafkaUser and alert

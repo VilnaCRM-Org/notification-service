@@ -187,6 +187,7 @@ fn node(ports: TailPorts) -> Node {
             hub: Arc::clone(&hub),
             retry_delay: RETRY_DELAY,
             history: None,
+            iam: None,
         },
         hub,
         state,

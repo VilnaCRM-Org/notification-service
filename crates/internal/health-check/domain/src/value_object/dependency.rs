@@ -7,6 +7,9 @@ pub enum Dependency {
     Cache,
     /// The tail of the event topic of this node (its readiness, not a broker read).
     EventStream,
+    /// The tail of the IAM topic of this node, probed only when the operator requires it
+    /// (`IAM_EVENTS_REQUIRED`).
+    IamEvents,
 }
 
 impl Dependency {
@@ -16,6 +19,7 @@ impl Dependency {
         match self {
             Self::Cache => "cache",
             Self::EventStream => "event_stream",
+            Self::IamEvents => "iam_events",
         }
     }
 
@@ -25,6 +29,7 @@ impl Dependency {
         match self {
             Self::Cache => "Cache is not working",
             Self::EventStream => "Event stream is not ready",
+            Self::IamEvents => "IAM event stream is not ready",
         }
     }
 }

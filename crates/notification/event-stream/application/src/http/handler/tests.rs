@@ -378,9 +378,10 @@ async fn the_router_serves_only_the_registered_method_and_path() {
 
 // ---- status ----
 
-const STATUS_FIELDS: [&str; 12] = [
+const STATUS_FIELDS: [&str; 13] = [
     "brokerReachable",
     "endOffset",
+    "iamEvents",
     "lag",
     "position",
     "reason",
@@ -429,7 +430,16 @@ async fn a_starting_node_answers_200_with_the_nulls_of_an_unknown_position() {
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
     assert_eq!(queries.asked(), Vec::<&str>::new());
@@ -476,7 +486,16 @@ async fn a_ready_node_answers_its_position_window_and_subscribers() {
             "subscribers": 2,
             "rejectedRecords": "3",
             "retentionLosses": "2",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }
@@ -2892,6 +2911,7 @@ fn the_status_operation_matches_the_contract() {
         [
             "brokerReachable",
             "endOffset",
+            "iamEvents",
             "lag",
             "position",
             "reason",

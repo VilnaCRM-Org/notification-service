@@ -196,7 +196,11 @@ pub async fn list_event_types(
             example = json!({
                 "state": "ready", "reason": null, "brokerReachable": true, "position": EXAMPLE_CURSOR,
                 "endOffset": EXAMPLE_CURSOR, "lag": "0", "windowFirst": "0", "windowLast": EXAMPLE_CURSOR,
-                "subscribers": 2, "rejectedRecords": "0", "retentionLosses": "0", "replayCapped": "0"
+                "subscribers": 2, "rejectedRecords": "0", "retentionLosses": "0", "replayCapped": "0",
+                "iamEvents": {
+                    "state": "running", "reason": null, "position": EXAMPLE_CURSOR, "endOffset": EXAMPLE_CURSOR,
+                    "lag": "0", "rejectedRecords": "0", "closedStreams": "0"
+                }
             })),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json",
             example = json!(Problem::new(StatusCode::INTERNAL_SERVER_ERROR))),

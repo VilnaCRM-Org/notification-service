@@ -17,6 +17,7 @@ use serde_json::Value;
 use service::bootstrap::{Adapters, event_bus, router};
 use service::cli::{Cli, Command};
 use service::config::Config;
+use service::iam::IamAdapters;
 use service::telemetry;
 use shared_domain::BoxError;
 use test_support::clock::FixedClock;
@@ -55,6 +56,7 @@ fn adapters(probe: Arc<dyn HealthProbe>) -> Adapters {
         topic_probe: Arc::new(StaticTopic::empty()),
         topic_tail: Box::new(StaticTopic::empty()),
         topic_replay: Arc::new(StaticTopic::empty()),
+        iam: IamAdapters::kafka(&config()),
         history: None,
     }
 }

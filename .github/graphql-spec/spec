@@ -14,6 +14,8 @@ type EventStreamStatus {
   brokerReachable: Boolean!
   "End of the topic at the last successful watermark read."
   endOffset: String
+  "The tail of the IAM topic, which ends the streams whose access was revoked."
+  iamEvents: IamEventsStatus!
   "Events between the position and the end of the topic."
   lag: String
   "Id of the last event read from the topic; null before the first read."
@@ -40,6 +42,24 @@ type EventStreamStatus {
 type EventType {
   "Name of the event type."
   name: String!
+}
+
+"The status of the IAM tail; it names no user, session or record content."
+type IamEventsStatus {
+  "Streams ended by a revocation, those a remembered revocation ended at registration included."
+  closedStreams: String!
+  "End of the IAM topic at the last successful watermark read."
+  endOffset: String
+  "Records between the position and the end of the IAM topic; it may overstate the records left to read."
+  lag: String
+  "The next offset the tail reads; null before its first lookup."
+  position: String
+  "Why the tail is not plainly running, a fixed text; null when it runs."
+  reason: String
+  "Records of the IAM topic skipped as invalid."
+  rejectedRecords: String!
+  "Where the tail stands: disabled, starting, running or down."
+  state: String!
 }
 
 "A scalar that can represent any JSON value."

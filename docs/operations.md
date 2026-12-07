@@ -419,6 +419,8 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_iam_close_duration_seconds` | histogram | `le` | time from the read of an IAM record to the return of the closing call for it, with the buckets of the fan-out histogram |
 | `notification_iam_events_restarts_total` | counter | none | restarts of the IAM task after a panic |
 | `notification_iam_identity_headers_invalid_total` | counter | `header` (`subject`, `subject_kind`, `session`, `policy_version`) | identity headers that were present but not valid |
+| `notification_iam_recent_closures_evicted_total` | counter | none | marks of recent IAM closures that the hub evicted into its floor because 1 024 targets were remembered |
+| `notification_iam_registrations_revoked_total` | counter | none | streams that a remembered IAM closure ended when they registered; `notification_iam_streams_closed_total` does not count them, so the closures of a node are the sum of both |
 | `notification_tail_lag_offsets` | gauge | none | offsets between the position of the tail and the end of the topic at its last watermark read; absent before the first read |
 | `notification_tail_lag_seconds` | gauge | none | seconds since the tail was last at the end of the topic, read when the route is scraped; a tail that hangs makes it grow, and readiness fails when it passes `EVENT_TAIL_STALE_AFTER` |
 | `notification_event_stream_ready` | gauge | none | 1 while the node is started and its tail is fresh, the rule of the readiness probe |

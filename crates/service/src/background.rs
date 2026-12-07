@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 
 use crate::history::HistoryBackground;
+use crate::iam::IamBackground;
 
 /// How long the shutdown of a node waits for the streams to end after the hub was closed (FR-27).
 pub const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -41,6 +42,9 @@ pub struct Background {
     /// The consumer of the notification history, supervised apart from the tail;
     /// `None` while the history is disabled.
     pub history: Option<HistoryBackground>,
+    /// The IAM tail, supervised apart from the tail and from the history; `None` while
+    /// `IAM_EVENTS_ENABLED` is `false`. It is stopped before the hub is closed.
+    pub iam: Option<IamBackground>,
 }
 
 impl Background {
@@ -58,9 +62,13 @@ impl Background {
         let history = self
             .history
             .map_or_else(JoinSet::new, |history| history.spawn(&stopping_history));
+        let iam = self
+            .iam
+            .map_or_else(JoinSet::new, |iam| iam.spawn(&stopping_history));
         Running {
             stop,
             tasks,
+            iam,
             history,
             hub: self.hub,
         }
@@ -109,6 +117,9 @@ type Ended = (&'static str, Result<(), JoinError>);
 pub struct Running {
     stop: watch::Sender<bool>,
     tasks: JoinSet<Ended>,
+    /// The supervisor of the IAM task. Its end never stops the node; the shutdown joins it before
+    /// the hub is closed.
+    iam: JoinSet<()>,
     /// The supervisors of the history. Their end never stops the node: only `tasks` are watched.
     history: JoinSet<()>,
     hub: Arc<Hub>,
@@ -127,7 +138,8 @@ impl Running {
         cause
     }
 
-    /// The shutdown up to the HTTP drain: the loop (a round in flight is cut), the hub (every
+    /// The shutdown up to the HTTP drain: the loop (a round in flight is cut), the IAM task (cut
+    /// the same way, so that no closure is applied while the hub closes), the hub (every
     /// stream ends after its queued frames and new subscriptions are refused), then the streams,
     /// for at most [`STREAM_DRAIN_TIMEOUT`], and last the history, for at most
     /// [`HISTORY_JOIN_TIMEOUT`], after which what still runs is aborted. The history is joined
@@ -135,6 +147,7 @@ impl Running {
     pub async fn shutdown(mut self) {
         self.stop.send_replace(true);
         while self.tasks.join_next().await.is_some() {}
+        while self.iam.join_next().await.is_some() {}
         self.hub.close();
         drop(tokio::time::timeout(STREAM_DRAIN_TIMEOUT, self.hub.drained()).await);
         let history = async { while self.history.join_next().await.is_some() {} };

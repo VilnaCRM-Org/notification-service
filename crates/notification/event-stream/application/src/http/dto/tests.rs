@@ -14,15 +14,17 @@ use event_stream_domain::{Cursor, EventType, InvalidEvent, Scope, Sequence};
 use super::{
     CONNECTION_TEXT, CURSOR_HEADER_TEXT, CURSOR_PARAMETER_TEXT, CURSOR_PATTERN, Command,
     CursorFault, CursorHeader, EXAMPLE_CURSOR, EXAMPLE_EVENT, EXAMPLE_TYPE,
-    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, KEY_TEXT, ListEventTypesParams,
-    NAME_PATTERN, NOTIFICATION_CURSOR_PATTERN, NOTIFICATION_CURSOR_TEXT, PROJECT_ID_TEXT,
-    STREAM_TYPES, SseFrame, StreamParams, TypesError, UPGRADE_TEXT, USER_ID_TEXT, VERSION_TEXT,
-    WS_TYPES, WsParams, parse_cursor, parse_names, parse_notification_cursor, parse_scope,
-    parse_types, read_cursor, types_problem,
+    EventStreamStatusResponse, EventTypeResponse, HandshakeHeaders, IamEventsStatusResponse,
+    KEY_TEXT, ListEventTypesParams, NAME_PATTERN, NOTIFICATION_CURSOR_PATTERN,
+    NOTIFICATION_CURSOR_TEXT, PROJECT_ID_TEXT, STREAM_TYPES, SseFrame, StreamParams, TypesError,
+    UPGRADE_TEXT, USER_ID_TEXT, VERSION_TEXT, WS_TYPES, WsParams, parse_cursor, parse_names,
+    parse_notification_cursor, parse_scope, parse_types, read_cursor, types_problem,
 };
 use crate::http::subscription::Subscription;
+use crate::iam_tail::{IamReason, IamState};
 use crate::query::EventTypeView;
-use crate::status::{NodeState, NodeStatus, StartReason};
+use crate::status::{IamStatus, NodeState, NodeStatus, StartReason};
+use crate::tail::TopicFault;
 
 const fn params(page: i32, items_per_page: i32) -> ListEventTypesParams {
     ListEventTypesParams {
@@ -122,6 +124,22 @@ fn unknown_status() -> NodeStatus {
         rejected_records: 0,
         retention_losses: 0,
         replay_capped: 0,
+        iam: disabled_iam(),
+        recent_closures_evicted: 0,
+        registrations_revoked: 0,
+    }
+}
+
+/// The status of a node whose IAM tail is off.
+fn disabled_iam() -> IamStatus {
+    IamStatus {
+        state: None,
+        reason: None,
+        position: None,
+        end_offset: None,
+        lag: None,
+        rejected_records: 0,
+        closed_streams: 0,
     }
 }
 
@@ -139,6 +157,17 @@ fn known_status() -> NodeStatus {
         rejected_records: 3,
         retention_losses: 2,
         replay_capped: 9,
+        iam: IamStatus {
+            state: Some(IamState::Down),
+            reason: Some(IamReason::Fault(TopicFault::Missing)),
+            position: Some(Cursor::new(u64::MAX)),
+            end_offset: Some(Cursor::new(12)),
+            lag: Some(7),
+            rejected_records: 4,
+            closed_streams: 11,
+        },
+        recent_closures_evicted: 5,
+        registrations_revoked: 6,
     }
 }
 
@@ -160,7 +189,16 @@ fn a_known_status_serializes_every_field_with_its_wire_type() {
             "subscribers": 7,
             "rejectedRecords": "3",
             "retentionLosses": "2",
-            "replayCapped": "9"
+            "replayCapped": "9",
+            "iamEvents": {
+                "state": "down",
+                "reason": "the topic does not exist",
+                "position": "18446744073709551615",
+                "endOffset": "12",
+                "lag": "7",
+                "rejectedRecords": "4",
+                "closedStreams": "11"
+            }
         })
     );
 }
@@ -183,7 +221,16 @@ fn an_unknown_position_serializes_to_nulls_and_zero_counters() {
             "subscribers": 0,
             "rejectedRecords": "0",
             "retentionLosses": "0",
-            "replayCapped": "0"
+            "replayCapped": "0",
+            "iamEvents": {
+                "state": "disabled",
+                "reason": null,
+                "position": null,
+                "endOffset": null,
+                "lag": null,
+                "rejectedRecords": "0",
+                "closedStreams": "0"
+            }
         })
     );
 }
@@ -202,6 +249,40 @@ fn each_state_has_its_wire_name(#[case] state: NodeState, #[case] expected: &str
 }
 
 #[rstest]
+#[case::disabled(None, "disabled")]
+#[case::starting(Some(IamState::Starting), "starting")]
+#[case::running(Some(IamState::Running), "running")]
+#[case::down(Some(IamState::Down), "down")]
+fn each_state_of_the_iam_tail_has_its_wire_name(
+    #[case] state: Option<IamState>,
+    #[case] expected: &str,
+) {
+    let response = IamEventsStatusResponse::from(IamStatus {
+        state,
+        ..disabled_iam()
+    });
+
+    assert_eq!(response.state, expected);
+}
+
+#[rstest]
+#[case::starting(IamReason::Starting, "the IAM tail is starting")]
+#[case::unreachable(IamReason::Fault(TopicFault::Unreachable), "the topic is unreachable")]
+#[case::partitions(
+    IamReason::Fault(TopicFault::Partitions(2)),
+    "the topic must have exactly one partition, it has 2"
+)]
+#[case::failed(IamReason::Failed, "the IAM tail failed")]
+fn the_reason_of_the_iam_tail_is_its_fixed_text(#[case] reason: IamReason, #[case] text: &str) {
+    let response = IamEventsStatusResponse::from(IamStatus {
+        reason: Some(reason),
+        ..disabled_iam()
+    });
+
+    assert_eq!(response.reason.as_deref(), Some(text));
+}
+
+#[rstest]
 #[case::unreachable(StartReason::BrokerUnreachable, "broker-unreachable")]
 #[case::missing(StartReason::TopicNotFound, "topic-not-found")]
 #[case::partitions(StartReason::PartitionCount, "partition-count")]
@@ -216,7 +297,7 @@ fn each_reason_has_its_wire_name(#[case] reason: StartReason, #[case] expected: 
 }
 
 #[test]
-fn the_status_schema_is_named_and_requires_the_twelve_fields() {
+fn the_status_schema_is_named_and_requires_the_thirteen_fields() {
     let schema: Value = serde_json::to_value(EventStreamStatusResponse::schema()).unwrap();
 
     assert_eq!(EventStreamStatusResponse::name(), "EventStreamStatus");
@@ -228,6 +309,7 @@ fn the_status_schema_is_named_and_requires_the_twelve_fields() {
         [
             "brokerReachable",
             "endOffset",
+            "iamEvents",
             "lag",
             "position",
             "reason",
@@ -254,7 +336,8 @@ fn the_status_schema_is_named_and_requires_the_twelve_fields() {
             "subscribers",
             "rejectedRecords",
             "retentionLosses",
-            "replayCapped"
+            "replayCapped",
+            "iamEvents"
         ])
     );
     for name in [
@@ -269,6 +352,37 @@ fn the_status_schema_is_named_and_requires_the_twelve_fields() {
             properties[name]["type"],
             json!(["string", "null"]),
             "{name} stays nullable"
+        );
+    }
+    for (name, property) in properties {
+        let description = property["description"].as_str().unwrap_or_default();
+        assert!(!description.is_empty(), "{name} has no description");
+    }
+}
+
+#[test]
+fn the_iam_status_schema_is_named_and_requires_its_seven_fields() {
+    let schema: Value = serde_json::to_value(IamEventsStatusResponse::schema()).unwrap();
+
+    assert_eq!(IamEventsStatusResponse::name(), "IamEventsStatus");
+    assert_eq!(
+        schema["required"],
+        json!([
+            "state",
+            "reason",
+            "position",
+            "endOffset",
+            "lag",
+            "rejectedRecords",
+            "closedStreams"
+        ])
+    );
+    let properties = schema["properties"].as_object().unwrap();
+    for name in ["reason", "position", "endOffset", "lag"] {
+        assert_eq!(
+            properties[name]["type"],
+            json!(["string", "null"]),
+            "{name}"
         );
     }
     for (name, property) in properties {
