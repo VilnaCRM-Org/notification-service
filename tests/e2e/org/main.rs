@@ -26,6 +26,10 @@ mod contract;
 #[cfg(test)]
 mod gateway_seed;
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the runner uses the filter and the check; the report (story 3.3b) and the unit tests of org_harness use the rest"
+)]
 mod pending;
 #[cfg(test)]
 mod pins;
@@ -107,6 +111,10 @@ const SERVICE_LIMIT: Duration = Duration::from_secs(15);
 )]
 fn lookup(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn arguments() -> Vec<String> {
+    std::env::args().collect()
 }
 
 fn root() -> PathBuf {
@@ -355,6 +363,22 @@ async fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
+    if let Err(errors) = pending::check_directory(&org) {
+        for error in errors {
+            report(&format!("harness: pending check: {error}"));
+        }
+        return ExitCode::FAILURE;
+    }
+    // The filter is the only selection: cucumber's own `--tags` and `--name` would replace it.
+    let expression = match pending::refuse_overrides(arguments(), lookup)
+        .and_then(|()| pending::expression(lookup))
+    {
+        Ok(expression) => expression,
+        Err(error) => {
+            report(&error);
+            return ExitCode::FAILURE;
+        }
+    };
     let suite = match start().await {
         Ok(suite) => Arc::new(suite),
         Err(error) => {
@@ -380,6 +404,9 @@ async fn main() -> ExitCode {
     );
     let writer = OrgWorld::cucumber()
         .max_concurrent_scenarios(1)
+        // The command line is not parsed (`refuse_overrides` ran above): `--tags` and `--name` would replace the
+        // filter below, and a pending scenario would start.
+        .with_default_cli()
         // Every skipped step fails the run, also in a scenario, rule or feature tagged `@allow.skipped`, as in the
         // in-process runner (FR55).
         .fail_on_skipped_with(|_feature, _rule, _scenario| true)
@@ -397,7 +424,12 @@ async fn main() -> ExitCode {
                 }
             })
         })
-        .run(concat!(env!("CARGO_MANIFEST_DIR"), "/org/features"))
+        // A pending scenario and a scenario outside `ORG_E2E_TAGS` are dropped here, before they start, so
+        // `fail_on_skipped_with` never sees them (story 3.3a).
+        .filter_run(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/org/features"),
+            pending::filter(expression),
+        )
         .await;
     suite.close().await;
     if writer.execution_has_failed() {

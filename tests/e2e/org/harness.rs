@@ -42,6 +42,9 @@ mod gateway_seed_tests;
 #[cfg(test)]
 mod pending;
 #[cfg(test)]
+#[path = "pending/tests.rs"]
+mod pending_tests;
+#[cfg(test)]
 mod pins;
 #[cfg(test)]
 #[path = "pins/tests.rs"]

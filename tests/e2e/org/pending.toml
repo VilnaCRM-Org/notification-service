@@ -1,0 +1,88 @@
+# The register of what the org suite waits on in other repositories (story 3.3a, D11 and D20 of ADR 0033).
+#
+# A scenario or step group that waits on an entry carries the tags `@pending @dep_<id>` (the id with `-` written
+# `_`), and the runner never starts it. `blocks` names the scenarios (`S<n>` with an optional letter for a leg) or,
+# as `part:<name>`, a part of the suite that is not a scenario. `number` is 0 for an entry of `kind = "external"`
+# that nobody has filed yet (the plan files nothing, C1). `proposal` is the anchor of the proposed issue text in
+# `specs/25-org-e2e-suite/cross-repo-dependencies.md`.
+
+[XR-1]
+kind = "external"
+repository = "VilnaCRM-Org/user-service"
+number = 0
+title = "feat: GHCR image or build recipe and a no-mail confirmed-user token seam for the org-wide e2e suite"
+blocks = ["S2"]
+flip = "remove @pending @dep_XR_1 (and @dep_XR_3) from the real-producer leg of scenario 2 and run make e2e-org with COMPOSE_PROFILES=real-producers"
+proposal = "cross-repo-dependencies.md#xr-1"
+
+[XR-2]
+kind = "external"
+repository = "VilnaCRM-Org/api-gateway-service"
+number = 0
+title = "feat: owner check of userId and projectId on subscription routes and notification-service route file"
+blocks = ["S2b"]
+flip = "remove @pending @dep_XR_2 from S2b and switch the route fixture to the production file"
+proposal = "cross-repo-dependencies.md#xr-2"
+
+[XR-3]
+kind = "external"
+repository = "VilnaCRM-Org/user-service"
+number = 0
+title = "docs: one signing key pair shared by user-service and the gateway in a compose project"
+blocks = ["S2"]
+flip = "remove @dep_XR_3 together with XR-1"
+proposal = "cross-repo-dependencies.md#xr-3"
+
+[XR-4]
+kind = "issue"
+repository = "VilnaCRM-Org/core-service"
+number = 396
+title = "feat: Kafka publisher and crm.customer.created with an owner, stable id and retries (core-service#396 and #397)"
+blocks = ["S4"]
+flip = "remove @pending @dep_XR_4 from scenario 4"
+proposal = "cross-repo-dependencies.md#xr-4"
+
+[XR-5]
+kind = "external"
+repository = "VilnaCRM-Org/api-gateway-service"
+number = 0
+title = "ci: publish a signed gateway image to GHCR with a digest"
+blocks = ["part:gateway-image-pin"]
+flip = "change the images.lock entry from source to image@sha256 and run the pin check"
+proposal = "cross-repo-dependencies.md#xr-5"
+
+[XR-6]
+kind = "issue"
+repository = "VilnaCRM-Org/crm-infrastructure"
+number = 61
+title = "fix: allow the gateway origin in connect-src and expose a headless page check"
+blocks = ["S8"]
+flip = "remove @pending @dep_XR_6 from the CSP scenario of scenario 8"
+proposal = "cross-repo-dependencies.md#xr-6"
+
+[XR-7]
+kind = "external"
+repository = "VilnaCRM-Org/user-service"
+number = 0
+title = "feat: a runnable conformance producer (every producer repository)"
+blocks = ["part:stand-in-producer"]
+flip = "replace the stand-in in the real-producers profile and drop the label"
+proposal = "cross-repo-dependencies.md#xr-7"
+
+[XR-8]
+kind = "external"
+repository = "VilnaCRM-Org/user-service"
+number = 0
+title = "docs: one rule for the envelope id, name-based UUID v5 or version 7 (user-service and the producer contract)"
+blocks = ["part:envelope-id-rule"]
+flip = "the contract and user-service name one rule; the preflight of the real leg checks it and the drift entry is removed from docs/org-e2e.md"
+proposal = "cross-repo-dependencies.md#xr-8"
+
+[PR-57]
+kind = "pull_request"
+repository = "VilnaCRM-Org/notification-service"
+number = 57
+title = "feat: close a revoked user's streams on the IAM session-revocation event (issue #24)"
+blocks = ["S6"]
+flip = "remove the tags when notification-service#24 is on main"
+proposal = "none: a pull request of this repository"
