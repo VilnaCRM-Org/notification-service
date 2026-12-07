@@ -122,7 +122,7 @@ fn router() -> Router {
 async fn completed(path: &str, request_id: &'static str) -> Vec<Entry> {
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
-    let guard = tracing::subscriber::set_default(subscriber);
+    let guard = test_support::log::install_subscriber(subscriber);
     let mut request = Request::get(path).body(Body::empty()).unwrap();
     request
         .headers_mut()
@@ -172,7 +172,7 @@ async fn logs_one_access_line_for_an_unmatched_path() {
 #[tokio::test]
 async fn records_no_request_id_when_the_request_has_none() {
     let capture = Capture::default();
-    let guard = tracing::subscriber::set_default(Registry::default().with(capture.clone()));
+    let guard = test_support::log::install_subscriber(Registry::default().with(capture.clone()));
     let request = Request::get("/items/1").body(Body::empty()).unwrap();
     let _response = Router::new()
         .route("/items/{id}", get(|| std::future::ready("item")))
@@ -202,7 +202,7 @@ async fn records_no_request_id_when_the_request_has_none() {
 #[test]
 fn caps_a_huge_latency_at_the_largest_millisecond_count() {
     let capture = Capture::default();
-    let guard = tracing::subscriber::set_default(Registry::default().with(capture.clone()));
+    let guard = test_support::log::install_subscriber(Registry::default().with(capture.clone()));
 
     on_response(&Response::new(()), Duration::MAX, &Span::none());
     drop(guard);
@@ -240,7 +240,9 @@ mod exported {
             .with_tracer(tracer)
             .with_filter(filter_fn(is_exported));
         let subscriber = tracing_subscriber::registry().with(layer);
-        tracing::subscriber::with_default(subscriber, || drop(make_span(request)));
+        let guard = test_support::log::install_subscriber(subscriber);
+        drop(make_span(request));
+        drop(guard);
         tracing.flush().unwrap();
         let mut spans = exporter.get_finished_spans().unwrap();
         assert_eq!(spans.len(), 1);
