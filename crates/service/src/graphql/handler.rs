@@ -101,7 +101,7 @@ const POST_OK_TEXT: &str = "The execution result as `application/json`, operatio
     then one `next` block per execution result, each subscription result with the event id; \
     `complete` follows a single result only. A subscription stream stays open, writes the \
     comment whenever `STREAM_KEEP_ALIVE` passes without a block, and ends without `complete` \
-    when the node shuts down or a replay cannot read Kafka. The schema of the event stream \
+    when the node shuts down, a replay cannot read Kafka or IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them). The schema of the event stream \
     describes one event.";
 
 /// The description of the 200 answer of `GET /api/graphql`.

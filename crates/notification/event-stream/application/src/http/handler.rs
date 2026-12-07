@@ -77,8 +77,8 @@ pub(crate) const MAX_CHUNK_BYTES: usize = 32_768;
 const STREAM_OPENED: &str = "The event stream: one frame per event of the listed types, in \
     strictly increasing id order with gaps, and the comment line `:` followed by an empty line \
     when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The \
-    response stays open; it ends without a final frame when the node shuts down or a replay \
-    below the memory window cannot read Kafka, and the client then reconnects with its last id.";
+    response stays open; it ends without a final frame when the node shuts down, when a replay \
+    below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.";
 
 /// The description of the 400 problem of the SSE route.
 const STREAM_BAD_REQUEST: &str = "The query string cannot be read (`types` missing, or a \
@@ -126,7 +126,7 @@ const WS_UPGRADED: &str = r#"Switching Protocols: the connection is a WebSocket.
 
 `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 
-An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
+The connection closes with the close code 1008 when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them); the client then reconnects with a fresh token. An invalid command is answered with one error frame `{"error":"<reason>"}` and changes nothing, for example `{"error":"invalid command"}`. The server sends a ping every `STREAM_KEEP_ALIVE`; a frame larger than 32 768 bytes ends the connection.
 
 **Catch-up.** With `notificationCursor` the frames of the missed notifications come first, each event object with its `cursor`, then one text frame `{"catchUp":{"status":"live","retentionGap":false,"cursor":"..."}}`; `{"catchUp":{"status":"behind","cursor":"..."}}` says that the history is behind and the connection goes on live without cursors; `{"catchUp":{"status":"reset"}}` says that the cursor is unknown and is followed by the close code 1000. A store that cannot be read closes with 1011. The `cursor` of the live frames stops with the first command, and after a command the signal cursor belongs to the opening view: a client whose view changed lists from scratch.
 
