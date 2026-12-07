@@ -1,0 +1,869 @@
+//! Tests of `scripts/e2e-org.sh` (story 3.1) with a fake `docker`, `git` and `cargo` on the command line of the
+//! script. Only the target `org_harness` includes this file.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const LOCK_COMMIT: &str = "834205141fd91bdaffbca08249cbf7bd361e2a0b";
+const LOCK_SHORT: &str = "834205141fd9";
+const REMOTE_COMMIT: &str = "1111111111111111111111111111111111111111";
+
+const DOCKER: &str = r#"#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  *" up --detach"*)
+    echo "env RUN=$ORG_E2E_RUN_DIR PW=$ORG_E2E_KAFKA_PASSWORD SVC=$ORG_E2E_SERVICE_IMAGE GW=$ORG_E2E_GATEWAY_IMAGE UID=$HOST_UID GID=$HOST_GID" >> "$FAKE_LOG"
+    [ -z "${FAKE_UP_FAIL:-}" ] || exit 1 ;;
+  *" config --quiet"*)
+    echo "env RUN=$ORG_E2E_RUN_DIR PW=$ORG_E2E_KAFKA_PASSWORD UID=$HOST_UID GID=$HOST_GID" >> "$FAKE_LOG" ;;
+  *"ps --status paused"*) printf '%s' "${FAKE_PAUSED:-}" ;;
+  *"ps --all --format"*)
+    if [ -f "$(dirname "$0")/ps.next" ]; then cat "$(dirname "$0")/ps.next"; rm "$(dirname "$0")/ps.next"; else printf '%s\n' "${FAKE_PS:-kafka-tls|running|healthy|0}"; fi ;;
+  *"ps --all --services"*) printf 'svc-a\n' ;;
+  *" logs "*) echo "token eyJhbGciOi.eyJzdWIiOi.c2ln and password $ORG_E2E_KAFKA_PASSWORD" ;;
+  "image inspect --format"*) echo sha256:abc123 ;;
+  "image inspect"*) exit "${FAKE_INSPECT:-0}" ;;
+esac
+exit 0
+"#;
+
+const GIT: &str = r#"#!/usr/bin/env bash
+echo "git $*" >> "$FAKE_LOG"
+case "$1" in
+  ls-remote) [ -z "${FAKE_LSREMOTE_FAIL:-}" ] || exit 1; printf '%s\trefs/heads/main\n' "${FAKE_LSREMOTE:-}" ;;
+  diff) [ -z "${FAKE_DIFF_FAIL:-}" ] || exit 1; printf '%s\n' "${FAKE_DIFF:-}" ;;
+  rev-parse) echo abcdef123456 ;;
+esac
+exit 0
+"#;
+
+const CARGO: &str = r#"#!/usr/bin/env bash
+echo "cargo $*" >> "$FAKE_LOG"
+exit "${FAKE_CARGO:-0}"
+"#;
+
+struct Fixture {
+    dir: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "entry-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(dir.join("bin")).expect("a directory");
+        let fixture = Self { dir };
+        fixture.tool("docker", DOCKER);
+        fixture.tool("git", GIT);
+        fixture.tool("cargo", CARGO);
+        fixture
+    }
+
+    fn tool(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.dir.join("bin").join(name);
+        fs::write(&path, text).expect("a fake tool");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+        path
+    }
+
+    fn base(&self) -> PathBuf {
+        self.dir.join("target/e2e-org")
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.dir.join("calls")).unwrap_or_default()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("bash");
+        command
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-org.sh"))
+            .args(args)
+            .env("DOCKER", self.dir.join("bin/docker"))
+            .env("GIT", self.dir.join("bin/git"))
+            .env("CARGO", self.dir.join("bin/cargo"))
+            .env("ORG_E2E_BASE", self.base())
+            .env("FAKE_LOG", self.dir.join("calls"));
+        for name in [
+            "ORG_E2E_RUN_DIR",
+            "ORG_E2E_KAFKA_PASSWORD",
+            "ORG_E2E_PREBUILT",
+            "ORG_E2E_KEEP",
+            "ORG_E2E_PROJECT",
+            "ORG_E2E_GATEWAY_COMMIT",
+            "ORG_E2E_BUILD_ARGS",
+            "ORG_E2E_GATEWAY_CONTEXT",
+            "HOST_UID",
+            "HOST_GID",
+            "CI",
+        ] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("the script runs")
+    }
+
+    fn runs(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.base().join("run")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn id(flag: &str) -> String {
+    let output = Command::new("id").arg(flag).output().expect("id runs");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn an_unknown_subcommand_and_a_missing_one_print_the_usage_and_exit_two() {
+    let fixture = Fixture::new();
+    for args in [
+        &["nonsense"][..],
+        &[],
+        &["up", "extra"],
+        &["guard", "schedule"],
+    ] {
+        let output = fixture.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&output).contains("usage:"), "{args:?}");
+    }
+}
+
+#[test]
+fn up_makes_the_run_directory_the_credentials_and_the_directories_of_the_containers() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["up"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let runs = fixture.runs();
+    assert_eq!(runs.len(), 1);
+    let dir = fixture.base().join("run").join(&runs[0]);
+    assert!(runs[0].contains('-'), "{}", runs[0]);
+    assert_eq!(
+        fs::read_to_string(fixture.base().join("current"))
+            .expect("current")
+            .trim(),
+        dir.to_str().expect("text")
+    );
+    for entry in ["kafka-tls", "endpoints"] {
+        assert!(dir.join(entry).is_dir(), "{entry}");
+    }
+    for file in [
+        "jwt-private.pem",
+        "jwt-public-keys.pem",
+        "kafka-password",
+        "principals.env",
+    ] {
+        assert!(dir.join(file).is_file(), "{file}");
+    }
+}
+
+#[test]
+fn up_builds_both_images_and_starts_the_project_with_the_variables_of_the_run() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["up"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        log.contains("build --target prod --tag notification-org-e2e:"),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "build --target prod --tag org-gateway:{LOCK_SHORT}"
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "compose -p notification-org-e2e -f compose.base.yml -f compose.kafka.yml -f compose.service.yml -f compose.iam.yml up --detach"
+        ),
+        "{log}"
+    );
+    let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+    let password = fs::read_to_string(dir.join("kafka-password")).expect("a password");
+    let env_line = log
+        .lines()
+        .find(|line| line.starts_with("env RUN="))
+        .expect("the environment of up");
+    assert!(
+        env_line.contains(&format!("RUN={}", dir.display())),
+        "{env_line}"
+    );
+    assert!(
+        env_line.contains(&format!("PW={}", password.trim())),
+        "{env_line}"
+    );
+    assert!(
+        env_line.contains(" SVC=notification-org-e2e:"),
+        "{env_line}"
+    );
+    assert!(
+        env_line.contains(&format!(" GW=org-gateway:{LOCK_SHORT} ")),
+        "{env_line}"
+    );
+    assert!(log.contains("exec -T iam-control /app/service iam-bootstrap --admin-service org-admin --iam-host iam.org.test"), "{log}");
+    let printed = stdout(&output);
+    assert!(
+        printed.contains(&format!("pins: gateway {LOCK_COMMIT}")),
+        "{printed}"
+    );
+    assert_eq!(printed.matches("sha256:abc123").count(), 2, "{printed}");
+}
+
+#[test]
+fn up_and_check_and_down_export_the_user_of_the_containers() {
+    let fixture = Fixture::new();
+    let (uid, gid) = (id("-u"), id("-g"));
+    let output = fixture.run(&["up"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let up = fixture
+        .log()
+        .lines()
+        .find(|line| line.starts_with("env RUN="))
+        .expect("up")
+        .to_owned();
+    assert!(up.ends_with(&format!("UID={uid} GID={gid}")), "{up}");
+    let output = fixture.run(&["check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let config = fixture
+        .log()
+        .lines()
+        .rfind(|line| line.starts_with("env RUN="))
+        .expect("config")
+        .to_owned();
+    assert!(
+        config.ends_with(&format!("UID={uid} GID={gid}")),
+        "{config}"
+    );
+    // A caller's own values win: a runner whose uid is 1001.
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("HOST_UID", "1001")
+        .env("HOST_GID", "121")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        fixture.log().contains("UID=1001 GID=121"),
+        "{}",
+        fixture.log()
+    );
+}
+
+#[test]
+fn a_second_up_makes_a_new_directory_and_keeps_the_last_three() {
+    let fixture = Fixture::new();
+    let run = fixture.base().join("run");
+    for old in [
+        "20200101T000000Z-1",
+        "20200102T000000Z-1",
+        "20200103T000000Z-1",
+        "20200104T000000Z-1",
+    ] {
+        fs::create_dir_all(run.join(old)).expect("an old run");
+    }
+    assert!(fixture.run(&["up"]).status.success());
+    let first = fixture.runs();
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert_eq!(first[..2], ["20200103T000000Z-1", "20200104T000000Z-1"]);
+    assert!(fixture.run(&["up"]).status.success());
+    let second = fixture.runs();
+    assert_eq!(second.len(), 3, "{second:?}");
+    assert_eq!(second[0], "20200104T000000Z-1");
+    assert!(!second.contains(&"20200103T000000Z-1".to_owned()));
+}
+
+#[test]
+fn a_run_directory_that_cannot_be_removed_is_a_warning_and_not_a_failure() {
+    let fixture = Fixture::new();
+    let run = fixture.base().join("run");
+    for old in [
+        "20200101T000000Z-1",
+        "20200102T000000Z-1",
+        "20200103T000000Z-1",
+        "20200104T000000Z-1",
+    ] {
+        fs::create_dir_all(run.join(old)).expect("an old run");
+    }
+    fixture.tool("rm", "#!/usr/bin/env bash\nexit 1\n");
+    let path = format!(
+        "{}:{}",
+        fixture.dir.join("bin").display(),
+        "/usr/local/bin:/usr/bin:/bin"
+    );
+    let output = fixture
+        .command(&["up"])
+        .env("PATH", path)
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("warning: could not remove"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fixture.runs().len(), 5);
+}
+
+#[test]
+fn a_prebuilt_image_that_is_not_loaded_fails_with_the_harness_and_the_image_name() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("FAKE_INSPECT", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(
+        text.contains("harness") && text.contains("notification-org-e2e:"),
+        "{text}"
+    );
+    assert!(!fixture.log().contains("up --detach"), "nothing started");
+    assert!(!fixture.log().contains(" build "), "nothing built");
+}
+
+#[test]
+fn prebuilt_images_that_are_loaded_are_not_built() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fixture.log().contains(" build "), "{}", fixture.log());
+    assert!(fixture.log().contains("up --detach"));
+}
+
+const UNREADY: [(&str, &str, &str); 7] = [
+    ("kafka-tls", "running|unhealthy|0", "kafka"),
+    ("kafka-init", "exited||1", "kafka"),
+    (
+        "notification-service",
+        "running|starting|0",
+        "notification-service",
+    ),
+    ("iam-gateway", "running|unhealthy|0", "gateway"),
+    ("iam-control", "restarting||0", "iam"),
+    ("valkey-2", "running|unhealthy|0", "valkey"),
+    ("surprise", "running|unhealthy|0", "harness"),
+];
+
+fn ps_with(service: &str, state: &str) -> String {
+    format!("kafka-tls|running|healthy|0\niam-migrate|exited||0\n{service}|{state}")
+}
+
+#[test]
+fn a_service_that_does_not_come_up_is_named_by_its_component() {
+    for (service, state, component) in UNREADY {
+        let fixture = Fixture::new();
+        let output = fixture
+            .command(&["up"])
+            .env("FAKE_UP_FAIL", "1")
+            .env("FAKE_PS", ps_with(service, state))
+            .output()
+            .expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{service}");
+        assert!(
+            stderr(&output).contains(&format!("e2e-org: {component}: {service} is")),
+            "{service}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_service_that_is_still_not_ready_at_the_deadline_is_named_by_its_component() {
+    for (service, state, component) in UNREADY {
+        if state.starts_with("exited") {
+            continue;
+        }
+        let fixture = Fixture::new();
+        let output = fixture
+            .command(&["up"])
+            .env("ORG_E2E_WAIT", "1")
+            .env("ORG_E2E_POLL", "0.2")
+            .env("FAKE_PS", ps_with(service, state))
+            .output()
+            .expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{service}");
+        assert!(
+            stderr(&output).contains(&format!("e2e-org: {component}: {service} is")),
+            "{service}: {}",
+            stderr(&output)
+        );
+        assert!(
+            !fixture.log().contains("iam-bootstrap"),
+            "nothing runs after the wait failed"
+        );
+    }
+}
+
+#[test]
+fn a_job_that_failed_ends_the_wait_at_once() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_WAIT", "300")
+        .env("FAKE_PS", ps_with("kafka-init", "exited||2"))
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("e2e-org: kafka: kafka-init is exited (exit code 2)"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_service_that_becomes_ready_before_the_deadline_lets_the_start_finish() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.dir.join("bin/ps.next"),
+        format!("{}\n", ps_with("iam-control", "running|starting|0")),
+    )
+    .expect("a first answer");
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_POLL", "0.1")
+        .env("ORG_E2E_WAIT", "30")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(fixture.log().contains("iam-bootstrap"));
+}
+
+#[test]
+fn a_failed_start_with_no_state_names_the_harness() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("FAKE_UP_FAIL", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("e2e-org: harness:"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn down_unpauses_a_paused_service_before_it_removes_the_project_and_runs_twice() {
+    let fixture = Fixture::new();
+    for _ in 0..2 {
+        let output = fixture
+            .command(&["down"])
+            .env("FAKE_PAUSED", "kafka-tls\n")
+            .output()
+            .expect("runs");
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let log = fixture.log();
+    let unpause = log.find("unpause kafka-tls").expect("an unpause");
+    let down = log.find("down --volumes --remove-orphans").expect("a down");
+    assert!(unpause < down, "{log}");
+    assert_eq!(log.matches("down --volumes --remove-orphans").count(), 2);
+}
+
+#[test]
+fn down_without_a_run_still_parses_the_compose_files() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["down"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(fixture.log().contains("down --volumes --remove-orphans"));
+}
+
+#[test]
+fn run_starts_the_runner_and_removes_the_project_on_success() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        log.contains("cargo test --locked -p e2e-tests --features org --test e2e_org"),
+        "{log}"
+    );
+    assert!(log.contains("down --volumes --remove-orphans"), "{log}");
+    assert!(
+        !fixture
+            .base()
+            .join("run")
+            .join(&fixture.runs()[0])
+            .join("logs")
+            .exists()
+    );
+}
+
+#[test]
+fn run_saves_redacted_logs_after_a_failure_and_removes_the_project() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_CARGO", "3")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(3));
+    let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+    let saved = fs::read_to_string(dir.join("logs/svc-a.log")).expect("a saved log");
+    let password = fs::read_to_string(dir.join("kafka-password")).expect("a password");
+    assert!(
+        saved.contains("[redacted-token]") && saved.contains("[redacted-password]"),
+        "{saved}"
+    );
+    assert!(
+        !saved.contains("eyJ") && !saved.contains(password.trim()),
+        "{saved}"
+    );
+    assert!(fixture.log().contains("down --volumes --remove-orphans"));
+}
+
+#[test]
+fn run_keeps_the_project_when_asked() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_KEEP", "1")
+        .env("FAKE_CARGO", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !fixture.log().contains("down --volumes"),
+        "{}",
+        fixture.log()
+    );
+}
+
+#[test]
+fn run_removes_the_project_when_the_start_fails() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_UP_FAIL", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    let log = fixture.log();
+    assert!(log.contains("down --volumes --remove-orphans"), "{log}");
+    assert!(!log.contains("cargo test"), "{log}");
+}
+
+#[test]
+fn check_runs_the_harness_tests_and_the_compose_check_when_docker_is_there() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        log.contains("cargo test --locked -p e2e-tests --features org --test org_harness"),
+        "{log}"
+    );
+    assert!(log.contains("compose version"), "{log}");
+    assert!(
+        log.contains("-f compose.base.yml -f compose.kafka.yml -f compose.service.yml -f compose.iam.yml config --quiet"),
+        "{log}"
+    );
+    let env_line = log
+        .lines()
+        .find(|line| line.starts_with("env RUN="))
+        .expect("the environment");
+    assert!(
+        env_line.contains("RUN=")
+            && env_line.contains("/target/e2e-org/run/check")
+            && env_line.contains("PW=check"),
+        "{env_line}"
+    );
+}
+
+#[test]
+fn check_skips_the_compose_check_with_a_notice_without_the_docker_cli() {
+    let fixture = Fixture::new();
+    let bin = fixture.dir.join("only");
+    fs::create_dir_all(&bin).expect("a directory");
+    for tool in ["id", "dirname", "bash"] {
+        let found = Command::new("bash")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .expect("which");
+        let target = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+        symlink(&target, bin.join(tool)).expect("a link");
+    }
+    symlink(fixture.dir.join("bin/cargo"), bin.join("cargo")).expect("a link");
+    let output = Command::new("/usr/bin/env")
+        .args([
+            "-i",
+            &format!("PATH={}", bin.display()),
+            &format!("FAKE_LOG={}", fixture.dir.join("calls").display()),
+        ])
+        .args(["bash"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-org.sh"))
+        .arg("check")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("notice: the docker CLI or its compose plugin is absent"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        fixture.log().contains("cargo test"),
+        "the harness tests still run"
+    );
+}
+
+#[test]
+fn check_fails_when_the_harness_tests_fail() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["check"])
+        .env("FAKE_CARGO", "101")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(101));
+    assert!(!fixture.log().contains("config --quiet"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The guard.
+
+fn guard(fixture: &Fixture, args: &[&str]) -> Output {
+    let mut all = vec!["guard"];
+    all.extend_from_slice(args);
+    fixture
+        .command(&all)
+        .env("FAKE_LSREMOTE", REMOTE_COMMIT)
+        .output()
+        .expect("runs")
+}
+
+fn decision(output: &Output) -> (String, String) {
+    let text = stdout(output);
+    let line = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    (line("decision="), line("gateway_commit="))
+}
+
+#[test]
+fn the_guard_decides_by_the_table_of_the_cost_rule() {
+    let fixture = Fixture::new();
+    for (args, want) in [
+        (["schedule", "lock", "aaa", "aaa"], "skip"),
+        (["schedule", "lock", "aaa", "bbb"], "run"),
+        (["schedule", "lock", "aaa", ""], "run"),
+        (["schedule", "heads", "aaa", "aaa"], "run"),
+        (["workflow_dispatch", "lock", "aaa", "aaa"], "run"),
+        (["dispatch", "heads", "aaa", "aaa"], "run"),
+        (["pull_request", "lock", "aaa", "aaa"], "run"),
+    ] {
+        let output = guard(&fixture, &args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert_eq!(decision(&output).0, want, "{args:?}");
+    }
+}
+
+#[test]
+fn the_guard_prints_the_commit_of_the_lock_for_the_lock_leg_and_of_the_remote_for_the_heads_leg() {
+    let fixture = Fixture::new();
+    let lock = guard(&fixture, &["schedule", "lock", "a", "b"]);
+    assert_eq!(decision(&lock).1, LOCK_COMMIT);
+    assert_eq!(stdout(&lock).matches("gateway_commit=").count(), 1);
+    assert!(
+        !fixture.log().contains("ls-remote"),
+        "the lock leg reads no remote"
+    );
+    let heads = guard(&fixture, &["schedule", "heads", "a", "b"]);
+    assert_eq!(decision(&heads).1, REMOTE_COMMIT);
+    assert!(fixture.log().contains(
+        "ls-remote https://github.com/VilnaCRM-Org/api-gateway-service.git refs/heads/main"
+    ));
+}
+
+#[test]
+fn a_failed_ls_remote_fails_the_guard_and_never_falls_back_to_the_lock() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["guard", "schedule", "heads", "a", "b"])
+        .env("FAKE_LSREMOTE_FAIL", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("e2e-org: harness:"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!stdout(&output).contains(LOCK_COMMIT));
+    let empty = fixture
+        .command(&["guard", "schedule", "heads", "a", "b"])
+        .env("FAKE_LSREMOTE", "")
+        .output()
+        .expect("runs");
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(
+        stderr(&empty).contains("answered no commit"),
+        "{}",
+        stderr(&empty)
+    );
+}
+
+#[test]
+fn the_guard_refuses_an_unknown_event_or_leg() {
+    let fixture = Fixture::new();
+    for args in [["push", "lock", "a", "b"], ["schedule", "other", "a", "b"]] {
+        let output = guard(&fixture, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&output).contains("unknown"), "{args:?}");
+        assert_eq!(stdout(&output), "");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The scope.
+
+fn scope(fixture: &Fixture, files: &str) -> String {
+    let output = fixture
+        .command(&["scope"])
+        .env("BASE_SHA", "base")
+        .env("HEAD_SHA", "head")
+        .env("FAKE_DIFF", files)
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    stdout(&output).trim().to_owned()
+}
+
+#[test]
+fn a_path_of_the_harness_job_is_relevant_and_a_documentation_only_change_is_not() {
+    let fixture = Fixture::new();
+    for path in [
+        "tests/e2e/org/recorder.rs",
+        "scripts/e2e-org.sh",
+        "scripts/e2e-org-build.sh",
+        ".github/workflows/org-e2e.yml",
+        "make/service.mk",
+        "event-types.yaml",
+        "Cargo.lock",
+        "crates/domain/src/lib.rs",
+        "docs/org-e2e.md",
+    ] {
+        assert_eq!(
+            scope(&fixture, &format!("README.md\n{path}")),
+            "relevant=true",
+            "{path}"
+        );
+    }
+    assert_eq!(
+        scope(&fixture, "README.md\ndocs/operations.md\nspecs/25/epics.md"),
+        "relevant=false"
+    );
+    assert_eq!(scope(&fixture, ""), "relevant=false");
+    assert_eq!(
+        scope(
+            &fixture,
+            "scripts/other.sh\ntests/Load/a.js\n.github/workflows/tests.yml"
+        ),
+        "relevant=false"
+    );
+}
+
+#[test]
+fn an_unreadable_change_counts_as_relevant() {
+    let fixture = Fixture::new();
+    let failed = fixture
+        .command(&["scope"])
+        .env("BASE_SHA", "b")
+        .env("HEAD_SHA", "h")
+        .env("FAKE_DIFF_FAIL", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(stdout(&failed).trim(), "relevant=true");
+    let unset = fixture.run(&["scope"]);
+    assert_eq!(stdout(&unset).trim(), "relevant=true");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The redaction.
+
+fn redact(input: &str, password: &str) -> String {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let fixture = Fixture::new();
+    let mut child = fixture
+        .command(&["redact"])
+        .env("ORG_E2E_KAFKA_PASSWORD", password)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the script starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("input");
+    let output = child.wait_with_output().expect("the script ends");
+    assert!(output.status.success());
+    stdout(&output)
+}
+
+#[test]
+fn redact_replaces_a_token_and_nothing_else() {
+    let text = "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x done\nuser 0192e0d0 event e1 data {\"a\":1}\neyJabc.only.two\n";
+    let out = redact(text, "");
+    assert_eq!(
+        out,
+        "Authorization: Bearer [redacted-token] done\nuser 0192e0d0 event e1 data {\"a\":1}\n[redacted-token]\n"
+    );
+    assert_eq!(
+        redact("eyJa.b\nnot a token eyJ\n", ""),
+        "eyJa.b\nnot a token eyJ\n"
+    );
+}
+
+#[test]
+fn redact_replaces_the_password_of_the_run_everywhere_in_a_line() {
+    let out = redact("pw=s3cr3t and again s3cr3t, other s3cr3\n", "s3cr3t");
+    assert_eq!(
+        out,
+        "pw=[redacted-password] and again [redacted-password], other s3cr3\n"
+    );
+    let special = redact("a.b*c[d] x\n", "a.b*c[d]");
+    assert_eq!(special, "[redacted-password] x\n");
+    assert_eq!(redact("unchanged\n", ""), "unchanged\n");
+}

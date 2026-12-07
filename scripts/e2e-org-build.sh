@@ -13,6 +13,7 @@
 # with the cache of the daemon, and CI loads the image that its own job built (ORG_E2E_PREBUILT=1).
 #
 # Environment:
+#   ORG_E2E_GATEWAY_COMMIT    the gateway commit to build instead of the lock's (the heads leg of the workflow, D27);
 #   ORG_E2E_PREBUILT=1        build nothing: succeed when the image is loaded, else fail with the component `harness`;
 #   ORG_E2E_BUILD_ARGS        more words for `docker build`, split on blanks, for a network behind a TLS-intercepting
 #                             proxy. Build a base image that carries the certificate authority, then replace the
@@ -67,7 +68,7 @@ case "${component}" in
     ;;
   gateway)
     repository="$(value source.gateway repository)"
-    commit="$(value source.gateway commit)"
+    commit="${ORG_E2E_GATEWAY_COMMIT:-$(value source.gateway commit)}"
     [[ -n "${repository}" && "${commit}" =~ ^[0-9a-f]{40}$ ]] || fail "the lock has no [source.gateway] with a repository and a commit"
     image="org-gateway:${commit:0:12}"
     context="${ORG_E2E_GATEWAY_CONTEXT:-${repository}#${commit}}"

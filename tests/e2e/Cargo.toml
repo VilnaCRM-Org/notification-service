@@ -26,7 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 service.workspace = true
 test-support.workspace = true
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 tokio-tungstenite.workspace = true
 toml.workspace = true
 tower.workspace = true

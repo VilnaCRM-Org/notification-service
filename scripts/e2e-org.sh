@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# The single entry of the org-wide end-to-end suite (ADR 0033, D16 to D18).
+#
+# Usage: scripts/e2e-org.sh up | run | down | check
+#        scripts/e2e-org.sh guard <event> <leg> <head_sha> <last_success_sha>
+#        scripts/e2e-org.sh scope
+#        scripts/e2e-org.sh redact < log
+#
+#   up      makes a fresh run directory below target/e2e-org/run/ (named <UTC timestamp>-<pid>, recorded in
+#           target/e2e-org/current; the last three are kept, one that cannot be removed is a warning), the two
+#           directories that containers write into (kafka-tls, endpoints), the credentials of the run, builds the
+#           service and gateway images with scripts/e2e-org-build.sh (nothing under ORG_E2E_PREBUILT=1, which fails
+#           with the component `harness` when an image is not loaded), starts the project (`compose up --detach`) and waits for every
+#           health check and every one-shot job (not `up --wait`, which Compose fails when a job exits meanwhile), creates the administrator of IAM and prints the pins and the image ids. A service that
+#           does not come up is named by its component: kafka, notification-service, gateway, iam or valkey.
+#   run     up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path unless
+#           ORG_E2E_KEEP=1; after a failure the logs of every service are saved, redacted, in <run dir>/logs.
+#   down    unpauses a paused service, removes the project and its volumes; a second call succeeds.
+#   check   the harness unit tests and `docker compose config --quiet` of the compose files; the compose step is
+#           skipped with a notice when the docker CLI or its compose plugin is absent (no daemon is needed).
+#   guard   decides `run` or `skip` for the workflow and resolves the gateway commit once. Prints
+#           `decision=<run|skip>` and `gateway_commit=<40 hex>`, the lines that a job appends to its outputs.
+#           event: schedule | workflow_dispatch (alias dispatch) | pull_request; leg: lock | heads. A schedule of
+#           the lock leg with the same head sha as the last successful run is skipped; every other case runs.
+#           The commit is that of the lock for the lock leg and `git ls-remote` of the remote main for the heads
+#           leg; a failed ls-remote fails the guard with the component `harness` and never falls back.
+#   scope   prints `relevant=true` or `relevant=false` for the paths of the `harness` job, from BASE_SHA and
+#           HEAD_SHA (unreadable shas count as relevant).
+#   redact  replaces a JWT-shaped token and the SCRAM password of the run (ORG_E2E_KAFKA_PASSWORD) in standard
+#           input and nothing else.
+#
+# Environment: ORG_E2E_BASE (the directory of the runs, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
+# ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (set by `up`), HOST_UID and HOST_GID (the
+# user of the containers that write the run directory; default: the caller's ids), ORG_E2E_WAIT (seconds to wait
+# for the project, default 360), ORG_E2E_POLL (seconds between two looks, default 2), DOCKER, GIT and CARGO (the
+# commands).
+# Exit status: 0 success; 1 failure; 2 usage error.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+base="${ORG_E2E_BASE:-${root}/target/e2e-org}"
+compose_dir="${root}/tests/e2e/org/compose"
+project="${ORG_E2E_PROJECT:-notification-org-e2e}"
+docker_cmd="${DOCKER:-docker}"
+git_cmd="${GIT:-git}"
+cargo_cmd="${CARGO:-cargo}"
+compose_files=(compose.base.yml compose.kafka.yml compose.service.yml compose.iam.yml)
+keep_runs=3
+repository="https://github.com/VilnaCRM-Org/api-gateway-service.git"
+
+usage() {
+  echo "usage: scripts/e2e-org.sh up | run | down | check | guard <event> <leg> <head_sha> <last_success_sha> | scope | redact" >&2
+}
+
+fail() {
+  echo "e2e-org: $1: $2" >&2
+  exit 1
+}
+
+# The containers that write the run directory run as the caller (a runner's uid is not 1000).
+export_user() {
+  HOST_UID="${HOST_UID:-$(id -u)}"
+  HOST_GID="${HOST_GID:-$(id -g)}"
+  export HOST_UID HOST_GID
+}
+
+compose() {
+  local args=(compose -p "${project}") file
+  for file in "${compose_files[@]}"; do
+    args+=(-f "${file}")
+  done
+  (cd "${compose_dir}" && "${docker_cmd}" "${args[@]}" "$@")
+}
+
+# The component that a compose service belongs to (D15).
+component_of() {
+  case "$1" in
+    kafka-tls | kafka-tls-setup | kafka-init) echo kafka ;;
+    notification-service) echo notification-service ;;
+    iam-gateway) echo gateway ;;
+    iam-control | iam-migrate | iam-endpoints | database | iam-valkey | loki) echo iam ;;
+    valkey-*) echo valkey ;;
+    *) echo harness ;;
+  esac
+}
+
+# new_run_dir: makes target/e2e-org/run/<stamp>-<pid>, records it and prunes the older ones.
+new_run_dir() {
+  local dir
+  dir="${base}/run/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "${dir}/kafka-tls" "${dir}/endpoints"
+  printf '%s\n' "${dir}" >"${base}/current"
+  ORG_E2E_RUN_DIR="${dir}"
+  export ORG_E2E_RUN_DIR
+  prune_runs
+}
+
+# prune_runs: keeps the last three run directories; a failed removal is a warning (a container may own a file).
+prune_runs() {
+  local names old
+  mapfile -t names < <(find "${base}/run" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  ((${#names[@]} > keep_runs)) || return 0
+  for old in "${names[@]:0:${#names[@]}-keep_runs}"; do
+    rm -rf "${base}/run/${old}" 2>/dev/null || echo "e2e-org: warning: could not remove ${base}/run/${old}" >&2
+  done
+}
+
+# load_run_dir: the run directory of the environment, else the one in `current`, else a placeholder that only lets
+# the compose files parse.
+load_run_dir() {
+  if [[ -z "${ORG_E2E_RUN_DIR:-}" ]]; then
+    if [[ -f "${base}/current" ]]; then
+      ORG_E2E_RUN_DIR="$(<"${base}/current")"
+    else
+      ORG_E2E_RUN_DIR="${base}/run/none"
+    fi
+  fi
+  if [[ -z "${ORG_E2E_KAFKA_PASSWORD:-}" ]]; then
+    if [[ -f "${ORG_E2E_RUN_DIR}/kafka-password" ]]; then
+      ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
+    else
+      ORG_E2E_KAFKA_PASSWORD="none"
+    fi
+  fi
+  export ORG_E2E_RUN_DIR ORG_E2E_KAFKA_PASSWORD
+}
+
+up() {
+  export_user
+  mkdir -p "${base}/run"
+  new_run_dir
+  bash "${root}/scripts/e2e-org-credentials.sh" init
+  ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
+  ORG_E2E_SERVICE_IMAGE="$(bash "${root}/scripts/e2e-org-build.sh" service)"
+  ORG_E2E_GATEWAY_IMAGE="$(bash "${root}/scripts/e2e-org-build.sh" gateway)"
+  export ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
+  # Not `up --wait`: Compose fails it when a one-shot job (kafka-init) exits while it waits (measured).
+  if ! compose up --detach; then
+    poll_services || true
+    report_unready
+    return 1
+  fi
+  wait_project || return 1
+  compose exec -T iam-control /app/service iam-bootstrap --admin-service org-admin --iam-host iam.org.test \
+    || fail iam "the administrator could not be created"
+  print_pins
+}
+
+# poll_services: sets `unready` (what the first service that is not ready is doing) and `failed` (a job failed or a
+# container died: waiting cannot help). Succeeds when the project has containers and every one is ready: running
+# without a health check or healthy, or a one-shot job that exited 0.
+poll_services() {
+  local rows service state health code seen=0
+  unready=""
+  failed=0
+  rows="$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null)" || rows=""
+  while IFS='|' read -r service state health code; do
+    [[ -n "${service}" ]] || continue
+    seen=1
+    if [[ "${state}" == exited && "${code}" == 0 ]] || [[ "${state}" == running && ( -z "${health}" || "${health}" == healthy ) ]]; then
+      continue
+    fi
+    if [[ "${state}" == exited || "${state}" == dead ]]; then
+      unready="${service}|${service} is ${state} (exit code ${code})"
+      failed=1
+      return 1
+    fi
+    [[ -n "${unready}" ]] || unready="${service}|${service} is ${state} (${health:-no health check})"
+  done <<<"${rows}"
+  [[ "${seen}" -eq 1 && -z "${unready}" ]]
+}
+
+# report_unready: names the component of the service that poll_services found.
+report_unready() {
+  if [[ -n "${unready}" ]]; then
+    echo "e2e-org: $(component_of "${unready%%|*}"): ${unready#*|}" >&2
+  else
+    echo "e2e-org: harness: the project did not start and no service reports a state" >&2
+  fi
+}
+
+# wait_project: waits for every service (ORG_E2E_WAIT seconds, default 360, NFR-1) and names the one that is not up.
+wait_project() {
+  local deadline=$((SECONDS + ${ORG_E2E_WAIT:-360}))
+  while ! poll_services; do
+    if [[ "${failed}" -eq 1 || "${SECONDS}" -ge "${deadline}" ]]; then
+      report_unready
+      return 1
+    fi
+    sleep "${ORG_E2E_POLL:-2}"
+  done
+}
+
+print_pins() {
+  local image
+  echo "pins: gateway $(bash "${root}/scripts/e2e-org-pins.sh" --print gateway)"
+  for image in "${ORG_E2E_SERVICE_IMAGE}" "${ORG_E2E_GATEWAY_IMAGE}"; do
+    echo "image: ${image} $("${docker_cmd}" image inspect --format '{{.Id}}' "${image}")"
+  done
+}
+
+down() {
+  export_user
+  load_run_dir
+  : "${ORG_E2E_SERVICE_IMAGE:=notification-org-e2e:down}" "${ORG_E2E_GATEWAY_IMAGE:=org-gateway:down}"
+  export ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
+  local service
+  while read -r service; do
+    [[ -n "${service}" ]] && compose unpause "${service}" >/dev/null 2>&1 || true
+  done < <(compose ps --status paused --services 2>/dev/null || true)
+  compose down --volumes --remove-orphans
+}
+
+# collect_logs: the logs of every service, redacted, in <run dir>/logs.
+collect_logs() {
+  local service
+  mkdir -p "${ORG_E2E_RUN_DIR}/logs"
+  while read -r service; do
+    [[ -n "${service}" ]] || continue
+    compose logs --no-color --tail 500 "${service}" 2>&1 | redact >"${ORG_E2E_RUN_DIR}/logs/${service}.log" || true
+  done < <(compose ps --all --services 2>/dev/null || true)
+}
+
+run() {
+  local status=0
+  trap 'finish_run $?' EXIT
+  up || exit $?
+  "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org || status=$?
+  exit "${status}"
+}
+
+finish_run() {
+  local status="$1"
+  trap - EXIT
+  if [[ "${status}" -ne 0 && -n "${ORG_E2E_RUN_DIR:-}" ]]; then
+    collect_logs
+  fi
+  if [[ "${ORG_E2E_KEEP:-}" != "1" ]]; then
+    down || true
+  fi
+  exit "${status}"
+}
+
+check() {
+  export_user
+  "${cargo_cmd}" test --locked -p e2e-tests --features org --test org_harness
+  if ! command -v "${docker_cmd}" >/dev/null 2>&1 || ! "${docker_cmd}" compose version >/dev/null 2>&1; then
+    echo "e2e-org: notice: the docker CLI or its compose plugin is absent, so the compose files are not checked here" >&2
+    return 0
+  fi
+  ORG_E2E_RUN_DIR="${base}/run/check"
+  ORG_E2E_KAFKA_PASSWORD="check"
+  ORG_E2E_SERVICE_IMAGE="notification-org-e2e:check"
+  ORG_E2E_GATEWAY_IMAGE="org-gateway:check"
+  export ORG_E2E_RUN_DIR ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
+  compose config --quiet
+}
+
+guard() {
+  [[ $# -eq 4 ]] || { usage; exit 2; }
+  local event="$1" leg="$2" head_sha="$3" last_sha="$4" decision commit
+  case "${event}" in
+    schedule | workflow_dispatch | dispatch | pull_request) ;;
+    *) echo "e2e-org: unknown event '${event}'" >&2; exit 2 ;;
+  esac
+  case "${leg}" in
+    lock | heads) ;;
+    *) echo "e2e-org: unknown leg '${leg}'" >&2; exit 2 ;;
+  esac
+  decision=run
+  if [[ "${event}" == schedule && "${leg}" == lock && -n "${last_sha}" && "${head_sha}" == "${last_sha}" ]]; then
+    decision=skip
+  fi
+  if [[ "${leg}" == heads ]]; then
+    commit="$("${git_cmd}" ls-remote "${repository}" refs/heads/main | awk '{ print $1; exit }')" \
+      || fail harness "git ls-remote of ${repository} failed"
+    [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || fail harness "git ls-remote of ${repository} answered no commit"
+  else
+    commit="$(bash "${root}/scripts/e2e-org-pins.sh" --print gateway)"
+  fi
+  echo "decision=${decision}"
+  echo "gateway_commit=${commit}"
+}
+
+scope() {
+  local files path
+  if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] \
+    || ! files="$("${git_cmd}" diff --name-only "${BASE_SHA}" "${HEAD_SHA}" 2>/dev/null)"; then
+    echo "e2e-org: notice: the change cannot be read, so the harness check runs" >&2
+    echo "relevant=true"
+    return 0
+  fi
+  while IFS= read -r path; do
+    case "${path}" in
+      tests/e2e/* | scripts/e2e-org*.sh | .github/workflows/org-e2e.yml | make/service.mk | event-types.yaml | Cargo.lock | crates/* | docs/org-e2e.md)
+        echo "relevant=true"
+        return 0
+        ;;
+    esac
+  done <<<"${files}"
+  echo "relevant=false"
+}
+
+# redact: standard input with every JWT-shaped token and the SCRAM password replaced.
+redact() {
+  awk -v secret="${ORG_E2E_KAFKA_PASSWORD:-}" '
+    {
+      line = $0
+      while (match(line, /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/)) {
+        line = substr(line, 1, RSTART - 1) "[redacted-token]" substr(line, RSTART + RLENGTH)
+      }
+      if (secret != "") {
+        out = ""
+        while ((at = index(line, secret)) > 0) {
+          out = out substr(line, 1, at - 1) "[redacted-password]"
+          line = substr(line, at + length(secret))
+        }
+        line = out line
+      }
+      print line
+    }'
+}
+
+case "${1:-}" in
+  up) [[ $# -eq 1 ]] || { usage; exit 2; }; up ;;
+  run) [[ $# -eq 1 ]] || { usage; exit 2; }; run ;;
+  down) [[ $# -eq 1 ]] || { usage; exit 2; }; down ;;
+  check) [[ $# -eq 1 ]] || { usage; exit 2; }; check ;;
+  guard) shift; guard "$@" ;;
+  scope) [[ $# -eq 1 ]] || { usage; exit 2; }; scope ;;
+  redact) [[ $# -eq 1 ]] || { usage; exit 2; }; redact ;;
+  *) usage; exit 2 ;;
+esac

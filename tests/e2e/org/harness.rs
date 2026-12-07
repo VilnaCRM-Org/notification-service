@@ -24,6 +24,11 @@ mod compose_service_tests;
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
+mod entry_script;
+#[cfg(test)]
+#[path = "entry_script/tests.rs"]
+mod entry_script_tests;
+#[cfg(test)]
 mod gateway_seed;
 #[cfg(test)]
 #[path = "gateway_seed/tests.rs"]
@@ -47,7 +52,13 @@ mod report;
 #[cfg(test)]
 mod run_dir;
 #[cfg(test)]
+#[path = "run_dir/tests.rs"]
+mod run_dir_tests;
+#[cfg(test)]
 mod stack;
+#[cfg(test)]
+#[path = "stack/tests.rs"]
+mod stack_tests;
 #[cfg(test)]
 mod steps;
 #[cfg(test)]
