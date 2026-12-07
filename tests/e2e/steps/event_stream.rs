@@ -5,7 +5,8 @@ use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::{Value, json};
 
-use crate::world::{AppWorld, Produced, SseEvent};
+use crate::wire::SseEvent;
+use crate::world::{AppWorld, Produced};
 
 /// The SSE frame of `event`: its id, its type and its event object.
 fn sse_event(event: &Produced) -> SseEvent {

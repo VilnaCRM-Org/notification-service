@@ -1,5 +1,7 @@
 //! The unit tests of the org suite (ADR 0033, D26): libtest tests that need no broker and no Docker daemon.
 //!
+//! The `wire` module of `tests/e2e/wire/` is included by path, with its tests in `wire/tests.rs`.
+//!
 //! Run them with `cargo test --locked -p e2e-tests --features org --test org_harness`.
 
 #[cfg(test)]
@@ -35,5 +37,11 @@ mod stack;
 mod steps;
 #[cfg(test)]
 mod tokens;
+#[cfg(test)]
+#[path = "../wire/mod.rs"]
+mod wire;
+#[cfg(test)]
+#[path = "../wire/tests.rs"]
+mod wire_tests;
 #[cfg(test)]
 mod world;

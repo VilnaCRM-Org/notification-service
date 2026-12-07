@@ -9,8 +9,8 @@
 
 use std::ffi::OsStr;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::http::request::Builder as RequestBuilder;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use clap::{CommandFactory as _, Parser as _};
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::StreamExt as _;
 use health_check_domain::Dependency;
 use http_body_util::BodyExt as _;
 use krafka::Kafka;
@@ -30,12 +30,13 @@ use service::bootstrap::{Adapters, application};
 use service::cli::{Cli, Command};
 use service::config::Config;
 use test_support::probe::StubProbe;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::connect_async;
 use tower::ServiceExt as _;
+
+use crate::wire::{self, Chunks, SseEvent, SseStream, StreamBlock, WebSocket};
 
 mod catch_up;
 mod history;
@@ -159,213 +160,6 @@ impl Produced {
     }
 }
 
-/// The fields of one SSE frame as a client reads them.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct SseEvent {
-    /// The `id` field.
-    pub(crate) id: Option<String>,
-    /// The `event` field.
-    pub(crate) event: Option<String>,
-    /// The `data` fields, joined by line breaks.
-    pub(crate) data: Option<String>,
-}
-
-impl SseEvent {
-    /// The fields of `block`, the lines of one frame up to the empty line that ends it; `None` for
-    /// a frame of comments only, such as the keep-alive.
-    fn parse(block: &str) -> Option<Self> {
-        let mut event = Self::default();
-        let mut any = false;
-        let fields = block
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with(':'));
-        for line in fields {
-            let (field, value) = line.split_once(':').unwrap_or((line, ""));
-            let value = value.strip_prefix(' ').unwrap_or(value).to_owned();
-            match field {
-                "id" => event.id = Some(value),
-                "event" => event.event = Some(value),
-                "data" => {
-                    event.data = Some(match event.data.take() {
-                        Some(data) => format!("{data}\n{value}"),
-                        None => value,
-                    });
-                }
-                other => panic!("unexpected SSE field {other:?} in {block:?}"),
-            }
-            any = true;
-        }
-        any.then_some(event)
-    }
-}
-
-/// One block of an event stream of the GraphQL path as a client reads it: the lines up to the
-/// empty line that ends it, comments included.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct StreamBlock {
-    /// The bytes of the block, its closing empty line included.
-    pub(crate) text: String,
-    /// The `event` field.
-    pub(crate) event: Option<String>,
-    /// The `id` field.
-    pub(crate) id: Option<String>,
-    /// The `data` fields, joined by line breaks; `Some("")` for a bare `data:` line.
-    pub(crate) data: Option<String>,
-    /// The comment lines, each without its leading colon.
-    pub(crate) comments: Vec<String>,
-}
-
-impl StreamBlock {
-    /// The fields and comments of `text`, one whole block; a field other than `event`, `id` and
-    /// `data` fails the step.
-    fn parse(text: String) -> Self {
-        let mut block = Self::default();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            block.read_line(line);
-        }
-        block.text = text;
-        block
-    }
-
-    /// Takes one non-empty line of the block: a comment when it starts with a colon, else a field
-    /// whose value follows the first colon and one optional space.
-    fn read_line(&mut self, line: &str) {
-        if let Some(comment) = line.strip_prefix(':') {
-            self.comments.push(comment.to_owned());
-            return;
-        }
-        let (field, value) = line.split_once(':').unwrap_or((line, ""));
-        let value = value.strip_prefix(' ').unwrap_or(value).to_owned();
-        match field {
-            "event" => self.event = Some(value),
-            "id" => self.id = Some(value),
-            "data" => {
-                self.data = Some(match self.data.take() {
-                    Some(data) => format!("{data}\n{value}"),
-                    None => value,
-                });
-            }
-            other => panic!("unexpected field {other:?} in a GraphQL stream line {line:?}"),
-        }
-    }
-
-    /// True for a block of comments only, such as the keep-alive.
-    pub(crate) const fn is_comment(&self) -> bool {
-        self.event.is_none()
-            && self.id.is_none()
-            && self.data.is_none()
-            && !self.comments.is_empty()
-    }
-}
-
-/// An open event stream of the node, of the SSE route or of the GraphQL path, and the bytes read
-/// from it that do not end a block yet.
-///
-/// The body is `Send` but not `Sync`; behind the mutex the world stays `Sync`, so the futures of
-/// the steps that borrow it stay `Send`. The body is only reached through `Mutex::get_mut`, so no
-/// lock is ever taken.
-#[derive(Debug)]
-struct SseStream {
-    body: Mutex<Body>,
-    unread: Vec<u8>,
-}
-
-impl SseStream {
-    /// An open stream over the unread `body` of an answer.
-    const fn new(body: Body) -> Self {
-        Self {
-            body: Mutex::new(body),
-            unread: Vec::new(),
-        }
-    }
-
-    /// The next whole block of the stream, comments included, within [`STREAM_TIMEOUT`]; `None`
-    /// once the body ended, which must be at the end of a block.
-    async fn next_block(&mut self) -> Option<String> {
-        bounded(async {
-            loop {
-                if let Some(block) = self.take_block() {
-                    return Some(block);
-                }
-                if !self.read_frame().await {
-                    assert!(
-                        self.unread.is_empty(),
-                        "the stream ended inside a block: {:?}",
-                        String::from_utf8_lossy(&self.unread)
-                    );
-                    return None;
-                }
-            }
-        })
-        .await
-    }
-
-    /// Reads the next frame of the body into the unread bytes; false once the body ended.
-    async fn read_frame(&mut self) -> bool {
-        let body = self.body.get_mut().expect("the body is never locked");
-        let Some(frame) = body.frame().await else {
-            return false;
-        };
-        if let Ok(data) = frame.expect("the stream is readable").into_data() {
-            self.unread.extend_from_slice(&data);
-        }
-        true
-    }
-
-    /// The first whole block of the bytes read, its closing empty line included, when there is
-    /// one.
-    fn take_block(&mut self) -> Option<String> {
-        let end = self.unread.windows(2).position(|pair| pair == b"\n\n")?;
-        let block: Vec<u8> = self.unread.drain(..end.saturating_add(2)).collect();
-        Some(String::from_utf8(block).expect("event-stream blocks are UTF-8"))
-    }
-
-    /// The next event of the stream, within [`STREAM_TIMEOUT`] for the whole wait: keep-alives are
-    /// passed over and do not extend it.
-    async fn next_event(&mut self) -> SseEvent {
-        bounded(async {
-            loop {
-                if let Some(event) = self.take_event() {
-                    return event;
-                }
-                let open = self.read_frame().await;
-                assert!(open, "the SSE stream stays open");
-            }
-        })
-        .await
-    }
-
-    /// The next event of the stream when one is whole within `limit`; `None` when the time runs
-    /// out or the body ended.
-    async fn next_event_within(&mut self, limit: Duration) -> Option<SseEvent> {
-        tokio::time::timeout(limit, async {
-            loop {
-                if let Some(event) = self.take_event() {
-                    return Some(event);
-                }
-                if !self.read_frame().await {
-                    return None;
-                }
-            }
-        })
-        .await
-        .unwrap_or(None)
-    }
-
-    /// The first whole event of the bytes read, when there is one.
-    fn take_event(&mut self) -> Option<SseEvent> {
-        while let Some(block) = self.take_block() {
-            if let Some(event) = SseEvent::parse(&block) {
-                return Some(event);
-            }
-        }
-        None
-    }
-}
-
-/// A WebSocket client of the node.
-type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
 /// The connections of a scenario to the broker of the stack: the client that created the topic of
 /// the scenario, and the producer that writes to it.
 #[derive(Debug)]
@@ -483,6 +277,22 @@ async fn listen() -> TcpListener {
     TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a loopback port")
+}
+
+/// The data of the frames of an unread `body`, as the chunks of an event stream.
+fn chunks(body: Body) -> Chunks {
+    futures_util::stream::unfold(body, next_chunk).boxed()
+}
+
+/// The data of the next frame of `body` and the body; `None` once it ended. A frame of trailers has no data and is
+/// passed over.
+async fn next_chunk(mut body: Body) -> Option<(Vec<u8>, Body)> {
+    loop {
+        let frame = body.frame().await?;
+        if let Ok(data) = frame.expect("the stream is readable").into_data() {
+            return Some((data.to_vec(), body));
+        }
+    }
 }
 
 /// Awaits `future` within [`STREAM_TIMEOUT`].
@@ -1023,17 +833,17 @@ impl AppWorld {
             );
         }
         self.sse_path = Some(path.to_owned());
-        self.sse = Some(SseStream::new(body));
+        self.sse = Some(SseStream::new(chunks(body)));
     }
 
-    /// The next event of the SSE stream, whose id becomes the last id received.
+    /// The next event of the SSE stream, whose id becomes the last id received, within
+    /// [`STREAM_TIMEOUT`] for the whole wait: keep-alives are passed over and do not extend it.
     pub(crate) async fn next_sse_event(&mut self) -> SseEvent {
-        let event = self
-            .sse
-            .as_mut()
-            .expect("an SSE stream is open")
-            .next_event()
-            .await;
+        let stream = self.sse.as_mut().expect("an SSE stream is open");
+        let event = bounded(stream.next_event())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("the SSE stream stays open");
         if event.id.is_some() {
             self.last_id.clone_from(&event.id);
         }
@@ -1044,7 +854,10 @@ impl AppWorld {
     /// the stream ended.
     pub(crate) async fn next_sse_event_within(&mut self, limit: Duration) -> Option<SseEvent> {
         let stream = self.sse.as_mut().expect("an SSE stream is open");
-        let event = stream.next_event_within(limit).await?;
+        let event = stream
+            .next_event_within(limit)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))?;
         if event.id.is_some() {
             self.last_id.clone_from(&event.id);
         }
@@ -1088,42 +901,18 @@ impl AppWorld {
     /// nothing.
     pub(crate) async fn send_command(&mut self, command: String) {
         let socket = self.websocket();
-        bounded(async {
-            socket
-                .send(Message::text(command))
-                .await
-                .expect("the command is sent");
-            socket
-                .send(Message::Ping(BARRIER.into()))
-                .await
-                .expect("the ping is sent");
-            loop {
-                match socket.next().await {
-                    Some(Ok(Message::Pong(payload))) if payload.as_ref() == BARRIER.as_bytes() => {
-                        return;
-                    }
-                    Some(Ok(Message::Ping(_payload))) => {}
-                    other => panic!("the node sent {other:?} before the pong of the command"),
-                }
-            }
-        })
-        .await;
+        bounded(wire::send_command(socket, command, BARRIER))
+            .await
+            .unwrap_or_else(|end| panic!("the node sent no pong for the command: {end}"));
     }
 
     /// The next text frame of the WebSocket, within [`STREAM_TIMEOUT`] for the whole wait: pings
     /// and pongs are passed over and do not extend it.
     pub(crate) async fn next_text(&mut self) -> String {
         let socket = self.websocket();
-        bounded(async {
-            loop {
-                match socket.next().await {
-                    Some(Ok(Message::Text(text))) => return text.as_str().to_owned(),
-                    Some(Ok(Message::Ping(_payload) | Message::Pong(_payload))) => {}
-                    other => panic!("not a text frame: {other:?}"),
-                }
-            }
-        })
-        .await
+        bounded(wire::next_text(socket))
+            .await
+            .unwrap_or_else(|end| panic!("not a text frame: {end}"))
     }
 
     /// Sends the next GraphQL requests over an event stream of the scenario
@@ -1189,7 +978,7 @@ impl AppWorld {
         let headers = response.headers().clone();
         let body = response.into_body();
         let text = if is_event_stream(&headers) {
-            self.graphql = Some(SseStream::new(body));
+            self.graphql = Some(SseStream::new(chunks(body)));
             String::new()
         } else {
             let bytes = bounded(body.collect()).await.expect("body").to_bytes();
@@ -1210,13 +999,11 @@ impl AppWorld {
     /// The next block of the GraphQL stream, comments included, within [`STREAM_TIMEOUT`]; `None`
     /// once the body ended. The id of a block becomes the last id received.
     pub(crate) async fn next_graphql_block(&mut self) -> Option<StreamBlock> {
-        let block = self
-            .graphql
-            .as_mut()
-            .expect("a GraphQL stream is open")
-            .next_block()
+        let stream = self.graphql.as_mut().expect("a GraphQL stream is open");
+        let text = bounded(stream.next_block())
             .await
-            .map(StreamBlock::parse)?;
+            .unwrap_or_else(|error| panic!("{error}"))?;
+        let block = StreamBlock::parse(text).unwrap_or_else(|error| panic!("{error}"));
         if block.id.is_some() {
             self.graphql_last_id.clone_from(&block.id);
         }
