@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::clients::{Subscription, Transport};
+use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
 use crate::recorder::{Allow, Recorder};
 use crate::tokens::{Clock, Credentials, Principal, StderrSink};
@@ -190,7 +191,14 @@ async fn suite_of(credentials: Credentials, dir: PathBuf, gateway_port: Option<u
             subscriber: "s".to_owned(),
             operator: "p".to_owned(),
         },
+        registry: Arc::new(Registry::read(&checkout()).expect("the registry")),
+        kit: Arc::new(Kit::read(&checkout().join("producer-kit")).expect("the kit")),
+        stand_in: tokio::sync::OnceCell::new(),
     }
+}
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 #[tokio::test]
@@ -372,4 +380,34 @@ async fn a_world_opens_a_client_through_the_gateway_keeps_it_and_closes_it() {
     world.close_clients().await;
     assert_eq!(world.open_clients(), 0);
     server.abort();
+}
+
+#[tokio::test]
+async fn a_world_starts_without_a_producer_label_and_without_written_events() {
+    let world = OrgWorld::on(suite("echo x").await);
+    assert_eq!(world.producer_label(), None);
+    assert_eq!(world.written_ids(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_write_without_a_broker_labels_the_world_and_fails_with_the_component_producer() {
+    let mut world = OrgWorld::on(Arc::new(build_suite("echo x", None).await));
+    let draft = crate::producer::Draft {
+        event_type: "crm.broadcast".to_owned(),
+        user_id: None,
+        project_id: None,
+        data: serde_json::json!({"message": "m"}),
+    };
+    // Nothing listens on the broker port of the test suite, and the run directory holds no password file.
+    let error = world.produce(&draft).await.expect_err("no broker");
+    assert_eq!(error.component, "producer");
+    assert_eq!(world.producer_label(), Some("stand-in"));
+    assert_eq!(world.written_ids(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn closing_a_suite_that_never_wrote_an_event_does_nothing() {
+    let suite = suite("echo x").await;
+    suite.close().await;
+    assert!(suite.stand_in.get().is_none());
 }

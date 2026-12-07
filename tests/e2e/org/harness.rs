@@ -27,6 +27,9 @@ mod compose_service_tests;
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
+#[path = "contract/tests.rs"]
+mod contract_tests;
+#[cfg(test)]
 mod entry_script;
 #[cfg(test)]
 #[path = "entry_script/tests.rs"]
@@ -45,6 +48,9 @@ mod pins;
 mod pins_tests;
 #[cfg(test)]
 mod producer;
+#[cfg(test)]
+#[path = "producer/tests.rs"]
+mod producer_tests;
 #[cfg(test)]
 mod recorder;
 #[cfg(test)]

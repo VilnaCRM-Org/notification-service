@@ -950,6 +950,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml",
  "tower",
+ "uuid",
  "yaml_serde",
 ]
 

@@ -18,6 +18,10 @@ mod compose_kafka;
 #[cfg(test)]
 mod compose_service;
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+)]
 mod contract;
 #[cfg(test)]
 mod gateway_seed;
@@ -26,6 +30,10 @@ mod pending;
 #[cfg(test)]
 mod pins;
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+)]
 mod producer;
 #[cfg(test)]
 #[expect(
@@ -211,9 +219,24 @@ async fn seed(
     Ok(seeded)
 }
 
+/// The contract preflight (FR-17): it runs before anything is started or seeded.
+async fn preflight_contract() -> Result<contract::Contract, String> {
+    let cargo = PathBuf::from(lookup("CARGO").unwrap_or_else(|| "cargo".to_owned()));
+    contract::preflight(&root(), &cargo)
+        .await
+        .map_err(|errors| {
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+}
+
 /// Everything that the scenarios share, made once: the recorder, the seed and the proof that the stack answers.
 async fn start() -> Result<Suite, String> {
     let ports = Ports::from_lookup(lookup)?;
+    let contract = preflight_contract().await?;
     let run_dir = find_run_dir()?;
     let principals = Principals::read(&run_dir)?;
     let credentials = Credentials::new(&root().join("scripts/e2e-org-credentials.sh"), &run_dir);
@@ -236,6 +259,9 @@ async fn start() -> Result<Suite, String> {
         credentials,
         recorder,
         seeded: outcome?,
+        registry: Arc::new(contract.registry),
+        kit: Arc::new(contract.kit),
+        stand_in: tokio::sync::OnceCell::new(),
     })
 }
 
@@ -348,7 +374,10 @@ async fn main() -> ExitCode {
         suite.seeded.subscriber,
         suite.seeded.operator
     ));
-    assert!(world::install(suite), "the suite is installed once");
+    assert!(
+        world::install(Arc::clone(&suite)),
+        "the suite is installed once"
+    );
     let writer = OrgWorld::cucumber()
         .max_concurrent_scenarios(1)
         // Every skipped step fails the run, also in a scenario, rule or feature tagged `@allow.skipped`, as in the
@@ -370,6 +399,7 @@ async fn main() -> ExitCode {
         })
         .run(concat!(env!("CARGO_MANIFEST_DIR"), "/org/features"))
         .await;
+    suite.close().await;
     if writer.execution_has_failed() {
         ExitCode::FAILURE
     } else {

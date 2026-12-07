@@ -10,11 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::clients::{ClientError, EventClient, Gateway, Resume, Subscription, Transport};
+use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
+use crate::producer::{self, Draft, KrafkaBroker, ProducerError, StandIn, SystemSource, Written};
 use crate::recorder::Recorder;
 use crate::tokens::{
     Clock, Credentials, Principal, RunnerStderr, StderrSink, TokenError, Tokens, WallClock,
 };
+use tokio::sync::OnceCell;
 
 /// The service name of the administrator, the subject of its token.
 pub(crate) const ADMINISTRATOR: &str = "org-admin";
@@ -139,6 +142,32 @@ pub(crate) struct Suite {
     pub(crate) recorder: Recorder,
     /// The ids that the seed made.
     pub(crate) seeded: Seeded,
+    /// The registry of event types, which the preflight read.
+    pub(crate) registry: Arc<Registry>,
+    /// The conformance kit, whose samples agree with the envelope rules.
+    pub(crate) kit: Arc<Kit>,
+    /// The stand-in producer, connected by the first scenario that writes an event and closed after the last one.
+    pub(crate) stand_in: OnceCell<StandIn<KrafkaBroker, SystemSource>>,
+}
+
+impl Suite {
+    /// The stand-in over a new connection to the broker.
+    async fn connect_stand_in(&self) -> Result<StandIn<KrafkaBroker, SystemSource>, ProducerError> {
+        let broker = KrafkaBroker::connect(self.endpoints.broker, &self.run_dir).await?;
+        StandIn::new(
+            Arc::clone(&self.registry),
+            Arc::clone(&self.kit),
+            broker,
+            SystemSource,
+        )
+    }
+
+    /// Closes the connection of the stand-in, when a scenario opened one.
+    pub(crate) async fn close(&self) {
+        if let Some(stand_in) = self.stand_in.get() {
+            stand_in.close().await;
+        }
+    }
 }
 
 static SUITE: OnceLock<Arc<Suite>> = OnceLock::new();
@@ -159,6 +188,8 @@ pub(crate) struct OrgWorld {
     tokens: Option<Tokens>,
     clients: Vec<EventClient>,
     ids: Vec<String>,
+    producer_label: Option<&'static str>,
+    written: Vec<String>,
 }
 
 impl OrgWorld {
@@ -179,6 +210,8 @@ impl OrgWorld {
             tokens: None,
             clients: Vec::new(),
             ids: Vec::new(),
+            producer_label: None,
+            written: Vec::new(),
         }
     }
 
@@ -284,6 +317,30 @@ impl OrgWorld {
     /// How many clients are open.
     pub(crate) fn open_clients(&self) -> usize {
         self.clients.len()
+    }
+
+    /// The producer label of the scenario (`stand-in`) when it wrote an event, for the report.
+    pub(crate) const fn producer_label(&self) -> Option<&'static str> {
+        self.producer_label
+    }
+
+    /// Writes one event with the stand-in producer, which connects on the first call and labels the world
+    /// `producer=stand-in`.
+    pub(crate) async fn produce(&mut self, draft: &Draft) -> Result<Written, ProducerError> {
+        self.producer_label = Some(producer::LABEL);
+        let suite = Arc::clone(&self.suite);
+        let stand_in = suite
+            .stand_in
+            .get_or_try_init(|| suite.connect_stand_in())
+            .await?;
+        let written = stand_in.produce(draft).await?;
+        self.written.push(written.id.clone());
+        Ok(written)
+    }
+
+    /// The ids of the events that the stand-in wrote in the scenario, in order.
+    pub(crate) fn written_ids(&self) -> &[String] {
+        &self.written
     }
 
     /// Closes every client; the `after` hook of the runner calls it.

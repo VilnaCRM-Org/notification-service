@@ -8,3 +8,4 @@ mod s5;
 mod s6;
 mod s7;
 mod s8;
+mod smoke;
