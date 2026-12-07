@@ -5,7 +5,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
             "structurizr.groupSeparator" "/"
         }
         apiClient = person "API client" "A person or program that calls the REST and GraphQL API and subscribes to events over Server-Sent Events, WebSocket, or GraphQL subscriptions over Server-Sent Events."
-        kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic and, from the IAM cluster, the IAM topic iam.events.v1." {
+        kafka = softwareSystem "Kafka" "The VilnaCRM event bus; the notifications topic and, from the IAM cluster, the IAM topic iam.events.v1 whose revocation events end the streams of a revoked session or user." {
             tags "External"
         }
         valkeyCluster = softwareSystem "Valkey Cluster" "The store of the notification history (one day, the newest 100 notifications of a user, with the arrival index of their catch-up and the progress mark of the consumer); optional, the delivery of events does not need it." {
@@ -19,7 +19,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
         }
         system = softwareSystem "Service" "A VilnaCRM service built from the Rust service template." {
             service = container "Service binary" "Serves REST under /api, GraphQL at /api/graphql, with subscriptions over Server-Sent Events, the SSE and WebSocket event streams at /api/events/stream and /api/events/ws, /api/health, /ping and the Prometheus metrics at /metrics; runs the supervised tail of the Kafka topic; also exports the API contracts." "Rust, axum, tokio" {
-                compositionRoot = component "service" "Composition root: CLI, configuration, wiring, router, middleware, OpenAPI document, GraphQL schema and its Server-Sent Events transport, the supervised tail loop, the readiness probe of the event stream, the metrics route and the OpenTelemetry trace export." "Rust crate"
+                compositionRoot = component "service" "Composition root: CLI, configuration, wiring, router, middleware, OpenAPI document, GraphQL schema and its Server-Sent Events transport, the supervised tail loop and the supervised IAM tail (restarted after a panic, stopped before the hub closes), the readiness probe of the event stream, the metrics route and the OpenTelemetry trace export." "Rust crate"
                 group "Shared" {
                     group "Shared/Domain" {
                         sharedDomain = component "shared-domain" "Aggregate root, domain event, bus ports, technical ports, UUID and page value objects." "Rust crate" {
@@ -61,7 +61,7 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                         }
                     }
                     group "Notification/EventStream/Application" {
-                        eventStreamApplication = component "event-stream-application" "Event catalog and the list event types query, the envelope parser, the memory window, the tail use case, the hub, the subscriptions with resume and replay, the node status, the GET /api/event-types and GET /api/events/status handlers, the SSE and WebSocket routes GET /api/events/stream and GET /api/events/ws, the GraphQL eventTypes and eventStreamStatus queries, and the GraphQL subscription field events, with the notificationCursor catch-up of the three streams (the feed in front of the subscription)." "Rust crate" {
+                        eventStreamApplication = component "event-stream-application" "Event catalog and the list event types query, the envelope parser, the memory window, the tail use case, the hub, the subscriptions with resume and replay, the node status, the GET /api/event-types and GET /api/events/status handlers, the SSE and WebSocket routes GET /api/events/stream and GET /api/events/ws, the GraphQL eventTypes and eventStreamStatus queries, and the GraphQL subscription field events, with the notificationCursor catch-up of the three streams (the feed in front of the subscription), the IAM tail use case that reads the IAM events and the closures it hands to the hub, which ends the SSE, WebSocket (close code 1008) and GraphQL streams of a revoked session or user, and the principal headers of the gateway that identify a stream." "Rust crate" {
                             tags "Application"
                         }
                     }

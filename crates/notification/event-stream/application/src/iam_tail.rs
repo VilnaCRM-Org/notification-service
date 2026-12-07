@@ -49,7 +49,7 @@ enum Reader {
     /// A round has to look the topic over and seek the reader.
     Adrift,
     /// The reader was sought and no round failed since.
-    Seeked,
+    Positioned,
 }
 
 /// Whether the last round failed, for the transition log entries.
@@ -161,7 +161,7 @@ impl TailIamEvents {
     /// Returns [`RoundFailed`] when a step of the round failed; the loop pauses before the next.
     pub async fn round(&mut self) -> Result<(), RoundFailed> {
         let result = match self.reader {
-            Reader::Seeked => self.tail_round().await,
+            Reader::Positioned => self.tail_round().await,
             Reader::Adrift => self.start_up().await,
         };
         self.finish(result)
@@ -179,7 +179,7 @@ impl TailIamEvents {
         self.move_to(position);
         self.note_lag(watermarks.end);
         self.tail.seek(position).await?;
-        self.reader = Reader::Seeked;
+        self.reader = Reader::Positioned;
         self.last_partition_check = Instant::now();
         Ok(())
     }

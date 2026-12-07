@@ -15,6 +15,7 @@ This document specifies the two streaming routes of the service, `GET /api/event
 - [Catching up a notification client](#catching-up-a-notification-client)
 - [Scoped subscriptions](#scoped-subscriptions)
 - [No subscriber authorization](#no-subscriber-authorization)
+- [Revocation by IAM](#revocation-by-iam)
 - [Browser access](#browser-access)
 - [Reconnecting](#reconnecting)
 - [GraphQL subscriptions over Server-Sent Events](#graphql-subscriptions-over-server-sent-events)
@@ -128,7 +129,7 @@ data: {"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"user.created","occurr
 
 **Keep-alive.** When no frame was written for `STREAM_KEEP_ALIVE` (default 15 seconds), the server writes the comment line `:` followed by an empty line. A comment carries no id and does not change the client's last event id.
 
-**End of the stream.** The response ends without a final frame in two cases: the node is shutting down (after the frames already queued for the stream), and a replay below the window could not read Kafka. The client then reconnects with its last id. The server never ends a stream because its client reads slowly; only a client that accepts no data at all loses its connection (see [Clients that accept no data](#clients-that-accept-no-data)).
+**End of the stream.** The response ends without a final frame in three cases: the node is shutting down (after the frames already queued for the stream), a replay below the window could not read Kafka, and IAM revoked the session or the access of the user (see [Revocation by IAM](#revocation-by-iam)). The client then reconnects with its last id, in the third case through the gateway, which authorizes the new stream. The server never ends a stream because its client reads slowly; only a client that accepts no data at all loses its connection (see [Clients that accept no data](#clients-that-accept-no-data)).
 
 ## WebSocket
 
@@ -172,14 +173,15 @@ The frame is valid JSON for every event, also for strings with quotes, backslash
 
 **Write deadline.** A message that the connection does not accept within `STREAM_KEEP_ALIVE` ends the connection without a close frame (see [Clients that accept no data](#clients-that-accept-no-data)).
 
-**Close codes.** The server closes a connection with one of two codes:
+**Close codes.** The server closes a connection with one of three codes:
 
 | Code | When |
 | --- | --- |
 | 1001 (going away) | the node is shutting down; sent after the frames already queued for the connection |
+| 1008 (policy violation) | IAM revoked the session or the access of the user; the frames already queued for the connection are dropped (see [Revocation by IAM](#revocation-by-iam)) |
 | 1011 (internal error) | a replay below the window could not read Kafka |
 
-After its own close frame the server waits up to 1 second for the close frame of the client. A close frame of the client is answered with a close frame and ends the subscription. After 1001 or 1011 the client reconnects, to any node, with its last id.
+After its own close frame the server waits up to 1 second for the close frame of the client. A close frame of the client is answered with a close frame and ends the subscription. After 1001, 1008 or 1011 the client reconnects, to any node, with its last id; after 1008 the gateway decides whether the new connection is admitted.
 
 ## Clients that accept no data
 
@@ -280,7 +282,7 @@ A subscription can ask for the events of one user and of one project. Services t
 
 ## No subscriber authorization
 
-The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog, and can claim any `userId` and `projectId`: the service filters by the scope a client states and does not check that the client may state it. Who may subscribe for which user or project is decided by the API gateway with IAM, which authorizes the subscription and only then proxies it; the deployment must make the pods of the service reachable only from the gateway, for example with a Kubernetes NetworkPolicy (this repository ships none). `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)).
+The service checks no token, no session and no user identity, on any route and for any client. Any client that reaches the service, a page in a browser on an allowed origin as much as a program outside a browser, can read the catalog and subscribe to any well-formed event type, also to a type that is not in the catalog, and can claim any `userId` and `projectId`: the service filters by the scope a client states and does not check that the client may state it. Who may subscribe for which user or project is decided by the API gateway with IAM, which authorizes the subscription and only then proxies it; the deployment must make the pods of the service reachable only from the gateway, for example with a Kubernetes NetworkPolicy (this repository ships none). `CORS_ALLOWED_ORIGINS` does not change this (see [Browser access](#browser-access)). The one exception is the end of a stream that IAM revoked (see [Revocation by IAM](#revocation-by-iam)), which reads the principal headers of the gateway and never refuses a request.
 
 Every event written to the topic can therefore reach every subscriber of its type whose scope it reaches (see [Scoped subscriptions](#scoped-subscriptions)); an event without a scope reaches every subscriber of its type: its envelope `id`, its `type`, its `occurredAt` and the whole `data` member. Producers write to the topic without a scope only events that are safe for every client: no personal data, no secret and nothing meant for one user or one tenant; what is meant for one user or one project carries its `userId` or `projectId`. The record key and the record headers are never forwarded. [`SECURITY.md`](../SECURITY.md) lists what the service protects and what it does not.
 
@@ -300,9 +302,29 @@ With a list or `*` the service answers every preflight `OPTIONS` request itself 
 
 A request without an `Origin` header is never restricted, on any route. The list is a rule for browsers, not an authorization: any client that does not run in a browser can subscribe to every type (see [No subscriber authorization](#no-subscriber-authorization)).
 
+## Revocation by IAM
+
+The service ends a stream whose session or user IAM revoked, so that a revoked client does not keep receiving events until it reconnects. It reads the IAM events from the topic `IAM_EVENTS_TOPIC` (`iam.events.v1` by default), a second tail beside the one of the events ([ADR 0032](adr/0032-streams-are-closed-on-iam-revocation-events.md)); `docs/operations.md` describes its operation.
+
+**The principal headers.** The API gateway sets four headers on every stream request it forwards and removes any that a client sent: `X-IAM-Subject` (the user), `X-IAM-Subject-Kind` (`user` or `service`), `X-IAM-Session` (the session) and `X-IAM-Policy-Version` (the version of the policy snapshot the gateway decided the request on). They are optional, they are read on `GET /api/events/stream`, `GET /api/events/ws` and `/api/graphql` (GET and POST), and a client never sends them. The service uses them only to end the stream: it answers every request the same way with or without them, and a value that is not 1 to 255 visible ASCII characters (a decimal integer from 0 for the version) is ignored and counted in `notification_iam_identity_headers_invalid_total`. A stream without a policy version, for example one that no gateway forwarded, ends by time instead of by version (below).
+
+**What ends a stream.** The events `iam.session.revoked` (one session), `iam.user_tokens.cut_off` (every session of one user) and `iam.global_tokens.cut_off` (every session). A stream of the user belongs to the subject of its principal header or, without one, to its `userId` scope. A stream with a policy version ends when that version is below the `policyVersion` of the event: the gateway that admitted it had not applied the change yet. A stream with the same or a higher version stays open. A stream without a policy version ends when it opened no later than the effective time of the event plus `IAM_CLOSE_GRACE` (30 seconds by default). The end follows the commit of the event within about 2 seconds.
+
+**The end on each transport.**
+
+| Transport | The end |
+| --- | --- |
+| Server-Sent Events | the response ends without a final frame; the frames still queued are dropped |
+| WebSocket | the server closes the connection with the close code 1008; the frames still queued are dropped |
+| GraphQL subscription | the event stream ends without `complete`; the results still queued are dropped |
+
+A [catch-up stream](#catching-up-a-notification-client) that is revoked while it replays ends in the same way: its queue and its replay page are dropped, and it writes no `CatchUp` signal.
+
+**Resume.** The client reconnects as after any other end ([Reconnecting](#reconnecting)): to any node, with the last id it received and, for a catch-up stream, with the last `cursor` it received (of an event frame or of the `CatchUp` signal), through the gateway. The gateway authorizes the new stream: a client whose session is revoked gets its answer there (401 or 403), and a client that signed in again gets a stream with a policy version at or above the one of the event, which stays open. A client does not retry at once after a refusal of the gateway. After a global cut-off every client reconnects within the same seconds, so the delay with a random part of the reconnect rule matters most there. The events a client missed while it was disconnected are replayed from its cursor, none is lost.
+
 ## Reconnecting
 
-A stream can end for reasons that are not the client's fault: a node shuts down for a deployment, a replay could not read Kafka, the network drops the connection. The client then reconnects:
+A stream can end for reasons that are not the client's fault: a node shuts down for a deployment, a replay could not read Kafka, IAM revoked the session or the access of the user, the network drops the connection. The client then reconnects:
 
 1. **To any node.** Ids are the same on every node; the load balancer may send the new request anywhere.
 2. **With the last id it received**, in `Last-Event-ID` or `lastEventId`, **and with every type it holds in `types`**, because a cursor replays only the types of the request that carries it. A client that has not received an event yet reconnects without a cursor, or with the cursor it started with. A client that sends both carriers puts a cursor in each: the header decides where the stream resumes, and a malformed `lastEventId` is refused with 400 even beside a valid header.
@@ -392,7 +414,7 @@ function connect() {
 connect();
 ```
 
-A WebSocket client follows the same rules: it reconnects after close code 1001 or 1011 and after a lost connection, to any node, with the growing delay. Because a cursor replays only the types of the opening request, a run-time subscribe never replays and the signal cursor after a command is the given one, the reconnecting client puts its whole current set of types in the `types` parameter together with the `id` of the last frame it received in `lastEventId`, for example `/api/events/ws?types=user.created,order.paid&lastEventId=1043`, and uses commands only for the changes it makes after the socket opened. A client that follows notifications also sends the `notificationCursor` it holds (the last `cursor` of a frame or of the `CatchUp` signal): on such a connection the `lastEventId` never drops a stored notification after that cursor, so the reconnect may repeat notifications, which the envelope `id` removes, and loses none, also when the previous connection was `behind` or skipped events. The id does not resume the events that are not stored notifications of the user (those of other types, those without a `userId`, those the history refused) at or below the replay boundary of the new connection: a catch-up connection does not replay them (see the limit in the phases above), and a client that needs them opens a second socket that holds every type of the view, without `notificationCursor`, resumes it with its own id and removes the repeats by the envelope `id`. A client that reconnects without `types` and sends its subscriptions again as commands loses, without a signal, every event of those types between its last id and its new subscriptions.
+A WebSocket client follows the same rules: it reconnects after close code 1001, 1008 or 1011 and after a lost connection, to any node, with the growing delay. Because a cursor replays only the types of the opening request, a run-time subscribe never replays and the signal cursor after a command is the given one, the reconnecting client puts its whole current set of types in the `types` parameter together with the `id` of the last frame it received in `lastEventId`, for example `/api/events/ws?types=user.created,order.paid&lastEventId=1043`, and uses commands only for the changes it makes after the socket opened. A client that follows notifications also sends the `notificationCursor` it holds (the last `cursor` of a frame or of the `CatchUp` signal): on such a connection the `lastEventId` never drops a stored notification after that cursor, so the reconnect may repeat notifications, which the envelope `id` removes, and loses none, also when the previous connection was `behind` or skipped events. The id does not resume the events that are not stored notifications of the user (those of other types, those without a `userId`, those the history refused) at or below the replay boundary of the new connection: a catch-up connection does not replay them (see the limit in the phases above), and a client that needs them opens a second socket that holds every type of the view, without `notificationCursor`, resumes it with its own id and removes the repeats by the envelope `id`. A client that reconnects without `types` and sends its subscriptions again as commands loses, without a signal, every event of those types between its last id and its new subscriptions.
 
 ## GraphQL subscriptions over Server-Sent Events
 
@@ -613,14 +635,15 @@ A subscription with the cursor `c` receives every retained event of its types wi
 
 **Keep-alive.** Every event stream writes the comment block `:\n\n` right after the head, because some browsers hand a fetched response to the page only after its first body bytes. While a subscription stream stays open, the server writes `:\n\n` again whenever `STREAM_KEEP_ALIVE` (default 15 seconds) passes without a block, also while a replay waits for its turn or a cursor ahead of the node waits for the end of the topic. A comment carries no id and does not change the client's last event id. A client that accepts no data for `STREAM_KEEP_ALIVE` loses its connection, and a client that reads slowly is never disconnected (see [Clients that accept no data](#clients-that-accept-no-data)).
 
-**End of a stream.** `complete` follows a single result only, the result of a query or an error result, and the body ends after it. A subscription stream never writes `complete`; it ends in one of four cases:
+**End of a stream.** `complete` follows a single result only, the result of a query or an error result, and the body ends after it. A subscription stream never writes `complete`; it ends in one of five cases:
 
 - the client closes the connection: the subscriber is dropped at once, and its slot is freed;
 - the node shuts down: the stream ends after the results of the events already queued for it, without `complete`, and the node answers a new subscription with the 503 `the node is shutting down`;
 - a replay below the window cannot read Kafka: the stream ends without `complete`;
-- the reader of the node stopped: the node shuts down as in the second case.
+- the reader of the node stopped: the node shuts down as in the second case;
+- IAM revoked the session or the access of the user: the stream ends without `complete` and without the results still queued (see [Revocation by IAM](#revocation-by-iam)).
 
-In the last three cases the client reconnects, to any node, with its last id (see [Reconnecting a GraphQL subscription](#reconnecting-a-graphql-subscription)). A client therefore reads `complete` as "the operation has finished, do not send it again", and the end of a subscription stream without `complete` as "resume".
+In the last four cases the client reconnects, to any node, with its last id (see [Reconnecting a GraphQL subscription](#reconnecting-a-graphql-subscription)). A client therefore reads `complete` as "the operation has finished, do not send it again", and the end of a subscription stream without `complete` as "resume".
 
 ### Delivery and authorization
 
