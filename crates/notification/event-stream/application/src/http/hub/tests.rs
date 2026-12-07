@@ -1262,7 +1262,7 @@ fn a_global_closure_after_a_session_closure_ends_the_streams_left_and_counts_onl
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_global_closure_wakes_the_awaits_of_the_streams_it_ends_once_it_released_the_registry() {
+async fn a_global_closure_wakes_the_awaits_of_the_streams_it_ends() {
     let (hub, _clock) = clocked(SETTINGS);
     let waiting = open(&hub, who(None, None, Some(1)));
     let waits = timeout(WAIT, waiting.race(std::future::pending::<()>()));
@@ -1296,8 +1296,17 @@ async fn dropping_the_ended_value_wakes_the_signals_already_set() {
     assert_eq!(waited.unwrap().unwrap_err(), Revoked);
 }
 
+/// How many times the ordering test repeats: without the gate a run fails about half the time.
+const GATE_RUNS: usize = 20;
+
 #[test]
 fn a_delivery_that_starts_while_a_closure_waits_for_the_registry_runs_after_the_closure() {
+    for _ in 0..GATE_RUNS {
+        a_delivery_waits_behind_the_closure();
+    }
+}
+
+fn a_delivery_waits_behind_the_closure() {
     let (hub, _clock) = clocked(SETTINGS);
     let mut stream = open(&hub, who(None, None, Some(1)));
     let registry = hub.lock();
@@ -1320,7 +1329,7 @@ fn a_delivery_that_starts_while_a_closure_waits_for_the_registry_runs_after_the_
 }
 
 #[test]
-fn a_closure_completes_while_deliveries_run_back_to_back() {
+fn a_closure_ends_every_stream_while_deliveries_run_back_to_back() {
     let (hub, _clock) = clocked(HubSettings {
         max_subscribers: 1_000,
         buffer: 1 << 16,
