@@ -272,7 +272,7 @@ fn each_state_of_the_iam_tail_has_its_wire_name(
     IamReason::Fault(TopicFault::Partitions(2)),
     "the topic must have exactly one partition, it has 2"
 )]
-#[case::failed(IamReason::Failed, "the IAM tail failed")]
+#[case::failed(IamReason::Failed, "the IAM tail task died")]
 fn the_reason_of_the_iam_tail_is_its_fixed_text(#[case] reason: IamReason, #[case] text: &str) {
     let response = IamEventsStatusResponse::from(IamStatus {
         reason: Some(reason),

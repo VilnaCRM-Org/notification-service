@@ -201,6 +201,7 @@ impl Config {
         );
         collector.iam_topic_differs(parsed_iam.topic.as_deref(), kafka.topic.as_deref());
         collector.lookback_not_below_grace(parsed_iam.lookback, parsed_iam.grace);
+        collector.required_needs_enabled(parsed_iam.enabled, parsed_iam.required);
         let iam = parsed_iam.build();
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
@@ -356,6 +357,19 @@ impl Collector {
             self.problems.push(ConfigProblem {
                 variable: "IAM_EVENTS_LOOKBACK",
                 reason: "must not be shorter than IAM_CLOSE_GRACE".to_owned(),
+            });
+        }
+    }
+
+    /// `IAM_EVENTS_REQUIRED` must be `false` while `IAM_EVENTS_ENABLED` is `false`: a node that does
+    /// not read the topic can never be ready for it, and silently ignoring the flag would leave an
+    /// operator who switched the tail off believing that streams are still revoked. Skipped when
+    /// either is invalid.
+    fn required_needs_enabled(&mut self, enabled: Option<bool>, required: Option<bool>) {
+        if enabled == Some(false) && required == Some(true) {
+            self.problems.push(ConfigProblem {
+                variable: "IAM_EVENTS_REQUIRED",
+                reason: "must be false while IAM_EVENTS_ENABLED is false".to_owned(),
             });
         }
     }

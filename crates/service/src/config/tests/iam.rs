@@ -251,3 +251,42 @@ fn the_variables_are_reported_in_the_order_of_the_configuration_table() {
 
     assert_eq!(variables(args), ["HISTORY_TTL", "IAM_CLOSE_GRACE"]);
 }
+
+#[test]
+fn the_requirement_is_refused_while_the_tail_is_disabled() {
+    let mut args = with_iam(ENABLED, "false");
+    args.iam.required = some("true");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "IAM_EVENTS_REQUIRED",
+            "must be false while IAM_EVENTS_ENABLED is false".to_owned()
+        )]
+    );
+}
+
+#[rstest]
+#[case::enabled_and_required("true", "true")]
+#[case::enabled_and_optional("true", "false")]
+#[case::disabled_and_optional("false", "false")]
+fn the_other_combinations_of_the_two_flags_are_accepted(
+    #[case] enabled: &str,
+    #[case] required: &str,
+) {
+    let mut args = with_iam(ENABLED, enabled);
+    args.iam.required = some(required);
+
+    assert!(Config::from_args(args).is_ok());
+}
+
+#[test]
+fn the_flag_rule_is_skipped_when_either_flag_is_invalid() {
+    let mut required_invalid = with_iam(ENABLED, "false");
+    required_invalid.iam.required = some("yes");
+    assert_eq!(variables(required_invalid), ["IAM_EVENTS_REQUIRED"]);
+
+    let mut enabled_invalid = with_iam(ENABLED, "yes");
+    enabled_invalid.iam.required = some("true");
+    assert_eq!(variables(enabled_invalid), ["IAM_EVENTS_ENABLED"]);
+}

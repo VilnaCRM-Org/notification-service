@@ -119,6 +119,35 @@ The Kafka settings are checked together: a protocol with SASL needs the credenti
 {{- end -}}
 
 {{/*
+A duration of the IAM settings in seconds. The chart takes one number with the unit h, m or s (values.schema.json).
+*/}}
+{{- define "notification-service.iamSeconds" -}}
+{{- $d := toString . -}}
+{{- $n := int64 (regexReplaceAll "[hms]$" $d "") -}}
+{{- if hasSuffix "h" $d -}}{{- mul $n 3600 -}}
+{{- else if hasSuffix "m" $d -}}{{- mul $n 60 -}}
+{{- else -}}{{- $n -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The IAM settings are checked together, as the service checks them at start: the rules between two settings that the
+JSON schema cannot express. A pod that the service would refuse with exit status 2 is not rendered.
+*/}}
+{{- define "notification-service.iamChecks" -}}
+{{- $i := .Values.iamEvents -}}
+{{- if and $i.required (not $i.enabled) -}}
+{{- fail "iamEvents.required needs iamEvents.enabled: a node that does not read the IAM topic can never be ready for it (the service refuses IAM_EVENTS_REQUIRED=true with IAM_EVENTS_ENABLED=false)" -}}
+{{- end -}}
+{{- if eq (toString $i.topic) (toString .Values.kafka.topic) -}}
+{{- fail "iamEvents.topic must differ from kafka.topic, so that a notification record is never read as an IAM record" -}}
+{{- end -}}
+{{- if lt (int64 (include "notification-service.iamSeconds" $i.lookback)) (int64 (include "notification-service.iamSeconds" $i.closeGrace)) -}}
+{{- fail "iamEvents.lookback must not be shorter than iamEvents.closeGrace" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Variables that the chart sets itself: a config entry of the same name would be a second, conflicting source.
 */}}
 {{- define "notification-service.reservedEnv" -}}

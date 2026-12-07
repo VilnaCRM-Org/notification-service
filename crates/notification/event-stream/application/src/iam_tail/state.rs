@@ -54,7 +54,7 @@ pub enum IamReason {
     #[error(transparent)]
     Refused(#[from] Refusal),
     /// The task of the tail panicked and waits to be started again.
-    #[error("the IAM tail failed")]
+    #[error("the IAM tail task died")]
     Failed,
 }
 
@@ -173,7 +173,7 @@ impl IamShared {
         self.state.send_replace(state);
     }
 
-    /// The task died: the state is `Down` with the reason `the IAM tail failed`, and its position
+    /// The task died: the state is `Down` with the reason `the IAM tail task died`, and its position
     /// and counts are those of the last record applied, not those of the last finished round.
     pub(super) fn died(&self) {
         let mut state = self.state();

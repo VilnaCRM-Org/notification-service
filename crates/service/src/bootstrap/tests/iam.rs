@@ -100,7 +100,7 @@ async fn the_boot_instant_is_read_once_from_the_clock_of_the_adapters_in_applica
 async fn a_disabled_feature_shows_disabled_and_runs_nothing() {
     let probe = ScriptedTopicProbe::new();
     let adapters = node_on(Arc::new(probe.clone()));
-    let (app, running) = ready_with(adapters, &config_iam("false", "true")).await;
+    let (app, running) = ready_with(adapters, &config_iam("false", "false")).await;
 
     let status = iam_events(&app).await;
     let health = send(&app, get("/api/health")).await;
@@ -140,7 +140,7 @@ async fn a_panicking_iam_task_is_counted_and_restarted_and_the_node_keeps_servin
     let health = send(&app, get("/api/health")).await;
     shut_down(running).await;
 
-    assert_eq!(status["reason"], "the IAM tail failed");
+    assert_eq!(status["reason"], "the IAM tail task died");
     assert!(
         scrape
             .body

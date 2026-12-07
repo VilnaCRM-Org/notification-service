@@ -593,20 +593,63 @@ async fn a_stuck_history_task_is_aborted_when_its_wait_ends() {
 
 /// A probe whose calls never answer, as a broker that holds a metadata request open.
 #[derive(Debug)]
-struct SilentProbe;
+struct SilentProbe(Witness);
+
+impl SilentProbe {
+    /// A call that never answers; it is a stuck call for as long as it is not dropped.
+    async fn hold<T>(&self) -> T {
+        let _held = self.0.call();
+        std::future::pending().await
+    }
+}
+
+/// Records, for each stuck call that is dropped, whether the hub was closed at that moment.
+#[derive(Debug, Clone)]
+struct Witness {
+    hub: Arc<Hub>,
+    dropped: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Witness {
+    fn new(hub: &Arc<Hub>) -> Self {
+        Self {
+            hub: Arc::clone(hub),
+            dropped: Arc::default(),
+        }
+    }
+
+    fn call(&self) -> StuckCall {
+        StuckCall(self.clone())
+    }
+
+    /// `hub.is_closed()` at the drop of each stuck call, in order.
+    fn dropped(&self) -> Vec<bool> {
+        self.dropped.lock().unwrap().clone()
+    }
+}
+
+/// A call in flight; dropping it notes whether the hub was closed.
+struct StuckCall(Witness);
+
+impl Drop for StuckCall {
+    fn drop(&mut self) {
+        let closed = self.0.hub.is_closed();
+        self.0.dropped.lock().unwrap().push(closed);
+    }
+}
 
 #[async_trait]
 impl TopicProbe for SilentProbe {
     async fn partition_count(&self) -> Result<Option<u32>, TopicError> {
-        std::future::pending().await
+        self.hold().await
     }
 
     async fn watermarks(&self) -> Result<Watermarks, TopicError> {
-        std::future::pending().await
+        self.hold().await
     }
 
     async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
-        std::future::pending().await
+        self.hold().await
     }
 }
 
@@ -630,7 +673,7 @@ impl TopicProbe for LongPollProbe {
 }
 
 #[derive(Debug)]
-struct LongPollTail;
+struct LongPollTail(Witness);
 
 #[async_trait]
 impl TopicTail for LongPollTail {
@@ -639,21 +682,26 @@ impl TopicTail for LongPollTail {
     }
 
     async fn fetch(&mut self) -> Result<Batch, TopicError> {
+        let _held = self.0.call();
         std::future::pending().await
     }
 }
 
 #[derive(Debug)]
-struct LongPollSource;
+struct LongPollSource(Witness);
 
 impl TailSource for LongPollSource {
     fn new_tail(&self) -> Box<dyn TopicTail> {
-        Box::new(LongPollTail)
+        Box::new(LongPollTail(self.0.clone()))
     }
 }
 
 /// The IAM background on `probe` and a reader that long-polls.
-fn stuck_iam(probe: Arc<dyn TopicProbe>, hub: &Arc<Hub>) -> crate::iam::IamBackground {
+fn stuck_iam(
+    probe: Arc<dyn TopicProbe>,
+    reader: Witness,
+    hub: &Arc<Hub>,
+) -> crate::iam::IamBackground {
     let iam = crate::iam::wire(
         &IamEventsConfig {
             enabled: true,
@@ -667,7 +715,7 @@ fn stuck_iam(probe: Arc<dyn TopicProbe>, hub: &Arc<Hub>) -> crate::iam::IamBackg
         IamInputs {
             adapters: IamAdapters {
                 probe,
-                tails: Arc::new(LongPollSource),
+                tails: Arc::new(LongPollSource(reader)),
             },
             hub: Arc::clone(hub),
             metrics: Arc::new(test_support::metrics::RecordingIamMetrics::new()),
@@ -686,19 +734,31 @@ fn stuck_iam(probe: Arc<dyn TopicProbe>, hub: &Arc<Hub>) -> crate::iam::IamBackg
 async fn an_iam_tail_stuck_in_a_broker_call_never_delays_the_shutdown(#[case] silent: bool) {
     let fakes = Fakes::new();
     let mut node = node(fakes.ports());
+    let witness = Witness::new(&node.hub);
     let probe: Arc<dyn TopicProbe> = if silent {
-        Arc::new(SilentProbe)
+        Arc::new(SilentProbe(witness.clone()))
     } else {
         Arc::new(LongPollProbe)
     };
-    node.background.iam = Some(stuck_iam(probe, &node.hub));
+    node.background.iam = Some(stuck_iam(probe, witness.clone(), &node.hub));
 
-    let running = node.background.spawn();
+    let mut running = node.background.spawn();
     settle().await;
+    assert_eq!(
+        witness.dropped(),
+        Vec::<bool>::new(),
+        "the stuck call is in flight"
+    );
+    // Without the event tail the shutdown has nothing to wait for before the IAM join: if that join
+    // were removed, the hub would close first and the stuck call would be dropped after it.
+    running.tasks.abort_all();
+    while running.tasks.join_next().await.is_some() {}
     let took = timed_shutdown(running).await;
 
     assert!(node.hub.is_closed());
     assert_eq!(took, Duration::ZERO, "the IAM task is cut at once");
+    // The stuck call was dropped, and before the hub closed: the shutdown joined the IAM task.
+    assert_eq!(witness.dropped(), [false]);
 }
 
 #[tokio::test(start_paused = true)]

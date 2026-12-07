@@ -345,3 +345,28 @@ tests:
       - eval_time: 20m
         alertname: NotificationIamEventsRestarting
         exp_alerts: []
+
+  - name: iam events restarting stays silent for two restarts of a pod that has been up for a while
+    interval: 1m
+    input_series:
+      # The counter starts at 5, so the extrapolation of `increase` to the edges of the window is not
+      # clamped to zero: two restarts read about 2.2, and the threshold of 2.5 must not fire on that.
+      - series: notification_iam_events_restarts_total{namespace="notifications",pod="notification-2"}
+        values: '5 5 5 5 5 6 6 7 7 7 7 7 7 7 7 7'
+      # Three restarts in the same window must fire.
+      - series: notification_iam_events_restarts_total{namespace="notifications",pod="notification-3"}
+        values: '5 5 5 5 5 6 7 8 8 8 8 8 8 8 8 8'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: NotificationIamEventsRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-3
+            exp_annotations:
+              summary: The task of the IAM tail keeps panicking.
+              description: >-
+                The IAM task of notification-3 was restarted more than twice in 10 minutes after a
+                panic; read the log of the pod.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsrestarting

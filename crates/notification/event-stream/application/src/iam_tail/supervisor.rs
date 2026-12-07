@@ -14,7 +14,7 @@ use super::{IamShared, TailIamEvents, until_stopped};
 pub type MakeTail = Arc<dyn Fn() -> TailIamEvents + Send + Sync>;
 
 /// Runs the IAM task until `stop` is set. A task that ends in a panic is counted in `metrics`,
-/// shown as `down` with the reason `the IAM tail failed` and started again after `retry_delay`.
+/// shown as `down` with the reason `the IAM tail task died` and started again after `retry_delay`.
 ///
 /// The task is aborted when this future is dropped, and the panic of the IAM task never reaches
 /// the node.

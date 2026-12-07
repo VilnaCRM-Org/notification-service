@@ -197,7 +197,7 @@ fn every_variable_accepts_a_valid_value() {
             progress_refresh: some("2s"),
         },
         iam: IamArgs {
-            enabled: some("false"),
+            enabled: some("true"),
             events_topic: some("iam.events.v2"),
             lookback: some("2h"),
             close_grace: some("1m"),
@@ -267,7 +267,7 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(
         config.iam,
         IamEventsConfig {
-            enabled: false,
+            enabled: true,
             topic: "iam.events.v2".to_owned(),
             settings: IamSettings {
                 lookback: Duration::from_hours(2),

@@ -108,7 +108,7 @@ fn a_read_older_than_the_bound_or_missing_is_stale() {
     Some(IamReason::Refused(Refusal::Tls)),
     "the TLS handshake failed"
 )]
-#[case::failed(IamState::Down, Some(IamReason::Failed), "the IAM tail failed")]
+#[case::failed(IamState::Down, Some(IamReason::Failed), "the IAM tail task died")]
 #[case::without_reason(IamState::Down, None, "the IAM tail is starting")]
 fn a_tail_that_is_not_running_fails_with_its_reason_whatever_its_read(
     #[case] state: IamState,

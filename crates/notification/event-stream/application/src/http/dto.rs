@@ -151,7 +151,7 @@ pub struct IamEventsStatusResponse {
     pub state: String,
     /// Why the tail is not plainly running, a fixed text: `the IAM tail is starting`, `the topic is
     /// unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has
-    /// {n}`, a refusal of the broker, or `the IAM tail failed`; `null` when it runs and while the
+    /// {n}`, a refusal of the broker, or `the IAM tail task died`; `null` when it runs and while the
     /// feature is off.
     #[schema(required = true, example = "the topic does not exist")]
     pub reason: Option<String>,

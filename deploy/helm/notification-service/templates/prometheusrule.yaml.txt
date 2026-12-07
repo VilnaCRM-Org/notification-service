@@ -61,7 +61,7 @@ spec:
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsdown
         - alert: NotificationIamEventsRestarting
           expr: |-
-            increase(notification_iam_events_restarts_total{namespace="{{ $namespace }}",pod=~"{{ $name }}-.+"}[10m]) > 2
+            increase(notification_iam_events_restarts_total{namespace="{{ $namespace }}",pod=~"{{ $name }}-.+"}[10m]) > 2.5
           labels:
             severity: warning
           annotations:

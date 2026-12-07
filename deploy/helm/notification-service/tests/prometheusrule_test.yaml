@@ -93,7 +93,7 @@ tests:
           value: NotificationIamEventsRestarting
       - equal:
           path: spec.groups[0].rules[3].expr
-          value: increase(notification_iam_events_restarts_total{namespace="NAMESPACE",pod=~"RELEASE-NAME-notification-service-.+"}[10m]) > 2
+          value: increase(notification_iam_events_restarts_total{namespace="NAMESPACE",pod=~"RELEASE-NAME-notification-service-.+"}[10m]) > 2.5
 
   - it: renders no alert of the IAM tail while it is disabled
     set:

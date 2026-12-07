@@ -123,7 +123,7 @@ iamEvents:
   # version still counts as opened before it (0s to 10m). The lookback must not be shorter than the grace.
   lookback: 15m
   closeGrace: 30s
-  # true makes GET /api/health fail (iam_events) while the IAM tail is down or stale; it has no effect when disabled.
+  # true makes GET /api/health fail (iam_events) while the IAM tail is down or stale; true with enabled false is refused.
   required: false
 
 # Environment variables of the service that the chart does not manage itself (docs/environment.md). Values are

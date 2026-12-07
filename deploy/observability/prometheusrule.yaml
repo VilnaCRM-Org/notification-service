@@ -115,7 +115,7 @@ spec:
               revocation concerns stay open on this node. Event delivery is not affected.
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationiameventsdown
         - alert: NotificationIamEventsRestarting
-          expr: increase(notification_iam_events_restarts_total[10m]) > 2
+          expr: increase(notification_iam_events_restarts_total[10m]) > 2.5
           labels:
             severity: warning
           annotations:

@@ -41,7 +41,7 @@ fn the_reasons_are_the_fixed_texts_of_d9() {
         IamReason::Refused(Refusal::Credentials).to_string(),
         "the SASL credentials were rejected"
     );
-    assert_eq!(IamReason::Failed.to_string(), "the IAM tail failed");
+    assert_eq!(IamReason::Failed.to_string(), "the IAM tail task died");
 }
 
 #[test]

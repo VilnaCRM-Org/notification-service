@@ -324,7 +324,7 @@ tests:
 
   - it: passes the overrides of the IAM tail
     set:
-      iamEvents.enabled: false
+      iamEvents.enabled: true
       iamEvents.topic: iam.events.v2
       iamEvents.lookback: 168h
       iamEvents.closeGrace: 10m
@@ -332,7 +332,7 @@ tests:
     asserts:
       - equal:
           path: data.IAM_EVENTS_ENABLED
-          value: 'false'
+          value: 'true'
       - equal:
           path: data.IAM_EVENTS_TOPIC
           value: iam.events.v2
@@ -387,3 +387,92 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: topic
+
+  - it: refuses iamEvents.required while iamEvents.enabled is false
+    set:
+      iamEvents.enabled: false
+      iamEvents.required: true
+    asserts:
+      - failedTemplate:
+          errorPattern: iamEvents.required needs iamEvents.enabled
+
+  - it: accepts the required flag with the tail enabled
+    set:
+      iamEvents.required: true
+    asserts:
+      - equal:
+          path: data.IAM_EVENTS_REQUIRED
+          value: 'true'
+
+  - it: refuses the topic of the notifications as the IAM topic
+    set:
+      iamEvents.topic: notifications
+    asserts:
+      - failedTemplate:
+          errorPattern: iamEvents.topic must differ from kafka.topic
+
+  - it: refuses the IAM topic of a changed kafka.topic when they meet
+    set:
+      kafka.topic: iam.events.v1
+    asserts:
+      - failedTemplate:
+          errorPattern: iamEvents.topic must differ from kafka.topic
+
+  - it: refuses the topic names that Kafka does not allow through the values schema
+    set:
+      iamEvents.topic: ..
+    asserts:
+      - failedTemplate:
+          errorPattern: topic
+
+  - it: refuses kafka.topic with the name of a directory through the values schema
+    set:
+      kafka.topic: .
+    asserts:
+      - failedTemplate:
+          errorPattern: topic
+
+  - it: refuses a lookback shorter than the close grace
+    set:
+      iamEvents.lookback: 29s
+      iamEvents.closeGrace: 30s
+    asserts:
+      - failedTemplate:
+          errorPattern: iamEvents.lookback must not be shorter than iamEvents.closeGrace
+
+  - it: compares the lookback and the grace across units
+    set:
+      iamEvents.lookback: 1m
+      iamEvents.closeGrace: 61s
+    asserts:
+      - failedTemplate:
+          errorPattern: iamEvents.lookback must not be shorter than iamEvents.closeGrace
+
+  - it: accepts a lookback equal to the grace and a grace of zero
+    set:
+      iamEvents.lookback: 1m
+      iamEvents.closeGrace: 60s
+    asserts:
+      - equal:
+          path: data.IAM_CLOSE_GRACE
+          value: 60s
+
+  - it: accepts the longest lookback with the longest grace
+    set:
+      iamEvents.lookback: 168h
+      iamEvents.closeGrace: 10m
+    asserts:
+      - equal:
+          path: data.IAM_EVENTS_LOOKBACK
+          value: 168h
+
+  - it: still passes the five settings, with the tail disabled
+    set:
+      iamEvents.enabled: false
+    asserts:
+      - equal:
+          path: data.IAM_EVENTS_ENABLED
+          value: 'false'
+      - equal:
+          path: data.IAM_EVENTS_TOPIC
+          value: iam.events.v1

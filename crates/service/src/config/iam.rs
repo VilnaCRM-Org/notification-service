@@ -38,14 +38,16 @@ const IAM_CLOSE_GRACE: DurationRule = DurationRule {
 /// The variables of the IAM settings, each `None` when it is invalid, so that a rule between two of
 /// them is skipped only when one of its own two variables is invalid.
 pub(super) struct ParsedIam {
-    enabled: Option<bool>,
+    /// `IAM_EVENTS_ENABLED`, for the rule against `IAM_EVENTS_REQUIRED`.
+    pub(super) enabled: Option<bool>,
     /// `IAM_EVENTS_TOPIC`, for the rule against `KAFKA_TOPIC`.
     pub(super) topic: Option<String>,
     /// `IAM_EVENTS_LOOKBACK`, for the rule against the grace.
     pub(super) lookback: Option<Duration>,
     /// `IAM_CLOSE_GRACE`, for the rule against the lookback.
     pub(super) grace: Option<Duration>,
-    required: Option<bool>,
+    /// `IAM_EVENTS_REQUIRED`, for the rule against `IAM_EVENTS_ENABLED`.
+    pub(super) required: Option<bool>,
 }
 
 impl ParsedIam {
