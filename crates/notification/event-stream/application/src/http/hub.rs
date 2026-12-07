@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
+use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -138,14 +139,16 @@ impl Entry {
 /// The state behind the mutex of [`Hub`].
 ///
 /// `by_type` holds one route, a clone of an entry's sender with the entry's scope and signal, under
-/// each of the entry's types and under no other key, only while the entry has a sender; it has no
-/// empty map. It is only read and written by key.
+/// each of the entry's types and under no other key, while the entry has a sender or until the
+/// dead routes of a global closure are pruned (below); it has no empty map. It is only read and
+/// written by key.
 ///
 /// `by_user` and `by_session` hold the ids of the connections, under the subject and the `userId`
 /// scope (users) and under the session id; they have no empty set.
 ///
 /// A session or user closure removes the streams it ends from the three indices at once. A global
-/// closure does not touch them (D10): it only sets the flags in one pass over `subscribers`, so
+/// closure does not touch them (D10), except when it ends every connection, when it takes the three
+/// indices whole: it only sets the flags in one pass over `subscribers`, so
 /// until the next `deliver` of a type prunes it or the subscriber drops, `by_type` may hold dead
 /// routes (their signal fired), and `by_user` and `by_session` may hold revoked ids, which
 /// `ended_by` skips. Every dead route is removed by one of the two, so a stream holds at most one
@@ -264,6 +267,7 @@ impl Registry {
     /// `ended` for after the mutex; the indices stay as they are (see [`Registry`]). Returns how
     /// many ended.
     fn revoke_all(&mut self, closure: &Closure, window: CloseWindow, ended: &mut Ended) -> usize {
+        let mut every = true;
         for entry in self.subscribers.values_mut() {
             #[cfg(test)]
             {
@@ -273,23 +277,38 @@ impl Registry {
                 entry.signal.set();
                 ended.signals.push(Arc::clone(&entry.signal));
                 ended.senders.extend(entry.sender.take());
+            } else {
+                every = false;
             }
+        }
+        if every {
+            // Every connection ended: no index entry is live, so the indices go whole, in O(1)
+            // under the mutex, and are dropped after it, and no later delivery has a route to prune.
+            ended.indices = Some(Box::new(Indices {
+                routes: mem::take(&mut self.by_type),
+                users: mem::take(&mut self.by_user),
+                sessions: mem::take(&mut self.by_session),
+            }));
         }
         ended.signals.len()
     }
 
     /// Takes the dead routes (their signal fired) from under `event_type`; a map left empty goes.
-    /// The routes are handed back so that the caller drops them after the mutex.
+    /// The routes are handed back so that the caller drops them after the mutex. The map is
+    /// rebuilt from the live routes, which come in id order and are built in bulk, so the cost
+    /// follows the size of the map and not the number of removals: no threshold, no second path.
     fn prune(&mut self, event_type: &EventType) -> Vec<Route> {
-        let routes = self.by_type.entry(event_type.clone()).or_default();
-        let dead = routes
-            .extract_if(.., |_id, route| route.signal.is_revoked())
-            .map(|(_id, route)| route)
-            .collect();
-        if routes.is_empty() {
-            self.by_type.remove(event_type);
+        let Some(routes) = self.by_type.remove(event_type) else {
+            return Vec::new();
+        };
+        let (live, dead): (Vec<_>, Vec<_>) = routes
+            .into_iter()
+            .partition(|(_id, route)| !route.signal.is_revoked());
+        if !live.is_empty() {
+            self.by_type
+                .insert(event_type.clone(), live.into_iter().collect());
         }
-        dead
+        dead.into_iter().map(|(_id, route)| route).collect()
     }
 
     /// Puts a clone of `route` under each of `types`.
@@ -383,22 +402,36 @@ impl FanOut {
     }
 }
 
-/// What a global closure hands back from under the mutex: the signals to wake and the senders to
-/// drop. Both are done after the mutex is released, so that neither the notifications nor the
-/// release of 100 000 queues holds the registry (D10).
+/// The three indices of the registry, taken whole by a global closure that ended every connection.
+#[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the fields are only held, so that their drop runs after the mutex"
+)]
+struct Indices {
+    routes: HashMap<EventType, BTreeMap<u64, Route>>,
+    users: HashMap<String, BTreeSet<u64>>,
+    sessions: HashMap<String, BTreeSet<u64>>,
+}
+
+/// What a global closure hands back from under the mutex: the signals to wake, the senders to
+/// drop and, when every connection ended, the indices. All of it is done after the mutex is
+/// released, so that neither the notifications nor the release of 100 000 queues holds the
+/// registry (D10). Dropping the value does it, also when the pass panicked after it set some
+/// flags: the flags set are always woken.
 #[derive(Debug, Default)]
 struct Ended {
     signals: Vec<Arc<RevocationSignal>>,
     senders: Vec<FrameSender>,
+    indices: Option<Box<Indices>>,
 }
 
-impl Ended {
-    /// Wakes every signal, then drops the senders.
-    fn release(self) {
+impl Drop for Ended {
+    /// Wakes every signal; the fields drop after it, the senders and the indices last.
+    fn drop(&mut self) {
         for signal in &self.signals {
             signal.wake();
         }
-        drop(self.senders);
     }
 }
 
@@ -685,7 +718,7 @@ impl StreamCloser for Hub {
             .is_some_and(|mark| registry.marks.remember(&closure.target, mark, applied));
         let tracked = registry.marks.len();
         drop(registry);
-        released.release();
+        drop(released);
         if evicted {
             self.note_eviction(tracked);
         }

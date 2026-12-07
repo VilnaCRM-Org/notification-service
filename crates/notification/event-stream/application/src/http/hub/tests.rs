@@ -16,7 +16,10 @@ use test_support::metrics::{MetricCall, RecordingMetrics};
 use tokio::time::{Instant, timeout};
 use tracing::Level;
 
-use super::{Delivery, Hub, HubError, HubSettings, Revoked, StreamCloser as _, Subscriber};
+use super::{
+    Delivery, Ended, Hub, HubError, HubSettings, RevocationSignal, Revoked, StreamCloser as _,
+    Subscriber,
+};
 use crate::http::frame::Frame;
 use crate::status::SubscriberCount;
 use crate::tail::EventPublisher;
@@ -1170,7 +1173,7 @@ fn routes_under(hub: &Hub, event_type: &str) -> usize {
 }
 
 #[test]
-fn a_global_closure_ends_every_stream_the_rule_reaches_and_leaves_the_routes_for_pruning() {
+fn a_global_closure_that_ends_every_stream_takes_the_indices_whole() {
     let (hub, _clock) = clocked(SETTINGS);
     let mut first = open(&hub, who(Some("u1"), Some("s1"), Some(1)));
     let mut second = open(&hub, who(None, None, Some(2)));
@@ -1179,16 +1182,13 @@ fn a_global_closure_ends_every_stream_the_rule_reaches_and_leaves_the_routes_for
 
     assert_eq!(ended, 2);
     assert!(revoked(&first) && revoked(&second));
-    // Lazy pruning: one pass set the flags and left the indices as they were.
-    assert_eq!(routes_under(&hub, "a"), 2);
-    assert_eq!(hub.lock().by_user["u1"], BTreeSet::from([0]));
-    assert_eq!(hub.lock().by_session["s1"], BTreeSet::from([0]));
-    // No delivery reaches a revoked route, and the first one prunes them.
+    // Every stream ended: one pass set the flags and the indices went whole, nothing is left to
+    // prune.
+    assert_eq!(index_sizes(&hub), (0, 0, 0));
+    assert_eq!(hub.subscriber_count(), 2);
     assert_eq!(hub.deliver(&event(1, "a")), None);
     assert!(first.try_recv().is_none() && second.try_recv().is_none());
-    assert_eq!(routes_under(&hub, "a"), 0);
-    assert_eq!(hub.type_count(), 0);
-    // The drops remove the rest.
+    // The drops find nothing to remove and free the slots.
     drop((first, second));
     assert_eq!(index_sizes(&hub), (0, 0, 0));
     assert_eq!(hub.subscriber_count(), 0);
@@ -1276,6 +1276,24 @@ async fn a_global_closure_wakes_the_awaits_of_the_streams_it_ends_once_it_releas
     // The routes still hold clones of the queue's sender, so only the wake-up ends the wait.
     assert_eq!(waited.unwrap().unwrap_err(), Revoked);
     assert_eq!(ended, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_ended_value_wakes_the_signals_already_set() {
+    let signal = Arc::new(RevocationSignal::new());
+    let waits = timeout(WAIT, signal.race(std::future::pending::<()>()));
+    let ends = async {
+        tokio::task::yield_now().await;
+        let mut ended = Ended::default();
+        // The pass set this flag and then failed: the value is dropped without a release.
+        signal.set();
+        ended.signals.push(Arc::clone(&signal));
+        drop(ended);
+    };
+
+    let (waited, ()) = tokio::join!(waits, ends);
+
+    assert_eq!(waited.unwrap().unwrap_err(), Revoked);
 }
 
 #[test]
