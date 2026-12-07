@@ -328,7 +328,7 @@ paths:
         required: false
         schema:
           type: string
-        example: user-1
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
       - name: X-IAM-Subject-Kind
         in: header
         description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
@@ -539,7 +539,7 @@ paths:
         required: false
         schema:
           type: string
-        example: user-1
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
       - name: X-IAM-Subject-Kind
         in: header
         description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
@@ -737,7 +737,7 @@ paths:
         required: false
         schema:
           type: string
-        example: user-1
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
       - name: X-IAM-Subject-Kind
         in: header
         description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.
@@ -875,7 +875,7 @@ paths:
         required: false
         schema:
           type: string
-        example: user-1
+        example: 0190f2a8-7b3c-7d4e-8f00-123456789abc
       - name: X-IAM-Subject-Kind
         in: header
         description: Set by the API gateway; a value sent by a client is removed by the gateway. Used only to end the stream when IAM revokes the session or the user's access.

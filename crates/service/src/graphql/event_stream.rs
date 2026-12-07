@@ -79,7 +79,8 @@ struct MissingStreamState;
 /// FR-22). A mutation is never run on an event stream: it is answered as a single result with the
 /// document error of a schema without a mutation root, as before the root existed (ADR 0030).
 ///
-/// The link carries `last_event_id` and the principal headers `iam_headers` to the field and reports its phase back. Dropping this future
+/// The link carries `last_event_id` and the principal headers `iam_headers` to the field and
+/// reports its phase back. Dropping this future
 /// before it answers, as the request budget does, drops the operation and with it any subscriber
 /// the field registered (FR-9). The budget bounds only this future: the body of a subscription
 /// outlives it.

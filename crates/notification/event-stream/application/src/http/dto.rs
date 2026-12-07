@@ -250,7 +250,7 @@ pub const PRINCIPAL_HEADERS_TEXT: &str = "Set by the API gateway; a value sent b
 
 /// The names and the examples of the four principal headers, in the order of the document.
 const PRINCIPAL_HEADERS: [(&str, &str); 4] = [
-    ("X-IAM-Subject", "user-1"),
+    ("X-IAM-Subject", "0190f2a8-7b3c-7d4e-8f00-123456789abc"),
     ("X-IAM-Subject-Kind", "user"),
     ("X-IAM-Session", "session-1"),
     ("X-IAM-Policy-Version", "42"),
