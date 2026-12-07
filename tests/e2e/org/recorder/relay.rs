@@ -56,7 +56,7 @@ pub(super) const BAD_GATEWAY: &[u8] =
 /// A head that was read: what a record holds, and how the body is framed.
 struct Head {
     entry: Entry,
-    length: usize,
+    length: Option<usize>,
     chunked: bool,
     upgrade: bool,
 }
@@ -81,13 +81,18 @@ fn parse_head(bytes: &[u8]) -> Option<Head> {
     let mut request_line = lines.next()?.split(' ');
     let method = request_line.next().filter(|method| !method.is_empty())?;
     let target = request_line.next().filter(|target| !target.is_empty())?;
+    // A request line has exactly three parts and names HTTP/1.x: a status line (`HTTP/1.1 200 OK`) is no request.
+    let version = request_line.next()?;
+    if request_line.next().is_some() || !version.starts_with("HTTP/1.") {
+        return None;
+    }
     let mut head = Head {
         entry: Entry {
             method: method.to_owned(),
             path: path_of(target).to_owned(),
             headers: Vec::new(),
         },
-        length: 0,
+        length: None,
         chunked: false,
         upgrade: false,
     };
@@ -98,12 +103,32 @@ fn parse_head(bytes: &[u8]) -> Option<Head> {
     Some(head)
 }
 
+/// The length that a `Content-Length` value names: one number, or a list of equal numbers, which the gateway's
+/// framing accepts too. Any other value is `None`.
+fn content_length(value: &str) -> Option<usize> {
+    let mut numbers = value.split(',').map(|part| part.trim().parse::<usize>());
+    let first = numbers.next()?.ok()?;
+    for number in numbers {
+        if number.ok()? != first {
+            return None;
+        }
+    }
+    Some(first)
+}
+
 impl Head {
     /// Takes one header: the framing it announces, and the entry of the record.
     fn read_header(&mut self, name: &str, value: &str) -> Option<()> {
         let lower = name.to_ascii_lowercase();
         match lower.as_str() {
-            "content-length" => self.length = value.parse().ok()?,
+            "content-length" => {
+                let length = content_length(value)?;
+                // Two headers that disagree leave the framing to the service: the request is refused.
+                if self.length.is_some_and(|seen| seen != length) {
+                    return None;
+                }
+                self.length = Some(length);
+            }
             "transfer-encoding" => self.chunked |= value.to_ascii_lowercase().contains("chunked"),
             "upgrade" => self.upgrade = value.eq_ignore_ascii_case("websocket"),
             _ => {}
@@ -215,7 +240,7 @@ pub(super) async fn forward_requests(
             tokio::io::copy(reader, writer).await?;
             return Ok(End::Closed);
         }
-        if !forward_body(reader, writer, &mut pending, head.length).await? {
+        if !forward_body(reader, writer, &mut pending, head.length.unwrap_or(0)).await? {
             return Ok(End::Closed);
         }
     }

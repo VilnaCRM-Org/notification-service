@@ -5,7 +5,7 @@
 //! still pending.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use crate::recorder::{
     Allow, BindError, Cidr, Kind, REDACTION, Recorder, bind_after_failed_probe, default_bind,
-    gateway_of, inspect, subnets_of,
+    gateway_of, inspect, inspect_async, subnets_of,
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -252,30 +252,126 @@ async fn a_chunked_request_is_recorded_and_refused_with_a_411() {
     service.abort();
 }
 
+/// A head that the recorder refuses: the status line that the client gets, with the recorder and the fake service
+/// to inspect. The service must have received nothing.
+async fn refused_with(request: &[u8], status: &str) -> Recorder {
+    let (recorder, answer, service) = refused(request).await;
+    assert!(
+        answer.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{answer}"
+    );
+    service.abort();
+    recorder
+}
+
 #[tokio::test]
 async fn a_head_that_is_not_a_request_or_is_too_long_is_refused_and_not_recorded() {
-    let (recorder, answer, service) = refused(b"nonsense\r\n\r\n").await;
-    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
-    service.abort();
-    let (_recorder, answer, service) =
-        refused(b"GET /a HTTP/1.1\r\nContent-Length: many\r\n\r\n").await;
-    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
-    service.abort();
-    let (_recorder, answer, service) = refused(b"GET /a HTTP/1.1\r\nbroken header\r\n\r\n").await;
-    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
-    service.abort();
     let long = vec![b'a'; 70 * 1024];
-    let (_recorder, answer, service) = refused(&long).await;
-    assert!(answer.starts_with("HTTP/1.1 431 "), "{answer}");
-    service.abort();
-    assert_eq!(
-        recorder.query(
-            "",
-            Instant::now().checked_sub(LIMIT).expect("a past"),
-            Instant::now()
+    for (request, status) in [
+        (&b"nonsense\r\n\r\n"[..], "400"),
+        (
+            &b"GET /a HTTP/1.1\r\nContent-Length: many\r\n\r\n"[..],
+            "400",
         ),
-        Vec::new()
-    );
+        (&b"GET /a HTTP/1.1\r\nbroken header\r\n\r\n"[..], "400"),
+        (&b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"[..], "400"),
+        (&b"GET /a\r\nHost: h\r\n\r\n"[..], "400"),
+        (&b"GET /a HTTP/1.1 extra\r\nHost: h\r\n\r\n"[..], "400"),
+        (&b"GET /a SPDY/3\r\nHost: h\r\n\r\n"[..], "400"),
+        (&long[..], "431"),
+    ] {
+        let recorder = refused_with(request, status).await;
+        assert_eq!(
+            recorder.all(),
+            Vec::new(),
+            "{}",
+            String::from_utf8_lossy(&request[..request.len().min(40)])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_chunked_request_forwards_nothing_to_the_service() {
+    let (listener, upstream) = listen("127.0.0.1:0").await;
+    let service = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.expect("a connection");
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).await.expect("to the end");
+        received
+    });
+    let recorder = recorder_for(upstream, Allow::default()).await;
+    let mut client = dial(recorder.address()).await;
+    client
+        .write_all(b"POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+        .await
+        .expect("sent");
+    let mut answer = Vec::new();
+    within(client.read_to_end(&mut answer))
+        .await
+        .expect("the answer");
+    assert!(answer.starts_with(b"HTTP/1.1 411 "));
+    drop(client);
+    assert_eq!(within(service).await.expect("the service ends"), b"");
+}
+
+#[tokio::test]
+async fn a_request_inside_a_body_is_body_and_not_a_second_record() {
+    let inner = b"GET /x HTTP/1.1\r\n\r\n";
+    let mut request = b"POST /outer HTTP/1.1\r\nHost: h\r\nContent-Length: 19\r\n\r\n".to_vec();
+    request.extend_from_slice(inner);
+    assert_eq!(inner.len(), 19);
+    let (listener, upstream) = listen("127.0.0.1:0").await;
+    let service = canned(listener, request.len(), b"");
+    let recorder = recorder_for(upstream, Allow::default()).await;
+    let mut client = dial(recorder.address()).await;
+    client.write_all(&request).await.expect("sent");
+    client.shutdown().await.expect("closed");
+    assert_eq!(within(service).await.expect("the service ends"), request);
+    let records = recorder.all();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].path, "/outer");
+    assert_eq!(everything(&recorder, "/x"), Vec::new());
+}
+
+#[tokio::test]
+async fn the_proxy_credential_is_redacted_like_the_others() {
+    let request =
+        b"GET /p HTTP/1.1\r\nProxy-Authorization: Basic c2VjcmV0\r\nauthorization: x\r\n\r\n";
+    let (recorder, _answer, received) = exchange(request, OK).await;
+    assert_eq!(received, request);
+    let records = everything(&recorder, "/p");
+    assert_eq!(records[0].header("Proxy-Authorization"), Some(REDACTION));
+    assert_eq!(records[0].header("authorization"), Some(REDACTION));
+    assert!(!format!("{records:?}").contains("c2VjcmV0"));
+}
+
+#[tokio::test]
+async fn two_content_lengths_that_disagree_are_refused_and_equal_ones_are_one_length() {
+    let recorder = refused_with(
+        b"POST /a HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!",
+        "400",
+    )
+    .await;
+    assert_eq!(recorder.all(), Vec::new());
+    let recorder = refused_with(
+        b"POST /a HTTP/1.1\r\nContent-Length: 5, 6\r\n\r\nhello!",
+        "400",
+    )
+    .await;
+    assert_eq!(recorder.all(), Vec::new());
+    for request in [
+        &b"POST /a HTTP/1.1\r\nContent-Length: 5, 5\r\n\r\nhello"[..],
+        &b"POST /a HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"[..],
+    ] {
+        let (listener, upstream) = listen("127.0.0.1:0").await;
+        let service = canned(listener, request.len(), b"");
+        let recorder = recorder_for(upstream, Allow::default()).await;
+        let mut client = dial(recorder.address()).await;
+        client.write_all(request).await.expect("sent");
+        client.shutdown().await.expect("closed");
+        assert_eq!(within(service).await.expect("the service ends"), request);
+        assert_eq!(everything(&recorder, "/a").len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -506,4 +602,16 @@ fn the_inspect_command_gives_its_output_or_says_why_not() {
     );
     let missing = inspect(Path::new("/nonexistent/docker"), "bridge").expect_err("no such command");
     assert!(missing.to_string().contains("No such file"), "{missing}");
+}
+
+#[tokio::test]
+async fn the_inspect_command_runs_on_the_blocking_pool() {
+    let output = within(inspect_async(PathBuf::from("echo"), "bridge".to_owned()))
+        .await
+        .expect("echo succeeds");
+    assert_eq!(output.trim(), "network inspect bridge");
+    let failed = within(inspect_async(PathBuf::from("false"), "bridge".to_owned()))
+        .await
+        .expect_err("false fails");
+    assert!(failed.to_string().contains("exit status"), "{failed}");
 }

@@ -7,6 +7,11 @@
 //! and forwarded with the body; the answer, an event stream or a WebSocket included, is copied back as a byte
 //! stream. Because it forwards forged `X-IAM-*` headers as they come, it keeps a peer allowlist (loopback, the
 //! networks that were added) and closes any other connection before it reads a byte.
+//!
+//! Two limits are stated and kept (review of waves 1 to 3, N7): after an `Upgrade: websocket` request the bytes of
+//! the client pass raw, also when the service answers something other than 101, so a later request on that
+//! connection is not recorded (the gateway opens a connection per upgrade); and the upstream must be registered as
+//! HTTP/1.1, because an h2c preface would be recorded as the request `PRI *` (the seed registers `http1`).
 
 mod bind;
 mod relay;
@@ -23,7 +28,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 pub(crate) use bind::{
-    Allow, BindError, Cidr, bind_after_failed_probe, default_bind, gateway_of, inspect, subnets_of,
+    Allow, BindError, Cidr, bind_after_failed_probe, default_bind, gateway_of, inspect,
+    inspect_async, subnets_of,
 };
 pub(crate) use relay::REDACTION;
 
@@ -88,7 +94,9 @@ pub(crate) struct Log {
 impl Log {
     /// Appends an entry.
     fn push(&self, kind: Kind, peer: IpAddr, entry: Entry) {
-        let record = Record {
+        // The number and the time are taken under the lock, so that both rise in the order of the vector.
+        let mut records = self.records.lock().expect("no holder of the log panics");
+        records.push(Record {
             id: self.next.fetch_add(1, Ordering::Relaxed),
             kind,
             at: Instant::now(),
@@ -96,11 +104,15 @@ impl Log {
             method: entry.method,
             path: entry.path,
             headers: entry.headers,
-        };
+        });
+    }
+
+    /// Every entry, in the order of arrival.
+    fn all(&self) -> Vec<Record> {
         self.records
             .lock()
             .expect("no holder of the log panics")
-            .push(record);
+            .clone()
     }
 
     /// The entries of the request path `path` recorded in `[since, until]`, in the order of arrival; a path with no
@@ -187,6 +199,11 @@ impl Recorder {
     /// The entries of `path` recorded between `since` and `until`, in the order of arrival.
     pub(crate) fn query(&self, path: &str, since: Instant, until: Instant) -> Vec<Record> {
         self.context.log.query(path, since, until)
+    }
+
+    /// Every entry of the log, in the order of arrival: what a test asserts to prove that a refused head left no trace.
+    pub(crate) fn all(&self) -> Vec<Record> {
+        self.context.log.all()
     }
 
     /// The connections that were closed because their peer is outside the allowlist.

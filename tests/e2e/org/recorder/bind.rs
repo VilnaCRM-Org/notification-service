@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
 
@@ -204,6 +204,19 @@ impl fmt::Display for InspectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "docker network inspect failed: {}", self.reason)
     }
+}
+
+/// [`inspect`] on a thread of the blocking pool, for a caller that runs inside the async runtime: the child process
+/// is waited for there and not on a worker of the runtime.
+pub(crate) async fn inspect_async(
+    docker: PathBuf,
+    network: String,
+) -> Result<String, InspectError> {
+    tokio::task::spawn_blocking(move || inspect(&docker, &network))
+        .await
+        .map_err(|error| InspectError {
+            reason: error.to_string(),
+        })?
 }
 
 /// The output of `docker network inspect <network>` of the command `docker`.
