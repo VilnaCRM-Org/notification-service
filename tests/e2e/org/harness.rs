@@ -9,6 +9,9 @@ mod clients;
 #[cfg(test)]
 mod compose_iam;
 #[cfg(test)]
+#[path = "compose_iam/tests.rs"]
+mod compose_iam_tests;
+#[cfg(test)]
 mod compose_kafka;
 #[cfg(test)]
 #[path = "compose_kafka/tests.rs"]

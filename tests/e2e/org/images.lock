@@ -14,3 +14,7 @@ bumped = "2026-12-07"
 
 [source.service]
 repository = "self"
+
+[source.gateway]
+repository = "https://github.com/VilnaCRM-Org/api-gateway-service.git"
+commit = "834205141fd91bdaffbca08249cbf7bd361e2a0b"

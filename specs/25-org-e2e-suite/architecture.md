@@ -122,7 +122,7 @@ Durations. **Measured by the spike** (four vCPU, pin 8342051): `build-gateway` c
 | Registry entries | `event-types.yaml`, `docs/producer-contract.md` table (story 1.4) |
 | Broker, certificates, topics, users, credentials script | `tests/e2e/org/compose/compose.base.yml`, `compose.kafka.yml`, `scripts/e2e-org-credentials.sh`, the compose-text tests in `org/compose_kafka.rs` (story 2.1) |
 | Service and Valkey Cluster | `tests/e2e/org/compose/compose.service.yml`, `org/compose_service.rs` (story 2.2) |
-| IAM control plane and gateway | `tests/e2e/org/compose/compose.iam.yml`, `tests/e2e/org/config/`, `org/compose_iam.rs` (story 2.3) |
+| IAM control plane and gateway | `tests/e2e/org/compose/compose.iam.yml`, `tests/e2e/org/config/`, `scripts/e2e-org-build.sh`, `org/compose_iam.rs` (story 2.3) |
 | Recorder | `tests/e2e/org/recorder.rs` (story 2.4b) |
 | Gateway seed, route fixture | `tests/e2e/org/gateway_seed.rs`, `routes/notification-service.json` (story 2.4a) |
 | Stack driver (up, wait, pause, unpause, logs), run directory and its pruning, entry script, guard decision, scope, redact | `tests/e2e/org/stack.rs`, `org/run_dir.rs`, `scripts/e2e-org.sh` (story 3.1) |
