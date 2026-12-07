@@ -669,3 +669,25 @@ mod script {
         }
     }
 }
+
+#[test]
+fn a_chain_of_anchors_of_any_depth_is_resolved_and_leaves_no_merge_key() {
+    let chain = |length: usize| {
+        let mut text = String::from("x-a0: &a0\n  image: valkey/valkey:9\n");
+        for index in 1..length {
+            write!(
+                text,
+                "x-a{index}: &a{index}\n  <<: *a{previous}\n",
+                previous = index - 1
+            )
+            .expect("a string takes text");
+        }
+        write!(text, "services:\n  s:\n    <<: *a{}\n", length - 1).expect("a string takes text");
+        text
+    };
+    let document = parse_compose(&chain(5)).expect("a chain of five");
+    assert_eq!(service_images(&document), ["valkey/valkey:9"]);
+    let document = parse_compose(&chain(40)).expect("a chain of forty");
+    assert_eq!(service_images(&document), ["valkey/valkey:9"]);
+    assert!(!format!("{document:?}").contains("<<"));
+}

@@ -9,6 +9,13 @@ use std::time::Duration;
 
 use crate::stack::{ServiceState, Stack, component_of, parse_ps};
 
+/// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), future)
+        .await
+        .expect("the call ends within the time limit")
+}
+
 const FAKE: &str = r#"#!/usr/bin/env bash
 dir="$(dirname "$0")"
 echo "$PWD | $FAKE_MARK | $*" >> "$dir/calls"
@@ -257,9 +264,9 @@ async fn a_project_without_a_container_is_not_healthy() {
 async fn pause_unpause_and_logs_call_compose_with_the_project_the_files_and_the_environment() {
     let fixture = Fixture::new();
     let stack = fixture.stack();
-    stack.pause("kafka-tls").await.expect("pause");
-    stack.unpause("kafka-tls").await.expect("unpause");
-    let text = stack.logs("iam-gateway", 60).await.expect("logs");
+    within(stack.pause("kafka-tls")).await.expect("pause");
+    within(stack.unpause("kafka-tls")).await.expect("unpause");
+    let text = within(stack.logs("iam-gateway", 60)).await.expect("logs");
     assert_eq!(text.trim(), "last line");
     let calls = fixture.calls();
     let prefix = "compose -p notification-org-e2e -f compose.base.yml -f compose.kafka.yml -f compose.service.yml -f compose.iam.yml";
@@ -283,7 +290,9 @@ async fn pause_unpause_and_logs_call_compose_with_the_project_the_files_and_the_
 async fn a_failed_command_names_the_component_the_command_and_its_status() {
     let fixture = Fixture::new();
     fixture.fail("pause");
-    let error = fixture.stack().pause("kafka-tls").await.expect_err("fails");
+    let error = within(fixture.stack().pause("kafka-tls"))
+        .await
+        .expect_err("fails");
     assert_eq!((error.component, error.status), ("kafka", Some(7)));
     let text = error.to_string();
     assert!(
@@ -320,7 +329,7 @@ async fn a_failed_command_names_the_component_the_command_and_its_status() {
 async fn a_docker_that_cannot_start_is_a_failure_without_a_status() {
     let fixture = Fixture::new();
     let stack = Stack::new(&fixture.dir.join("missing"), "p", &fixture.dir, Vec::new());
-    let error = stack.pause("kafka-tls").await.expect_err("fails");
+    let error = within(stack.pause("kafka-tls")).await.expect_err("fails");
     assert_eq!(error.status, None);
     assert!(
         error.to_string().contains("failed") && error.detail.contains("could not start"),
@@ -332,7 +341,7 @@ async fn a_docker_that_cannot_start_is_a_failure_without_a_status() {
 async fn output_that_is_not_json_is_a_failure_of_the_harness() {
     let fixture = Fixture::new();
     fixture.ps("garbage");
-    let error = fixture.stack().ps().await.expect_err("fails");
+    let error = within(fixture.stack().ps()).await.expect_err("fails");
     assert_eq!(error.component, "harness");
     assert!(error.detail.contains("not JSON"));
 }

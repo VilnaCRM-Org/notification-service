@@ -6,12 +6,20 @@ use std::sync::{Arc, Mutex};
 
 use krafka::producer::Acks;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::contract::{Kit, Registry, Sample, check_envelope};
 use crate::producer::{
     Broker, COMPONENT, Draft, KrafkaBroker, LABEL, Record, SETTINGS, Settings, Source, StandIn,
     SystemSource, TOPIC, envelope_id,
 };
+
+/// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(60), future)
+        .await
+        .expect("the call ends within the time limit")
+}
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -137,7 +145,9 @@ fn the_ids_of_the_system_source_differ_and_keep_version_and_variant() {
 async fn a_broadcast_is_written_to_the_topic_with_the_members_of_its_scope() {
     let broker = FakeBroker::default();
     let producer = stand_in(&broker);
-    let written = producer.produce(&broadcast()).await.expect("written");
+    let written = within(producer.produce(&broadcast()))
+        .await
+        .expect("written");
     let records = broker.records.lock().expect("lock").clone();
     assert_eq!(records.len(), 1);
     let record = records.first().expect("a record");
@@ -168,7 +178,9 @@ async fn occurred_at_ends_with_z_for_a_whole_second_too() {
         },
     )
     .expect("a stand-in");
-    let written = producer.produce(&broadcast()).await.expect("written");
+    let written = within(producer.produce(&broadcast()))
+        .await
+        .expect("written");
     let value: Value = serde_json::from_str(&written.value).expect("JSON");
     assert!(
         value["occurredAt"]
@@ -204,7 +216,7 @@ async fn the_scope_members_are_present_exactly_when_the_registry_says_so() {
     let mut broadcast_with_user = broadcast();
     broadcast_with_user.user_id = Some("u".to_owned());
     for draft in [without_user, with_project, broadcast_with_user] {
-        let error = producer.produce(&draft).await.expect_err("refused");
+        let error = within(producer.produce(&draft)).await.expect_err("refused");
         assert_eq!(error.component, COMPONENT);
         assert!(error.what.contains("scope"), "{error}");
     }
@@ -217,15 +229,17 @@ async fn an_unregistered_type_and_data_against_the_schema_are_refused_before_a_w
     let producer = stand_in(&broker);
     let mut unknown = broadcast();
     unknown.event_type = "crm.unknown".to_owned();
-    let error = producer.produce(&unknown).await.expect_err("unregistered");
+    let error = within(producer.produce(&unknown))
+        .await
+        .expect_err("unregistered");
     assert!(error.what.contains("not registered"), "{error}");
     let mut wrong = broadcast();
     wrong.data = json!({"message": ""});
-    let error = producer.produce(&wrong).await.expect_err("data");
+    let error = within(producer.produce(&wrong)).await.expect_err("data");
     assert!(error.what.contains("data of crm.broadcast"), "{error}");
     let mut extra = broadcast();
     extra.data = json!({"message": "m", "extra": 1});
-    assert!(producer.produce(&extra).await.is_err());
+    assert!(within(producer.produce(&extra)).await.is_err());
     assert!(broker.records.lock().expect("lock").is_empty());
 }
 
@@ -236,7 +250,7 @@ async fn an_envelope_that_a_rule_of_the_kit_refuses_is_not_written() {
     // A scope id outside the grammar passes the registry (the scope says `user`) and fails the envelope rules.
     let mut draft = account("user.account.password_changed");
     draft.user_id = Some("not a valid id".to_owned());
-    let error = producer.produce(&draft).await.expect_err("refused");
+    let error = within(producer.produce(&draft)).await.expect_err("refused");
     assert_eq!(error.component, COMPONENT);
     assert!(error.what.contains("invalid scope"), "{error}");
     // A value over the size of the kit.
@@ -290,7 +304,7 @@ async fn a_write_that_the_broker_does_not_acknowledge_is_a_failure_of_the_produc
 #[tokio::test]
 async fn closing_the_producer_closes_the_connection() {
     let broker = FakeBroker::default();
-    stand_in(&broker).close().await;
+    within(stand_in(&broker).close()).await;
     assert!(*broker.closed.lock().expect("lock"));
 }
 
@@ -334,4 +348,23 @@ async fn a_broker_that_cannot_be_reached_or_a_run_without_a_password_fails_as_th
         .expect_err("no broker");
     assert_eq!(error.component, "producer");
     assert!(!error.what.contains("secret"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_answers_a_write_fails_with_the_component_producer() {
+    // The task of the connection is stuck (a paused broker): the caller must not wait for it for ever.
+    let (requests, _connection) = mpsc::channel(4);
+    let broker = KrafkaBroker {
+        requests,
+        limit: std::time::Duration::from_secs(5),
+    };
+    let record = Record {
+        topic: TOPIC.to_owned(),
+        value: b"x".to_vec(),
+    };
+    let error = within(broker.send(record)).await.expect_err("no answer");
+    assert!(
+        error.contains("no answer from the connection in time"),
+        "{error}"
+    );
 }

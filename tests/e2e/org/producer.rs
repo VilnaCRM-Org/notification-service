@@ -33,6 +33,13 @@ pub(crate) const USER: &str = "org-producer";
 pub(crate) const ACK_LIMIT: Duration = Duration::from_secs(15);
 /// How long the connection may take.
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// How long the enqueue of a record may block (the queue of the producer is full, or the broker is paused).
+const ENQUEUE_LIMIT: Duration = Duration::from_secs(15);
+/// How long a caller waits for the task of the connection to answer a write: the enqueue, the acknowledgement and
+/// a margin.
+pub(crate) const SEND_LIMIT: Duration = Duration::from_secs(35);
+/// How long a caller waits for the task of the connection to open and to close.
+const SESSION_LIMIT: Duration = Duration::from_secs(35);
 
 /// A failure of the producer, in the form of the report (D15).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +270,7 @@ fn occurred_at(millis: u64) -> Result<String, ProducerError> {
 }
 
 /// What the task of the connection is asked to do.
-enum Request {
+pub(crate) enum Request {
     Send(Record, oneshot::Sender<Result<(), String>>),
     Close(oneshot::Sender<()>),
 }
@@ -273,7 +280,9 @@ enum Request {
 /// holds no value that has to be dropped at a particular place.
 #[derive(Debug)]
 pub(crate) struct KrafkaBroker {
-    requests: mpsc::Sender<Request>,
+    pub(crate) requests: mpsc::Sender<Request>,
+    /// How long a write may wait for its answer.
+    pub(crate) limit: Duration,
 }
 
 impl KrafkaBroker {
@@ -294,10 +303,14 @@ impl KrafkaBroker {
         let (requests, receiver) = mpsc::channel(16);
         let (ready, started) = oneshot::channel();
         tokio::spawn(session(bootstrap, security, ready, receiver));
-        started
+        tokio::time::timeout(SESSION_LIMIT, started)
             .await
+            .map_err(|_elapsed| ProducerError::new("the connection did not open in time"))?
             .map_err(|_closed| ProducerError::new("the connection task ended"))??;
-        Ok(Self { requests })
+        Ok(Self {
+            requests,
+            limit: SEND_LIMIT,
+        })
     }
 }
 
@@ -315,14 +328,16 @@ async fn open(bootstrap: String, security: AuthConfig) -> Result<(Kafka, Produce
         .map_err(|error| {
             ProducerError::new(format!("the broker refused the connection: {error}"))
         })?;
-    let producer = kafka
+    let build = kafka
         .producer()
         .acks(SETTINGS.acks)
         .idempotent(SETTINGS.idempotent)
         .compression(krafka::Compression::None)
         .linger(Duration::ZERO)
-        .build()
+        .build();
+    let producer = tokio::time::timeout(CONNECT_LIMIT, build)
         .await
+        .map_err(|_elapsed| ProducerError::new("the producer did not start in time"))?
         .map_err(|error| ProducerError::new(format!("the producer cannot start: {error}")))?;
     Ok((kafka, producer))
 }
@@ -367,9 +382,10 @@ async fn serve(kafka: Kafka, producer: Producer, mut receiver: mpsc::Receiver<Re
 }
 
 async fn write(producer: &Producer, record: Record) -> Result<(), String> {
-    let delivery = producer
-        .enqueue(KafkaRecord::new(record.topic.as_str(), record.value))
+    let enqueue = producer.enqueue(KafkaRecord::new(record.topic.as_str(), record.value));
+    let delivery = tokio::time::timeout(ENQUEUE_LIMIT, enqueue)
         .await
+        .map_err(|_elapsed| "the record could not be queued in time".to_owned())?
         .map_err(|error| error.to_string())?;
     tokio::time::timeout(ACK_LIMIT, delivery)
         .await
@@ -385,15 +401,16 @@ impl Broker for KrafkaBroker {
             .send(Request::Send(record, reply))
             .await
             .map_err(|_closed| "the connection is closed".to_owned())?;
-        answer
+        tokio::time::timeout(self.limit, answer)
             .await
+            .map_err(|_elapsed| "no answer from the connection in time".to_owned())?
             .map_err(|_closed| "the connection ended".to_owned())?
     }
 
     async fn close(&self) {
         let (reply, answer) = oneshot::channel();
         if self.requests.send(Request::Close(reply)).await.is_ok() {
-            drop(answer.await);
+            drop(tokio::time::timeout(SESSION_LIMIT, answer).await);
         }
     }
 }

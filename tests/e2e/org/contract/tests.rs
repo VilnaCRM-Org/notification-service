@@ -11,8 +11,15 @@ use serde_json::{Value, json};
 
 use crate::contract::{
     COMPONENT, ContractError, Kit, Refusal, Registry, SUITE_TYPES, Scope, check_compose,
-    check_envelope, compose_value, preflight, tool_output, validate,
+    check_envelope, compose_value, preflight, tool_output, tool_output_within, validate,
 };
+
+/// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(60), future)
+        .await
+        .expect("the call ends within the time limit")
+}
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -208,7 +215,7 @@ fn the_registry_parser_reads_scope_and_schema_and_checks_the_vocabulary() {
     let found = parsed.get("a.b").expect("a.b");
     assert_eq!(found.scope, Scope::User);
     assert_eq!(found.schema, json!({"type": "object"}));
-    assert_eq!(parsed.names().collect::<Vec<_>>(), vec!["a.b"]);
+    assert!(parsed.get("a.b").is_some());
     let error =
         Registry::parse(&registry("      type: object\n      title: x\n")).expect_err("a keyword");
     assert!(error.what.contains("`title`"), "{error}");
@@ -554,7 +561,9 @@ fn fake_cargo(dir: &Path, body: &str) -> PathBuf {
 async fn the_tool_output_is_standard_output_and_a_failure_names_the_command() {
     let dir = directory("tool");
     let cargo = fake_cargo(&dir, r#"echo "ran $*""#);
-    let output = tool_output(&cargo, &dir, "value").await.expect("output");
+    let output = within(tool_output(&cargo, &dir, "value"))
+        .await
+        .expect("output");
     assert!(
         output.starts_with("ran run --locked --quiet -p xtask --bin event-types -- value"),
         "{output}"
@@ -571,6 +580,18 @@ async fn the_tool_output_is_standard_output_and_a_failure_names_the_command() {
         .await
         .expect_err("no program");
     assert!(missing.what.contains("did not start"), "{missing}");
+}
+
+#[tokio::test]
+async fn a_tool_that_does_not_finish_is_killed_and_named_after_the_limit() {
+    let dir = directory("tool-slow");
+    let cargo = fake_cargo(&dir, "sleep 30");
+    let started = tokio::time::Instant::now();
+    let error = tool_output_within(&cargo, &dir, "value", std::time::Duration::from_millis(300))
+        .await
+        .expect_err("a wedged tool");
+    assert!(error.what.contains("did not finish within"), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -612,7 +633,7 @@ fn fake_root(name: &str) -> (PathBuf, PathBuf) {
 #[tokio::test]
 async fn the_preflight_passes_on_the_checkout_and_returns_what_it_read() {
     let (root, cargo) = fake_root("preflight-ok");
-    let contract = preflight(&root, &cargo).await.expect("passes");
+    let contract = within(preflight(&root, &cargo)).await.expect("passes");
     assert!(contract.registry.get("crm.broadcast").is_some());
     assert_eq!(contract.kit.samples.len(), 14);
 }
@@ -628,7 +649,7 @@ async fn the_preflight_reports_every_failure_with_the_component_contract() {
     )
     .expect("write");
     fs::remove_file(root.join("producer-kit/manifest.json")).expect("remove");
-    let errors = preflight(&root, &cargo).await.expect_err("fails");
+    let errors = within(preflight(&root, &cargo)).await.expect_err("fails");
     assert!(errors.len() >= 2, "{errors:?}");
     assert!(
         errors
@@ -642,7 +663,9 @@ async fn the_preflight_reports_every_failure_with_the_component_contract() {
     );
     let (root, _) = fake_root("preflight-drift");
     let drifting = fake_cargo(&root, "echo drifted");
-    let errors = preflight(&root, &drifting).await.expect_err("drift");
+    let errors = within(preflight(&root, &drifting))
+        .await
+        .expect_err("drift");
     assert!(
         errors
             .iter()
@@ -654,6 +677,6 @@ async fn the_preflight_reports_every_failure_with_the_component_contract() {
 #[tokio::test]
 async fn the_compose_values_of_the_checkout_equal_the_output_of_the_real_registry_tool() {
     let cargo = PathBuf::from(env!("CARGO"));
-    let contract = preflight(&checkout(), &cargo).await;
+    let contract = within(preflight(&checkout(), &cargo)).await;
     assert!(contract.is_ok(), "{:?}", contract.err());
 }

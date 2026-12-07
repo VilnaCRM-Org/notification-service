@@ -167,8 +167,11 @@ struct Session<'a> {
 impl Session<'_> {
     /// The text with the token replaced.
     fn redact(&self, text: &str) -> String {
-        let cut: String = text.chars().take(EXCERPT).collect();
-        cut.replace(self.token, REDACTED)
+        // Replace first, then cut: a token that straddles the cut would otherwise keep its first part.
+        text.replace(self.token, REDACTED)
+            .chars()
+            .take(EXCERPT)
+            .collect()
     }
 
     fn error(&self, step: &str, status: Option<u16>, detail: &str) -> SeedError {
@@ -497,10 +500,10 @@ pub(crate) async fn probe(
                 status = Some(reply.status);
                 last = reply
                     .body
+                    .replace(token, REDACTED)
                     .chars()
                     .take(EXCERPT)
-                    .collect::<String>()
-                    .replace(token, REDACTED);
+                    .collect::<String>();
             }
             Err(error) => last = error.to_string(),
         }

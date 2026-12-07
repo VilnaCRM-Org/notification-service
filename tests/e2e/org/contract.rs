@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
@@ -167,11 +168,6 @@ impl Registry {
     /// The registered type `name`.
     pub(crate) fn get(&self, name: &str) -> Option<&EventType> {
         self.types.get(name)
-    }
-
-    /// The registered names.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.types.keys().map(String::as_str)
     }
 
     /// Fails when a type that the suite writes is not registered or has another scope than the suite assumes.
@@ -728,7 +724,21 @@ pub(crate) async fn tool_output(
     root: &Path,
     command: &str,
 ) -> Result<String, ContractError> {
-    let output = Command::new(cargo)
+    tool_output_within(cargo, root, command, TOOL_LIMIT).await
+}
+
+/// How long the registry tool may run: a cold compile of `xtask` is the slow case.
+pub(crate) const TOOL_LIMIT: Duration = Duration::from_secs(300);
+
+/// [`tool_output`] with a limit; the child is killed when the limit ends the wait.
+pub(crate) async fn tool_output_within(
+    cargo: &Path,
+    root: &Path,
+    command: &str,
+    limit: Duration,
+) -> Result<String, ContractError> {
+    let run = Command::new(cargo)
+        .kill_on_drop(true)
         .current_dir(root)
         .args([
             "run",
@@ -741,8 +751,15 @@ pub(crate) async fn tool_output(
             "--",
             command,
         ])
-        .output()
+        .output();
+    let output = tokio::time::timeout(limit, run)
         .await
+        .map_err(|_elapsed| {
+            ContractError::new(format!(
+                "event-types {command} did not finish within {} s",
+                limit.as_secs_f32()
+            ))
+        })?
         .map_err(|error| {
             ContractError::new(format!("event-types {command} did not start: {error}"))
         })?;

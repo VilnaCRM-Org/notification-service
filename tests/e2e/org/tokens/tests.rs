@@ -33,6 +33,9 @@ fn directory(name: &str) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    // The credentials script wants `/target/` in the path of the run directory, whatever the target directory of
+    // the build is called.
+    let dir = dir.join("target").join("run");
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("a directory");
     dir

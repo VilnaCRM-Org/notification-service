@@ -28,6 +28,7 @@ use crate::clients::{
 use crate::tokens::Token;
 use crate::wire::StreamBlock;
 
+const TOKEN_HEAD: &str = "eyJhbGci";
 const LIMIT: Duration = Duration::from_secs(20);
 /// A token whose payload is `{"iat":1000}`; the tests look for it in what they read.
 const TOKEN: &str = "aGVhZGVy.eyJpYXQiOjEwMDB9.c2ln";
@@ -226,7 +227,10 @@ fn a_graphql_block_is_a_next_with_the_event_or_the_end() {
     assert_eq!(frame.scope.project_id.as_deref(), Some("p"));
     assert_eq!(
         frames::graphql_item(&block("event: complete\ndata:\n\n")),
-        Ok(Item::Ended { close_code: None })
+        Ok(Item::Ended {
+            close_code: None,
+            clean: true
+        })
     );
 }
 
@@ -309,6 +313,8 @@ enum Then {
     Close,
     /// Keep the connection open until the test ends.
     Hold,
+    /// Keep the connection open and write a keep-alive comment every 50 ms until the test ends.
+    KeepAlives,
 }
 
 /// A fake server: for each connection in turn it reads one request, records its text, writes the next scripted reply
@@ -342,6 +348,9 @@ impl Fake {
                 match then {
                     Then::Close => drop(peer.shutdown().await),
                     Then::Hold => held.push(peer),
+                    Then::KeepAlives => {
+                        drop(tokio::spawn(keep_alives(peer)));
+                    }
                 }
             }
             std::future::pending::<()>().await;
@@ -356,6 +365,13 @@ impl Fake {
 
     fn request(&self, number: usize) -> String {
         self.requests.lock().expect("no panic holds the log")[number].clone()
+    }
+}
+
+/// Writes a keep-alive comment every 50 ms until the peer is gone.
+async fn keep_alives(mut peer: TcpStream) {
+    while peer.write_all(chunk(": ka\n\n").as_bytes()).await.is_ok() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -570,12 +586,51 @@ async fn an_sse_client_sends_its_query_and_token_and_reads_frames_keep_alives_an
     assert_eq!(second.id.as_deref(), Some("6"));
     assert_eq!(
         within(client.next_item(FRAME_DEADLINE)).await,
-        Ok(Item::Ended { close_code: None })
+        Ok(Item::Ended {
+            close_code: None,
+            clean: true
+        })
     );
     let error = within(client.next_frame(FRAME_DEADLINE))
         .await
         .expect_err("the end where a frame is due");
     assert_eq!(error.component, "notification-service");
+}
+
+#[tokio::test]
+async fn a_chunked_body_that_loses_its_connection_is_cut_and_not_a_clean_end() {
+    // No chunk of size zero: the connection closes in the middle of the stream.
+    let reply = format!("{}{}", stream_head(), chunk(&sse_frame("1", EVENT)));
+    let fake = Fake::start(vec![(reply.into_bytes(), Then::Close)]).await;
+    let mut client = open(&fake, Transport::Sse, &Resume::None)
+        .await
+        .expect("open");
+    within(client.next_frame(FRAME_DEADLINE))
+        .await
+        .expect("a frame");
+    assert_eq!(
+        within(client.next_item(FRAME_DEADLINE)).await,
+        Ok(Item::Ended {
+            close_code: None,
+            clean: false
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_chunk_that_does_not_decode_is_a_cut_end() {
+    let reply = format!("{}zz\r\nnot a size\r\n", stream_head());
+    let fake = Fake::start(vec![(reply.into_bytes(), Then::Hold)]).await;
+    let mut client = open(&fake, Transport::Sse, &Resume::None)
+        .await
+        .expect("open");
+    assert_eq!(
+        within(client.next_item(FRAME_DEADLINE)).await,
+        Ok(Item::Ended {
+            close_code: None,
+            clean: false
+        })
+    );
 }
 
 #[tokio::test]
@@ -605,6 +660,39 @@ async fn a_missing_frame_names_the_service_and_the_deadline() {
         .expect_err("no frame comes");
     assert_eq!(error.component, "notification-service");
     assert!(error.what.contains("150 ms"), "{}", error.what);
+}
+
+#[tokio::test]
+async fn a_token_that_straddles_the_cut_of_a_refusal_is_hidden_whole() {
+    let body = format!("{}{TOKEN} tail", "x".repeat(480));
+    let reply = format!(
+        "HTTP/1.1 403 Forbidden\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let fake = Fake::start(vec![(reply.into_bytes(), Then::Close)]).await;
+    let error = open(&fake, Transport::Sse, &Resume::None)
+        .await
+        .expect_err("refused");
+    assert!(error.what.contains("[redacted]"), "{}", error.what);
+    assert!(!error.what.contains(TOKEN_HEAD), "{}", error.what);
+}
+
+#[tokio::test]
+async fn keep_alives_do_not_extend_the_deadline_of_a_frame() {
+    let fake = Fake::start(vec![(stream_head().into_bytes(), Then::KeepAlives)]).await;
+    let mut client = open(&fake, Transport::Sse, &Resume::None)
+        .await
+        .expect("open");
+    let started = tokio::time::Instant::now();
+    let error = within(client.next_frame(Duration::from_millis(300)))
+        .await
+        .expect_err("no frame comes");
+    assert!(error.what.contains("300 ms"), "{}", error.what);
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "the wait ended at the deadline, not at the first silence: {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -754,7 +842,10 @@ async fn a_graphql_client_posts_a_subscription_and_reads_next_blocks_and_the_com
     );
     assert_eq!(
         within(client.next_item(FRAME_DEADLINE)).await,
-        Ok(Item::Ended { close_code: None })
+        Ok(Item::Ended {
+            close_code: None,
+            clean: true
+        })
     );
 }
 
@@ -876,7 +967,8 @@ async fn a_websocket_client_sends_the_token_and_the_route_host_and_reads_frames_
     assert_eq!(
         within(client.next_item(FRAME_DEADLINE)).await,
         Ok(Item::Ended {
-            close_code: Some(1013)
+            close_code: Some(1013),
+            clean: true
         })
     );
     within(client.close()).await;

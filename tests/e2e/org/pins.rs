@@ -395,16 +395,43 @@ fn services_with_build(document: &yaml_serde::Value) -> Vec<String> {
 }
 
 /// Parses a compose document and resolves its `<<:` merge keys, which `yaml_serde` leaves as plain keys. Two
-/// passes, because an anchor may merge another anchor (`x-valkey-node` merges `x-hardening`). Without them, an
-/// image that a service takes from an anchor would not be seen by the pin rules.
+/// passes until no merge key is left, because an anchor may merge another anchor (`x-valkey-node` merges
+/// `x-hardening`) to any depth; a chain longer than [`MERGE_PASSES`] is an error and never a silent skip. Without
+/// them, an image that a service takes from an anchor would not be seen by the pin rules.
 pub(crate) fn parse_compose(text: &str) -> Result<yaml_serde::Value, String> {
     let mut document: yaml_serde::Value = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
-    for _ in 0..2 {
+    for _ in 0..MERGE_PASSES {
+        if !has_merge_key(&document) {
+            return Ok(document);
+        }
         document
             .apply_merge()
             .map_err(|error| format!("a merge key does not resolve: {error}"))?;
     }
+    if has_merge_key(&document) {
+        return Err(format!(
+            "a merge key is left after {MERGE_PASSES} passes: the anchors are chained too deep"
+        ));
+    }
     Ok(document)
+}
+
+/// The most passes of `apply_merge` that [`parse_compose`] makes.
+const MERGE_PASSES: usize = 16;
+
+/// True when a mapping of `value`, at any depth, still has a `<<` key.
+fn has_merge_key(value: &yaml_serde::Value) -> bool {
+    match value {
+        yaml_serde::Value::Mapping(mapping) => mapping
+            .iter()
+            .any(|(key, inner)| key.as_str() == Some("<<") || has_merge_key(inner)),
+        yaml_serde::Value::Sequence(items) => items.iter().any(has_merge_key),
+        yaml_serde::Value::Null
+        | yaml_serde::Value::Bool(_)
+        | yaml_serde::Value::Number(_)
+        | yaml_serde::Value::String(_)
+        | yaml_serde::Value::Tagged(_) => false,
+    }
 }
 
 /// The `image:` value of every service of a compose document.

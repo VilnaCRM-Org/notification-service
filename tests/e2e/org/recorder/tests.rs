@@ -6,6 +6,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -221,9 +222,10 @@ async fn a_websocket_upgrade_passes_the_frames_both_ways_and_records_one_request
 }
 
 /// Sends `request` to a recorder whose service never takes a connection and reads the answer to the end.
-async fn refused(request: &[u8]) -> (Recorder, String, JoinHandle<Vec<u8>>) {
+/// The fake service of the handle takes connections and keeps every byte it is sent.
+async fn refused(request: &[u8]) -> (Recorder, String, Silent) {
     let (listener, upstream) = listen("127.0.0.1:0").await;
-    let service = canned(listener, usize::MAX, b"");
+    let service = Silent::start(listener);
     let recorder = recorder_for(upstream, Allow::default()).await;
     let mut client = dial(recorder.address()).await;
     drop(client.write_all(request).await);
@@ -238,6 +240,50 @@ async fn refused(request: &[u8]) -> (Recorder, String, JoinHandle<Vec<u8>>) {
     )
 }
 
+/// A fake service that collects what it receives, on every connection, until it is dropped.
+struct Silent {
+    received: Arc<Mutex<Vec<u8>>>,
+    task: JoinHandle<()>,
+}
+
+impl Silent {
+    fn start(listener: TcpListener) -> Self {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&received);
+        let task = tokio::spawn(async move {
+            while let Ok((peer, _)) = listener.accept().await {
+                let sink = Arc::clone(&sink);
+                tokio::spawn(collect(peer, sink));
+            }
+        });
+        Self { received, task }
+    }
+}
+
+/// Appends everything that `peer` sends to `sink`.
+async fn collect(mut peer: TcpStream, sink: Arc<Mutex<Vec<u8>>>) {
+    let mut buffer = [0_u8; 1024];
+    while let Ok(read) = peer.read(&mut buffer).await {
+        if read == 0 {
+            return;
+        }
+        sink.lock()
+            .expect("no panic holds the buffer")
+            .extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// Asserts that the fake service of [`refused`] received no byte.
+async fn assert_untouched(service: Silent) {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        *service.received.lock().expect("no panic holds the buffer"),
+        b"",
+        "the service received bytes"
+    );
+    service.task.abort();
+}
+
 #[tokio::test]
 async fn a_chunked_request_is_recorded_and_refused_with_a_411() {
     let request = b"POST /c HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
@@ -249,7 +295,7 @@ async fn a_chunked_request_is_recorded_and_refused_with_a_411() {
     let records = everything(&recorder, "/c");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].kind, Kind::Refused);
-    service.abort();
+    assert_untouched(service).await;
 }
 
 /// A head that the recorder refuses: the status line that the client gets, with the recorder and the fake service
@@ -260,7 +306,7 @@ async fn refused_with(request: &[u8], status: &str) -> Recorder {
         answer.starts_with(&format!("HTTP/1.1 {status} ")),
         "{answer}"
     );
-    service.abort();
+    assert_untouched(service).await;
     recorder
 }
 
@@ -562,8 +608,23 @@ fn the_bind_follows_the_platform_and_the_override() {
 
 #[test]
 fn a_failed_probe_widens_the_bind_only_off_linux() {
-    assert_eq!(bind_after_failed_probe(true), None);
-    assert_eq!(bind_after_failed_probe(false), Some(ip("0.0.0.0")));
+    for component in ["recorder", "gateway", "iam"] {
+        assert_eq!(
+            bind_after_failed_probe(true, component),
+            None,
+            "{component}"
+        );
+    }
+    assert_eq!(
+        bind_after_failed_probe(false, "recorder"),
+        Some(ip("0.0.0.0"))
+    );
+    assert_eq!(
+        bind_after_failed_probe(false, "gateway"),
+        Some(ip("0.0.0.0"))
+    );
+    assert_eq!(bind_after_failed_probe(false, "iam"), None);
+    assert_eq!(bind_after_failed_probe(false, "harness"), None);
 }
 
 const BRIDGE: &str = r#"[{"Name":"bridge","IPAM":{"Config":[{"Subnet":"fd00::/64","Gateway":"fd00::1"},{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"}]}}]"#;

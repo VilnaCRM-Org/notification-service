@@ -20,6 +20,13 @@ use crate::world::{
     ADMINISTRATOR, Endpoints, NOBODY, OPERATOR, OrgWorld, Ports, Principals, Suite, install,
 };
 
+/// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), future)
+        .await
+        .expect("the call ends within the time limit")
+}
+
 const FIXED: &str = "aGVhZGVy.eyJpYXQiOjEwMDB9.c2ln";
 
 fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -117,6 +124,9 @@ fn directory() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    // The credentials script wants `/target/` in the path of the run directory, whatever the target directory of
+    // the build is called.
+    let dir = dir.join("target").join("run");
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("a directory");
     dir
@@ -417,10 +427,38 @@ async fn a_write_without_a_broker_labels_the_world_and_fails_with_the_component_
         data: serde_json::json!({"message": "m"}),
     };
     // Nothing listens on the broker port of the test suite, and the run directory holds no password file.
-    let error = world.produce(&draft).await.expect_err("no broker");
+    let error = within(world.produce(&draft)).await.expect_err("no broker");
     assert_eq!(error.component, "producer");
     assert_eq!(world.producer_label(), Some("stand-in"));
     assert_eq!(world.written_ids(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_write_to_a_port_where_nothing_listens_is_refused_by_the_connection_and_not_by_a_missing_file()
+ {
+    let dir = directory();
+    fs::write(dir.join("kafka-password"), "pw\n").expect("a password");
+    fs::create_dir_all(dir.join("kafka-ca")).expect("a directory");
+    let suite = suite_of(
+        Credentials::new(&dir.join("credentials.sh"), &dir),
+        dir,
+        None,
+    )
+    .await;
+    let mut world = OrgWorld::on(Arc::new(suite));
+    let draft = crate::producer::Draft {
+        event_type: "crm.broadcast".to_owned(),
+        user_id: None,
+        project_id: None,
+        data: serde_json::json!({"message": "m"}),
+    };
+    let error = within(world.produce(&draft)).await.expect_err("no broker");
+    assert_eq!(error.component, "producer");
+    assert!(
+        !error.what.contains("kafka-password cannot be read"),
+        "{}",
+        error.what
+    );
 }
 
 #[tokio::test]

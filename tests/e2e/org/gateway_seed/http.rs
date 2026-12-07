@@ -205,8 +205,12 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Reply, CallError> {
         .and_then(|(_name, value)| value.parse::<usize>().ok());
     let body = if chunked {
         dechunk(rest)?
+    } else if let Some(length) = length {
+        rest.get(..length)
+            .ok_or(CallError::Malformed("the body is cut short"))?
+            .to_vec()
     } else {
-        rest[..length.map_or(rest.len(), |length| length.min(rest.len()))].to_vec()
+        rest.to_vec()
     };
     Ok(Reply {
         status,

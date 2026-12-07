@@ -58,6 +58,9 @@ pub(crate) enum Item {
     Ended {
         /// The close code of a WebSocket, when the peer named one.
         close_code: Option<u16>,
+        /// False when the stream was cut: a body that ended before its last chunk, a read that failed, a chunk that
+        /// does not decode, or a WebSocket that ended with no close frame.
+        clean: bool,
     },
 }
 
@@ -79,7 +82,10 @@ pub(crate) fn graphql_item(block: &StreamBlock) -> Result<Item, String> {
         return Ok(Item::KeepAlive);
     }
     match block.event.as_deref() {
-        Some("complete") => Ok(Item::Ended { close_code: None }),
+        Some("complete") => Ok(Item::Ended {
+            close_code: None,
+            clean: true,
+        }),
         Some("next") => graphql_result(block),
         other => Err(format!("a block of the event {other:?}")),
     }

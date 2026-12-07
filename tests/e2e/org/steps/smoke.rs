@@ -6,7 +6,7 @@ use std::time::Duration;
 use cucumber::{given, then, when};
 use serde_json::json;
 
-use crate::clients::{Item, Subscription, Transport};
+use crate::clients::{Subscription, Transport};
 use crate::producer::Draft;
 use crate::tokens::Principal;
 use crate::world::OrgWorld;
@@ -50,23 +50,15 @@ async fn the_stream_shows_the_event(world: &mut OrgWorld) {
         .last()
         .cloned()
         .expect("the stand-in wrote an event");
-    loop {
-        let item = world
-            .client(0)
-            .next_item(DELIVERY)
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
-        match item {
-            Item::KeepAlive => {}
-            Item::Frame(frame) => {
-                assert_eq!(
-                    frame.data["id"].as_str(),
-                    Some(written.as_str()),
-                    "notification-service: a frame of another event arrived"
-                );
-                return;
-            }
-            Item::Ended { .. } => panic!("notification-service: the stream ended before the event"),
-        }
-    }
+    // One deadline for the whole wait: `next_frame` passes keep-alives over without extending it.
+    let frame = world
+        .client(0)
+        .next_frame(DELIVERY)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        frame.data["id"].as_str(),
+        Some(written.as_str()),
+        "notification-service: a frame of another event arrived"
+    );
 }

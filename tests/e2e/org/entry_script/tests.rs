@@ -103,6 +103,11 @@ impl Fixture {
             "ORG_E2E_RECORDER_PORT",
             "ORG_E2E_KAFKA_PORT",
             "ORG_E2E_SERVICE_PORT",
+            "ORG_E2E_GATEWAY_PORT",
+            "ORG_E2E_GATEWAY_INTERNAL_PORT",
+            "ORG_E2E_IAM_PORT",
+            "ORG_E2E_SERVICE_IMAGE",
+            "ORG_E2E_GATEWAY_IMAGE",
             "HOST_UID",
             "HOST_GID",
             "CI",
@@ -286,6 +291,9 @@ fn a_port_that_is_not_a_number_stops_up_before_anything_runs() {
         ("ORG_E2E_RECORDER_PORT", "0"),
         ("ORG_E2E_KAFKA_PORT", "65536"),
         ("ORG_E2E_SERVICE_PORT", "http"),
+        ("ORG_E2E_GATEWAY_PORT", "0"),
+        ("ORG_E2E_GATEWAY_INTERNAL_PORT", "70000"),
+        ("ORG_E2E_IAM_PORT", "iam"),
     ] {
         let fixture = Fixture::new();
         let output = fixture
@@ -383,6 +391,119 @@ fn a_prebuilt_image_that_is_not_loaded_fails_with_the_harness_and_the_image_name
     );
     assert!(!fixture.log().contains("up --detach"), "nothing started");
     assert!(!fixture.log().contains(" build "), "nothing built");
+}
+
+#[test]
+fn run_stops_at_a_failed_start_step_and_starts_and_tests_nothing() {
+    // `up || exit` switched errexit off inside `up`: a failed image step used to be ignored (review S1).
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("FAKE_INSPECT", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(!log.contains("up --detach"), "{log}");
+    assert!(!log.contains("cargo test"), "{log}");
+    assert!(log.contains("down --volumes --remove-orphans"), "{log}");
+    assert_eq!(stderr(&output).matches("is not loaded").count(), 1);
+}
+
+#[test]
+fn an_image_named_by_the_caller_wins_and_is_only_checked_when_prebuilt() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_SERVICE_IMAGE", "mine:svc")
+        .env("ORG_E2E_GATEWAY_IMAGE", "mine:gw")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(log.contains("SVC=mine:svc GW=mine:gw"), "{log}");
+    assert!(!log.contains(" build "), "{log}");
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("ORG_E2E_SERVICE_IMAGE", "mine:svc")
+        .env("FAKE_INSPECT", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("the image mine:svc is not loaded"));
+}
+
+#[test]
+fn a_tree_with_only_untracked_files_is_not_dirty_for_the_prebuilt_image_tag() {
+    // The CI job downloads the image archives into the workspace: untracked files must not rename the image.
+    let fixture = Fixture::new();
+    fixture.tool(
+        "git",
+        "#!/usr/bin/env bash\necho \"git $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in\n  *'rev-parse --short=12'*) echo abcdef123456;;\n  *'status --porcelain --untracked-files=no'*) ;;\n  *'status --porcelain'*) echo '?? images.tar';;\nesac\n",
+    );
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("GIT", fixture.dir.join("bin/git"))
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(
+        log.contains("image inspect notification-org-e2e:abcdef123456\n"),
+        "{log}"
+    );
+    assert!(!log.contains("-dirty"), "{log}");
+}
+
+#[test]
+fn the_script_runs_on_the_bash_and_the_find_of_macos() {
+    // bash 3.2 has no mapfile and BSD find has no -printf (review S7).
+    let script =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-org.sh"))
+            .expect("the script");
+    assert!(!script.contains("mapfile") && !script.contains("-printf"));
+    assert!(!script.contains("readarray"));
+}
+
+#[test]
+fn an_exited_service_is_ready_only_when_it_is_a_one_shot_job() {
+    for (service, ready) in [
+        ("kafka-init", true),
+        ("iam-migrate", true),
+        ("iam-endpoints", true),
+        ("kafka-tls-setup", true),
+        ("notification-service", false),
+        ("iam-gateway", false),
+        ("valkey-1", false),
+    ] {
+        let fixture = Fixture::new();
+        let output = fixture
+            .command(&["up"])
+            .env(
+                "FAKE_PS",
+                format!("kafka-tls|running|healthy|0\n{service}|exited||0"),
+            )
+            .env("ORG_E2E_WAIT", "2")
+            .output()
+            .expect("runs");
+        assert_eq!(
+            output.status.success(),
+            ready,
+            "{service}: {}",
+            stderr(&output)
+        );
+        if !ready {
+            assert!(
+                stderr(&output).contains(&format!("{service} is exited")),
+                "{}",
+                stderr(&output)
+            );
+        }
+    }
 }
 
 #[test]
@@ -816,6 +937,14 @@ fn a_path_of_the_harness_job_is_relevant_and_a_documentation_only_change_is_not(
         "Cargo.lock",
         "crates/domain/src/lib.rs",
         "docs/org-e2e.md",
+        "producer-kit/samples/order.json",
+        ".github/openapi-spec/spec.yaml",
+        ".github/graphql-spec/spec",
+        "docker-compose.yml",
+        "Makefile",
+        "scripts/kafka-tls-setup.sh",
+        "scripts/valkey-cluster-node.sh",
+        "xtask/src/main.rs",
     ] {
         assert_eq!(
             scope(&fixture, &format!("README.md\n{path}")),
@@ -889,6 +1018,35 @@ fn redact_replaces_a_token_and_nothing_else() {
         redact("eyJa.b\nnot a token eyJ\n", ""),
         "eyJa.b\nnot a token eyJ\n"
     );
+}
+
+#[test]
+fn redact_reads_the_password_file_of_the_current_run_when_the_environment_has_none() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let fixture = Fixture::new();
+    let run = fixture.base().join("run/r1");
+    fs::create_dir_all(&run).expect("a run directory");
+    fs::write(run.join("kafka-password"), "s3cr3t\n").expect("a password");
+    fs::write(
+        fixture.base().join("current"),
+        format!("{}\n", run.display()),
+    )
+    .expect("current");
+    let mut child = fixture
+        .command(&["redact"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"pw s3cr3t none\n")
+        .expect("input");
+    let output = child.wait_with_output().expect("ends");
+    assert_eq!(stdout(&output), "pw [redacted-password] none\n");
 }
 
 #[test]

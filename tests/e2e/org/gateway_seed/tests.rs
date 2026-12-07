@@ -22,6 +22,7 @@ use crate::gateway_seed::{
 use crate::recorder::{Allow, Cidr, Recorder, default_bind, gateway_of, inspect, subnets_of};
 
 const RECORDINGS: &str = include_str!("../fixtures/iam-recordings.json");
+const TOKEN_HEAD: &str = "eyJhbGci";
 const LIMIT: Duration = Duration::from_secs(10);
 const TOKEN: &str = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvcmctYWRtaW4ifQ.c2ln";
 const USER_A: &str = "0192e0d0-7a6e-7c4e-9a52-6a1b2c3d4e5f";
@@ -663,17 +664,39 @@ async fn a_refused_step_ends_the_run_with_the_component_the_step_and_the_answer(
 }
 
 #[tokio::test]
-async fn a_dry_run_that_changes_routes_is_refused() {
-    let body = r#"{"dryRun":true,"added":[],"changed":[],"removed":[]}"#.to_owned();
+async fn a_dry_run_that_does_not_only_add_routes_is_refused() {
+    for body in [
+        r#"{"dryRun":true,"added":[],"changed":[],"removed":[]}"#,
+        r#"{"dryRun":true,"added":["a"],"changed":["b"],"removed":[]}"#,
+        r#"{"dryRun":true,"added":["a"],"changed":[],"removed":["c"]}"#,
+        r#"{"dryRun":true,"added":["a"],"removed":[]}"#,
+        r#"{"dryRun":true,"added":["a"],"changed":[]}"#,
+        r#"{"dryRun":true,"changed":[],"removed":[]}"#,
+    ] {
+        let (_iam, result) = seeded(Some(Refusal {
+            prefix: "PUT /api/route-configurations/gw.org.test?dryRun",
+            status: 200,
+            body: body.to_owned(),
+        }))
+        .await;
+        let error = result.expect_err("the seed fails");
+        assert_eq!(error.step, "route dry run", "{body}");
+        assert_eq!(error.status, Some(200), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_at_the_cut_of_an_excerpt_is_replaced_before_the_cut() {
+    let body = format!("{}{TOKEN} tail", "y".repeat(1990));
     let (_iam, result) = seeded(Some(Refusal {
-        prefix: "PUT /api/route-configurations/gw.org.test?dryRun",
-        status: 200,
+        prefix: "POST /api/graphql-specs",
+        status: 422,
         body,
     }))
     .await;
     let error = result.expect_err("the seed fails");
-    assert_eq!(error.step, "route dry run");
-    assert_eq!(error.status, Some(200));
+    assert!(error.detail.contains(REDACTED), "{}", error.detail);
+    assert!(!error.detail.contains(TOKEN_HEAD), "{}", error.detail);
 }
 
 #[tokio::test]
@@ -909,6 +932,18 @@ fn a_body_with_a_length_a_chunked_body_and_a_body_to_the_end_are_read() {
     assert_eq!(
         (reply.status, reply.body.as_str(), reply.is_success()),
         (500, "to the end", false)
+    );
+}
+
+#[test]
+fn a_body_shorter_than_its_length_is_a_malformed_answer_and_not_a_short_body() {
+    let error = parse(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").expect_err("cut short");
+    assert!(error.to_string().contains("cut short"), "{error}");
+    assert_eq!(
+        parse(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc")
+            .expect("whole")
+            .body,
+        "abc"
     );
 }
 

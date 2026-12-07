@@ -8,7 +8,7 @@
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the reconnect, `options` and `post` calls, `FRAME_DEADLINE` and the resume forms are used by the scenario stories (4.x); each use removes a part of this list"
 )]
 mod clients;
 #[cfg(test)]
@@ -18,10 +18,6 @@ mod compose_kafka;
 #[cfg(test)]
 mod compose_service;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
-)]
 mod contract;
 #[cfg(test)]
 mod gateway_seed;
@@ -30,16 +26,12 @@ mod pending;
 #[cfg(test)]
 mod pins;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
-)]
 mod producer;
 #[cfg(test)]
 #[expect(
     dead_code,
     unused_imports,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the log queries `all` and `header`, and the re-exports of the unit tests, are used by the harness tests and the scenario stories"
 )]
 mod recorder;
 #[cfg(test)]
@@ -47,13 +39,13 @@ mod report;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the run-directory helpers are the unit-tested twin of the shell of `scripts/e2e-org.sh`; no runner calls them"
 )]
 mod run_dir;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "`ps`, `wait_healthy`, `pause` and `unpause` are used by scenario 7 (story 4.6); the runner reads no state yet"
 )]
 mod stack;
 #[cfg(test)]
@@ -61,20 +53,20 @@ mod steps;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the token budget (`LIFETIME`, `MARGIN`, `budget_fits`) is asserted by the harness tests only"
 )]
 mod tokens;
 #[cfg(test)]
 #[path = "../wire/mod.rs"]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the SSE event parser, `Field` and `send_command` are used by the in-process suite and by the scenario stories (4.x), not by the org runner"
 )]
 mod wire;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+    reason = "the world methods of the scenario stories (4.x) are not called by the smoke feature yet"
 )]
 mod world;
 
@@ -202,20 +194,16 @@ async fn check_service(endpoints: &Endpoints) -> Result<(), String> {
     }
 }
 
-/// The seed, then the probe through the gateway to the recorder.
+/// The seed of the gateway through IAM. It runs once: a second run fails at the dry run, which lists routes that
+/// exist already.
 async fn seed(
     endpoints: &Endpoints,
     ports: Ports,
     credentials: &Credentials,
     principals: &Principals,
-    recorder: &Recorder,
 ) -> Result<Seeded, String> {
     let administrator = credentials
         .mint(Principal::Administrator, &mut RunnerStderr)
-        .await
-        .map_err(|error| error.to_string())?;
-    let user_a = credentials
-        .mint(Principal::UserA, &mut RunnerStderr)
         .await
         .map_err(|error| error.to_string())?;
     let target = Target {
@@ -229,13 +217,27 @@ async fn seed(
         operator: world::OPERATOR.to_owned(),
     };
     let inputs = Inputs::from_checkout().map_err(|error| format!("harness: {error}"))?;
-    let seeded = gateway_seed::gateway_seed(&target, &inputs, administrator.as_str(), &subjects)
+    gateway_seed::gateway_seed(&target, &inputs, administrator.as_str(), &subjects)
         .await
-        .map_err(|error| error.to_string())?;
-    gateway_seed::probe(endpoints.gateway, user_a.as_str(), recorder, PROBE)
+        .map_err(|error| error.to_string())
+}
+
+/// The probe through the gateway to the recorder: the end of the seed.
+async fn probe(
+    endpoints: &Endpoints,
+    credentials: &Credentials,
+    recorder: &Recorder,
+) -> Result<(), gateway_seed::SeedError> {
+    let user_a = credentials
+        .mint(Principal::UserA, &mut RunnerStderr)
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(seeded)
+        .map_err(|error| gateway_seed::SeedError {
+            component: "harness",
+            step: "mint the token of user A".to_owned(),
+            status: None,
+            detail: error.to_string(),
+        })?;
+    gateway_seed::probe(endpoints.gateway, user_a.as_str(), recorder, PROBE).await
 }
 
 /// The contract preflight (FR-17): it runs before anything is started or seeded.
@@ -262,14 +264,24 @@ async fn start() -> Result<Suite, String> {
     let mut recorder = start_recorder(ports, None).await?;
     let mut endpoints = Endpoints::new(ports, recorder.address());
     check_service(&endpoints).await?;
-    let mut outcome = seed(&endpoints, ports, &credentials, &principals, &recorder).await;
-    if outcome.is_err()
-        && let Some(address) = bind_after_failed_probe(cfg!(target_os = "linux"))
-    {
+    let seeded = seed(&endpoints, ports, &credentials, &principals).await?;
+    if let Err(first) = probe(&endpoints, &credentials, &recorder).await {
+        let Some(address) = bind_after_failed_probe(cfg!(target_os = "linux"), first.component)
+        else {
+            return Err(first.to_string());
+        };
+        // Only the probe runs again: the seed is done, and a second seed cannot succeed.
+        drop(writeln!(
+            std::io::stderr(),
+            "e2e-org: warning: the gateway did not reach the recorder on {}; listening on {address} and keeping the allowlist",
+            recorder.address()
+        ));
         drop(recorder);
         recorder = start_recorder(ports, Some(address)).await?;
         endpoints = Endpoints::new(ports, recorder.address());
-        outcome = seed(&endpoints, ports, &credentials, &principals, &recorder).await;
+        probe(&endpoints, &credentials, &recorder)
+            .await
+            .map_err(|second| format!("{first}\nafter the retry on {address}: {second}"))?;
     }
     Ok(Suite {
         run_dir,
@@ -277,7 +289,7 @@ async fn start() -> Result<Suite, String> {
         endpoints,
         credentials,
         recorder,
-        seeded: outcome?,
+        seeded,
         registry: Arc::new(contract.registry),
         kit: Arc::new(contract.kit),
         stand_in: tokio::sync::OnceCell::new(),

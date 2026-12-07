@@ -2,6 +2,8 @@
 //! opening of a request whose head is read and whose body stays open.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::{StreamExt as _, stream};
@@ -166,11 +168,38 @@ impl Framing {
     }
 }
 
+/// How the body of a stream ended, as the reader knows it once the stream of chunks is over: cleanly (the last chunk
+/// of a chunked body, or the end of a body that has no framing) or cut (a read that failed, a connection that ended
+/// before the last chunk, a chunk that does not decode).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Ending(Arc<AtomicBool>);
+
+impl Ending {
+    /// False when the body was cut or malformed.
+    pub(crate) fn is_clean(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+
+    fn cut(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What one read of the socket gave.
+enum Read {
+    Bytes(Vec<u8>),
+    /// The peer closed its side.
+    Eof,
+    /// The read failed.
+    Failed,
+}
+
 /// The state of the unfolding stream of body chunks.
 struct Reader {
     socket: TcpStream,
     framing: Framing,
     first: Option<Vec<u8>>,
+    ending: Ending,
 }
 
 impl Reader {
@@ -182,22 +211,38 @@ impl Reader {
             }
             let bytes = match self.first.take() {
                 Some(bytes) => bytes,
-                None => self.read().await?,
+                None => match self.read().await {
+                    Read::Bytes(bytes) => bytes,
+                    Read::Eof => {
+                        if matches!(self.framing, Framing::Chunked(_)) {
+                            self.ending.cut();
+                        }
+                        return None;
+                    }
+                    Read::Failed => {
+                        self.ending.cut();
+                        return None;
+                    }
+                },
             };
-            let decoded = self.framing.decode(bytes).ok()?;
+            let Ok(decoded) = self.framing.decode(bytes) else {
+                self.ending.cut();
+                return None;
+            };
             if !decoded.is_empty() {
                 return Some(decoded);
             }
         }
     }
 
-    async fn read(&mut self) -> Option<Vec<u8>> {
+    async fn read(&mut self) -> Read {
         let mut buffer = vec![0_u8; READ];
         match self.socket.read(&mut buffer).await {
-            Ok(0) | Err(_) => None,
+            Ok(0) => Read::Eof,
+            Err(_) => Read::Failed,
             Ok(read) => {
                 buffer.truncate(read);
-                Some(buffer)
+                Read::Bytes(buffer)
             }
         }
     }
@@ -209,6 +254,8 @@ pub(crate) struct Opened {
     pub(crate) head: Head,
     /// The body, as the chunks that arrive.
     pub(crate) chunks: Chunks,
+    /// How the body ended, readable once the chunks are over.
+    pub(crate) ending: Ending,
 }
 
 /// Sends `request` to `address` as `client` would and reads the head of the answer; the rest of the body is the
@@ -249,10 +296,12 @@ async fn exchange(
         raw.extend_from_slice(&buffer[..read]);
     };
     let rest = raw.get(head.body_at..).unwrap_or_default().to_vec();
+    let ending = Ending::default();
     let reader = Reader {
         socket,
         framing: Framing::of(&head),
         first: (!rest.is_empty()).then_some(rest),
+        ending: ending.clone(),
     };
     let chunks = stream::unfold(reader, async |mut reader| {
         reader.next_chunk().await.map(|chunk| (chunk, reader))
@@ -260,5 +309,6 @@ async fn exchange(
     Ok(Opened {
         head,
         chunks: Box::pin(chunks.fuse()),
+        ending,
     })
 }

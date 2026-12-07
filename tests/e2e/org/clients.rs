@@ -7,6 +7,7 @@
 
 pub(crate) mod body;
 pub(crate) mod frames;
+use body::Ending;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -257,14 +258,14 @@ pub(crate) fn document_of(subscription: &Subscription, resume: &Resume) -> Strin
 
 /// The body of an open client.
 enum Body {
-    Blocks(SseStream),
+    Blocks(SseStream, Ending),
     Socket(Box<WebSocket>),
 }
 
 impl fmt::Debug for Body {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Blocks(_) => "Body::Blocks",
+            Self::Blocks(..) => "Body::Blocks",
             Self::Socket(_) => "Body::Socket",
         })
     }
@@ -353,12 +354,12 @@ impl EventClient {
     /// pings over.
     pub(crate) async fn next_item(&mut self, deadline: Duration) -> Result<Item, ClientError> {
         let item = match &mut self.body {
-            Body::Blocks(stream) => {
+            Body::Blocks(stream, ending) => {
                 let block = tokio::time::timeout(deadline, stream.next_block())
                     .await
                     .map_err(|_elapsed| missing(deadline))?
                     .map_err(|error| client_error(error.to_string()))?;
-                block_item(self.transport, block)?
+                block_item(self.transport, block, ending)?
             }
             Body::Socket(socket) => {
                 let text = tokio::time::timeout(deadline, next_text(socket))
@@ -385,7 +386,7 @@ impl EventClient {
             match self.next_item(deadline).await? {
                 Item::Frame(frame) => return Ok(frame),
                 Item::KeepAlive => {}
-                Item::Ended { close_code } => {
+                Item::Ended { close_code, .. } => {
                     return Err(ClientError {
                         component: SERVICE,
                         what: format!(
@@ -405,9 +406,16 @@ impl EventClient {
     }
 }
 
-fn block_item(transport: Transport, block: Option<String>) -> Result<Item, ClientError> {
+fn block_item(
+    transport: Transport,
+    block: Option<String>,
+    ending: &Ending,
+) -> Result<Item, ClientError> {
     let Some(text) = block else {
-        return Ok(Item::Ended { close_code: None });
+        return Ok(Item::Ended {
+            close_code: None,
+            clean: ending.is_clean(),
+        });
     };
     let block = StreamBlock::parse(text).map_err(|error| client_error(error.to_string()))?;
     let item = if transport == Transport::GraphQl {
@@ -421,16 +429,25 @@ fn block_item(transport: Transport, block: Option<String>) -> Result<Item, Clien
 fn text_item(text: Result<String, SocketEnd>) -> Result<Item, ClientError> {
     match text {
         Ok(text) => frames::text_item(&text).map_err(client_error),
-        Err(SocketEnd::Closed(code)) => Ok(Item::Ended { close_code: code }),
-        Err(SocketEnd::Ended) => Ok(Item::Ended { close_code: None }),
+        Err(SocketEnd::Closed(code)) => Ok(Item::Ended {
+            close_code: code,
+            clean: true,
+        }),
+        Err(SocketEnd::Ended) => Ok(Item::Ended {
+            close_code: None,
+            clean: false,
+        }),
         Err(other) => Err(client_error(other.to_string())),
     }
 }
 
 fn excerpt(body: &[u8], token: &Token) -> String {
     let text = String::from_utf8_lossy(body);
-    let cut: String = text.chars().take(EXCERPT).collect();
-    cut.replace(token.as_str(), "[redacted]")
+    // Replace first, then cut: a token that straddles the cut would otherwise keep its first part.
+    text.replace(token.as_str(), "[redacted]")
+        .chars()
+        .take(EXCERPT)
+        .collect()
 }
 
 async fn open_blocks(
@@ -477,7 +494,8 @@ async fn open_blocks(
             use futures_util::StreamExt as _;
             while let Some(chunk) = chunks.next().await {
                 refusal.extend_from_slice(&chunk);
-                if refusal.len() >= EXCERPT {
+                // Read past the cut by a token's length, so that a token at the cut is whole when it is replaced.
+                if refusal.len() >= EXCERPT.saturating_add(token.as_str().len()) {
                     break;
                 }
             }
@@ -488,7 +506,7 @@ async fn open_blocks(
             excerpt(&refusal, token)
         )));
     }
-    Ok(Body::Blocks(SseStream::new(opened.chunks)))
+    Ok(Body::Blocks(SseStream::new(opened.chunks), opened.ending))
 }
 
 async fn open_socket(

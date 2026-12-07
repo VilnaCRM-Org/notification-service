@@ -296,6 +296,9 @@ fn script() -> PathBuf {
 fn run_dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("credentials-{name}-{}", std::process::id()));
+    // The credentials script wants `/target/` in the path of the run directory, whatever the target directory of
+    // the build is called.
+    let dir = dir.join("target").join("run");
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("a run directory");
     dir

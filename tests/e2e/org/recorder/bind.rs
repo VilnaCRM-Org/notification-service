@@ -183,10 +183,12 @@ pub(crate) fn default_bind(
     }
 }
 
-/// The address to bind after the probe through the gateway failed: `0.0.0.0` on a host that is not Linux (the
-/// caller warns and keeps the allowlist), nothing on Linux, where the failure is the component `recorder`.
-pub(crate) const fn bind_after_failed_probe(linux: bool) -> Option<IpAddr> {
-    if linux {
+/// The address to bind after the probe through the gateway failed with `component`: `0.0.0.0` on a host that is not
+/// Linux when the failure is the gateway's or the recorder's (the caller warns and keeps the allowlist); nothing on
+/// Linux, where the failure is the component `recorder`, and nothing for a failure of another component, which
+/// the bind address does not explain.
+pub(crate) fn bind_after_failed_probe(linux: bool, component: &str) -> Option<IpAddr> {
+    if linux || !matches!(component, "recorder" | "gateway") {
         None
     } else {
         Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
