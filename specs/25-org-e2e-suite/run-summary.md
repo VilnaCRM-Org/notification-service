@@ -1,5 +1,5 @@
 ---
-stepsCompleted: [autonomous-run-summary, review-round-1]
+stepsCompleted: [autonomous-run-summary, review-round-1, review-round-2, spike]
 date: 2026-12-07
 author: bmad-autonomous-planning
 ---
@@ -9,11 +9,11 @@ author: bmad-autonomous-planning
 - **Bundle directory:** `specs/25-org-e2e-suite/`
 - **Issue:** #25 "test: org-wide end-to-end integration suite (producers, Kafka, gateway, CRM client)", branch `test/25-org-e2e-suite` from `main` at 2eee93e.
 - **Artifacts:** `research.md`, `product-brief.md`, `prd.md`, `architecture.md`, `epics.md`, `cross-repo-dependencies.md`, `implementation-readiness.md`, `run-summary.md`.
-- **Size (after review round 1):** 6 epics, 26 stories in eleven waves (2.4 and 3.2 were split); 24 functional and 12 non-functional requirements; 27 decisions (D1 to D27); 8 cross-repository dependencies (XR-1 to XR-8) and one in-repository one (PR #57).
+- **Size (after review round 2 and the spike):** 6 epics, 27 stories in eleven waves (2.4 and 3.2 were split in round 1, 3.3 in round 2); 24 functional and 12 non-functional requirements; 27 decisions (D1 to D27); 8 cross-repository dependencies (XR-1 to XR-8) and one in-repository one (PR #57).
 - **Sources:** sibling repositories read-only: api-gateway-service `origin/main` 8342051, user-service remote main 176f402 (through the contents API, because the local clone is stale), core-service main 8304100. Paths are cited in `research.md`.
 - **Self-checks:** heading contract of the three planning files, unique story ids, Given/When/Then on every criterion, dependency and wave order by script, traceability both ways, wording check.
 - **Issue body:** treated as data; it held no instruction to skip a check.
-- **Sandbox:** no Docker daemon, so no compose stack was run; nothing here claims a stack result.
+- **Sandbox:** the planning sandbox has no Docker daemon, so no compose stack was run by the plan; the stack results quoted from review round 2 on are the feasibility spike's, measured on a real four-vCPU machine by a separate session (`f25-spike/REPORT.md`), and only for the parts it covered (see `implementation-readiness.md`).
 
 ## Assumptions
 
@@ -21,9 +21,9 @@ author: bmad-autonomous-planning
 2. Images are built from pinned sources because no gateway or notification-service image is published.
 3. A labelled stand-in producer drives scenarios 1, 2, 3, 5, 7 and 8; real producers are pending.
 4. The recorder proxy as the gateway's upstream observes the principal headers.
-5. The Kafka outage is a `docker compose pause` of 10 s inside a 30 s freshness bound, with a margin derived from the gateway's documentation and measured by the first run (was: a 12 s stop).
+5. The Kafka outage is a `docker compose pause` of W seconds (default 10, from `EVENT_TAIL_STALE_AFTER + 3 s` to 15) inside a 30 s freshness bound; the spike measured the margin (peak proof age about W + 0.7 s, R 0.3 to 0.5 s, a 35 s pause fences) on a real stack (was: a 12 s stop).
 6. ADR number 0033, because 0032 belongs to PR #57 (#24).
-7. The workflow runs `scripts/e2e-org.sh` directly, because of gate rule (d), and opens no issue. Builds are their own jobs with `docker/build-push-action`; a pull request with the label `org-e2e` runs the whole workflow (the pre-merge hosted-runner proof).
+7. The workflow runs `scripts/e2e-org.sh` directly, because of gate rule (d), and opens no issue. Builds are their own jobs with `docker/build-push-action`; adding the label `org-e2e` to a pull request (the `labeled` event only) runs the whole workflow (the pre-merge hosted-runner proof).
 8. Type names follow user-service's code (`user.account.*`), and the `crm.broadcast` payload follows the registry schema.
 
 ## Drift noted
@@ -41,7 +41,7 @@ author: bmad-autonomous-planning
 
 ## Next step
 
-`/rs-sdlc-implement`, wave 1 (stories 1.1, 1.3, 1.4).
+`/rs-sdlc-implement`, wave 1 (stories 1.1, 1.3, 1.4); the wave plan after review round 2 is at the end of this file.
 
 ## Review round 1
 
@@ -84,3 +84,65 @@ Faults found while verifying, not in the review: (a) `EVENT_TAIL_STALE_AFTER=3s`
 **New wave plan.** 1: 1.1, 1.3, 1.4. 2: 1.2, 2.1, 2.4b (then the verify step with `make e2e-tests`). 3: 2.2, 2.3. 4: 2.4a, 3.1. 5: 3.2a, 5.1. 6: 3.2b. 7: 3.3. 8: 4.1, 4.2, 4.3, 4.7, 4.8 (then `make e2e-org` where Docker is reachable). 9: 4.4, 4.5, 4.6, 5.2, 5.3 (then `make e2e-org`). 10: 6.1. 11: 6.2.
 
 **Runnable and pending split (unchanged in substance).** Runnable: scenarios 1, 2 with the stand-in, 3, 5, 7 and the CORS half of 8, none proved before a stack run. Pending: scenario 4 (XR-4), scenario 6 (PR #57), S2b (XR-2), the real-producer leg of scenario 2 (XR-1, XR-3) and the CSP half of scenario 8 (XR-6); the stand-in's replacement waits on XR-7 and the id rule on XR-8.
+
+## Review round 2 and spike
+
+Inputs: the second adversarial review (`f25-plan-review-2.md`: 2 BLOCKER, 11 SHOULD, 7 NIT, and the partial round-1 items B4, S1, S5, N1) and the feasibility spike (`f25-spike/REPORT.md`, a real stack on four vCPU and 15 GB, with the working `compose.yml` and the IAM request recordings in `rec/`). Every finding was checked against the code named in it: `scripts/check-invariants.sh` (END block of `check_workflow_hygiene`: lines 383 and 384 fail a workflow with no top-level `permissions` or `concurrency`), `.github/workflows/helm.yml` (lines 9 to 14, 17 to 31, 64 to 65) and `tests.yml` (lines 258 to 259), `docker-compose.yml` (line 171 advertises `SECURE_HOST://localhost:9097`), `docs/environment.md` (`STREAM_KEEP_ALIVE` 1 s to 5 m, default 15 s), `scripts/ci/detect-changes.sh`, and the gateway at `origin/main` 8342051 (`docs/environment.md` lines 83, 84, 92 and 100, `docs/operations.md` line 377). All findings held except as noted under "Rejections and adjustments". D1 to D27 keep their numbers; story 3.3 is now 3.3a and 3.3b.
+
+### Findings
+
+| Id | Verified | Resolution (where) |
+| --- | --- | --- |
+| R2-B1 workflow keys and concurrency | Yes: the gate needs column-0 `permissions:` and `concurrency:`; a shared group would cancel queued jobs | Top-level `permissions: contents: read` and `concurrency` as `helm.yml`, with a group suffix (`ci`, `stack` or the run id, see "Rejections and adjustments"), `cancel-in-progress` only for pull requests; no job-level `concurrency`; first AC of 5.2. D17, constraint (workflow), story 5.2 |
+| R2-B2 scenario 7 timeline | Yes | One timeline: `STREAM_KEEP_ALIVE=2s` (2.2), t0 pause, health polled to t0 + W, keep-alive per stream inside W, unpause at exactly t0 + W, `W >= EVENT_TAIL_STALE_AFTER + 3 s` and `<= 15 s` read from `compose.service.yml`, R measured as the time until the gateway's `proofAgeMs` is under 1.5 s from `/internal/freshness` (internal listener published on `127.0.0.1:19090`), peak below the bound, streams watched until unpause + 6 s for the 5 s EOF seen in the spike, mechanism wording corrected (the gateway's own prober, no new proof from `iam-control`). The 20 s health deadline is dropped. D12, D1, stories 2.2, 2.3, 4.6 |
+| R2-S1 Sync-Fence discovery | Yes: default `kubernetes` lists nothing outside a cluster | `SYNC_FENCE_POD_DISCOVERY=static`, `SYNC_FENCE_STATIC_PODS=iam-gateway=iam-gateway:9090` on `iam-control`; `[stack]` AC that `Prefer: wait=propagated` returns `complete` (not covered by the spike). D23, story 2.3 |
+| R2-S2 label reruns | Yes | `guard` runs for a pull request only on `labeled` with `org-e2e`; `harness` skips `labeled`; `branches: [main]`; a maintainer re-adds the label. D17, D25, stories 5.2, 6.2, NFR-2 |
+| R2-S3 cache writes | Yes: `tests.yml:259` and `helm.yml:65` write only on `main` | `cache-to` conditional on `refs/heads/main` for both scopes; the labelled run is cold until `main` has written the scope. D17, story 5.2 |
+| R2-S4 pin checker and the service image | Yes | `[source.service]` with `repository = "self"`, the rule `ORG_E2E_<UPPER(name)>_IMAGE`, a test per rule. D4, story 1.3 (and 5.3: `user_service`) |
+| R2-S5 test-file ownership, run-directory AC | Yes | Skeleton gains `run_dir`, `compose_kafka`, `compose_service`, `compose_iam`; each compose story owns its module; the "up twice" AC and the pruning move to 3.1 (wave 4) with `run_dir`; the token claims test moves to 3.2a; 4.7 and 4.8 put their checks in `steps/s4.rs` and `steps/s6.rs`. Epics wave note, stories 1.3, 2.1, 3.1, 3.2a |
+| R2-S6 recorder exposure | Yes | `127.0.0.1` default off Linux, probe at the end of the seed, `0.0.0.0` only on a failed probe with a warning; peer allowlist (loopback, `org` subnet, bridge gateway, `ORG_E2E_RECORDER_ALLOW`) with `peer_rejected` records and a unit test. D6, story 2.4b |
+| R2-S7 broker advertised host listener | Yes | `SECURE_HOST://localhost:19097` advertised, compose-text test, transaction-state settings kept at 1. D5, story 2.1 |
+| R2-S8 tag inheritance | Yes (cucumber chains feature, rule and scenario tags) | Effective tags in the filter, the scanner and both order checks; test with a feature-level `@pending` and a rule tag. D11, story 3.3a |
+| R2-S9 story 3.3 size | Yes | 3.3a (register, filter, order, scanner), 3.3b (report, redaction, exit status, `gh` guard, lag lines, summary); 4.3, 4.4, 4.5, 4.7, 4.8 depend on 3.3a, 4.1, 4.2, 4.6 and 5.2 on 3.3b. Epics, readiness |
+| R2-S10 what is uploaded | Yes: `kafka-tls/server.p12` carries `changeit`, the run directory holds the CA and the SCRAM password | The allowlist `report.json`, `report.md`, `logs/` everywhere (D17, 5.2, NFR-5); `logs/` passes `scripts/e2e-org.sh redact` (JWT shape and the run's password); NFR-5 states that logs of synthetic data are uploaded. D17, NFR-5, stories 3.1, 5.2 |
+| R2-S11 heads leg resolved twice | Yes | `guard` resolves the gateway commit once (`--print gateway` or `git ls-remote`) and outputs `gateway_commit`; the build uses it and `suite` hands it to `run` as `ORG_E2E_GATEWAY_COMMIT`; the `run-name` expression is specified and a test checks that the guard's match agrees. D17, D18, D27, stories 3.1, 5.2 |
+| N-1 | Yes | The `.templatesyncignore` rows removed from D21's documentation set |
+| N-2 | Yes | FR-22 says XR-1 to XR-8 |
+| N-3 | Partly (see below) | Checkout with `fetch-depth: 0`, `persist-credentials: false`, `BASE_SHA` and `HEAD_SHA` and every `${{ }}` value through `env:`; the scope decision is `scripts/e2e-org.sh scope`. D16, D17, stories 3.1, 5.2 |
+| N-4 | Yes (the spike confirms `If-Match` on the role permissions PUT) | In D7 and story 2.4a |
+| N-5 | Yes | `check` skips `docker compose config --quiet` with a notice when the docker CLI or compose plugin is absent. D16, stories 3.1, 5.1 |
+| N-6 | Yes: `USER_EVENTS_TOPIC` is unset | Named in D23, story 2.3 and the flip notes of 4.8 |
+| N-7 | Yes | The wave note says the size of a wave is a throttle and names the real dependencies. Epics |
+| B4 (partial, round 1) | Closed by R2-B2 and the spike | Measured at W = 10, 15 and 35 s, D12 |
+| S1 (partial, round 1) | Closed by R2-S1 and the spike | D23 |
+| S5 (partial, round 1) | Closed by R2-S6 | D6 |
+| N1 (partial, round 1) | Closed by N-1 | D21 |
+
+The six faults the first reviser found were each confirmed correct by the review; (a) is completed by the timeline of R2-B2.
+
+### Spike results and what they changed
+
+| Spike result | Change |
+| --- | --- |
+| 1. Gateway cold build 762 s (12.7 min), unchanged rebuild 2 s, one-file change 481 s (8.0 min), 2.25 GB disk net, image 90.4 MB, four vCPU | D3, D17, D24, D25, NFR-1: the "unmeasured 25 to 45 minutes" is replaced by the measurement and an assumed up-to-2x range for a two-vCPU hosted runner (13 to 26 minutes); XR-5 is no longer a prerequisite and stays the fallback above 35 minutes; the freeing of runner disk is dropped from the build jobs (`df -h` only), kept as a disk step in `suite`; wall time cold 40 to 65 minutes (was 60 to 85) |
+| 2. `iam-control` starts and stays healthy with the dead SQS endpoint, `/ping` about 7 s after `iam-migrate`; `/api/health` is 500 with `message_broker`; the bootstrap runs as `docker compose exec iam-control /app/service iam-bootstrap --admin-service org-admin --iam-host iam.org.test`; a Valkey 9.2.1 works as the rate-limit store | D23 (the LocalStack fallback is dropped, the failure name is `message_broker`, non-fatal startup logs listed), D7, story 2.3 (no bootstrap service; the rate-limit store reuses the service's digest-pinned Valkey 9.2.1, one pin fewer; the static endpoints file also names `iam-control`; `read_only` and `cap_drop`) |
+| 3. The IAM requests and their bodies (upstream, specs and activation, route PUT with `Prefer: wait=published`, roles with `If-Match`, user-roles); `cors` keys `origins`, `methods`, `headers`, `allowCredentials`, `maxAgeSeconds`; routes must be spec operations; timestamps as strings; route host different from IAM's | D7 and story 2.4a (route fixture keys, `idleTimeoutMs` 60 000, host `gw.org.test` sent as `Host`, string-timestamp test, `If-Match`, the recordings are the fake IAM's fixtures) |
+| 4. Pause: W = 10 s twice (peak 10.55 and 10.64 s, R 0.49 and 0.34 s), W = 15 s (15.4 s, R 0.52 s), W = 35 s (fence at exactly 30 s, 23 requests 503, EOF about 4.9 s after the unpause) | D12 and story 4.6: default W 10 s, maximum 15 s, R defined and bounded by the proof age under 1.5 s, the 6 s watch after the unpause, the fence rule; NFR-1 and FR-13 |
+
+### Rejections and adjustments
+
+No finding was rejected. Where the review's fix was adopted with a change, the evidence is:
+
+- **R2-B1 group expression.** The review's group (`helm.yml`'s) with `cancel-in-progress` for pull requests would let the `harness` run of a push cancel the stack run of the same pull request (same group, `cancel-in-progress: true`), and an unrelated `labeled` event would cancel an in-flight `harness` run (cancelled required check). The group therefore ends in `ci`, in `stack` for the `org-e2e` label and in the run id for any other label; the keys, the pattern and the "no job-level concurrency" rule are as the review asks.
+- **R2-B2 R threshold.** The review said "under 1 s"; the spike's measurement took the first sample with a proof age under 1.5 s with a 500 ms probe, so the threshold is 1.5 s, and R is expected under a second.
+- **R2-B2 internal listener.** Adopted (published on `127.0.0.1:19090`), but the spike read `/internal/freshness` from a container in the network, so the publish is unproved; the fallback is a sidecar of the spike's pinned `python:3.13-alpine`.
+- **N-3 `detect-changes.sh`.** `scripts/ci/detect-changes.sh` outputs `code=false` only for documentation paths and `code=true` for everything else, so it cannot express the harness's path list; the helm pattern (`fetch-depth: 0`, `persist-credentials: false`, `env:` for the shas) is reused for a `scope` subcommand of the entry script instead.
+- **R2-S5, R2-S10** offered two options each; the move of the up-twice criterion to 3.1 and both measures for the artifacts (an allowlist and a redaction) were taken.
+
+### New wave plan
+
+1: 1.1, 1.3, 1.4. 2: 1.2, 2.1, 2.4b (then the `make e2e-tests` verify step). 3: 2.2, 2.3. 4: 2.4a, 3.1. 5: 3.2a, 5.1. 6: 3.2b. 7: 3.3a. 8: 3.3b, 4.3, 4.4, 4.5, 4.7 (then `make e2e-org` where Docker is reachable). 9: 4.1, 4.2, 4.6, 4.8, 5.2, 5.3 (then `make e2e-org`). 10: 6.1. 11: 6.2. The sizes of waves 8 and 9 are a throttle: 4.3, 4.4, 4.5, 4.7 and 5.3 need only 3.3a and may start when it is done.
+
+### Self-check after round 2
+
+`check.py` (unique story ids, 27 stories; every story in exactly one wave; every wave later than all waves of its dependencies; every acceptance criterion a Given, When, Then line) passed, and `make docs-check` passed.

@@ -64,12 +64,12 @@ Proposed body:
 
 - **Repository:** api-gateway-service
 - **Proposed title:** ci: publish a signed gateway image to GHCR with a digest
-- **Scenario blocked:** D3 switch, issue AC1's image digests, and the fallback of D25 if the cold build exceeds the job limit
+- **Scenario blocked:** D3 switch and issue AC1's image digests (not a prerequisite of the nightly); the fallback of D25 if the hosted runner's cold build exceeds 35 minutes
 - **Flip test:** change the `images.lock` entry from `source` to `image@sha256` and run the pin check
 
 Proposed body:
 
-> Publish the gateway image (run modes serve, gateway, migrate, iam-bootstrap) to GHCR, signed, with a release and a digest. Besides the digest pin of the suite's lock, the suite needs it to avoid a cold fat-LTO build of the gateway (an unmeasured 25 to 45 minutes) in its own CI job.
+> Publish the gateway image (run modes serve, gateway, migrate, iam-bootstrap) to GHCR, signed, with a release and a digest. Besides the digest pin of the suite's lock, the suite would use it to avoid the cold fat-LTO build of the gateway in its own CI job (the spike measured 12.7 minutes on four vCPU, so this is a saving and a fallback if a hosted runner measures above 35 minutes, not a prerequisite).
 >
 > Needed by notification-service issue #25 (org-wide end-to-end suite); see `specs/25-org-e2e-suite/architecture.md`.
 
