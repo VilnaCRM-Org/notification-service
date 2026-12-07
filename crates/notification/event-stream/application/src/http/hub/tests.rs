@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
@@ -12,7 +13,7 @@ use test_support::clock::{FixedClock, SettableClock};
 use test_support::fixture::{scope, scoped_event, stored_event};
 use test_support::log::LogRecorder;
 use test_support::metrics::{MetricCall, RecordingMetrics};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tracing::Level;
 
 use super::{Delivery, Hub, HubError, HubSettings, Revoked, StreamCloser as _, Subscriber};
@@ -1055,7 +1056,7 @@ fn a_subject_equal_to_the_scope_user_is_indexed_once() {
 }
 
 #[test]
-fn the_opening_instant_is_read_from_the_clock_given_to_register() {
+fn the_opening_instant_is_read_from_the_clock_of_the_hub() {
     let (hub, clock) = clocked(SETTINGS);
     clock.set(at(2_000));
 
@@ -1160,31 +1161,50 @@ fn a_stream_without_a_version_ends_when_it_opened_by_the_effective_time_plus_gra
     assert!(!revoked(&late));
 }
 
+/// The routes held under `event_type`, dead ones included.
+fn routes_under(hub: &Hub, event_type: &str) -> usize {
+    hub.lock()
+        .by_type
+        .get(&EventType::new(event_type.to_owned()).unwrap())
+        .map_or(0, std::collections::BTreeMap::len)
+}
+
 #[test]
-fn a_global_closure_ends_every_stream_the_rule_reaches_and_clears_the_indices() {
+fn a_global_closure_ends_every_stream_the_rule_reaches_and_leaves_the_routes_for_pruning() {
     let (hub, _clock) = clocked(SETTINGS);
-    let first = open(&hub, who(Some("u1"), Some("s1"), Some(1)));
-    let second = open(&hub, who(None, None, Some(2)));
+    let mut first = open(&hub, who(Some("u1"), Some("s1"), Some(1)));
+    let mut second = open(&hub, who(None, None, Some(2)));
 
     let ended = hub.close_streams(&closure(ClosureTarget::All, 1_000, Some(3)), window());
 
     assert_eq!(ended, 2);
     assert!(revoked(&first) && revoked(&second));
-    assert_eq!(index_sizes(&hub), (0, 0, 0));
+    // Lazy pruning: one pass set the flags and left the indices as they were.
+    assert_eq!(routes_under(&hub, "a"), 2);
+    assert_eq!(hub.lock().by_user["u1"], BTreeSet::from([0]));
+    assert_eq!(hub.lock().by_session["s1"], BTreeSet::from([0]));
+    // No delivery reaches a revoked route, and the first one prunes them.
+    assert_eq!(hub.deliver(&event(1, "a")), None);
+    assert!(first.try_recv().is_none() && second.try_recv().is_none());
+    assert_eq!(routes_under(&hub, "a"), 0);
     assert_eq!(hub.type_count(), 0);
+    // The drops remove the rest.
+    drop((first, second));
+    assert_eq!(index_sizes(&hub), (0, 0, 0));
+    assert_eq!(hub.subscriber_count(), 0);
 }
 
 #[test]
-fn a_global_closure_that_leaves_streams_removes_only_the_ended_ones_from_every_index() {
+fn a_global_closure_that_leaves_streams_delivers_only_to_them_and_prunes_only_the_ended_routes() {
     let (hub, _clock) = clocked(SETTINGS);
-    let ended = hub
+    let mut ended = hub
         .register(
             &types(&["a", "b"]),
             &Scope::default(),
             who(Some("u1"), Some("s1"), Some(1)),
         )
         .unwrap();
-    let stays = hub
+    let mut stays = hub
         .register(
             &types(&["b"]),
             &Scope::default(),
@@ -1196,28 +1216,128 @@ fn a_global_closure_that_leaves_streams_removes_only_the_ended_ones_from_every_i
 
     assert_eq!(count, 1);
     assert!(revoked(&ended) && !revoked(&stays));
-    let registry = hub.lock();
-    assert_eq!(registry.by_type.len(), 1);
+    assert_eq!((routes_under(&hub, "a"), routes_under(&hub, "b")), (1, 2));
+    // Some routes of the type are dead: only they are pruned, the live one gets the frame.
     assert_eq!(
-        registry.by_type[&types(&["b"]).into_iter().next().unwrap()].len(),
-        1
+        hub.deliver(&event(1, "b")),
+        Some(Delivery {
+            delivered: 1,
+            behind: 0
+        })
     );
-    assert_eq!(registry.by_user["u1"], BTreeSet::from([1]));
-    assert_eq!(registry.by_session["s1"], BTreeSet::from([1]));
+    assert_eq!(routes_under(&hub, "b"), 1);
+    assert_eq!(routes_under(&hub, "a"), 1);
+    assert_eq!(hub.deliver(&event(2, "a")), None);
+    assert_eq!(routes_under(&hub, "a"), 0);
+    assert!(ended.try_recv().is_none());
+    assert_eq!(stays.try_recv().unwrap().sequence(), sequence(1));
+    // The ended stream's drop leaves only the live one in every index.
+    drop(ended);
+    {
+        let registry = hub.lock();
+        assert_eq!(registry.by_type.len(), 1);
+        assert_eq!(registry.by_user["u1"], BTreeSet::from([1]));
+        assert_eq!(registry.by_session["s1"], BTreeSet::from([1]));
+    }
+    drop(stays);
+    assert_eq!(index_sizes(&hub), (0, 0, 0));
 }
 
 #[test]
-fn a_global_closure_after_a_session_closure_keeps_the_indices_of_the_streams_left() {
+fn a_global_closure_after_a_session_closure_ends_the_streams_left_and_counts_only_them() {
     let (hub, _clock) = clocked(SETTINGS);
     let first = open(&hub, who(None, Some("s1"), Some(1)));
     let second = open(&hub, who(None, Some("s2"), Some(1)));
     hub.close_streams(&closure(session_of("s1"), 1_000, Some(2)), window());
+    // The session closure removed the stream it ended from every index at once.
+    assert_eq!(routes_under(&hub, "a"), 1);
 
     let count = hub.close_streams(&closure(ClosureTarget::All, 1_000, Some(2)), window());
 
     assert_eq!(count, 1);
     assert!(revoked(&first) && revoked(&second));
+    assert_eq!(routes_under(&hub, "a"), 1);
+    drop((first, second));
     assert_eq!(index_sizes(&hub), (0, 0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_global_closure_wakes_the_awaits_of_the_streams_it_ends_once_it_released_the_registry() {
+    let (hub, _clock) = clocked(SETTINGS);
+    let waiting = open(&hub, who(None, None, Some(1)));
+    let waits = timeout(WAIT, waiting.race(std::future::pending::<()>()));
+    let closes = async {
+        tokio::task::yield_now().await;
+        hub.close_streams(&closure(ClosureTarget::All, 1_000, Some(2)), window())
+    };
+
+    let (waited, ended) = tokio::join!(waits, closes);
+
+    // The routes still hold clones of the queue's sender, so only the wake-up ends the wait.
+    assert_eq!(waited.unwrap().unwrap_err(), Revoked);
+    assert_eq!(ended, 1);
+}
+
+#[test]
+fn a_delivery_that_starts_while_a_closure_waits_for_the_registry_runs_after_the_closure() {
+    let (hub, _clock) = clocked(SETTINGS);
+    let mut stream = open(&hub, who(None, None, Some(1)));
+    let registry = hub.lock();
+
+    let (ended, delivery) = std::thread::scope(|scope| {
+        let closer = scope
+            .spawn(|| hub.close_streams(&closure(ClosureTarget::All, 1_000, Some(2)), window()));
+        // The closure holds the gate once the gate is taken; it then waits for the registry.
+        while hub.closing.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        let deliverer = scope.spawn(|| hub.deliver(&event(1, "a")));
+        drop(registry);
+        (closer.join().unwrap(), deliverer.join().unwrap())
+    });
+
+    assert_eq!(ended, 1);
+    assert_eq!(delivery, None);
+    assert!(stream.try_recv().is_none());
+}
+
+#[test]
+fn a_closure_completes_while_deliveries_run_back_to_back() {
+    let (hub, _clock) = clocked(HubSettings {
+        max_subscribers: 1_000,
+        buffer: 1 << 16,
+    });
+    let held: Vec<Subscriber> = (0..500)
+        .map(|_| open(&hub, who(None, None, Some(1))))
+        .collect();
+    let delivered = AtomicU64::new(0);
+    let closed = AtomicBool::new(false);
+    let deadline = Instant::now() + Duration::from_secs(60);
+
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // At most 3 000 events, so that the queues stay small; then it waits for the closure.
+            while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
+                let next = delivered.load(Ordering::Relaxed) + 1;
+                if next <= 3_000 {
+                    hub.deliver(&event(next, "a"));
+                    delivered.store(next, Ordering::Relaxed);
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        while delivered.load(Ordering::Relaxed) < 10 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let ended = hub.close_streams(&closure(ClosureTarget::All, 1_000, Some(2)), window());
+        closed.store(true, Ordering::Release);
+        ended
+    });
+
+    assert_eq!(ended, 500);
+    assert!(Instant::now() < deadline);
+    drop(held);
 }
 
 #[test]

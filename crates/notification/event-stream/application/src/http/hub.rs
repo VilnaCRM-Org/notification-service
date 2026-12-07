@@ -90,11 +90,14 @@ pub struct Delivery {
 
 type FrameSender = mpsc::Sender<Arc<Frame>>;
 
-/// The queue of one connection under one of its types, with the scope that its events must reach.
-#[derive(Debug)]
+/// The queue of one connection under one of its types, with the scope that its events must reach
+/// and the connection's revocation signal, which `deliver` reads under the mutex: a route whose
+/// signal fired is dead and gets nothing.
+#[derive(Debug, Clone)]
 struct Route {
     scope: Arc<Scope>,
     sender: FrameSender,
+    signal: Arc<RevocationSignal>,
 }
 
 /// One connection: its queue (`None` while it is behind, after the hub closed or once it was
@@ -111,6 +114,15 @@ struct Entry {
 }
 
 impl Entry {
+    /// The route of this connection's queue, or `None` while it has no queue.
+    fn armed(&self) -> Option<Route> {
+        self.sender.clone().map(|sender| Route {
+            scope: Arc::clone(&self.scope),
+            sender,
+            signal: Arc::clone(&self.signal),
+        })
+    }
+
     /// True when `closure` ends this connection: it is not revoked yet and the rule of D5 holds.
     fn ended_by(&self, closure: &Closure, window: CloseWindow) -> bool {
         !self.signal.is_revoked()
@@ -120,12 +132,19 @@ impl Entry {
 
 /// The state behind the mutex of [`Hub`].
 ///
-/// `by_type` holds one route, a clone of an entry's sender with the entry's scope, under each of
-/// the entry's types and under no other key, only while the entry has a sender; it has no empty
-/// map. It is only read and written by key.
+/// `by_type` holds one route, a clone of an entry's sender with the entry's scope and signal, under
+/// each of the entry's types and under no other key, only while the entry has a sender; it has no
+/// empty map. It is only read and written by key.
 ///
-/// `by_user` and `by_session` hold the ids of the connections that are not revoked, under the
-/// subject and the `userId` scope (users) and under the session id; they have no empty set.
+/// `by_user` and `by_session` hold the ids of the connections, under the subject and the `userId`
+/// scope (users) and under the session id; they have no empty set.
+///
+/// A session or user closure removes the streams it ends from the three indices at once. A global
+/// closure does not touch them (D10): it only sets the flags in one pass over `subscribers`, so
+/// until the next `deliver` of a type prunes it or the subscriber drops, `by_type` may hold dead
+/// routes (their signal fired), and `by_user` and `by_session` may hold revoked ids, which
+/// `ended_by` skips. Every dead route is removed by one of the two, so a stream holds at most one
+/// index entry per key until it is dropped, and no delivery reaches a dead route.
 #[derive(Debug, Default)]
 struct Registry {
     closed: bool,
@@ -136,7 +155,7 @@ struct Registry {
     by_user: HashMap<String, BTreeSet<u64>>,
     by_session: HashMap<String, BTreeSet<u64>>,
     marks: Marks,
-    /// The connections `revoke` examined, in all: what the work of a closure is proportional to.
+    /// The connections a closure examined, in all: what the work of a closure is proportional to.
     #[cfg(test)]
     examined: usize,
 }
@@ -162,7 +181,8 @@ impl Registry {
         (id, now)
     }
 
-    /// True when a remembered closure ends a stream of `identity` and `scope` opened at `opened_at`.
+    /// True when a remembered closure ends a stream of `identity` and `scope` opened at
+    /// `opened_at`.
     fn marked(&self, identity: &StreamIdentity, scope: &Scope, opened_at: SystemTime) -> bool {
         self.marks.ends(identity, scope.user.as_ref(), opened_at)
     }
@@ -190,22 +210,23 @@ impl Registry {
         }
     }
 
-    /// The ids a closure of `target` examines: the index entries of the target, or every id.
-    fn candidates(&self, target: &ClosureTarget) -> Vec<u64> {
-        match target {
-            ClosureTarget::All => self.subscribers.keys().copied().collect(),
+    /// Revokes the connections `closure` ends and returns how many. A global closure is
+    /// [`Registry::revoke_all`]; a session or user closure examines only the index entries of its
+    /// target ([`Registry::revoke_listed`]).
+    fn revoke(&mut self, closure: &Closure, window: CloseWindow, ended: &mut Ended) -> usize {
+        let ids = match &closure.target {
+            ClosureTarget::All => return self.revoke_all(closure, window, ended),
             ClosureTarget::User(user) => ids_of(&self.by_user, user.as_str()),
             ClosureTarget::Session(session) => ids_of(&self.by_session, session.as_str()),
-        }
+        };
+        self.revoke_listed(ids, closure, window)
     }
 
-    /// Revokes the connections `closure` ends: their flag is set and woken, their sender and routes
-    /// go. Returns how many ended.
-    fn revoke(&mut self, closure: &Closure, window: CloseWindow) -> usize {
-        let all = matches!(closure.target, ClosureTarget::All);
-        let mut ended = BTreeSet::new();
+    /// Revokes the listed connections that `closure` ends: their flag is set and woken, their
+    /// sender and routes go, and they leave the principal indices. Returns how many ended.
+    fn revoke_listed(&mut self, ids: Vec<u64>, closure: &Closure, window: CloseWindow) -> usize {
         let mut held = Vec::new();
-        for id in self.candidates(&closure.target) {
+        for id in ids {
             #[cfg(test)]
             {
                 self.examined = self.examined.saturating_add(1);
@@ -217,64 +238,64 @@ impl Registry {
             {
                 entry.signal.revoke();
                 entry.sender = None;
-                ended.insert(id);
-                held.extend((!all).then(|| {
-                    (
-                        id,
-                        entry.types.clone(),
-                        entry.identity.clone(),
-                        Arc::clone(&entry.scope),
-                    )
-                }));
+                held.push((
+                    id,
+                    entry.types.clone(),
+                    entry.identity.clone(),
+                    Arc::clone(&entry.scope),
+                ));
             }
         }
-        if all {
-            self.unindex_ended(&ended);
-        }
+        let ended = held.len();
         for (id, types, identity, scope) in held {
             self.unindex(id, &types);
             self.unindex_principals(id, &identity, &scope);
         }
-        ended.len()
+        ended
     }
 
-    /// Takes the ended connections from every index in one pass over each, not entry by entry; when
-    /// every connection ended the indices are cleared.
-    fn unindex_ended(&mut self, ended: &BTreeSet<u64>) {
-        if ended.len() == self.subscribers.len() {
-            self.by_type.clear();
-            self.by_user.clear();
-            self.by_session.clear();
-            return;
+    /// A global closure: one pass over the connections that sets the flag of each one `closure`
+    /// ends and takes its sender. The signals to wake and the senders to drop are collected in
+    /// `ended` for after the mutex; the indices stay as they are (see [`Registry`]). Returns how
+    /// many ended.
+    fn revoke_all(&mut self, closure: &Closure, window: CloseWindow, ended: &mut Ended) -> usize {
+        for entry in self.subscribers.values_mut() {
+            #[cfg(test)]
+            {
+                self.examined = self.examined.saturating_add(1);
+            }
+            if entry.ended_by(closure, window) {
+                entry.signal.set();
+                ended.signals.push(Arc::clone(&entry.signal));
+                ended.senders.extend(entry.sender.take());
+            }
         }
-        self.by_type.retain(|_type, routes| {
-            routes.retain(|id, _route| !ended.contains(id));
-            !routes.is_empty()
-        });
-        for index in [&mut self.by_user, &mut self.by_session] {
-            index.retain(|_key, ids| {
-                ids.retain(|id| !ended.contains(id));
-                !ids.is_empty()
-            });
-        }
+        ended.signals.len()
     }
 
-    /// Puts a route of `sender` and `scope` under each of `types`.
-    fn index(
-        &mut self,
-        id: u64,
-        types: &BTreeSet<EventType>,
-        sender: &FrameSender,
-        scope: &Arc<Scope>,
-    ) {
+    /// Takes the dead routes (their signal fired) from under `event_type`; a map left empty goes.
+    /// The routes are handed back so that the caller drops them after the mutex.
+    fn prune(&mut self, event_type: &EventType) -> Vec<Route> {
+        let Some(routes) = self.by_type.get_mut(event_type) else {
+            return Vec::new();
+        };
+        let dead = routes
+            .extract_if(.., |_id, route| route.signal.is_revoked())
+            .map(|(_id, route)| route)
+            .collect();
+        if routes.is_empty() {
+            self.by_type.remove(event_type);
+        }
+        dead
+    }
+
+    /// Puts a clone of `route` under each of `types`.
+    fn index(&mut self, id: u64, types: &BTreeSet<EventType>, route: &Route) {
         for event_type in types {
-            self.by_type.entry(event_type.clone()).or_default().insert(
-                id,
-                Route {
-                    scope: Arc::clone(scope),
-                    sender: sender.clone(),
-                },
-            );
+            self.by_type
+                .entry(event_type.clone())
+                .or_default()
+                .insert(id, route.clone());
         }
     }
 
@@ -324,6 +345,60 @@ fn ids_of(index: &HashMap<String, BTreeSet<u64>>, key: &str) -> Vec<u64> {
         .map_or_else(Vec::new, |ids| ids.iter().copied().collect())
 }
 
+/// What the queueing of one event under its type did.
+struct FanOut {
+    /// The live routes whose scope the event reaches.
+    reached: usize,
+    /// The connections whose queue was full.
+    behind: Vec<u64>,
+    /// True when a dead route was met.
+    dead: bool,
+}
+
+impl FanOut {
+    /// Queues one shared frame, encoded on first use, to every live route that `event` reaches; a
+    /// dead route (its signal fired) is skipped and noted, before its scope is read.
+    fn queue(routes: &BTreeMap<u64, Route>, event: &StoredEvent) -> Self {
+        let mut frame: Option<Arc<Frame>> = None;
+        let mut fan_out = Self {
+            reached: 0,
+            behind: Vec::new(),
+            dead: false,
+        };
+        for (id, route) in routes {
+            if route.signal.is_revoked() {
+                fan_out.dead = true;
+            } else if event.scope.reaches(&route.scope) {
+                fan_out.reached = fan_out.reached.saturating_add(1);
+                let frame = frame.get_or_insert_with(|| Arc::new(Frame::encode(event)));
+                if route.sender.try_send(Arc::clone(frame)).is_err() {
+                    fan_out.behind.push(*id);
+                }
+            }
+        }
+        fan_out
+    }
+}
+
+/// What a global closure hands back from under the mutex: the signals to wake and the senders to
+/// drop. Both are done after the mutex is released, so that neither the notifications nor the
+/// release of 100 000 queues holds the registry (D10).
+#[derive(Debug, Default)]
+struct Ended {
+    signals: Vec<Arc<RevocationSignal>>,
+    senders: Vec<FrameSender>,
+}
+
+impl Ended {
+    /// Wakes every signal, then drops the senders.
+    fn release(self) {
+        for signal in &self.signals {
+            signal.wake();
+        }
+        drop(self.senders);
+    }
+}
+
 /// Ends the streams of a session, of a user or of the whole node (D10).
 pub trait StreamCloser: std::fmt::Debug + Send + Sync {
     /// Ends the streams that `closure` reaches under the rule of D5 and returns how many ended
@@ -342,6 +417,11 @@ pub struct Hub {
     replay_capped: AtomicU64,
     recent_closures_evicted: AtomicU64,
     revoked_at_registration: AtomicU64,
+    /// The writer gate of [`Hub::close_streams`]: a closure holds it from before it asks for the
+    /// registry until it has the registry, and [`Hub::deliver`] passes through it first. The
+    /// registry mutex is not fair: a deliverer that relocks at once beats a waiter parked on it,
+    /// so without the gate a busy tail starves a closure for longer than its bound (NFR-1).
+    closing: Mutex<()>,
     clock: Arc<dyn Clock>,
     metrics: Arc<dyn StreamMetrics>,
 }
@@ -372,6 +452,7 @@ impl Hub {
             replay_capped: AtomicU64::new(0),
             recent_closures_evicted: AtomicU64::new(0),
             revoked_at_registration: AtomicU64::new(0),
+            closing: Mutex::new(()),
             clock,
             metrics,
         })
@@ -392,8 +473,8 @@ impl Hub {
     /// Under one lock, in this order: `Closed`, `NotReady`, `AtCapacity` (FR-25's precedence),
     /// then registers a subscriber of `types`, `scope` and `identity` at the hub position and
     /// publishes the new count. The subscriber receives the events of its types whose scope reaches
-    /// `scope`. The instant it opened is read from the clock of the hub under the lock; a closure that the hub
-    /// remembers and that reaches the stream registers it revoked.
+    /// `scope`. The instant it opened is read from the clock of the hub under the lock; a closure
+    /// that the hub remembers and that reaches the stream registers it revoked.
     ///
     /// # Errors
     ///
@@ -422,8 +503,8 @@ impl Hub {
             opened_at,
             signal: Arc::clone(&signal),
         };
-        if let Some(sender) = &entry.sender {
-            registry.index(id, &entry.types, sender, &entry.scope);
+        if let Some(route) = entry.armed() {
+            registry.index(id, &entry.types, &route);
             registry.index_principals(id, &entry.identity, &entry.scope);
         }
         registry.subscribers.insert(id, entry);
@@ -452,31 +533,30 @@ impl Hub {
     /// encoded, and the position has still moved. Before [`Hub::start`] the position stays unset.
     pub fn deliver(&self, event: &StoredEvent) -> Option<Delivery> {
         let started = Instant::now();
+        drop(self.closing.lock().unwrap_or_else(PoisonError::into_inner));
         let mut registry = self.lock();
         if let Some(position) = registry.position.as_mut() {
             *position = Cursor::from(event.sequence);
         }
         let routes = registry.by_type.get(&event.event_type)?;
-        let mut frame: Option<Arc<Frame>> = None;
-        let mut reached = 0_usize;
-        let mut behind = Vec::new();
-        for (id, route) in routes {
-            if !event.scope.reaches(&route.scope) {
-                continue;
-            }
-            reached = reached.saturating_add(1);
-            let frame = frame.get_or_insert_with(|| Arc::new(Frame::encode(event)));
-            if route.sender.try_send(Arc::clone(frame)).is_err() {
-                behind.push(*id);
-            }
-        }
-        if reached == 0 {
-            return None;
-        }
+        let FanOut {
+            reached,
+            behind,
+            dead,
+        } = FanOut::queue(routes, event);
+        let garbage = if dead {
+            registry.prune(&event.event_type)
+        } else {
+            Vec::new()
+        };
         for id in &behind {
             registry.fall_behind(*id);
         }
         drop(registry);
+        drop(garbage);
+        if reached == 0 {
+            return None;
+        }
         let delivery = Delivery {
             delivered: reached.saturating_sub(behind.len()),
             behind: behind.len(),
@@ -519,7 +599,8 @@ impl Hub {
         *self.count.borrow()
     }
 
-    /// The number of event types with at least one armed subscriber.
+    /// The number of event types with at least one armed subscriber; after a global closure it
+    /// also counts the types whose dead routes the next delivery or the drops have not pruned.
     #[must_use]
     pub fn type_count(&self) -> usize {
         self.lock().by_type.len()
@@ -586,16 +667,22 @@ impl EventPublisher for Hub {
 
 impl StreamCloser for Hub {
     /// One section under the registry mutex: the connections of the target that the rule of D5
-    /// reaches are revoked and unindexed, then the closure is remembered, so a registration is
-    /// either found in an index or finds the mark (D10).
+    /// reaches are revoked, then the closure is remembered, so a registration is either found in
+    /// an index or finds the mark (D10). A session or user closure also unindexes what it ends; a
+    /// global one only sets the flags in one pass, and wakes the awaits and drops the senders
+    /// after the mutex is released. The gate keeps a busy deliverer from starving the section.
     fn close_streams(&self, closure: &Closure, window: CloseWindow) -> usize {
+        let gate = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut registry = self.lock();
+        drop(gate);
         let applied = self.clock.now();
-        let ended = registry.revoke(closure, window);
+        let mut released = Ended::default();
+        let ended = registry.revoke(closure, window, &mut released);
         let evicted = RecentMark::of(closure, applied, window)
             .is_some_and(|mark| registry.marks.remember(&closure.target, mark, applied));
         let tracked = registry.marks.len();
         drop(registry);
+        released.release();
         if evicted {
             self.note_eviction(tracked);
         }
@@ -685,10 +772,12 @@ impl Subscriber {
         let position = registry.position.unwrap_or(self.position);
         let (sender, receiver) = mpsc::channel(self.hub.buffer());
         if let Some(entry) = registry.subscribers.get_mut(&self.id) {
-            entry.sender = Some(sender.clone());
+            entry.sender = Some(sender);
             let types = entry.types.clone();
-            let scope = Arc::clone(&entry.scope);
-            registry.index(self.id, &types, &sender, &scope);
+            let route = entry.armed();
+            if let Some(route) = route {
+                registry.index(self.id, &types, &route);
+            }
         }
         drop(registry);
         self.receiver = receiver;
@@ -709,11 +798,10 @@ impl Subscriber {
             .filter(|_entry| !revoked)
             .and_then(|entry| {
                 entry.types.extend(types.iter().cloned());
-                let scope = Arc::clone(&entry.scope);
-                entry.sender.clone().map(|sender| (sender, scope))
+                entry.armed()
             });
-        if let Some((sender, scope)) = armed {
-            registry.index(self.id, types, &sender, &scope);
+        if let Some(route) = armed {
+            registry.index(self.id, types, &route);
         }
         drop(registry);
         position

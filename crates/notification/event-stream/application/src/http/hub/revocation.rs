@@ -42,7 +42,22 @@ impl RevocationSignal {
 
     /// Sets the flag, then wakes every await that waits through [`RevocationSignal::race`].
     pub fn revoke(&self) {
+        self.set();
+        self.wake();
+    }
+
+    /// Sets the flag only. The hub's global closure sets the flags of every stream it ends under
+    /// the registry mutex and wakes them with [`RevocationSignal::wake`] after it released it.
+    pub(super) fn set(&self) {
         self.revoked.store(true, Ordering::Release);
+    }
+
+    /// Wakes every await that waits through [`RevocationSignal::race`]. It follows [`set`] in the
+    /// same call or later; an await that enabled its wake-up before the flag was stored is woken
+    /// here, and one that enabled it after reads the flag.
+    ///
+    /// [`set`]: RevocationSignal::set
+    pub(super) fn wake(&self) {
         self.wake.notify_waiters();
     }
 
@@ -59,8 +74,8 @@ impl RevocationSignal {
     /// returned after the revocation is never handed on. The two futures are polled by [`Raced`],
     /// a hand-written biased select (the wake-up first), which is `tokio::select!` with `biased;`
     /// without the unreachable branches of its expansion. The `enable` call must stay: a
-    /// single-threaded test cannot show it, but without it a revocation between the first poll of
-    /// the await and the first poll of the wake-up is lost.
+    /// single-threaded test cannot show it, but without it a revocation between the flag check and
+    /// the first poll of [`Raced`], which polls the wake-up first, is lost.
     ///
     /// # Errors
     ///
