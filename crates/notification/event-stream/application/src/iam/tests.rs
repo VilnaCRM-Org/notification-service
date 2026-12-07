@@ -424,7 +424,7 @@ fn a_policy_version_that_is_not_a_non_negative_integer_is_invalid_data(#[case] n
 
 #[test]
 fn the_largest_cutoff_microseconds_are_a_time_and_not_an_overflow() {
-    let data = r#"{"userId":"u","tokensValidAfter":18446744073709551615,"policyVersion":1}"#;
+    let data = r#"{"userId":"u","tokensValidAfter":9223372036854775807,"policyVersion":1}"#;
 
     let Ok(IamRecord::Close(closure)) = parse(&envelope("iam.user_tokens.cut_off", AT, data))
     else {
@@ -433,7 +433,17 @@ fn the_largest_cutoff_microseconds_are_a_time_and_not_an_overflow() {
 
     assert_eq!(
         closure.effective,
-        after(UNIX_EPOCH, Duration::from_micros(u64::MAX))
+        after(UNIX_EPOCH, Duration::from_micros(i64::MAX.unsigned_abs()))
+    );
+}
+
+#[test]
+fn cutoff_microseconds_above_the_i64_range_of_the_gateway_are_invalid_data() {
+    let data = r#"{"userId":"u","tokensValidAfter":9223372036854775808,"policyVersion":1}"#;
+
+    assert_eq!(
+        parse(&envelope("iam.user_tokens.cut_off", AT, data)),
+        Err(IamRejectReason::Data)
     );
 }
 

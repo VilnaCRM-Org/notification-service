@@ -221,13 +221,16 @@ fn policy_version(data: &Map<String, Value>) -> Result<PolicyVersion, IamRejectR
 }
 
 /// The effective time of a cutoff: the later of `tokensValidAfter` and `occurredAt` (D5).
+/// `tokensValidAfter` is a non-negative integer that fits `i64`, like the gateway's value and
+/// like `policyVersion`.
 fn cutoff_effective(
     data: &Map<String, Value>,
     occurred_at: SystemTime,
 ) -> Result<SystemTime, IamRejectReason> {
     let valid_after = data
         .get("tokensValidAfter")
-        .and_then(Value::as_u64)
+        .and_then(Value::as_i64)
+        .and_then(|micros| u64::try_from(micros).ok())
         .and_then(|micros| UNIX_EPOCH.checked_add(Duration::from_micros(micros)))
         .ok_or(IamRejectReason::Data)?;
     Ok(valid_after.max(occurred_at))
