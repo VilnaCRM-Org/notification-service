@@ -79,7 +79,7 @@ When more than one probe fails, `detail` lists all messages in registration orde
 
 ### Starting without dependencies
 
-`serve` does not wait for dependencies. With the Kafka broker down, `/ping` answers at once and `/api/health` answers with the problem document naming the event stream, and the log shows `event topic unreachable` once. This is the intended behaviour, not a failure of the service.
+`serve` does not wait for dependencies. With the Kafka broker down, `/ping` answers at once and `/api/health` answers with the problem document naming the event stream, and the log shows `event topic unreachable` once, and with the IAM tail enabled (the default) `IAM tail failed` once as well. This is the intended behaviour, not a failure of the service.
 
 ## Logs and request ids
 
@@ -528,14 +528,14 @@ The alert clears when both Valkey and the consumer have been up for one evaluati
 
 The IAM tail of a node has not read its topic `IAM_EVENTS_TOPIC` for 5 minutes, so the streams that an IAM revocation concerns stay open on this node until it reads again. Event delivery, the history and `GET /api/health` are not affected (with `IAM_EVENTS_REQUIRED=true` the health answer is 500 with `iam_events` as well, and the pod leaves the load balancer). The alert is a warning. A node with `IAM_EVENTS_ENABLED=false` exports `notification_iam_events_tail_up` 0 too: the static rule of `deploy/observability` does not tell it from a down tail, so apply it only to deployments that read the topic; the Helm chart renders the alert only with `iamEvents.enabled`.
 
-1. `GET /api/events/status` on the pod shows `iamEvents.state` and the fixed `reason`: `the topic is unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has {n}`, a refusal of the broker for its security, or `the IAM tail failed` (the task panicked and waits to be started again).
+1. `GET /api/events/status` on the pod shows `iamEvents.state` and the fixed `reason`: `the topic is unreachable`, `the topic does not exist`, `the topic must have exactly one partition, it has {n}`, a refusal of the broker for its security, or `the IAM tail task died` (the task panicked and waits to be started again).
 2. A missing topic or a refused ACL: the principal needs `Read` and `Describe` on the literal topic `iam.events.v1` and no group ACL ([deployment.md](deployment.md#the-iam-topic)); the topic must have exactly one partition.
-3. `the IAM tail failed` with `notification_iam_events_restarts_total` rising: read the log of the pod, see [NotificationIamEventsRestarting](#notificationiameventsrestarting).
+3. `the IAM tail task died` with `notification_iam_events_restarts_total` rising: read the ERROR entry `IAM tail task died, restarting` in the log of the pod (a broker problem is the WARN `IAM tail failed`, not this), see [NotificationIamEventsRestarting](#notificationiameventsrestarting).
 4. The tail applies the closures of the last `IAM_EVENTS_LOOKBACK` when it reads again, so a closure that happened during the outage is applied late and not lost, while the topic still holds its record.
 
 #### NotificationIamEventsRestarting
 
-The task of the IAM tail panicked more than twice in 10 minutes. The supervisor logs each panic, counts it in `notification_iam_events_restarts_total`, publishes `down` with `the IAM tail failed` and starts the task again after `KAFKA_RETRY_DELAY` from its last position, with the boot instant it had. Nothing else of the node is affected.
+The task of the IAM tail panicked three or more times in 10 minutes (the alert uses `increase(...) > 2.5`, because `increase` extrapolates to the edges of the window and two restarts of a pod that has been up for a while read about 2.2). The supervisor logs each panic, counts it in `notification_iam_events_restarts_total`, publishes `down` with `the IAM tail task died` and starts the task again after `KAFKA_RETRY_DELAY` from its last position, with the boot instant it had. Nothing else of the node is affected.
 
 1. Read the log of the pod around the entry of the panic; a record that makes the task panic is read again after each restart, so the restarts repeat until the record is skipped or the topic is fixed.
 2. Compare `notification_iam_events_in_total{outcome="rejected"}` and the status member `iamEvents.rejectedRecords`: a producer that writes records which break the contract is the usual cause.
