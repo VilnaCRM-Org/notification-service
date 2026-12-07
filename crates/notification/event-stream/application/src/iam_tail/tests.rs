@@ -870,6 +870,37 @@ async fn a_topic_with_two_partitions_is_down_and_partition_zero_is_still_read() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_recovery_is_logged_only_when_the_state_becomes_running() {
+    let mut h = harness();
+    let (logs, _guard) = LogRecorder::install();
+    h.probe.push_partition_count(Ok(Some(2)));
+    h.probe.push_watermarks(Ok(marks(0, 20)));
+    h.probe.push_offset_at(Ok(Some(Cursor::new(10))));
+    h.reader.push_seek(Ok(()));
+    h.reader.push_fetch(Err(unavailable("down")));
+    h.probe.push_partition_count(Ok(Some(2)));
+    h.probe.push_watermarks(Ok(marks(0, 20)));
+    h.reader.push_seek(Ok(()));
+
+    assert!(h.round().await.is_ok());
+    assert!(h.round().await.is_err());
+    assert!(h.round().await.is_ok());
+
+    assert_eq!(h.state().state, IamState::Down);
+    assert_eq!(entries(&logs, "IAM tail failed").len(), 1);
+    assert_eq!(entries(&logs, "IAM tail recovered").len(), 0);
+
+    h.reader.push_fetch(Ok(batch(vec![], 10)));
+    h.probe.push_watermarks(Ok(marks(0, 20)));
+    h.probe.push_partition_count(Ok(Some(1)));
+    advance(TailIamEvents::PARTITIONS_CHECK_EVERY).await;
+    assert!(h.round().await.is_ok());
+
+    assert_eq!(h.state().state, IamState::Running);
+    assert_eq!(entries(&logs, "IAM tail recovered").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_missing_topic_is_down_with_its_reason_and_reads_nothing_else() {
     let mut h = harness();
     h.probe.push_partition_count(Ok(None));

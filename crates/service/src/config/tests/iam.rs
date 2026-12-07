@@ -229,3 +229,25 @@ fn the_rules_between_variables_come_last() {
         ["EVENT_TYPES", "IAM_EVENTS_TOPIC", "IAM_EVENTS_LOOKBACK"]
     );
 }
+
+#[test]
+fn a_rule_is_skipped_only_when_one_of_its_own_variables_is_invalid() {
+    let mut topic = with_iam(TOPIC, "notifications");
+    topic.iam.enabled = some("yes");
+    assert_eq!(variables(topic), ["IAM_EVENTS_ENABLED", "IAM_EVENTS_TOPIC"]);
+
+    let mut window = lookback_and_grace("1s", "30s");
+    window.iam.required = some("yes");
+    assert_eq!(
+        variables(window),
+        ["IAM_EVENTS_REQUIRED", "IAM_EVENTS_LOOKBACK"]
+    );
+}
+
+#[test]
+fn the_variables_are_reported_in_the_order_of_the_configuration_table() {
+    let mut args = with_iam(GRACE, "11m");
+    args.history.ttl = some("59s");
+
+    assert_eq!(variables(args), ["HISTORY_TTL", "IAM_CLOSE_GRACE"]);
+}

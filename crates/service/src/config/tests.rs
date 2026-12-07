@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use event_stream_application::IamSettings;
 use rstest::rstest;
 
 use super::*;

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 use axum::http::uri::Authority;
-use event_stream_application::{EventCatalog, IamSettings, StoreWait};
+use event_stream_application::{EventCatalog, StoreWait};
 use event_stream_domain::EventType;
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
 use history_application::ProgressRefresh;
@@ -184,7 +184,7 @@ impl Config {
         let kafka = kafka_fields(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
         let history = history::history_settings(&mut collector, &args.history);
-        let iam = iam::iam_settings(&mut collector, &args.iam);
+        let parsed_iam = iam::iam_settings(&mut collector, &args.iam);
         let allowed_origins = allowed_origins(&mut collector, &args);
         let tracing = tracing_config(&mut collector, &args);
         collector.cross_field_rules(
@@ -199,11 +199,9 @@ impl Config {
             streams.as_ref().map(|streams| streams.store_wait),
             history.as_ref().map(|history| history.progress_refresh),
         );
-        collector.iam_topic_differs(
-            iam.as_ref().map(|iam| iam.topic.as_str()),
-            kafka.topic.as_deref(),
-        );
-        collector.lookback_not_below_grace(iam.as_ref().map(|iam| iam.settings));
+        collector.iam_topic_differs(parsed_iam.topic.as_deref(), kafka.topic.as_deref());
+        collector.lookback_not_below_grace(parsed_iam.lookback, parsed_iam.grace);
+        let iam = parsed_iam.build();
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
             server,
@@ -351,9 +349,9 @@ impl Collector {
     /// `IAM_EVENTS_LOOKBACK` must not be shorter than `IAM_CLOSE_GRACE`: the hub keeps the version
     /// part of a closure for the lookback, and the time part for the grace. Skipped when either is
     /// invalid.
-    fn lookback_not_below_grace(&mut self, settings: Option<IamSettings>) {
-        if let Some(settings) = settings
-            && settings.lookback < settings.grace
+    fn lookback_not_below_grace(&mut self, lookback: Option<Duration>, grace: Option<Duration>) {
+        if let (Some(lookback), Some(grace)) = (lookback, grace)
+            && lookback < grace
         {
             self.problems.push(ConfigProblem {
                 variable: "IAM_EVENTS_LOOKBACK",

@@ -214,8 +214,8 @@ As an operator, I want the five settings validated and the topic present locally
 **Acceptance Criteria:**
 
 - **Given** the five settings of FR-13, **When** `service check-config` and `serve` parse them, **Then** defaults apply, every bound is refused with a message naming the variable, `IAM_EVENTS_TOPIC` equal to `KAFKA_TOPIC` and a lookback below the grace are refused.
-- **Given** the parsed settings, **When** the configuration builds the `IamSettings` of story 3.3 (lookback, grace, the 65 536-byte bound) and the flags `enabled` and `required`, **Then** unit tests assert the built values, so no setting is dead before story 4.2 wires them.
-- **Given** `.env`, `.env.test`, `docker-compose.yml` and the load-test override, **When** the stack starts, **Then** `iam.events.v1` exists with one partition next to `notifications`.
+- **Given** the parsed settings, **When** the configuration builds the `IamSettings` of story 3.3 (lookback and grace; the 65 536-byte bound is the constant `MAX_IAM_RECORD_BYTES` of D3, not a setting) and the flags `enabled` and `required`, **Then** unit tests assert the built values, so no setting is dead before story 4.2 wires them.
+- **Given** `.env`, `docker-compose.yml` and the load-test override, **When** the stack starts, **Then** `.env` holds the five defaults and `iam.events.v1` exists with one partition next to `notifications`; `.env.test` and the TLS test broker `kafka-tls` need neither, because the test suites create topics of their own (D12, D13).
 - **Given** rule 5 of `scripts/check-docs.sh` (every variable read by the code, the compose files or the env files has a row in `docs/environment.md`), **When** the five variables are added, **Then** `docs/environment.md` gains their five rows in this story and `make docs-check` passes.
 
 **Tests:** config unit tests for every bound and refusal and for the built `IamSettings`; `make check-requirements` and `make docs-check` pass; the protected Bats tests are unchanged and pass.
@@ -225,12 +225,11 @@ As an operator, I want the five settings validated and the topic present locally
 **Implementation notes (wave 5):**
 
 - The settings are `IamArgs` in `cli.rs` (flattened into `ServeArgs`; the field `events_topic` is not `topic`, which `KafkaArgs` already uses as a clap argument id) and `IamEventsConfig { enabled, topic, settings: IamSettings, required }` in `config/iam.rs`, built by `Config::from_args` as `Config::iam` and validated while the tail is disabled too.
-- **Deviation (lookback range):** the duration parser refuses units of days, so the upper bound `7d` of FR-13 is written `168h`, like `HISTORY_TTL`; the reason reads `must be a duration from 0s to 168h`.
-- **Deviation (`IamSettings`):** the 65 536-byte bound is no longer a field (wave 5, review W4 n2), so `IamSettings` is built from the lookback and the grace only; the bound is `MAX_IAM_RECORD_BYTES`.
+- **Lookback range (FR-13 amended):** the duration parser refuses units of days, so the upper bound, seven days, is written `168h`, like `HISTORY_TTL`, in FR-13 and in the chart schema of story 4.3; the reason reads `must be a duration from 0s to 168h`.
+- **`IamSettings` (acceptance criterion amended):** the 65 536-byte bound is no longer a field (wave 5, review W4 n2), so `IamSettings` is built from the lookback and the grace only; the bound is `MAX_IAM_RECORD_BYTES`.
 - Flags accept exactly `true` and `false`. The two rules between variables (`IAM_EVENTS_TOPIC` different from `KAFKA_TOPIC`, `IAM_EVENTS_LOOKBACK` not shorter than `IAM_CLOSE_GRACE`) come last, are skipped when either variable is invalid and name the variable that must change.
-- The topic is created by the health check of the `kafka` service of `docker-compose.yml` (which the load-test override inherits, so it needs no change of its own); the health check also asserts one partition for each topic. The test broker `kafka-tls` keeps `notifications` only, because nothing reads the IAM topic through it.
-- `.env` holds the five defaults; `.env.test` needs none. `docs/environment.md` has the five rows. The Helm chart and the KafkaUser are story 4.3.
-- `make docs-check` reports only the pre-existing rule 3 findings of ADR 0032 (cited gateway paths that do not exist in this repository; pending fix M1 of the wave 2 review).
+- The topic is created by the health check of the `kafka` service of `docker-compose.yml` (which the load-test override inherits, so it needs no change of its own); the health check also asserts one partition for each topic. The test broker `kafka-tls` keeps `notifications` only (FR-14, D12 and D13 amended): the test suites create topics of their own.
+- `.env` holds the five defaults (checked by the drift test); `.env.test` needs none. `docs/environment.md` has the five rows. The Helm chart and the KafkaUser are story 4.3.
 
 ### Story 4.2: The composition root runs the IAM tail and reports it
 

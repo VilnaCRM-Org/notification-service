@@ -384,14 +384,16 @@ impl TailIamEvents {
         result.map_err(|_error| RoundFailed)
     }
 
-    /// Logs the first failed round after a success and the first success after a failure.
+    /// Logs the first failed round after a success and the first success after a failure, when the
+    /// state becomes `Running`: a round that succeeds on a topic with a wrong partition count leaves
+    /// the state `Down`, so it is no recovery.
     fn note_health(&mut self, result: &Result<(), RoundError>) {
         self.health = match (self.health, result) {
             (Health::Well, Err(error)) => {
                 log_tail_failed(error);
                 Health::Failing
             }
-            (Health::Failing, Ok(())) => {
+            (Health::Failing, Ok(())) if self.partitions.is_none() => {
                 log_tail_recovered();
                 Health::Well
             }
