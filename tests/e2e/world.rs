@@ -47,6 +47,10 @@ pub(crate) use iam::{Principal, Transport, names};
 /// Counter that makes the topic names of the scenarios of one process unique.
 static TOPICS: AtomicUsize = AtomicUsize::new(0);
 
+/// Counter that makes the consumer groups of the application instances without a topic of their
+/// own unique.
+static INSTANCES: AtomicUsize = AtomicUsize::new(0);
+
 /// The topic of the broker of the stack.
 const STACK_TOPIC: &str = "notifications";
 
@@ -750,7 +754,33 @@ impl AppWorld {
             .variables
             .iter()
             .flat_map(|(flag, value)| [flag.clone(), value.clone()]);
-        event_types.chain(variables).collect()
+        event_types
+            .chain(variables)
+            .chain(self.history_group())
+            .collect()
+    }
+
+    /// The `--history-consumer-group` flag and its value for a node whose scenario names no
+    /// group. Every node reads the history with a consumer group, so a node that took the default
+    /// group would join the one group of the stack with the nodes of every scenario that runs
+    /// beside it. The stack is shared and a node ends within a request or a scenario: a member that
+    /// is cut while its join is in flight leaves nothing behind that tells the group, so the group
+    /// waits for it for the session time-out before it can rebalance for the next node. The group
+    /// is that of the topic of the scenario, which its second node shares, or of the application
+    /// instance when the scenario has no topic.
+    fn history_group(&self) -> Vec<String> {
+        let flag = serve_flag("HISTORY_CONSUMER_GROUP");
+        if self.variables.iter().any(|(name, _)| *name == flag) {
+            return Vec::new();
+        }
+        let group = self.topic.clone().unwrap_or_else(|| {
+            format!(
+                "e2e-instance.{}.{}",
+                std::process::id(),
+                INSTANCES.fetch_add(1, Ordering::SeqCst)
+            )
+        });
+        vec![flag, group]
     }
 
     /// The configuration of a node of the scenario: the configured flags.
