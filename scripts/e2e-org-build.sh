@@ -4,7 +4,9 @@
 # Usage: scripts/e2e-org-build.sh service|gateway
 #
 #   service  the checkout under test, built with `docker build --target prod` and tagged notification-org-e2e:<commit>
-#            (the lock entry [source.service] has repository "self", so the image is the checkout);
+#            (the lock entry [source.service] has repository "self", so the image is the checkout). The tag is
+#            <short commit>-dirty when the working tree has uncommitted changes, so a dirty build never takes the
+#            name of a commit;
 #   gateway  api-gateway-service at the commit of [source.gateway] of tests/e2e/org/images.lock, built with `--target
 #            prod` from the Git URL context <repository>#<commit> and tagged org-gateway:<commit>. The repository is
 #            public, so no credential is needed, and no tracked file of the gateway is changed.
@@ -21,7 +23,9 @@
 #                             ORG_E2E_BUILD_ARGS="--network host --build-context <builder reference of the Dockerfile>=docker-image://<derived image>"
 #                             No tracked file changes; the reference is the `FROM` line of the Dockerfile that builds;
 #   ORG_E2E_GATEWAY_CONTEXT   a local checkout of the gateway at the pinned commit, used as the build context instead of
-#                             the Git URL (an offline build, or a daemon without access to the repository);
+#                             the Git URL (an offline build, or a daemon without access to the repository). The script
+#                             refuses a checkout whose HEAD is not that commit or whose tree is not clean, because the
+#                             image is tagged with the commit;
 #   ORG_E2E_LOCK              the lock file (default tests/e2e/org/images.lock), DOCKER and GIT: the commands.
 # Exit status: 0 success; 1 the image could not be built or is not loaded, or the lock has no usable entry; 2 usage.
 set -euo pipefail
@@ -63,6 +67,9 @@ fail() {
 case "${component}" in
   service)
     commit="$("${git_cmd}" -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || echo local)"
+    if [[ -n "$("${git_cmd}" -C "${root}" status --porcelain 2>/dev/null)" ]]; then
+      commit="${commit}-dirty"
+    fi
     image="notification-org-e2e:${commit}"
     context="${root}"
     ;;
@@ -81,6 +88,13 @@ if [[ "${ORG_E2E_PREBUILT:-}" == "1" ]]; then
   exit 0
 fi
 
+if [[ "${component}" == "gateway" && -n "${ORG_E2E_GATEWAY_CONTEXT:-}" ]]; then
+  context_head="$("${git_cmd}" -C "${context}" rev-parse HEAD 2>/dev/null || true)"
+  [[ "${context_head}" == "${commit}" ]] || fail "the local context ${context} is not at ${commit} (it is at ${context_head:-no commit})"
+  [[ -z "$("${git_cmd}" -C "${context}" status --porcelain 2>/dev/null)" ]] || fail "the local context ${context} has uncommitted changes, and the image would not be the commit ${commit}"
+fi
+
 read -r -a extra <<<"${ORG_E2E_BUILD_ARGS:-}"
-"${docker_cmd}" build --target prod --tag "${image}" "${extra[@]}" "${context}" >&2 || fail "the build of ${image} failed"
+# ${extra[@]+...}: an empty array is an unbound variable under `set -u` in bash 3.2, the bash of macOS.
+"${docker_cmd}" build --target prod --tag "${image}" ${extra[@]+"${extra[@]}"} "${context}" >&2 || fail "the build of ${image} failed"
 echo "${image}"

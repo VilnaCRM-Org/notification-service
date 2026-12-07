@@ -340,12 +340,33 @@ mod build {
         (docker, log)
     }
 
+    /// A fake `git` for `-C <dir> rev-parse HEAD` (answers `head`), `-C <dir> rev-parse --short=12 HEAD` and
+    /// `-C <dir> status --porcelain` (answers `status`).
+    fn fake_git(name: &str, head: &str, status: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("git-{name}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("a directory");
+        let git = dir.join("git");
+        fs::write(
+            &git,
+            format!(
+                "#!/usr/bin/env bash\ncase \"$3 $4\" in\n  'rev-parse HEAD') echo '{head}';;\n  'rev-parse --short=12') echo '{short}';;\n  'status --porcelain') printf '%s' '{status}';;\nesac\n",
+                short = head.get(..12).unwrap_or(head),
+            ),
+        )
+        .expect("the fake");
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("executable");
+        git
+    }
+
     fn run(docker: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         let mut command = Command::new("bash");
         command
             .arg(script())
             .args(args)
             .env("DOCKER", docker)
+            .env_remove("GIT")
             .env_remove("ORG_E2E_PREBUILT")
             .env_remove("ORG_E2E_BUILD_ARGS")
             .env_remove("ORG_E2E_GATEWAY_CONTEXT");
@@ -395,10 +416,12 @@ mod build {
     #[test]
     fn extra_words_and_a_local_context_replace_nothing_else() {
         let (docker, log) = fake_docker("extra", 0);
+        let git = fake_git("extra", COMMIT, "");
         let output = run(
             &docker,
             &["gateway"],
             &[
+                ("GIT", git.to_str().expect("a path")),
                 ("ORG_E2E_BUILD_ARGS", "--network host --build-context a=b"),
                 ("ORG_E2E_GATEWAY_CONTEXT", "/somewhere/gateway"),
             ],
@@ -408,6 +431,57 @@ mod build {
             calls(&log).trim(),
             "build --target prod --tag org-gateway:834205141fd9 --network host --build-context a=b /somewhere/gateway"
         );
+    }
+
+    #[test]
+    fn a_local_context_at_another_commit_or_with_changes_is_refused_and_nothing_is_built() {
+        let other = "1111111111111111111111111111111111111111";
+        for (name, head, status, said) in [
+            ("other", other, "", "is not at"),
+            ("none", "", "", "no commit"),
+            ("dirty", COMMIT, " M src/main.rs", "uncommitted changes"),
+        ] {
+            let (docker, log) = fake_docker(name, 0);
+            let git = fake_git(name, head, status);
+            let output = run(
+                &docker,
+                &["gateway"],
+                &[
+                    ("GIT", git.to_str().expect("a path")),
+                    ("ORG_E2E_GATEWAY_CONTEXT", "/somewhere/gateway"),
+                ],
+            );
+            assert_eq!(output.status.code(), Some(1), "{name}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("harness") && stderr.contains(said),
+                "{name}: {stderr}"
+            );
+            assert_eq!(calls(&log), "", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_tag_of_the_service_image_says_when_the_tree_is_dirty() {
+        let (docker, _log) = fake_docker("dirty-service", 0);
+        for (status, expected) in [
+            ("", "notification-org-e2e:abcdef012345\n"),
+            (" M Makefile", "notification-org-e2e:abcdef012345-dirty\n"),
+        ] {
+            let git = fake_git("service", "abcdef0123456789", status);
+            let output = run(
+                &docker,
+                &["service"],
+                &[("GIT", git.to_str().expect("a path"))],
+            );
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        }
+    }
+
+    #[test]
+    fn a_build_without_extra_words_runs_under_the_old_array_rules_of_bash() {
+        let script = fs::read_to_string(script()).expect("the script");
+        assert!(script.contains("${extra[@]+\"${extra[@]}\"}"));
     }
 
     #[test]
