@@ -7,7 +7,7 @@ use std::time::Duration;
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 
-use crate::world::{AppWorld, Principal, Transport, names};
+use crate::world::{AppWorld, Principal, Route, Transport, names};
 
 /// The 2 s of the acceptance criterion, counted from the acknowledgement of the commit.
 const BOUND: Duration = Duration::from_secs(2);
@@ -19,12 +19,19 @@ fn version(cell: &str) -> Option<&str> {
 
 #[given("a ready node with a topic and an IAM topic of its own")]
 async fn node_with_iam_topic(world: &mut AppWorld) {
-    world.start_ready_node_with_iam_topic(true).await;
+    world.start_ready_node_with_iam_topic(Some(1)).await;
 }
 
 #[given("a ready node with a topic of its own and an IAM topic that does not exist yet")]
 async fn node_without_iam_topic(world: &mut AppWorld) {
-    world.start_ready_node_with_iam_topic(false).await;
+    world.start_ready_node_with_iam_topic(None).await;
+}
+
+#[given(expr = "a ready node with a topic of its own and an IAM topic of {int} partitions")]
+async fn node_with_partitioned_iam_topic(world: &mut AppWorld, partitions: i32) {
+    world
+        .start_ready_node_with_iam_topic(Some(partitions))
+        .await;
 }
 
 #[given("the instant t0 is taken before the node starts")]
@@ -92,6 +99,26 @@ async fn session_revoked_before_t0(
 )]
 async fn user_cut_off(world: &mut AppWorld, user: String, version: i64) {
     world.commit_user_cut_off(&user, version).await;
+}
+
+#[when(
+    expr = "the role event {string} of the {word} {string} with the policy version {int} is committed"
+)]
+async fn user_role_event(
+    world: &mut AppWorld,
+    event_type: String,
+    kind: String,
+    user: String,
+    version: i64,
+) {
+    world
+        .commit_user_role_event(&event_type, &kind, &user, version)
+        .await;
+}
+
+#[when("a record that is not an envelope is committed to the IAM topic")]
+async fn invalid_record(world: &mut AppWorld) {
+    world.commit_invalid_iam_record().await;
 }
 
 #[when(expr = "the cut-off of every token with the policy version {int} is committed")]
@@ -168,4 +195,48 @@ async fn sse_ends_without_signal(world: &mut AppWorld) {
 #[then(expr = "the SSE stream receives a notification whose cursor is stored as {string}")]
 async fn cursor_stored(world: &mut AppWorld, name: String) {
     world.store_cursor_of_next_notification(&name).await;
+}
+
+#[then(expr = "the status of the node reports {int} rejected IAM record(s)")]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "cucumber fixes the step signature"
+)]
+async fn iam_rejected(world: &mut AppWorld, count: u64) {
+    world.wait_for_iam_rejected(count).await;
+}
+
+/// Four principal headers whose values are all invalid: a kind that is neither `user` nor
+/// `service`, an empty subject and session, and a policy version that is not a number.
+const INVALID_PRINCIPAL: [(&str, &str); 4] = [
+    ("x-iam-subject", ""),
+    ("x-iam-subject-kind", "robot"),
+    ("x-iam-session", ""),
+    ("x-iam-policy-version", "abc"),
+];
+
+#[when("the GraphQL operation is sent as a plain JSON request with invalid principal headers:")]
+async fn graphql_with_invalid_headers(world: &mut AppWorld, step: &Step) {
+    let query = step
+        .docstring
+        .as_deref()
+        .expect("the step has a doc string");
+    let body = serde_json::json!({ "query": query }).to_string();
+    let route = Route {
+        headers: &INVALID_PRINCIPAL,
+        content_type: Some("application/json"),
+        ..Route::default()
+    };
+    world.send_with("POST", "/api/graphql", route, &body).await;
+}
+
+#[when(expr = "an SSE subscriber of {string} is opened with invalid principal headers")]
+async fn sse_with_invalid_headers(world: &mut AppWorld, types: String) {
+    world
+        .open_sse_with(
+            &format!("/api/events/stream?types={types}"),
+            None,
+            &INVALID_PRINCIPAL,
+        )
+        .await;
 }

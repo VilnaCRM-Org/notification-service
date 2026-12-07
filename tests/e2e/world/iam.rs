@@ -146,14 +146,15 @@ impl AppWorld {
         self.iam.t0.expect("a step took the instant t0")
     }
 
-    /// Starts a node on a topic of its own and an IAM topic of its own, which exists when
-    /// `create` is set and otherwise only gets its name, and waits until the node is ready.
-    pub(crate) async fn start_ready_node_with_iam_topic(&mut self, create: bool) {
+    /// Starts a node on a topic of its own and an IAM topic of its own, which has `partitions`
+    /// partitions when that is set and otherwise only gets its name, and waits until the node is
+    /// ready.
+    pub(crate) async fn start_ready_node_with_iam_topic(&mut self, partitions: Option<i32>) {
         let topic = self.name_topic();
         let iam_topic = format!("{topic}.iam");
         self.broker = Some(Broker::create(&topic).await);
-        if create {
-            self.iam.broker = Some(Broker::create(&iam_topic).await);
+        if let Some(partitions) = partitions {
+            self.iam.broker = Some(Broker::create_partitioned(&iam_topic, partitions).await);
         }
         self.iam.topic = Some(iam_topic);
         self.start_node(topic).await;
@@ -259,8 +260,9 @@ impl AppWorld {
     /// Commits one IAM record of `event_type` with `data` in a transaction, as the relay of IAM
     /// does. The record carries the `occurredAt` and the Kafka timestamp of `at`, which is now
     /// when `None`; the acknowledgement of the commit is the instant that the 2 s are counted from.
-    /// The record key and the `aggregateId` member of `data` are `key`, the aggregate id that the
-    /// relay of IAM uses as the record key.
+    /// The record key and the `aggregateId` member of `data` are `key`, a stand-in for the
+    /// aggregate id that the relay of IAM uses as the record key (`research.md` does not name it
+    /// for each type, and the tail ignores record keys).
     pub(crate) async fn commit_iam_record(
         &mut self,
         event_type: &str,
@@ -279,6 +281,14 @@ impl AppWorld {
             "data": data,
         })
         .to_string();
+        self.commit_iam_value(key, value.into_bytes(), at).await;
+    }
+
+    /// Commits `value` as the only record of a transaction to partition 0 of the IAM topic, with
+    /// the Kafka timestamp of `at`, and remembers the acknowledgement and the offset.
+    async fn commit_iam_value(&mut self, key: &str, value: Vec<u8>, at: Timestamp) {
+        self.iam.sequence = self.iam.sequence.saturating_add(1);
+        let number = self.iam.sequence;
         let topic = self.iam.topic.clone().expect("the node has an IAM topic");
         let broker = self.iam.broker.as_ref().expect("the IAM topic exists");
         let producer = bounded(
@@ -290,7 +300,7 @@ impl AppWorld {
         .await
         .expect("a transactional producer");
         producer.begin().expect("a transaction begins");
-        let record = Record::new(topic.as_str(), value.into_bytes())
+        let record = Record::new(topic.as_str(), value)
             .key(key.as_bytes().to_vec())
             .partition(0)
             .timestamp(at.as_millisecond());
@@ -302,6 +312,16 @@ impl AppWorld {
         bounded(producer.close()).await.expect("close the producer");
         drop(producer);
         self.iam.offset = Some(u64::try_from(delivered.offset).expect("an offset"));
+    }
+
+    /// Commits a record whose value is not an envelope, which the tail must reject.
+    pub(crate) async fn commit_invalid_iam_record(&mut self) {
+        self.commit_iam_value(
+            "invalid",
+            b"this is not an envelope".to_vec(),
+            Timestamp::now(),
+        )
+        .await;
     }
 
     /// `tokensValidAfter` as IAM writes it: an integer of microseconds.
@@ -342,6 +362,20 @@ impl AppWorld {
         let data = json!({ "tokensValidAfter": Self::micros(at), "policyVersion": version });
         self.commit_iam_record("iam.global_tokens.cut_off", "global", data, Some(at))
             .await;
+    }
+
+    /// Commits `event_type`, `iam.user_role.revoked` or `iam.user_role.updated`, for the subject
+    /// of kind `kind` and the user `user`.
+    pub(crate) async fn commit_user_role_event(
+        &mut self,
+        event_type: &str,
+        kind: &str,
+        user: &str,
+        version: i64,
+    ) {
+        let user = self.history_user(user);
+        let data = json!({ "subject": { "kind": kind, "id": user }, "policyVersion": version });
+        self.commit_iam_record(event_type, &user, data, None).await;
     }
 
     /// Waits until the stream `name` ended, at most `limit` after the last commit was
@@ -433,6 +467,15 @@ impl AppWorld {
                 && reason
                     .as_deref()
                     .is_none_or(|reason| iam["reason"] == reason)
+        })
+        .await;
+    }
+
+    /// Waits until the status of the node counts `count` rejected records of the IAM tail.
+    pub(crate) async fn wait_for_iam_rejected(&self, count: u64) {
+        let expected = count.to_string();
+        self.wait_for_status(&format!("{count} rejected IAM records"), move |status| {
+            status["iamEvents"]["rejectedRecords"].as_str() == Some(expected.as_str())
         })
         .await;
     }

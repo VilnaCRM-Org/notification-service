@@ -55,6 +55,92 @@ Feature: Streams of revoked sessions and users are closed
     When the cut-off of every token with the policy version 7 is committed
     Then the streams "a1-sse, a1-ws, b2-gql, b3-old" end within 2 seconds of the commit
 
+  Scenario Outline: A role event of a user ends every stream of that user and nobody else's (T09, FR-1)
+    Given the event types "order.paid" are configured
+    And a ready node with a topic and an IAM topic of its own
+    And these streams are open:
+      | name    | transport | user | session | version |
+      | a1-sse  | SSE       | A    | s1      | 6       |
+      | a1-ws   | WebSocket | A    | s1      | 6       |
+      | a1-gql  | GraphQL   | A    | s3      | 6       |
+      | b2-sse  | SSE       | B    | s2      | 6       |
+    When the role event "<type>" of the user "A" with the policy version 7 is committed
+    Then the streams "a1-sse, a1-ws, a1-gql" end within 2 seconds of the commit
+    When an "order.paid" event is produced
+    Then the streams "b2-sse" receive the produced event
+
+    Examples:
+      | type                    |
+      | iam.user_role.revoked   |
+      | iam.user_role.updated   |
+
+  Scenario: A role event of a service ends no stream (T08)
+    Given the event types "order.paid" are configured
+    And a ready node with a topic and an IAM topic of its own
+    And these streams are open:
+      | name   | transport | user | session | version |
+      | a1-sse | SSE       | A    | s1      | 6       |
+    When the role event "iam.user_role.revoked" of the service "A" with the policy version 7 is committed
+    And the IAM tail has applied the last committed record
+    And an "order.paid" event is produced
+    Then the streams "a1-sse" receive the produced event
+
+  # A record that is not an envelope is skipped with a count; it closes nothing, and the tail goes on
+  # with the records after it, over a real broker.
+
+  Scenario: A rejected record is counted, closes nothing and leaves the IAM tail running (T20, AC3)
+    Given the event types "order.paid" are configured
+    And a ready node with a topic and an IAM topic of its own
+    And these streams are open:
+      | name   | transport | user | session | version |
+      | a1-sse | SSE       | A    | s1      | 6       |
+    When a record that is not an envelope is committed to the IAM topic
+    And the IAM tail has applied the last committed record
+    Then the status of the node reports 1 rejected IAM record
+    And the IAM tail of the node reports the state "running"
+    When an "order.paid" event is produced
+    Then the streams "a1-sse" receive the produced event
+    When the revocation of the session "s1" with the policy version 7 is committed
+    Then the streams "a1-sse" end within 2 seconds of the commit
+
+  # More than one partition is a fault that is reported while partition 0 is still read: the records
+  # of the other partitions are never applied, which the state must show.
+
+  Scenario: An IAM topic of two partitions is reported down while partition 0 is still read (T44, D9)
+    Given the event types "order.paid" are configured
+    And a ready node with a topic of its own and an IAM topic of 2 partitions
+    And these streams are open:
+      | name   | transport | user | session | version |
+      | a1-sse | SSE       | A    | s1      | 6       |
+    Then the IAM tail of the node reports the state "down" with the reason "the topic must have exactly one partition, it has 2"
+    When the revocation of the session "s1" with the policy version 7 is committed
+    Then the streams "a1-sse" end within 2 seconds of the commit
+    And the IAM tail of the node reports the state "down" with the reason "the topic must have exactly one partition, it has 2"
+
+  # The four headers are read by the event-stream routes only; a plain JSON request of GraphQL ignores
+  # them, so it counts no invalid header, and the same headers on a stream do.
+
+  Scenario: A plain JSON request of GraphQL ignores the principal headers (T70, D8)
+    Given the event types "order.paid" are configured
+    And a ready node with a topic of its own
+    When the GraphQL operation is sent as a plain JSON request with invalid principal headers:
+      """
+      { eventTypes { name } }
+      """
+    Then the response status code should be 200
+    And the GraphQL response should have no errors
+    When GET request is sent to "/metrics"
+    Then the response body should contain 'notification_iam_identity_headers_invalid_total{header="subject"} 0'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="subject_kind"} 0'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="session"} 0'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="policy_version"} 0'
+    When an SSE subscriber of "order.paid" is opened with invalid principal headers
+    And GET request is sent to "/metrics"
+    Then the response body should contain 'notification_iam_identity_headers_invalid_total{header="subject"} 1'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="subject_kind"} 1'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="session"} 1'
+    And the response body should contain 'notification_iam_identity_headers_invalid_total{header="policy_version"} 1'
+
   # The history keeps at most 100 notifications of an owner and a replay page holds 100, so a replay
   # never takes several pages, and the transport writes a whole page as one chunk. The two scenarios
   # below cut a catch-up stream at the two points where the end is observable: before its replay

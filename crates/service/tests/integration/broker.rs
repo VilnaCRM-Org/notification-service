@@ -13,9 +13,10 @@ use event_stream_domain::{Cursor, TopicProbe as _};
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, KafkaTopic};
 use krafka::Kafka;
 use krafka::admin::{
-    CreatePartitionsOptions, CreateTopicsOptions, DeleteTopicsOptions, DescribeClusterOptions,
-    NewTopic,
+    CreatePartitionsOptions, CreateTopicsOptions, DeleteRecordsOptions, DeleteTopicsOptions,
+    DescribeClusterOptions, NewTopic,
 };
+use krafka::consumer::TopicPartition;
 use krafka::producer::{Acks, Record};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -155,6 +156,22 @@ impl TestTopic {
             }
         })
         .await;
+    }
+
+    /// The readers of the topic, on the broker of the test stack.
+    pub(crate) fn readers(&self) -> KafkaTopic {
+        KafkaTopic::new(settings(&self.name))
+    }
+
+    /// Deletes the records of partition 0 below `offset`, which moves the log start there.
+    pub(crate) async fn delete_records_before(&self, offset: i64) {
+        let deleted = bounded(self.kafka.admin().delete_records(
+            [(TopicPartition::new(self.name.as_str(), 0), offset)],
+            DeleteRecordsOptions::default(),
+        ))
+        .await
+        .unwrap();
+        assert!(deleted.values().all(Result::is_ok), "{deleted:?}");
     }
 
     /// Produces each value as one record of partition 0, `acks` all, in order.

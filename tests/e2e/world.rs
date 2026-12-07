@@ -379,6 +379,11 @@ struct Broker {
 impl Broker {
     /// Creates `topic` with one partition, and a producer that waits for every replica.
     async fn create(topic: &str) -> Self {
+        Self::create_partitioned(topic, 1).await
+    }
+
+    /// Creates `topic` with `partitions` partitions, and a producer that waits for every replica.
+    async fn create_partitioned(topic: &str, partitions: i32) -> Self {
         let kafka = bounded(
             Kafka::builder(stack_broker())
                 .client_id("e2e-tests")
@@ -388,7 +393,7 @@ impl Broker {
         .await
         .expect("the broker of the stack is reachable");
         let created = bounded(kafka.admin().create_topics(
-            [NewTopic::new(topic, 1, 1).expect("a valid topic")],
+            [NewTopic::new(topic, partitions, 1).expect("a valid topic")],
             CreateTopicsOptions::default(),
         ))
         .await
