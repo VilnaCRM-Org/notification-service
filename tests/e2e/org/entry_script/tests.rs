@@ -100,6 +100,9 @@ impl Fixture {
             "ORG_E2E_GATEWAY_COMMIT",
             "ORG_E2E_BUILD_ARGS",
             "ORG_E2E_GATEWAY_CONTEXT",
+            "ORG_E2E_RECORDER_PORT",
+            "ORG_E2E_KAFKA_PORT",
+            "ORG_E2E_SERVICE_PORT",
             "HOST_UID",
             "HOST_GID",
             "CI",
@@ -274,6 +277,38 @@ fn up_and_check_and_down_export_the_user_of_the_containers() {
         "{}",
         fixture.log()
     );
+}
+
+#[test]
+fn a_port_that_is_not_a_number_stops_up_before_anything_runs() {
+    for (variable, value) in [
+        ("ORG_E2E_RECORDER_PORT", "18095\", \"x\": 1"),
+        ("ORG_E2E_RECORDER_PORT", "0"),
+        ("ORG_E2E_KAFKA_PORT", "65536"),
+        ("ORG_E2E_SERVICE_PORT", "http"),
+    ] {
+        let fixture = Fixture::new();
+        let output = fixture
+            .command(&["up"])
+            .env(variable, value)
+            .output()
+            .expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{variable}={value}");
+        assert!(
+            stderr(&output).contains(&format!("harness: {variable} is not a port number")),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(fixture.log(), "", "nothing ran for {variable}={value}");
+        assert_eq!(fixture.runs(), Vec::<String>::new());
+    }
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("ORG_E2E_RECORDER_PORT", "18096")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]

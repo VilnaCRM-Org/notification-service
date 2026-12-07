@@ -299,13 +299,6 @@ fn the_file_follows_the_container_rules_and_publishes_on_the_loopback_only() {
     assert!(service("database")["ports"].is_null());
 }
 
-#[test]
-fn the_gateway_commit_is_pinned_in_the_lock() {
-    let lock = include_str!("../images.lock");
-    assert!(lock.contains("[source.gateway]"));
-    assert!(lock.contains("commit = \"834205141fd91bdaffbca08249cbf7bd361e2a0b\""));
-}
-
 // The build script.
 
 mod build {
@@ -314,7 +307,20 @@ mod build {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    const COMMIT: &str = "834205141fd91bdaffbca08249cbf7bd361e2a0b";
+    /// The commit of `[source.gateway]`, read from the lock, so that a bump of the lock is one edit.
+    fn commit() -> String {
+        include_str!("../images.lock")
+            .lines()
+            .skip_while(|line| *line != "[source.gateway]")
+            .find_map(|line| line.strip_prefix("commit = \""))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("the lock pins the gateway")
+            .to_owned()
+    }
+
+    fn short() -> String {
+        commit().chars().take(12).collect()
+    }
 
     fn script() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-org-build.sh")
@@ -387,11 +393,13 @@ mod build {
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "org-gateway:834205141fd9\n"
+            format!("org-gateway:{}\n", short())
         );
         let calls = calls(&log);
         let expected = format!(
-            "build --target prod --tag org-gateway:834205141fd9 https://github.com/VilnaCRM-Org/api-gateway-service.git#{COMMIT}"
+            "build --target prod --tag org-gateway:{} https://github.com/VilnaCRM-Org/api-gateway-service.git#{}",
+            short(),
+            commit()
         );
         assert_eq!(calls.trim(), expected);
         assert!(!calls.contains("cache"));
@@ -416,7 +424,7 @@ mod build {
     #[test]
     fn extra_words_and_a_local_context_replace_nothing_else() {
         let (docker, log) = fake_docker("extra", 0);
-        let git = fake_git("extra", COMMIT, "");
+        let git = fake_git("extra", &commit(), "");
         let output = run(
             &docker,
             &["gateway"],
@@ -429,7 +437,10 @@ mod build {
         assert!(output.status.success());
         assert_eq!(
             calls(&log).trim(),
-            "build --target prod --tag org-gateway:834205141fd9 --network host --build-context a=b /somewhere/gateway"
+            format!(
+                "build --target prod --tag org-gateway:{} --network host --build-context a=b /somewhere/gateway",
+                short()
+            )
         );
     }
 
@@ -439,7 +450,7 @@ mod build {
         for (name, head, status, said) in [
             ("other", other, "", "is not at"),
             ("none", "", "", "no commit"),
-            ("dirty", COMMIT, " M src/main.rs", "uncommitted changes"),
+            ("dirty", &commit(), " M src/main.rs", "uncommitted changes"),
         ] {
             let (docker, log) = fake_docker(name, 0);
             let git = fake_git(name, head, status);
@@ -491,9 +502,12 @@ mod build {
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "org-gateway:834205141fd9\n"
+            format!("org-gateway:{}\n", short())
         );
-        assert_eq!(calls(&log).trim(), "image inspect org-gateway:834205141fd9");
+        assert_eq!(
+            calls(&log).trim(),
+            &format!("image inspect org-gateway:{}", short())
+        );
     }
 
     #[test]
@@ -502,7 +516,7 @@ mod build {
         let output = run(&docker, &["gateway"], &[("ORG_E2E_PREBUILT", "1")]);
         assert_eq!(output.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("harness") && stderr.contains("org-gateway:834205141fd9"));
+        assert!(stderr.contains("harness") && stderr.contains(&format!("org-gateway:{}", short())));
         assert!(!calls(&log).contains("build"));
     }
 

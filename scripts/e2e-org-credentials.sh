@@ -13,9 +13,10 @@
 #          and user-b (ROLE_USER, a user id of principals.env as the subject), org-admin, org-operator and org-nobody (ROLE_SERVICE,
 #          the name as the subject). The claims are iss, aud, sub, sid, jti, roles, iat, nbf and an exp ten minutes
 #          after iat, below the 900 s that the gateway accepts. Under CI it prints `::add-mask::<token>` on standard
-#          error, so that the token is masked in the log of the job.
+#          error, so that the token is masked in the log of the job; the caller must pass standard error on (a
+#          capture of it would keep the mask from the runner). `init` masks the SCRAM password the same way.
 # Nothing is written outside target/, and no key or token is committed. Needs: openssl.
-# Exit status: 0 success; 2 usage error, a missing tool or a failed signature.
+# Exit status: 0 success; 2 usage error, a missing tool, a missing file of the run or a failed signature.
 set -euo pipefail
 
 lifetime=600 # seconds; the gateway refuses more than 900
@@ -33,6 +34,14 @@ require_run_dir() {
   [[ -n "${ORG_E2E_RUN_DIR:-}" ]] || fail "ORG_E2E_RUN_DIR is not set"
   [[ "${ORG_E2E_RUN_DIR}" == /*/target/* ]] || fail "ORG_E2E_RUN_DIR must be an absolute path below target/"
   [[ -d "${ORG_E2E_RUN_DIR}" ]] || fail "${ORG_E2E_RUN_DIR} is not a directory"
+}
+
+# json_escape <text>: the text as the inside of a JSON string.
+json_escape() {
+  local text="$1"
+  text="${text//\\/\\\\}"
+  text="${text//\"/\\\"}"
+  printf '%s' "${text}"
 }
 
 base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -57,6 +66,9 @@ init() {
   openssl rsa -in "${dir}/jwt-private.pem" -pubout -out "${dir}/jwt-public-keys.pem" 2>/dev/null \
     || fail "could not export the public key"
   chmod 0644 "${dir}/jwt-public-keys.pem"
+  if [[ -n "${CI:-}" ]]; then
+    printf '::add-mask::%s\n' "$(<"${dir}/kafka-password")" >&2
+  fi
   printf 'ORG_E2E_USER_A_ID=%s\nORG_E2E_USER_B_ID=%s\n' "$(user_id)" "$(user_id)" >"${dir}/principals.env"
   chmod 0644 "${dir}/principals.env"
 }
@@ -66,6 +78,7 @@ principal_of() {
   local ORG_E2E_USER_A_ID ORG_E2E_USER_B_ID
   case "$1" in
     user-a | user-b)
+      [[ -f "${ORG_E2E_RUN_DIR}/principals.env" ]] || fail "${ORG_E2E_RUN_DIR}/principals.env is missing: run init first"
       # shellcheck disable=SC1091 # the file is written by `init`
       source "${ORG_E2E_RUN_DIR}/principals.env"
       if [[ "$1" == user-a ]]; then
@@ -86,6 +99,7 @@ token() {
   require_run_dir
   command -v openssl >/dev/null || fail "openssl is required"
   local principal subject role issuer audience caller_audience now header payload signature
+  [[ -f "${ORG_E2E_RUN_DIR}/jwt-private.pem" ]] || fail "${ORG_E2E_RUN_DIR}/jwt-private.pem is missing: run init first"
   principal="$(principal_of "$1")" || exit 2
   subject="${principal% *}"
   role="${principal#* }"
@@ -95,9 +109,10 @@ token() {
   now="$(date +%s)"
   header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)"
   payload="$(printf '{"iss":"%s","aud":["%s","%s"],"sub":"%s","sid":"%s-session","jti":"%s-%s","roles":["%s"],"iat":%s,"nbf":%s,"exp":%s}' \
-    "${issuer}" "${audience}" "${caller_audience}" "${subject}" "${subject}" "${subject}" "$(openssl rand -hex 8)" \
+    "$(json_escape "${issuer}")" "$(json_escape "${audience}")" "$(json_escape "${caller_audience}")" "${subject}" "${subject}" "${subject}" "$(openssl rand -hex 8)" \
     "${role}" "${now}" "${now}" "$((now + lifetime))" | base64url)"
-  signature="$(printf '%s.%s' "${header}" "${payload}" | openssl dgst -sha256 -sign "${ORG_E2E_RUN_DIR}/jwt-private.pem" | base64url)"
+  signature="$(printf '%s.%s' "${header}" "${payload}" | openssl dgst -sha256 -sign "${ORG_E2E_RUN_DIR}/jwt-private.pem" | base64url)" \
+    || fail "could not sign the token of $1"
   [[ -n "${signature}" ]] || fail "could not sign the token of $1"
   if [[ -n "${CI:-}" ]]; then
     printf '::add-mask::%s.%s.%s\n' "${header}" "${payload}" "${signature}" >&2

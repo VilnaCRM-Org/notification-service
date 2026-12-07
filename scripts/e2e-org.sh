@@ -64,6 +64,13 @@ export_user() {
   export HOST_UID HOST_GID
 }
 
+# A port that goes into a file as a number (the endpoints file of the gateway, the published ports) must be one.
+check_port() { # <variable name>
+  local value="${!1:-}"
+  [[ -z "${value}" ]] && return 0
+  [[ "${value}" =~ ^[0-9]{1,5}$ && "${value}" -ge 1 && "${value}" -le 65535 ]] || fail harness "$1 is not a port number (1 to 65535): ${value}"
+}
+
 compose() {
   local args=(compose -p "${project}") file
   for file in "${compose_files[@]}"; do
@@ -127,6 +134,9 @@ load_run_dir() {
 
 up() {
   export_user
+  check_port ORG_E2E_RECORDER_PORT
+  check_port ORG_E2E_KAFKA_PORT
+  check_port ORG_E2E_SERVICE_PORT
   mkdir -p "${base}/run"
   new_run_dir
   bash "${root}/scripts/e2e-org-credentials.sh" init

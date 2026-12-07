@@ -363,26 +363,194 @@ fn init_writes_the_keys_the_password_and_the_ids_and_signs_no_token() {
     fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+/// The bytes of a base64url text without padding.
+fn base64url_decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let sextets: Vec<u8> = text
+        .chars()
+        .map(|character| {
+            let value = ALPHABET
+                .find(character)
+                .unwrap_or_else(|| panic!("not base64url: {character}"));
+            u8::try_from(value).expect("a sextet")
+        })
+        .collect();
+    sextets
+        .chunks(4)
+        .flat_map(|group| {
+            let value = |index: usize| u32::from(group.get(index).copied().unwrap_or(0));
+            let word = value(0)
+                .wrapping_shl(18)
+                .wrapping_add(value(1).wrapping_shl(12))
+                .wrapping_add(value(2).wrapping_shl(6))
+                .wrapping_add(value(3));
+            let all = [
+                u8::try_from(word.wrapping_shr(16) & 0xff).expect("a byte"),
+                u8::try_from(word.wrapping_shr(8) & 0xff).expect("a byte"),
+                u8::try_from(word & 0xff).expect("a byte"),
+            ];
+            // A group of n sextets holds n - 1 whole bytes.
+            all.into_iter().take(group.len().saturating_sub(1))
+        })
+        .collect()
+}
+
+/// The claims of a token, after its RS256 signature is verified with the public key of the run.
+fn verified_claims(dir: &Path, token: &str) -> serde_json::Value {
+    let parts: Vec<&str> = token.trim().split('.').collect();
+    assert_eq!(parts.len(), 3, "{token}");
+    let signature = dir.join("signature.bin");
+    let signed = dir.join("signed.txt");
+    fs::write(&signature, base64url_decode(parts[2])).expect("the signature");
+    fs::write(&signed, format!("{}.{}", parts[0], parts[1])).expect("the signed text");
+    let verified = Command::new("openssl")
+        .args(["dgst", "-sha256", "-verify"])
+        .arg(dir.join("jwt-public-keys.pem"))
+        .arg("-signature")
+        .arg(&signature)
+        .arg(&signed)
+        .output()
+        .expect("openssl runs");
+    assert!(
+        verified.status.success(),
+        "the signature does not verify: {}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    fs::remove_file(&signature).expect("cleanup");
+    fs::remove_file(&signed).expect("cleanup");
+    let header: serde_json::Value =
+        serde_json::from_slice(&base64url_decode(parts[0])).expect("a JSON header");
+    assert_eq!(header["alg"], "RS256");
+    serde_json::from_slice(&base64url_decode(parts[1])).expect("JSON claims")
+}
+
 #[test]
-fn a_token_has_three_parts_for_each_principal_and_writes_no_file() {
+fn a_token_is_signed_with_the_key_of_the_run_and_carries_the_claims_of_its_principal() {
     let dir = run_dir("token");
     assert!(run(&dir, false, &["init"]).status.success());
-    let before = names(&dir);
-    for principal in [
-        "user-a",
-        "user-b",
-        "org-admin",
-        "org-operator",
-        "org-nobody",
+    let ids = fs::read_to_string(dir.join("principals.env")).expect("the ids");
+    let id_of = |name: &str| {
+        ids.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")))
+            .expect("an id")
+            .to_owned()
+    };
+    for (principal, subject, role) in [
+        ("user-a", id_of("ORG_E2E_USER_A_ID"), "ROLE_USER"),
+        ("user-b", id_of("ORG_E2E_USER_B_ID"), "ROLE_USER"),
+        ("org-admin", "org-admin".to_owned(), "ROLE_SERVICE"),
+        ("org-operator", "org-operator".to_owned(), "ROLE_SERVICE"),
+        ("org-nobody", "org-nobody".to_owned(), "ROLE_SERVICE"),
     ] {
+        let before = names(&dir);
         let output = run(&dir, false, &["token", principal]);
         assert!(output.status.success(), "{principal}");
-        let token = String::from_utf8(output.stdout).expect("text");
-        assert_eq!(token.trim().split('.').count(), 3, "{principal}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{principal}");
+        let claims = verified_claims(&dir, &String::from_utf8(output.stdout).expect("text"));
+        assert_eq!(claims["sub"], subject, "{principal}");
+        assert_eq!(claims["roles"], serde_json::json!([role]), "{principal}");
+        assert_eq!(claims["iss"], "vilnacrm-user-service");
+        assert_eq!(
+            claims["aud"],
+            serde_json::json!(["vilnacrm-api", "vilnacrm-iam"])
+        );
+        assert_eq!(claims["sid"], format!("{subject}-session"));
+        assert!(claims["jti"].as_str().expect("a jti").starts_with(&subject));
+        let (iat, nbf, exp) = (
+            claims["iat"].as_i64().expect("iat"),
+            claims["nbf"].as_i64().expect("nbf"),
+            claims["exp"].as_i64().expect("exp"),
+        );
+        assert_eq!((nbf, exp - iat), (iat, 600), "{principal}");
+        assert_eq!(names(&dir), before, "a token writes no file");
     }
-    assert_eq!(names(&dir), before);
     fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn a_token_of_another_key_does_not_verify() {
+    let dir = run_dir("otherkey");
+    assert!(run(&dir, false, &["init"]).status.success());
+    let other = run_dir("otherkey-2");
+    assert!(run(&other, false, &["init"]).status.success());
+    let output = run(&other, false, &["token", "org-admin"]);
+    let token = String::from_utf8(output.stdout).expect("text");
+    let parts: Vec<&str> = token.trim().split('.').collect();
+    fs::write(dir.join("signature.bin"), base64url_decode(parts[2])).expect("the signature");
+    fs::write(dir.join("signed.txt"), format!("{}.{}", parts[0], parts[1])).expect("the text");
+    let verified = Command::new("openssl")
+        .args(["dgst", "-sha256", "-verify"])
+        .arg(dir.join("jwt-public-keys.pem"))
+        .arg("-signature")
+        .arg(dir.join("signature.bin"))
+        .arg(dir.join("signed.txt"))
+        .output()
+        .expect("openssl runs");
+    assert!(!verified.status.success());
+    fs::remove_dir_all(&dir).expect("cleanup");
+    fs::remove_dir_all(&other).expect("cleanup");
+}
+
+#[test]
+fn a_run_without_its_files_and_a_key_that_cannot_sign_end_with_a_message_and_two() {
+    let dir = run_dir("missing");
+    for principal in ["user-a", "org-admin"] {
+        let output = run(&dir, false, &["token", principal]);
+        assert_eq!(output.status.code(), Some(2), "{principal}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("is missing: run init first"), "{stderr}");
+        assert!(!stderr.contains("unbound variable"), "{stderr}");
+    }
+    assert!(run(&dir, false, &["init"]).status.success());
+    fs::remove_file(dir.join("principals.env")).expect("removed");
+    let output = run(&dir, false, &["token", "user-a"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("principals.env is missing"));
+    fs::write(dir.join("jwt-private.pem"), "not a key").expect("a bad key");
+    let output = run(&dir, false, &["token", "org-admin"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("could not sign the token of org-admin")
+    );
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn a_claim_value_with_a_quote_or_a_backslash_stays_valid_json() {
+    let dir = run_dir("escape");
+    assert!(run(&dir, false, &["init"]).status.success());
+    let output = Command::new("bash")
+        .arg(script())
+        .args(["token", "org-admin"])
+        .env("ORG_E2E_RUN_DIR", &dir)
+        .env("JWT_ISSUER", "a\"b\\c")
+        .env_remove("CI")
+        .output()
+        .expect("bash runs the script");
+    assert!(output.status.success());
+    let claims = verified_claims(&dir, &String::from_utf8(output.stdout).expect("text"));
+    assert_eq!(claims["iss"], "a\"b\\c");
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn under_ci_init_masks_the_scram_password_and_otherwise_prints_nothing() {
+    let dir = run_dir("initmask");
+    let output = run(&dir, true, &["init"]);
+    assert!(output.status.success());
+    let password = fs::read_to_string(dir.join("kafka-password")).expect("the password");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("::add-mask::{}", password.trim())
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    fs::remove_dir_all(&dir).expect("cleanup");
+    let quiet = run_dir("initquiet");
+    assert_eq!(
+        String::from_utf8_lossy(&run(&quiet, false, &["init"]).stderr),
+        ""
+    );
+    fs::remove_dir_all(&quiet).expect("cleanup");
 }
 
 #[test]

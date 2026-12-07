@@ -493,3 +493,179 @@ fn a_directory_is_read_with_its_compose_files_in_name_order_and_other_files_igno
         "{errors:?}"
     );
 }
+
+/// The bump script, run on a copy of a lock with a fake `git` and a fake `docker`.
+mod script {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    const COMMIT: &str = "834205141fd91bdaffbca08249cbf7bd361e2a0b";
+    const NEW_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OLD_DIGEST: &str =
+        "sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
+    const NEW_DIGEST: &str =
+        "sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837";
+
+    struct Fixture {
+        dir: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str, ls_remote: &str) -> Self {
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("pins-script-{name}-{}", std::process::id()));
+            drop(fs::remove_dir_all(&dir));
+            fs::create_dir_all(&dir).expect("a directory");
+            let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("org/images.lock");
+            let mut lock = fs::read_to_string(real)
+                .expect("the lock")
+                .replace("bumped = \"2026-12-07\"", "bumped = \"2020-01-01\"");
+            writeln!(
+                lock,
+                "\n[image.valkey]\nref = \"valkey/valkey:9.2.1@{OLD_DIGEST}\""
+            )
+            .expect("a string takes text");
+            fs::write(dir.join("images.lock"), lock).expect("a lock");
+            for (tool, body) in [
+                ("git", format!("echo '{ls_remote}'")),
+                ("docker", format!("echo '{NEW_DIGEST}'")),
+            ] {
+                let path = dir.join(tool);
+                fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("a fake");
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+            }
+            Self { dir }
+        }
+
+        fn lock(&self) -> String {
+            fs::read_to_string(self.dir.join("images.lock")).expect("the lock")
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            Command::new("bash")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/e2e-org-pins.sh"))
+                .args(args)
+                .env("ORG_E2E_LOCK", self.dir.join("images.lock"))
+                .env("GIT", self.dir.join("git"))
+                .env("DOCKER", self.dir.join("docker"))
+                .output()
+                .expect("bash runs the script")
+        }
+
+        fn leftovers(&self) -> usize {
+            fs::read_dir(&self.dir)
+                .expect("a directory")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("images.lock.")
+                })
+                .count()
+        }
+    }
+
+    fn changed_lines(before: &str, after: &str) -> Vec<String> {
+        before
+            .lines()
+            .zip(after.lines())
+            .filter(|(old, new)| old != new)
+            .map(|(_, new)| new.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn print_gives_the_commit_or_the_reference_and_changes_nothing() {
+        let fixture = Fixture::new("print", "");
+        let before = fixture.lock();
+        let gateway = fixture.run(&["--print", "gateway"]);
+        assert_eq!(
+            String::from_utf8_lossy(&gateway.stdout),
+            format!("{COMMIT}\n")
+        );
+        let valkey = fixture.run(&["--print", "valkey"]);
+        assert_eq!(
+            String::from_utf8_lossy(&valkey.stdout),
+            format!("valkey/valkey:9.2.1@{OLD_DIGEST}\n")
+        );
+        let service = fixture.run(&["--print", "service"]);
+        assert_eq!(service.status.code(), Some(1));
+        assert_eq!(fixture.lock(), before);
+    }
+
+    #[test]
+    fn bump_of_a_source_changes_the_commit_and_the_date_and_nothing_else() {
+        let fixture = Fixture::new("source", &format!("{NEW_COMMIT}\trefs/heads/main"));
+        let before = fixture.lock();
+        let output = fixture.run(&["--bump", "gateway"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{NEW_COMMIT}\n")
+        );
+        let changed = changed_lines(&before, &fixture.lock());
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(
+            changed
+                .iter()
+                .any(|line| line == &format!("commit = \"{NEW_COMMIT}\""))
+        );
+        assert!(changed.iter().any(|line| line.starts_with("bumped = ")));
+        assert_eq!(before.lines().count(), fixture.lock().lines().count());
+        assert_eq!(fixture.leftovers(), 0);
+    }
+
+    #[test]
+    fn bump_of_an_image_writes_the_digest_that_docker_reports() {
+        let fixture = Fixture::new("image", "");
+        let before = fixture.lock();
+        let output = fixture.run(&["--bump", "valkey"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let changed = changed_lines(&before, &fixture.lock());
+        assert!(
+            changed
+                .iter()
+                .any(|line| line == &format!("ref = \"valkey/valkey:9.2.1@{NEW_DIGEST}\"")),
+            "{changed:?}"
+        );
+        assert_eq!(changed.len(), 2, "{changed:?}");
+    }
+
+    #[test]
+    fn the_checkout_under_test_an_unknown_entry_and_an_empty_answer_fail_and_change_nothing() {
+        let fixture = Fixture::new("fail", "");
+        let before = fixture.lock();
+        for name in ["service", "nothing", "gateway"] {
+            let output = fixture.run(&["--bump", name]);
+            assert_eq!(output.status.code(), Some(1), "{name}");
+            assert!(!output.stderr.is_empty(), "{name}");
+        }
+        assert_eq!(fixture.lock(), before);
+        assert_eq!(fixture.leftovers(), 0);
+    }
+
+    #[test]
+    fn a_bad_call_exits_with_two() {
+        let fixture = Fixture::new("usage", "");
+        for args in [
+            &[][..],
+            &["--print"],
+            &["--delete", "gateway"],
+            &["--print", "Bad-Name"],
+        ] {
+            assert_eq!(fixture.run(args).status.code(), Some(2), "{args:?}");
+        }
+    }
+}
