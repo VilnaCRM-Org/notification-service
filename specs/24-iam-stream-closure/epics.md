@@ -144,7 +144,7 @@ As a node, I want each IAM record turned into a closure, an ignore or a reject, 
 - `parse_iam_record(Option<&[u8]>) -> Result<IamRecord, IamRejectReason>` lives in `iam.rs`; `IamRecord` is `Close(Closure)` or `Ignored`. The effective time is the `E` of FR-4 (the later of `tokensValidAfter` and `occurredAt` for the cutoffs); story 3.3 applies the maximum with the record timestamp and the clamp of D5.
 - The seven reasons of D3 have no reason for an invalid `occurredAt`; it is reported as `not a JSON object with the envelope members`. The shared check is `envelope::check_members` (id, type, occurredAt in this order); `envelope::occurred_at_time` turns the validated text into an instant.
 - A role event reads `subject.kind` first: a `service` subject is ignored before `subject.id` and `policyVersion` are read, an unknown or malformed kind is `invalid data`. `tokensValidAfter` must be a non-negative JSON integer (a float or a negative number is `invalid data`).
-- The samples of the tests follow the field layout of `architecture.md` D4 and `prd.md` FR-4; the gateway source is not in this checkout, so they are not copied from `event_encoding.rs`.
+- The samples of the first tests follow the field layout of `architecture.md` D4 and `prd.md` FR-4. The module `gateway_samples` (review W3, m1) holds one full record per mapped type in the layout of `event_encoding.rs` and the `event_data` functions of the gateway at `8342051` (UUIDv7 ids, six fractional digits in `occurredAt`, the common fields and each event's own fields, `tokensValidAfter` in microseconds), so a later tightening of the parser cannot reject a real record unnoticed.
 
 ### Story 3.2: Looking up an offset by time
 

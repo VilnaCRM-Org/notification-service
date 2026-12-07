@@ -500,3 +500,132 @@ proptest! {
         prop_assert!(!matches!(parse_iam_record(Some(&bytes)), Ok(IamRecord::Close(_))));
     }
 }
+
+mod gateway_samples {
+    //! Records shaped exactly as `event_encoding.rs` of the gateway at 8342051 writes them.
+    use super::*;
+
+    const EV: &str = "0190f2a8-7b3c-7d4e-8f00-000000000001";
+    const USER: &str = "0190f2a8-7b3c-7d4e-8f00-123456789abc";
+    const OCC: &str = "2026-12-07T10:00:00.123456Z";
+    const OCC_MICROS: u64 = 1_796_637_600_123_456;
+
+    fn occ() -> SystemTime {
+        UNIX_EPOCH
+            .checked_add(Duration::from_micros(OCC_MICROS))
+            .unwrap()
+    }
+
+    fn rec(t: &str, data: &str) -> String {
+        format!(r#"{{"id":"{EV}","type":"{t}","occurredAt":"{OCC}","data":{data}}}"#)
+    }
+
+    #[test]
+    fn session_revoked() {
+        let d = format!(
+            r#"{{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000aa","entityVersion":null,"actor":"user:{USER}","policyVersion":42,"revocationId":"0190f2a8-7b3c-7d4e-8f00-0000000000aa","sessionId":"sid-abc.123","userId":"{USER}","source":"operator","pruneAfter":1796638500123456}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.session.revoked", &d)),
+            Ok(closing(
+                ClosureTarget::Session(text("sid-abc.123")),
+                occ(),
+                42
+            ))
+        );
+    }
+
+    #[test]
+    fn user_cut_off_with_margin_and_backdated() {
+        let later = OCC_MICROS + 2_000_000;
+        let d = format!(
+            r#"{{"aggregateId":"{USER}","entityVersion":null,"actor":"system:user-service","policyVersion":43,"userId":"{USER}","tokensValidAfter":{later},"source":"user-service","pruneAfter":1796638500123456}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.user_tokens.cut_off", &d)),
+            Ok(closing(
+                ClosureTarget::User(text(USER)),
+                UNIX_EPOCH + Duration::from_micros(later),
+                43
+            ))
+        );
+        let earlier = OCC_MICROS - 90_000_000;
+        let d = format!(
+            r#"{{"aggregateId":"{USER}","entityVersion":null,"actor":"system:user-service","policyVersion":43,"userId":"{USER}","tokensValidAfter":{earlier},"source":"user-service","pruneAfter":1796638500123456}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.user_tokens.cut_off", &d)),
+            Ok(closing(ClosureTarget::User(text(USER)), occ(), 43))
+        );
+    }
+
+    #[test]
+    fn global_cut_off() {
+        let later = OCC_MICROS + 2_000_000;
+        let d = format!(
+            r#"{{"aggregateId":"{EV}","entityVersion":null,"actor":"user:{USER}","policyVersion":0,"tokensValidAfter":{later}}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.global_tokens.cut_off", &d)),
+            Ok(closing(
+                ClosureTarget::All,
+                UNIX_EPOCH + Duration::from_micros(later),
+                0
+            ))
+        );
+    }
+
+    #[test]
+    fn user_role_revoked_and_updated() {
+        let d = format!(
+            r#"{{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":3,"actor":"system:user-service","policyVersion":44,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{{"kind":"user","id":"{USER}"}},"userId":"{USER}","roleId":"0190f2a8-7b3c-7d4e-8f00-0000000000cc","roleName":"readers","scope":"global","cause":"user_deleted"}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.user_role.revoked", &d)),
+            Ok(closing(ClosureTarget::User(text(USER)), occ(), 44))
+        );
+        let d = format!(
+            r#"{{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":2,"actor":"user:{USER}","policyVersion":45,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{{"kind":"user","id":"{USER}"}},"expiresAt":1796700000000000}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.user_role.updated", &d)),
+            Ok(closing(ClosureTarget::User(text(USER)), occ(), 45))
+        );
+        let d = r#"{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":2,"actor":"system:iam","policyVersion":45,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{"kind":"service","id":"billing"},"roleId":"0190f2a8-7b3c-7d4e-8f00-0000000000cc","roleName":"readers","scope":"global","cause":"role_deleted"}"#;
+        assert_eq!(
+            parse(&rec("iam.user_role.revoked", d)),
+            Ok(IamRecord::Ignored)
+        );
+        let d = r#"{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":2,"actor":"system:iam","policyVersion":45,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{"kind":"service","id":"billing"},"expiresAt":null}"#;
+        assert_eq!(
+            parse(&rec("iam.user_role.updated", d)),
+            Ok(IamRecord::Ignored)
+        );
+    }
+
+    #[test]
+    fn grants_are_ignored() {
+        let d = format!(
+            r#"{{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":1,"actor":"user:{USER}","policyVersion":46,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{{"kind":"user","id":"{USER}"}},"userId":"{USER}","roleId":"0190f2a8-7b3c-7d4e-8f00-0000000000cc","roleName":"admins","scope":"global","expiresAt":null,"privilegedKeys":["*"]}}"#
+        );
+        assert_eq!(
+            parse(&rec("iam.privileged_role.assigned", &d)),
+            Ok(IamRecord::Ignored)
+        );
+        assert_eq!(
+            parse(&rec("iam.user_role.assigned", &d)),
+            Ok(IamRecord::Ignored)
+        );
+    }
+
+    #[test]
+    fn epoch_occurred_at_with_six_digits() {
+        let v = format!(
+            r#"{{"id":"{EV}","type":"iam.session.revoked","occurredAt":"1970-01-01T00:00:00.000000Z","data":{{"policyVersion":0,"sessionId":"s"}}}}"#
+        );
+        assert_eq!(
+            parse(&v),
+            Ok(closing(ClosureTarget::Session(text("s")), UNIX_EPOCH, 0))
+        );
+    }
+}

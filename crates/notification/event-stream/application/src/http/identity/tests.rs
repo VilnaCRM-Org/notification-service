@@ -241,3 +241,42 @@ fn headers_that_carry_nothing_are_the_unknown_identity() {
     );
     assert_eq!(metrics.calls(), vec![]);
 }
+
+mod gateway_headers {
+    use axum::http::{HeaderMap, HeaderValue};
+    use event_stream_domain::{NoIamMetrics, PolicyVersion, PrincipalText, StreamIdentity};
+
+    use super::super::stream_identity;
+
+    #[test]
+    fn as_the_gateway_sets_them() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-iam-subject",
+            HeaderValue::from_static("0190f2a8-7b3c-7d4e-8f00-123456789abc"),
+        );
+        h.insert("x-iam-subject-kind", HeaderValue::from_static("user"));
+        h.insert("x-iam-session", HeaderValue::from_static("sid-abc.123"));
+        h.insert("x-iam-policy-version", HeaderValue::from(42_i64));
+        let id = stream_identity(&h, &NoIamMetrics);
+        assert_eq!(
+            id,
+            StreamIdentity::new(
+                Some(
+                    PrincipalText::new("0190f2a8-7b3c-7d4e-8f00-123456789abc".to_owned()).unwrap()
+                ),
+                Some(PrincipalText::new("sid-abc.123".to_owned()).unwrap()),
+                Some(PolicyVersion::from_i64(42).unwrap()),
+            )
+        );
+        h.insert("x-iam-subject", HeaderValue::from_static("billing"));
+        h.insert("x-iam-subject-kind", HeaderValue::from_static("service"));
+        h.remove("x-iam-session");
+        h.insert("x-iam-policy-version", HeaderValue::from(i64::MAX));
+        let id = stream_identity(&h, &NoIamMetrics);
+        assert_eq!(
+            id,
+            StreamIdentity::new(None, None, Some(PolicyVersion::from_i64(i64::MAX).unwrap()))
+        );
+    }
+}
