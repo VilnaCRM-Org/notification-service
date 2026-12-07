@@ -455,12 +455,8 @@ const fn after(offset: Offset) -> Cursor {
 }
 
 fn log_event_applied(event_type: &EventType, offset: Offset, closed: usize) {
-    tracing::info!(
-        r#type = %event_type,
-        offset = offset.value(),
-        closed,
-        "iam event applied"
-    );
+    let offset = offset.value();
+    tracing::info!(r#type = %event_type, offset, closed, "iam event applied");
 }
 
 fn log_record_rejected(offset: Offset, reason: IamRejectReason) {
