@@ -51,6 +51,8 @@ pub(crate) enum StreamError {
     EndedInBlock(String),
     /// A block held a field that is none of `id`, `event` and `data`.
     Field(UnexpectedField),
+    /// A whole block was not UTF-8: its bytes. The suite never replaces bytes it cannot read.
+    NotUtf8(Vec<u8>),
 }
 
 impl fmt::Display for StreamError {
@@ -64,6 +66,13 @@ impl fmt::Display for StreamError {
                 )
             }
             Self::Field(field) => field.fmt(formatter),
+            Self::NotUtf8(bytes) => {
+                write!(
+                    formatter,
+                    "an event-stream block is not UTF-8: \"{}\"",
+                    bytes.escape_ascii()
+                )
+            }
         }
     }
 }
@@ -211,7 +220,7 @@ impl SseStream {
     /// the end of a block, an error when it ended inside one.
     pub(crate) async fn next_block(&mut self) -> Result<Option<String>, StreamError> {
         loop {
-            if let Some(block) = self.take_block() {
+            if let Some(block) = self.take_block()? {
                 return Ok(Some(block));
             }
             if !self.read_chunk().await {
@@ -228,9 +237,10 @@ impl SseStream {
 
     /// Reads the next chunk of the body into the unread bytes; false once the body ended.
     async fn read_chunk(&mut self) -> bool {
-        let Ok(chunks) = self.chunks.get_mut() else {
-            return false;
-        };
+        let chunks = self
+            .chunks
+            .get_mut()
+            .expect("the chunks are never locked, so the mutex is never poisoned");
         let Some(chunk) = chunks.next().await else {
             return false;
         };
@@ -239,10 +249,14 @@ impl SseStream {
     }
 
     /// The first whole block of the bytes read, its closing empty line included, when there is one.
-    fn take_block(&mut self) -> Option<String> {
-        let end = self.unread.windows(2).position(|pair| pair == b"\n\n")?;
+    fn take_block(&mut self) -> Result<Option<String>, StreamError> {
+        let Some(end) = self.unread.windows(2).position(|pair| pair == b"\n\n") else {
+            return Ok(None);
+        };
         let block: Vec<u8> = self.unread.drain(..end.saturating_add(2)).collect();
-        Some(String::from_utf8_lossy(&block).into_owned())
+        String::from_utf8(block)
+            .map(Some)
+            .map_err(|error| StreamError::NotUtf8(error.into_bytes()))
     }
 
     /// The next event of the stream, with no time limit; keep-alives are passed over. `None` once the body ended.
@@ -270,7 +284,7 @@ impl SseStream {
 
     /// The first whole event of the bytes read, when there is one.
     fn take_event(&mut self) -> Result<Option<SseEvent>, StreamError> {
-        while let Some(block) = self.take_block() {
+        while let Some(block) = self.take_block()? {
             if let Some(event) = SseEvent::parse(&block).map_err(StreamError::Field)? {
                 return Ok(Some(event));
             }

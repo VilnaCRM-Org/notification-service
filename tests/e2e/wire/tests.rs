@@ -189,6 +189,32 @@ async fn a_frame_split_over_two_chunks_is_read_once_whole() {
 }
 
 #[tokio::test]
+async fn a_multi_byte_character_split_over_two_chunks_is_read_whole() {
+    let mut stream = SseStream::new(
+        futures_util::stream::iter(vec![b"data: \xC3".to_vec(), b"\xA9\n\n".to_vec()]).boxed(),
+    );
+    let event = within(stream.next_event())
+        .await
+        .expect("a frame")
+        .expect("an event");
+    assert_eq!(event.data.as_deref(), Some("\u{e9}"));
+}
+
+#[tokio::test]
+async fn a_block_that_is_not_utf8_is_an_error_and_never_replaced() {
+    let bytes = b"data: \xFF\n\n".to_vec();
+    let mut events = SseStream::new(futures_util::stream::iter(vec![bytes.clone()]).boxed());
+    let error = within(events.next_event()).await.expect_err("not UTF-8");
+    assert_eq!(error, StreamError::NotUtf8(bytes.clone()));
+    assert!(error.to_string().contains("not UTF-8"));
+    let mut blocks = SseStream::new(futures_util::stream::iter(vec![bytes.clone()]).boxed());
+    assert_eq!(
+        within(blocks.next_block()).await,
+        Err(StreamError::NotUtf8(bytes))
+    );
+}
+
+#[tokio::test]
 async fn keep_alives_are_passed_over_by_the_event_reader_and_kept_by_the_block_reader() {
     let mut events = stream_of(&[": a\n\n: b\n\nid: 1\ndata: x\n\n"]);
     let event = within(events.next_event())
