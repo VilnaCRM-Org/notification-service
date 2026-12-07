@@ -55,3 +55,127 @@ types:
         unread:
           type: integer
           minimum: 0
+  - name: user.account.all_sessions_revoked
+    owner: user-service
+    scope: user
+    description: All of the account's sessions were revoked for a reason other than a password change; the data carries the reason and the number of sessions
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code, params]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        params:
+          type: object
+          additionalProperties: false
+          required: [reason, revokedCount]
+          properties:
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 64
+            revokedCount:
+              type: integer
+              minimum: 1
+  - name: user.account.email_changed
+    owner: user-service
+    scope: user
+    description: The email address of the account was changed
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+  - name: user.account.name_changed
+    owner: user-service
+    scope: user
+    description: The full name of the account was changed
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+  - name: user.account.password_changed
+    owner: user-service
+    scope: user
+    description: The password of the account was changed
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+  - name: user.account.password_reset
+    owner: user-service
+    scope: user
+    description: The password of the account was reset with a confirmed reset token
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+  - name: user.account.two_factor_disabled
+    owner: user-service
+    scope: user
+    description: Two-factor authentication was disabled for the account
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+  - name: user.account.two_factor_enabled
+    owner: user-service
+    scope: user
+    description: Two-factor authentication was enabled for the account
+    history:
+      parameters: []
+    data:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64

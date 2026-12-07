@@ -74,6 +74,13 @@ The registry records the scope of every type: `none` (no scope member), `user` (
 | `crm.broadcast` | `core-service` | none | A short message for every subscriber of the type, such as an announcement or a maintenance notice |
 | `load.test` | `notification-service` | user | A synthetic event that only the isolated load-test stack publishes, so that the history scenario has notifications to read; no production producer writes it |
 | `notification.unread-count` | `notification-service` | user | The number of unread notifications of a user, written by the notification service itself after a change of the history |
+| `user.account.all_sessions_revoked` | `user-service` | user | All of the account's sessions were revoked for a reason other than a password change; the data carries the reason and the number of sessions |
+| `user.account.email_changed` | `user-service` | user | The email address of the account was changed |
+| `user.account.name_changed` | `user-service` | user | The full name of the account was changed |
+| `user.account.password_changed` | `user-service` | user | The password of the account was changed |
+| `user.account.password_reset` | `user-service` | user | The password of the account was reset with a confirmed reset token |
+| `user.account.two_factor_disabled` | `user-service` | user | Two-factor authentication was disabled for the account |
+| `user.account.two_factor_enabled` | `user-service` | user | Two-factor authentication was enabled for the account |
 <!-- event-types:end -->
 
 `make check-event-types` (gate G32, stage 2 of `make ci`) fails when the registry does not parse (an unknown scope or member, a missing `data`), has a type name that breaks the naming rule, a duplicate, an owner that is not a service name, or a data schema that is not an object schema that states `additionalProperties`, when the table above differs from the registry, when a `history` member lists a parameter that is not a scalar property of `data`, is listed twice or is named like a credential or an address, when a configuration file of this repository (`.env`, `.env.test`, the compose files) sets `EVENT_TYPES` to a name that the registry does not list, or when such a file sets `HISTORY_EVENT_TYPES` to a type that the registry does not mark with `history` or to a parameter list that differs from the registry's. The gate does not check a data schema against the JSON Schema meta-schema: a malformed keyword value (for example `required: message`) is found by the validator library that the producer uses on its own samples. A type therefore cannot be added to a deployment or to this page without a registry entry. The job runs on every pull request, also when only documentation changes.
