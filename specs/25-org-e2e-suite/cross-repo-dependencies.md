@@ -1,19 +1,19 @@
 ---
-stepsCompleted: [autonomous-cross-repo-dependencies]
+stepsCompleted: [autonomous-cross-repo-dependencies, review-round-1]
 date: 2026-12-07
 author: bmad-autonomous-planning
 ---
 
 # Cross-repository dependencies: org-wide end-to-end suite (issue #25)
 
-Constraint C1 says only notification-service is edited. Each item below is a missing piece in another repository, with a proposed issue text for a maintainer to file. The plan files nothing. Each blocked scenario is pending in `tests/e2e/org/pending.toml`, not faked. The in-repository dependency PR-57 (issue #24, scenario 6) is a pull request of this repository and needs no proposal: scenario 6 flips when it merges.
+Constraint C1 says only notification-service is edited. Each item below is a missing piece in another repository, with a proposed issue text for a maintainer to file. The plan files nothing. Each blocked scenario is pending in `tests/e2e/org/pending.toml` (tags `@pending @dep_<id>`, the id with `-` written `_`), not faked. The in-repository dependency PR-57 (issue #24, scenario 6) is a pull request of this repository and needs no proposal: scenario 6 flips when it merges.
 
 ## XR-1
 
 - **Repository:** user-service
 - **Proposed title:** feat: GHCR image or build recipe and a no-mail confirmed-user token seam for the org-wide e2e suite
 - **Scenario blocked:** S2 real leg
-- **Flip test:** remove `@pending(XR-1)` from the real-producer leg of scenario 2 and run `make e2e-org-real`
+- **Flip test:** remove `@pending @dep_XR_1` (and `@dep_XR_3`) from the real-producer leg of scenario 2 and run `make e2e-org` with `COMPOSE_PROFILES=real-producers`
 
 Proposed body:
 
@@ -26,7 +26,7 @@ Proposed body:
 - **Repository:** api-gateway-service
 - **Proposed title:** feat: owner check of userId and projectId on subscription routes and notification-service route file
 - **Scenario blocked:** S2b
-- **Flip test:** remove `@pending(XR-2)` from S2b and switch the route fixture to the production file
+- **Flip test:** remove `@pending @dep_XR_2` from S2b and switch the route fixture to the production file
 
 Proposed body:
 
@@ -39,7 +39,7 @@ Proposed body:
 - **Repository:** user-service and api-gateway-service
 - **Proposed title:** docs: one signing key pair shared by user-service and the gateway in a compose project
 - **Scenario blocked:** S2 real leg
-- **Flip test:** remove `@pending(XR-3)` together with XR-1
+- **Flip test:** remove `@dep_XR_3` together with XR-1
 
 Proposed body:
 
@@ -52,7 +52,7 @@ Proposed body:
 - **Repository:** core-service
 - **Proposed title:** feat: Kafka publisher and crm.customer.created with an owner, stable id and retries
 - **Scenario blocked:** S4
-- **Flip test:** remove `@pending(XR-4)` from every step of scenario 4
+- **Flip test:** remove `@pending @dep_XR_4` from scenario 4
 
 Proposed body:
 
@@ -64,12 +64,12 @@ Proposed body:
 
 - **Repository:** api-gateway-service
 - **Proposed title:** ci: publish a signed gateway image to GHCR with a digest
-- **Scenario blocked:** D3 switch
+- **Scenario blocked:** D3 switch, issue AC1's image digests, and the fallback of D25 if the cold build exceeds the job limit
 - **Flip test:** change the `images.lock` entry from `source` to `image@sha256` and run the pin check
 
 Proposed body:
 
-> Publish the gateway image (run modes serve, gateway, migrate, iam-bootstrap) to GHCR, signed, with a release and a digest.
+> Publish the gateway image (run modes serve, gateway, migrate, iam-bootstrap) to GHCR, signed, with a release and a digest. Besides the digest pin of the suite's lock, the suite needs it to avoid a cold fat-LTO build of the gateway (an unmeasured 25 to 45 minutes) in its own CI job.
 >
 > Needed by notification-service issue #25 (org-wide end-to-end suite); see `specs/25-org-e2e-suite/architecture.md`.
 
@@ -78,7 +78,7 @@ Proposed body:
 - **Repository:** crm and crm-infrastructure
 - **Proposed title:** fix: allow the gateway origin in connect-src and expose a headless page check
 - **Scenario blocked:** S8 CSP half
-- **Flip test:** remove `@pending(XR-6)` from the CSP steps of scenario 8
+- **Flip test:** remove `@pending @dep_XR_6` from the CSP scenario of scenario 8
 
 Proposed body:
 
@@ -99,3 +99,15 @@ Proposed body:
 >
 > Needed by notification-service issue #25 (org-wide end-to-end suite); see `specs/25-org-e2e-suite/architecture.md`.
 
+## XR-8
+
+- **Repository:** user-service and notification-service (the producer contract)
+- **Proposed title:** docs: one rule for the envelope id, name-based UUID v5 or version 7
+- **Scenario blocked:** none; the claim that the stand-in equals the real producer's envelopes, and the preflight of the real leg of scenario 2
+- **Flip test:** the contract and user-service name one rule; the preflight of the real leg checks it and the drift entry is removed from `docs/org-e2e.md`
+
+Proposed body:
+
+> user-service builds its notification envelope ids name-based (UUID v5, `NameBasedUuidFactory`, namespace in `config/services.yaml`) so that a retried domain event keeps its id; `docs/producer-contract.md` of notification-service says to use version 7 and to reuse the id on a retry. The service accepts any UUID in the 36-character form, so nothing breaks today. Decide one rule (allow name-based ids for events that must be retry-stable, or change the producer) and write it in the contract.
+>
+> Needed by notification-service issue #25 (org-wide end-to-end suite); see `specs/25-org-e2e-suite/architecture.md`.

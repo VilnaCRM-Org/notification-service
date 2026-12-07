@@ -36,12 +36,12 @@ Every service proves its own side. The chain a CRM user depends on (a producer s
 ## Success measures
 
 - All eight scenarios have an automated assertion; five run on day one (1, 2 with the stand-in producer, 3, 5, 7) and scenario 8 runs its CORS half; scenarios 4 and 6 are pending with their dependency and flip by removing one tag.
-- A nightly run finishes within 45 minutes on a hosted runner and a failed run names the component, the scenario and the step.
-- The harness check runs in under two minutes without Docker and fails a floating image reference, a pending scenario without a dependency and a registry mismatch.
+- Every job of the nightly workflow (gateway build, service build, suite) finishes within the 45 minutes that the repository allows a job, the whole workflow within about 45 minutes warm; a failed run names the component, the scenario and the step.
+- The harness check runs without Docker (minutes on a runner, a runner start only when no relevant path changed) and fails a floating image reference, a pending scenario without a dependency and a registry mismatch.
 
 ## Constraints
 
-C1 to C7 of `research.md`: only notification-service is edited, no AWS, nightly and dispatch only, protected files untouched, honest about the sandbox, commit and title convention, open questions answered with the recommended option.
+C1 to C7 of `research.md`: only notification-service is edited, no AWS, nightly and dispatch, and a pull request only when a maintainer adds the label `org-e2e` (the one way to a hosted-runner proof before the merge, D25; the cost is bounded by the label), protected files untouched, honest about the sandbox, commit and title convention, open questions answered with the recommended option.
 
 ## Risks
 
