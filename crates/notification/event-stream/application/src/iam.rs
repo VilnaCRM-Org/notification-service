@@ -5,7 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use event_stream_domain::{Closure, ClosureTarget, PolicyVersion, PrincipalText};
+use event_stream_domain::{Closure, ClosureTarget, EventType, PolicyVersion, PrincipalText};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -63,8 +63,14 @@ impl IamRejectReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamRecord {
     /// End the streams of the closure's target. `effective` is the time `E` of FR-4, before the
-    /// Kafka timestamp of the record moves it forward.
-    Close(Closure),
+    /// Kafka timestamp of the record moves it forward. `event_type` is the record's validated
+    /// type, which the entry `iam event applied` names (FR-17).
+    Close {
+        /// What to end.
+        closure: Closure,
+        /// The type of the record, an `iam.` name.
+        event_type: EventType,
+    },
     /// The record is valid and closes nothing: a grant, a role-level or configuration event, a
     /// `service` subject or a type this node does not know.
     Ignored,
@@ -106,7 +112,13 @@ pub fn parse_iam_record(value: Option<&[u8]>) -> Result<IamRecord, IamRejectReas
         return Err(IamRejectReason::Data);
     };
     let occurred_at = occurred_at_time(&envelope.occurred_at).ok_or(IamRejectReason::Shape)?;
-    map_record(event_type.as_str(), &data, occurred_at)
+    let closure = map_record(event_type.as_str(), &data, occurred_at)?;
+    Ok(
+        closure.map_or(IamRecord::Ignored, |closure| IamRecord::Close {
+            closure,
+            event_type,
+        }),
+    )
 }
 
 /// The reason of a broken envelope member; a bad `occurredAt` is a bad envelope, the IAM list of
@@ -123,18 +135,18 @@ const fn envelope_reason(reason: RejectReason) -> IamRejectReason {
     }
 }
 
-/// Dispatches on the type to the function of that type.
+/// Dispatches on the type to the function of that type; `None` is a record that closes nothing.
 fn map_record(
     event_type: &str,
     data: &Map<String, Value>,
     occurred_at: SystemTime,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     match event_type {
         "iam.session.revoked" => session_revoked(data, occurred_at),
         "iam.user_tokens.cut_off" => user_cut_off(data, occurred_at),
         "iam.global_tokens.cut_off" => global_cut_off(data, occurred_at),
         "iam.user_role.revoked" | "iam.user_role.updated" => user_role_changed(data, occurred_at),
-        _other => Ok(IamRecord::Ignored),
+        _other => Ok(None),
     }
 }
 
@@ -142,7 +154,7 @@ fn map_record(
 fn session_revoked(
     data: &Map<String, Value>,
     occurred_at: SystemTime,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     let session = principal(data, "sessionId")?;
     close(ClosureTarget::Session(session), occurred_at, data)
 }
@@ -152,7 +164,7 @@ fn session_revoked(
 fn user_cut_off(
     data: &Map<String, Value>,
     occurred_at: SystemTime,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     let user = principal(data, "userId")?;
     let effective = cutoff_effective(data, occurred_at)?;
     close(ClosureTarget::User(user), effective, data)
@@ -163,7 +175,7 @@ fn user_cut_off(
 fn global_cut_off(
     data: &Map<String, Value>,
     occurred_at: SystemTime,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     let effective = cutoff_effective(data, occurred_at)?;
     close(ClosureTarget::All, effective, data)
 }
@@ -173,7 +185,7 @@ fn global_cut_off(
 fn user_role_changed(
     data: &Map<String, Value>,
     occurred_at: SystemTime,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     let subject = data
         .get("subject")
         .and_then(Value::as_object)
@@ -183,7 +195,7 @@ fn user_role_changed(
             let user = principal(subject, "id")?;
             close(ClosureTarget::User(user), occurred_at, data)
         }
-        Some("service") => Ok(IamRecord::Ignored),
+        Some("service") => Ok(None),
         _other => Err(IamRejectReason::Data),
     }
 }
@@ -193,13 +205,9 @@ fn close(
     target: ClosureTarget,
     effective: SystemTime,
     data: &Map<String, Value>,
-) -> Result<IamRecord, IamRejectReason> {
+) -> Result<Option<Closure>, IamRejectReason> {
     let version = policy_version(data)?;
-    Ok(IamRecord::Close(Closure::new(
-        target,
-        effective,
-        Some(version),
-    )))
+    Ok(Some(Closure::new(target, effective, Some(version))))
 }
 
 /// The text member `key`, as a principal.

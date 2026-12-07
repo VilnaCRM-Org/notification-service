@@ -10,7 +10,6 @@ fn the_window_carries_the_grace_and_the_lookback() {
     let settings = IamSettings {
         lookback: Duration::from_mins(15),
         grace: Duration::from_secs(30),
-        max_value_bytes: 65_536,
     };
 
     assert_eq!(
@@ -81,12 +80,13 @@ fn the_shared_part_keeps_the_boot_instant_the_position_and_the_state() {
 #[test]
 fn a_dead_task_is_down_with_its_reason_and_keeps_the_counts() {
     let (shared, receiver) = IamShared::new(UNIX_EPOCH);
+    shared.set_position(Cursor::new(9));
+    shared.add_rejected();
+    shared.add_rejected();
+    shared.add_closed(3);
     shared.publish(IamTailState {
         state: IamState::Running,
         reason: None,
-        position: Some(Cursor::new(9)),
-        rejected: 2,
-        closed_streams: 3,
         ..IamTailState::default()
     });
 
@@ -107,4 +107,19 @@ fn the_state_is_published_when_nobody_watches() {
     shared.died();
 
     assert_eq!(shared.state().state, IamState::Down);
+}
+
+#[test]
+fn a_dead_task_publishes_the_position_and_counts_of_the_shared_part() {
+    let (shared, receiver) = IamShared::new(UNIX_EPOCH);
+    shared.set_position(Cursor::new(12));
+    shared.add_closed(2);
+    shared.add_closed(3);
+    shared.add_rejected();
+
+    shared.died();
+
+    let state = receiver.borrow().clone();
+    assert_eq!(state.position, Some(Cursor::new(12)));
+    assert_eq!((state.rejected, state.closed_streams), (1, 5));
 }

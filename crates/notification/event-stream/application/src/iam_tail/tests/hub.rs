@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use event_stream_domain::{Cursor, Scope, StreamIdentity};
+use event_stream_domain::{Cursor, EventType, Scope, StreamIdentity};
 use test_support::clock::FixedClock;
 
 use super::*;
@@ -71,7 +71,7 @@ async fn a_session_record_ends_the_stream_of_its_session_and_no_other() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_tail_never_starts_or_feeds_the_hub_as_a_publisher() {
+async fn the_tail_does_not_start_the_hub() {
     let hub = Hub::new(HUB, Arc::new(FixedClock::at(time(0))));
     let probe = ScriptedTopicProbe::new();
     let reader = ScriptedTopicTail::new();
@@ -87,4 +87,30 @@ async fn the_tail_never_starts_or_feeds_the_hub_as_a_publisher() {
         StreamIdentity::unknown(),
     );
     assert!(matches!(refused, Err(HubError::NotReady)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_tail_never_feeds_a_started_hub_as_a_publisher() {
+    let hub = Hub::new(HUB, Arc::new(FixedClock::at(time(0))));
+    hub.start(Cursor::new(100));
+    let types = BTreeSet::from([EventType::new("notification.created".to_owned()).unwrap()]);
+    let mut quiet = hub
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
+    let probe = ScriptedTopicProbe::new();
+    let reader = ScriptedTopicTail::new();
+    script(&probe, &reader, session_value("s1", 7));
+    let mut tail = tail_on(&hub, &probe, &reader);
+
+    assert!(timeout(LIMIT, tail.round()).await.unwrap().is_ok());
+    assert!(timeout(LIMIT, tail.round()).await.unwrap().is_ok());
+
+    // No frame was queued, the stream was not touched, and the position of the hub is still the
+    // one it started with (a delivery or an advance of the IAM record at offset 10 would move it).
+    assert!(quiet.try_recv().is_none());
+    assert!(!quiet.signal().is_revoked());
+    let later = hub
+        .register(&types, &Scope::default(), StreamIdentity::unknown())
+        .unwrap();
+    assert_eq!(later.position(), Cursor::new(100));
 }

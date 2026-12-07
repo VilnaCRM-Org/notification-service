@@ -118,7 +118,7 @@ async fn an_invalid_header_is_counted_and_the_subscription_still_opens(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_that_fails_its_arguments_reads_no_header() {
+async fn a_subscription_that_fails_its_arguments_counts_no_header() {
     let metrics = RecordingIamMetrics::new();
     let fixture = reporting(&metrics);
     let mut headers = axum::http::HeaderMap::new();
@@ -157,6 +157,23 @@ async fn a_subscription_that_a_check_refuses_after_the_arguments_counts_no_inval
     let link = StreamLink::with_iam_headers(None, IamHeaders::of(&headers));
 
     let mut responses = fixture.subscribe(document, &link);
+    let answer = next(&mut responses).await.unwrap();
+
+    assert!(answer["errors"].is_array());
+    assert_eq!(fixture.subscribers(), 0);
+    assert_eq!(metrics.calls(), vec![]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_the_hub_refuses_counts_no_invalid_header() {
+    let metrics = RecordingIamMetrics::new();
+    let fixture = reporting(&metrics);
+    fixture.node.hub.close();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-iam-session", header("a b"));
+    let link = StreamLink::with_iam_headers(None, IamHeaders::of(&headers));
+
+    let mut responses = fixture.subscribe(EVENTS, &link);
     let answer = next(&mut responses).await.unwrap();
 
     assert!(answer["errors"].is_array());

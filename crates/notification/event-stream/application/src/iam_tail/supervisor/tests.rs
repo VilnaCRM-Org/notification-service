@@ -23,7 +23,6 @@ const RETRY: Duration = Duration::from_secs(5);
 const SETTINGS: IamSettings = IamSettings {
     lookback: Duration::from_mins(15),
     grace: Duration::from_secs(30),
-    max_value_bytes: 65_536,
 };
 
 /// A closer that panics on its second call, once, and counts the closures it ended.
@@ -152,6 +151,9 @@ async fn a_panic_restarts_the_task_after_the_retry_delay_from_the_last_position(
     assert_eq!(rig.shared.position(), Some(Cursor::new(11)));
     assert_eq!(rig.states.borrow().state, IamState::Down);
     assert_eq!(rig.states.borrow().reason, Some(IamReason::Failed));
+    // The record applied before the panic stays counted and positioned in the published state.
+    assert_eq!(rig.states.borrow().closed_streams, 1);
+    assert_eq!(rig.states.borrow().position, Some(Cursor::new(11)));
     assert!(
         rig.metrics
             .calls()

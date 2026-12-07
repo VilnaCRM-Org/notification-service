@@ -21,6 +21,7 @@ use super::{
 };
 use crate::http::hub::StreamCloser;
 use crate::http::hub::recording_closer::RecordingCloser;
+use crate::iam::MAX_IAM_RECORD_BYTES;
 use crate::tail::RoundFailed;
 
 mod hub;
@@ -92,7 +93,6 @@ const WINDOW: CloseWindow = CloseWindow::new(GRACE, LOOKBACK);
 const SETTINGS: IamSettings = IamSettings {
     lookback: LOOKBACK,
     grace: GRACE,
-    max_value_bytes: 65_536,
 };
 
 /// The time `after` seconds after `T0`.
@@ -458,6 +458,42 @@ async fn a_batch_applies_each_closure_in_offset_order_and_counts_every_record() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn every_applied_record_logs_one_info_entry_with_its_type_offset_and_closed_count() {
+    let mut h = harness_with(SETTINGS, 3);
+    let (logs, _guard) = LogRecorder::install();
+    h.script_start(0, 20, Some(10));
+    h.reader.push_fetch(Ok(batch(
+        vec![
+            record(10, 1, Some("not json".to_owned())),
+            record(11, 1, Some(ignored_value())),
+            record(12, 1, Some(session_value("s1", 7))),
+            record(13, 1, Some(user_value("u1", 2, 8))),
+        ],
+        14,
+    )));
+
+    assert!(h.round().await.is_ok());
+    assert!(h.round().await.is_ok());
+
+    let applied = entries(&logs, "iam event applied");
+    assert_eq!(applied.len(), 2);
+    for line in &applied {
+        assert_eq!(line.level, tracing::Level::INFO);
+        let names = line
+            .fields
+            .iter()
+            .map(|(name, _value)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["type", "offset", "closed"]);
+        assert_eq!(line.field("closed"), Some("3"));
+    }
+    assert_eq!(applied[0].field("type"), Some("iam.session.revoked"));
+    assert_eq!(applied[0].field("offset"), Some("12"));
+    assert_eq!(applied[1].field("type"), Some("iam.user_tokens.cut_off"));
+    assert_eq!(applied[1].field("offset"), Some("13"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_global_cutoff_is_a_global_closure() {
     let mut h = harness();
     h.script_start(0, 20, Some(10));
@@ -528,7 +564,6 @@ async fn a_lookback_shorter_than_360_seconds_clamps_to_the_360_second_horizon() 
     let settings = IamSettings {
         lookback: Duration::from_secs(60),
         grace: Duration::from_secs(30),
-        max_value_bytes: 65_536,
     };
     let mut h = harness_with(settings, 0);
     h.script_start(0, 50, Some(10));
@@ -585,20 +620,29 @@ async fn the_closer_is_called_from_the_task_of_the_tail() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_value_over_the_bound_or_without_a_value_is_rejected_and_the_bound_itself_is_read() {
-    let value = session_value("s1", 7);
-    let settings = IamSettings {
-        max_value_bytes: value.len(),
-        ..SETTINGS
-    };
-    let mut h = harness_with(settings, 0);
+async fn a_value_over_the_fixed_bound_or_without_a_value_is_rejected_and_the_bound_itself_is_read()
+{
+    let mut h = harness_with(SETTINGS, 0);
     let (logs, _guard) = LogRecorder::install();
     h.script_start(0, 20, Some(10));
-    let longer = session_value("s12", 7);
+    let padding = |bytes: usize| {
+        let base = session_value("s1", 7);
+        let fill = bytes
+            .saturating_sub(base.len())
+            .saturating_sub(r#""pad":"","#.len());
+        base.replace(
+            r#""policyVersion""#,
+            &format!(r#""pad":"{}","policyVersion""#, "x".repeat(fill)),
+        )
+    };
+    let at_bound = padding(MAX_IAM_RECORD_BYTES);
+    let over_bound = padding(MAX_IAM_RECORD_BYTES + 1);
+    assert_eq!(at_bound.len(), MAX_IAM_RECORD_BYTES);
+    assert_eq!(over_bound.len(), MAX_IAM_RECORD_BYTES + 1);
     h.reader.push_fetch(Ok(batch(
         vec![
-            record(10, 1, Some(value)),
-            record(11, 1, Some(longer)),
+            record(10, 1, Some(at_bound)),
+            record(11, 1, Some(over_bound)),
             record(12, 1, None),
         ],
         13,
@@ -663,6 +707,7 @@ async fn a_retention_gap_closes_every_stream_once_logs_and_goes_on_from_the_log_
             TailCall::Fetch,
         ]
     );
+    assert_eq!(entries(&logs, "iam event applied").len(), 1);
     let lost = entries(&logs, "IAM events lost to retention");
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].level, tracing::Level::WARN);
@@ -754,11 +799,14 @@ async fn the_partition_count_is_checked_again_after_ten_seconds() {
         h.state().reason,
         Some(IamReason::Fault(TopicFault::Partitions(3)))
     );
-    assert_eq!(h.state().state, IamState::Running);
+    assert_eq!(h.state().state, IamState::Down);
+    assert_eq!(h.metrics.calls().last(), Some(&IamCall::TailUp(false)));
     advance(TailIamEvents::PARTITIONS_CHECK_EVERY).await;
     assert!(h.round().await.is_ok());
 
     assert_eq!(h.state().reason, None);
+    assert_eq!(h.state().state, IamState::Running);
+    assert_eq!(h.metrics.calls().last(), Some(&IamCall::TailUp(true)));
     assert_eq!(
         entries(&logs, "IAM topic invalid, reading partition 0").len(),
         1
@@ -791,7 +839,7 @@ async fn the_partition_count_is_not_read_before_the_period_has_passed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_topic_with_two_partitions_is_reported_and_partition_zero_is_still_read() {
+async fn a_topic_with_two_partitions_is_down_and_partition_zero_is_still_read() {
     let mut h = harness();
     let (logs, _guard) = LogRecorder::install();
     h.probe.push_partition_count(Ok(Some(2)));
@@ -808,9 +856,12 @@ async fn a_topic_with_two_partitions_is_reported_and_partition_zero_is_still_rea
         h.state().reason,
         Some(IamReason::Fault(TopicFault::Partitions(2)))
     );
+    assert_eq!(h.state().state, IamState::Down);
+    assert_eq!(h.metrics.calls().last(), Some(&IamCall::TailUp(false)));
     assert!(h.round().await.is_ok());
 
     assert_eq!(h.closer.calls().len(), 1);
+    assert_eq!(h.state().state, IamState::Down);
     let invalid = entries(&logs, "IAM topic invalid, reading partition 0");
     assert_eq!(invalid.len(), 1);
     assert_eq!(invalid[0].field("partitions"), Some("2"));

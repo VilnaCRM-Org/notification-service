@@ -176,15 +176,21 @@ As a node, I want a supervised loop that reads the IAM topic from the right plac
 
 **Tests:** unit tests on fakes with paused time; `E'` with a record timestamp before and after `E`; mutation on position handling; a test that the tail never calls any method of the event tail's publisher.
 
+**Implementation notes (wave 5, review W4 fixes):**
+
+- FR-17: `IamRecord::Close { closure, event_type }` carries the validated type; `apply_closure` logs `info` `iam event applied` with the fields `type`, `offset` and `closed` after `close_streams` returns (the gap closure has its own `warn` and writes no such entry).
+- **Deviation (n2):** `IamSettings` is `{ lookback, grace }`; the 65 536-byte bound is the constant `MAX_IAM_RECORD_BYTES` that the parser checks, not a second setting. Story 4.1 therefore builds `IamSettings` from the lookback and the grace only.
+- The test of the publisher is split: `the_tail_does_not_start_the_hub` and `the_tail_never_feeds_a_started_hub_as_a_publisher` (no frame, no revocation of an unrelated stream, the hub position unchanged); the type of `IamPorts` (only a `StreamCloser`) is the structural proof.
+
 **Depends on:** 2.2, 3.1, 3.2, 3.4
 
 **Implementation notes (wave 4):**
 
-- The use case is `iam_tail.rs` (`TailIamEvents`, `IamPorts`), with `iam_tail/state.rs` (`IamSettings`, `IamTailState`, `IamState`, `IamReason`, `IamShared`) and `iam_tail/supervisor.rs` (`supervise_iam`). `IamShared` is the state the supervisor owns and hands to each task (D9): the boot instant `B`, the last position (set after every record and every batch) and the sender of the published state, so a restarted task seeks to the last position, without a second lookup, and keeps the counters.
+- The use case is `iam_tail.rs` (`TailIamEvents`, `IamPorts`), with `iam_tail/state.rs` (`IamSettings`, `IamTailState`, `IamState`, `IamReason`, `IamShared`) and `iam_tail/supervisor.rs` (`supervise_iam`). `IamShared` is the state the supervisor owns and hands to each task (D9): the boot instant `B`, the last position (set after every record and every batch), the counts of rejected records and closed streams (updated per record, so a panic loses none of them and `died()` publishes the position and counts of the last record applied) and the sender of the published state, so a restarted task seeks to the last position, without a second lookup, and keeps the counters.
 - **Deviation (supervision, stories 3.3 and 4.2):** the supervisor that restarts a panicked task after `KAFKA_RETRY_DELAY` is written here, in the application crate, as `supervise_iam(shared, metrics, retry_delay, make, stop)`, because the restart from the last position is a hard requirement of the use case and is tested here with paused time. Story 4.2 only builds `IamShared` with `B`, a `MakeTail` factory for the second reader and spawns `supervise_iam` with the node's stop flag; it still owns the wiring, the shutdown order and the exposition. The supervisor counts the restart, sets `tail_up` to 0 and publishes `down` with `the IAM tail failed`; the task and the supervisor end when the stop flag is set, and dropping the supervisor aborts the task.
-- **Deviation (more than one partition):** the check does not refuse the start, as the event tail does. A topic whose partition count is not 1 gives the state `running` with the reason `the topic must have exactly one partition, it has {n}` while partition 0 is still read; the count is read again every `PARTITIONS_CHECK_EVERY` (10 s) and the reason clears when it is 1 again. A missing topic (`partition_count() == None`) is `down` with `the topic does not exist`, an unreachable broker `down` with `the topic is unreachable`, a refused connection `down` with the security reason (D9).
+- **Deviation (more than one partition, revised after review W4, S1):** the check does not refuse the start, as the event tail does. A topic whose partition count is not 1 gives the state `down` with the reason `the topic must have exactly one partition, it has {n}` and `tail_up` 0 (so the opt-in probe and the alert fire) while partition 0 is still read; the count is read again every `PARTITIONS_CHECK_EVERY` (10 s) and the reason clears when it is 1 again. A missing topic (`partition_count() == None`) is `down` with `the topic does not exist`, an unreachable broker `down` with `the topic is unreachable`, a refused connection `down` with the security reason (D9).
 - **Position:** the first start reads the watermarks, then calls `offset_at(B - lookback)` with `B.checked_sub(lookback)` (a result that is not a time starts at the log start), and `None` means the end offset of that watermark read. A failed round keeps the position and the next round checks the topic again, reads the watermarks and seeks the reader to the position; a panic keeps the position of the last record applied, so a record whose closure panicked is read again (at least once, never skipped).
-- **Order of the metric calls of a closing record:** `close_streams` (inline, from the task), `iam_close_duration` (time since the batch was read, with its earlier records), `iam_streams_closed(reason, ended)`, then `iam_event(applied)`. An ignored record is `ignored`, a record that fails a check or whose value exceeds `IamSettings::max_value_bytes` is `rejected` (counted in the state, logged `warn` with its offset and fixed reason). The gap closure counts `gap` and observes its duration, without an outcome.
+- **Order of the metric calls of a closing record:** `close_streams` (inline, from the task), `iam_close_duration` (time since the batch was read, with its earlier records), `iam_streams_closed(reason, ended)`, then `iam_event(applied)`. An ignored record is `ignored`, a record that fails a check or whose value exceeds `MAX_IAM_RECORD_BYTES` is `rejected` (counted in the state, logged `warn` with its offset and fixed reason). The gap closure counts `gap` and observes its duration, without an outcome.
 - The tail reads the end of the topic after an empty fetch and at most once a second otherwise, like the event tail, for `lag` and `end`; `observed_at` is the time of that read. The rounds yield to the runtime once each, so that a reader that never waits cannot starve it.
 
 ### Story 3.4: IAM metrics
@@ -249,6 +255,10 @@ As a platform operator, I want the deployment artefacts to carry the new require
 **Tests:** chart unit tests and schema tests; `make validate-helm-chart` (needs Docker); the observability rule tests; `make docs-check`.
 
 **Depends on:** 4.1
+
+**Implementation notes (review W4, n5):**
+
+- Add a restarts-rate alert, for example `increase(notification_iam_events_restarts_total[10m]) > N`: a poison record that always panics the closer restarts the task for ever and `tail_up` flaps between 1 and 0, so `tail_up == 0 for 5m` may never fire. Story 5.2 names the poison-record case in `docs/operations.md`.
 
 ## Epic 5: Proof and documentation
 

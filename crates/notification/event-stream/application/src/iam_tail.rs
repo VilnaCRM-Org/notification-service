@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use event_stream_domain::{
-    Batch, Closure, ClosureTarget, Cursor, IamClosureReason, IamMetrics, IamOutcome, NoIamMetrics,
-    Offset, TopicError, TopicProbe, TopicRecord, TopicTail, Watermarks,
+    Batch, Closure, ClosureTarget, Cursor, EventType, IamClosureReason, IamMetrics, IamOutcome,
+    NoIamMetrics, Offset, TopicError, TopicProbe, TopicRecord, TopicTail, Watermarks,
 };
 use shared_domain::{Clock, error_chain};
 use tokio::sync::watch;
@@ -233,48 +233,52 @@ impl TailIamEvents {
 
     /// One record: a closure is applied, an ignored record and an invalid one are counted.
     fn apply(&mut self, record: &TopicRecord, read_at: Instant) {
-        match self.parse(record) {
-            Ok(IamRecord::Close(closure)) => self.apply_closure(closure, record.timestamp, read_at),
+        match parse_iam_record(record.value.as_deref()) {
+            Ok(IamRecord::Close {
+                closure,
+                event_type,
+            }) => self.apply_closure(closure, &event_type, record, read_at),
             Ok(IamRecord::Ignored) => self.metrics.iam_event(IamOutcome::Ignored),
             Err(reason) => self.reject(record.offset, reason),
         }
         self.move_to(after(record.offset));
     }
 
-    /// The record's value, checked against the bound of the settings first.
-    fn parse(&self, record: &TopicRecord) -> Result<IamRecord, IamRejectReason> {
-        let value = record.value.as_deref();
-        if value.is_some_and(|value| value.len() > self.settings.max_value_bytes) {
-            return Err(IamRejectReason::TooLarge);
-        }
-        parse_iam_record(value)
-    }
-
     /// Ends the streams of a closure whose effective time is `E' = max(E, timestamp)`, clamped to
-    /// the horizon of the window like the hub clamps the mark it keeps (D5, D10).
-    fn apply_closure(&mut self, closure: Closure, timestamp: SystemTime, read_at: Instant) {
+    /// the horizon of the window like the hub clamps the mark it keeps (D5, D10), and writes the
+    /// entry `iam event applied` (FR-17).
+    fn apply_closure(
+        &self,
+        closure: Closure,
+        event_type: &EventType,
+        record: &TopicRecord,
+        read_at: Instant,
+    ) {
         let horizon = self.settings.window().effective_horizon(self.clock.now());
         let closure = Closure::new(
             closure.target,
-            closure.effective.max(timestamp).min(horizon),
+            closure.effective.max(record.timestamp).min(horizon),
             closure.policy_version,
         );
-        self.close(&closure, closure_reason(&closure.target), read_at);
+        let ended = self.close(&closure, closure_reason(&closure.target), read_at);
         self.metrics.iam_event(IamOutcome::Applied);
+        log_event_applied(event_type, record.offset, ended);
     }
 
     /// Calls the closer from this task, like `publish`: the closures stay in order and the
     /// observed duration holds no scheduling of a blocking pool.
-    fn close(&mut self, closure: &Closure, reason: IamClosureReason, read_at: Instant) {
+    /// Returns the number of streams the closure ended; the count is kept in the shared part at
+    /// once, so a panic of a later record does not lose it.
+    fn close(&self, closure: &Closure, reason: IamClosureReason, read_at: Instant) -> usize {
         let ended = self.closer.close_streams(closure, self.settings.window());
         self.metrics.iam_close_duration(read_at.elapsed());
         self.metrics.iam_streams_closed(reason, ended);
-        let ended = u64::try_from(ended).unwrap_or(u64::MAX);
-        self.state.closed_streams = self.state.closed_streams.saturating_add(ended);
+        self.shared.add_closed(ended);
+        ended
     }
 
-    fn reject(&mut self, offset: Offset, reason: IamRejectReason) {
-        self.state.rejected = self.state.rejected.saturating_add(1);
+    fn reject(&self, offset: Offset, reason: IamRejectReason) {
+        self.shared.add_rejected();
         self.metrics.iam_event(IamOutcome::Rejected);
         log_record_rejected(offset, reason);
     }
@@ -286,7 +290,7 @@ impl TailIamEvents {
         let read_at = Instant::now();
         log_lost_to_retention(self.position, earliest);
         let closure = Closure::new(ClosureTarget::All, self.clock.now(), None);
-        self.close(&closure, IamClosureReason::Gap, read_at);
+        let _ended = self.close(&closure, IamClosureReason::Gap, read_at);
         self.move_to(earliest);
         self.tail.seek(earliest).await?;
         Ok(())
@@ -349,22 +353,32 @@ impl TailIamEvents {
     }
 
     /// Publishes the state of the round and logs the change of health; a failed round leaves the
-    /// reader to be sought again.
+    /// reader to be sought again. A topic with more than one partition is `Down` with its reason
+    /// although the round succeeded and partition 0 is still read: records of the other
+    /// partitions are never applied, which the probe and the alert must show (D9).
     fn finish(&mut self, result: Result<(), RoundError>) -> Result<(), RoundFailed> {
         match &result {
-            Ok(()) => {
-                self.state.state = IamState::Running;
-                self.state.reason = self
-                    .partitions
-                    .map(|count| IamReason::Fault(TopicFault::Partitions(count)));
-            }
+            Ok(()) => match self.partitions {
+                None => {
+                    self.state.state = IamState::Running;
+                    self.state.reason = None;
+                }
+                Some(count) => {
+                    self.state.state = IamState::Down;
+                    self.state.reason = Some(IamReason::Fault(TopicFault::Partitions(count)));
+                }
+            },
             Err(error) => {
                 self.reader = Reader::Adrift;
                 self.state.state = IamState::Down;
                 self.state.reason = Some(reason_of(error));
             }
         }
-        self.metrics.iam_tail_up(result.is_ok());
+        self.metrics
+            .iam_tail_up(result.is_ok() && self.partitions.is_none());
+        let counts = self.shared.counts();
+        self.state.rejected = counts.rejected;
+        self.state.closed_streams = counts.closed_streams;
         self.shared.publish(self.state.clone());
         self.note_health(&result);
         result.map_err(|_error| RoundFailed)
@@ -438,6 +452,15 @@ const fn closure_reason(target: &ClosureTarget) -> IamClosureReason {
 /// The position after the record at `offset`.
 const fn after(offset: Offset) -> Cursor {
     Cursor::new(offset.value()).advanced_by(1)
+}
+
+fn log_event_applied(event_type: &EventType, offset: Offset, closed: usize) {
+    tracing::info!(
+        r#type = %event_type,
+        offset = offset.value(),
+        closed,
+        "iam event applied"
+    );
 }
 
 fn log_record_rejected(offset: Offset, reason: IamRejectReason) {

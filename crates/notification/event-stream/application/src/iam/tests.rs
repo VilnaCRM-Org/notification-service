@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use event_stream_domain::{Closure, ClosureTarget, PolicyVersion, PrincipalText};
+use event_stream_domain::{Closure, ClosureTarget, EventType, PolicyVersion, PrincipalText};
 use proptest::prelude::*;
 use rstest::rstest;
 
@@ -44,12 +44,27 @@ fn version(value: i64) -> PolicyVersion {
     PolicyVersion::from_i64(value).unwrap()
 }
 
+/// A closing record of the type that maps to `target`: a session revocation, a user cutoff or a
+/// global cutoff.
 fn closing(target: ClosureTarget, effective: SystemTime, policy_version: i64) -> IamRecord {
-    IamRecord::Close(Closure::new(
-        target,
-        effective,
-        Some(version(policy_version)),
-    ))
+    let event_type = match target {
+        ClosureTarget::Session(_) => "iam.session.revoked",
+        ClosureTarget::User(_) => "iam.user_tokens.cut_off",
+        ClosureTarget::All => "iam.global_tokens.cut_off",
+    };
+    closing_as(event_type, target, effective, policy_version)
+}
+
+fn closing_as(
+    event_type: &str,
+    target: ClosureTarget,
+    effective: SystemTime,
+    policy_version: i64,
+) -> IamRecord {
+    IamRecord::Close {
+        closure: Closure::new(target, effective, Some(version(policy_version))),
+        event_type: EventType::new(event_type.to_owned()).unwrap(),
+    }
 }
 
 #[test]
@@ -295,7 +310,12 @@ fn a_role_change_of_a_user_closes_the_streams_of_that_user_at_occurred_at(
 
     assert_eq!(
         parse(&envelope(event_type, AT, data)),
-        Ok(closing(ClosureTarget::User(text("u-1")), at(), 5))
+        Ok(closing_as(
+            event_type,
+            ClosureTarget::User(text("u-1")),
+            at(),
+            5
+        ))
     );
 }
 
@@ -426,7 +446,8 @@ fn a_policy_version_that_is_not_a_non_negative_integer_is_invalid_data(#[case] n
 fn the_largest_cutoff_microseconds_are_a_time_and_not_an_overflow() {
     let data = r#"{"userId":"u","tokensValidAfter":9223372036854775807,"policyVersion":1}"#;
 
-    let Ok(IamRecord::Close(closure)) = parse(&envelope("iam.user_tokens.cut_off", AT, data))
+    let Ok(IamRecord::Close { closure, .. }) =
+        parse(&envelope("iam.user_tokens.cut_off", AT, data))
     else {
         panic!("the cutoff must close");
     };
@@ -477,7 +498,7 @@ fn every_closure_carries_the_policy_version_of_the_record() {
             r#"{"subject":{"kind":"user","id":"u"},"policyVersion":11}"#,
         ),
     ] {
-        let Ok(IamRecord::Close(closure)) = parse(&envelope(event_type, AT, data)) else {
+        let Ok(IamRecord::Close { closure, .. }) = parse(&envelope(event_type, AT, data)) else {
             panic!("{event_type} must close");
         };
 
@@ -507,7 +528,8 @@ proptest! {
     fn an_arbitrary_value_never_closes_without_a_valid_mapped_type(
         bytes in proptest::collection::vec(any::<u8>(), 0..64),
     ) {
-        prop_assert!(!matches!(parse_iam_record(Some(&bytes)), Ok(IamRecord::Close(_))));
+        let closes = matches!(parse_iam_record(Some(&bytes)), Ok(IamRecord::Close { .. }));
+        prop_assert!(!closes);
     }
 }
 
@@ -592,14 +614,24 @@ mod gateway_samples {
         );
         assert_eq!(
             parse(&rec("iam.user_role.revoked", &d)),
-            Ok(closing(ClosureTarget::User(text(USER)), occ(), 44))
+            Ok(closing_as(
+                "iam.user_role.revoked",
+                ClosureTarget::User(text(USER)),
+                occ(),
+                44
+            ))
         );
         let d = format!(
             r#"{{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":2,"actor":"user:{USER}","policyVersion":45,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{{"kind":"user","id":"{USER}"}},"expiresAt":1796700000000000}}"#
         );
         assert_eq!(
             parse(&rec("iam.user_role.updated", &d)),
-            Ok(closing(ClosureTarget::User(text(USER)), occ(), 45))
+            Ok(closing_as(
+                "iam.user_role.updated",
+                ClosureTarget::User(text(USER)),
+                occ(),
+                45
+            ))
         );
         let d = r#"{"aggregateId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","entityVersion":2,"actor":"system:iam","policyVersion":45,"userRoleId":"0190f2a8-7b3c-7d4e-8f00-0000000000bb","subject":{"kind":"service","id":"billing"},"roleId":"0190f2a8-7b3c-7d4e-8f00-0000000000cc","roleName":"readers","scope":"global","cause":"role_deleted"}"#;
         assert_eq!(
