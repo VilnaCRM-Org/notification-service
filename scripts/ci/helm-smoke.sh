@@ -3,14 +3,17 @@
 #
 # Usage: scripts/ci/helm-smoke.sh
 #
-# Installs the Strimzi operator, the single-node cluster, the topic (one partition) and the user of deploy/strimzi
+# Installs the Strimzi operator, the single-node cluster, the topic (one partition), the IAM topic iam.events.v1 (one
+# partition, applied from the same manifest with the names replaced) and the user of deploy/strimzi
 # in the namespace notification-smoke, then the chart with deploy/helm/notification-service/ci/smoke-values.yaml,
 # and checks that
 #   1. the Deployment becomes Ready against the single-partition topic (the readiness probe is /api/health);
 #   2. /ping and /api/health answer with a success status (through the proxy of the API server), and the status
 #      route reports a node that reads the broker;
 #   3. a pod that carries the label of the API gateway reaches the service and a pod without it does not;
-#   4. a rolling restart completes and every old pod exits with status 0.
+#   4. a rolling restart completes and every old pod exits with status 0;
+#   5. the status route reports iamEvents.state running (the IAM tail reads the IAM topic through the literal ACL of the
+#      user, and the empty topic keeps the readiness at 204).
 # Needs kubectl, helm and jq on PATH, a disposable cluster as the current context and the image
 # notification-service:smoke on its nodes (`kind load docker-image notification-service:smoke`). It changes the
 # cluster and removes nothing: run it on a cluster that is thrown away afterwards.
