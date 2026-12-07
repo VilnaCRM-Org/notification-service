@@ -436,7 +436,7 @@ impl StateAtEntry {
             seen: Arc::default(),
             logs: LogRecorder::default(),
         };
-        let guard = tracing::subscriber::set_default(recorder.clone());
+        let guard = test_support::log::install_subscriber(recorder.clone());
         (recorder, guard)
     }
 

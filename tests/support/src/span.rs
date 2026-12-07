@@ -69,7 +69,7 @@ impl SpanRecorder {
     #[must_use]
     pub fn install() -> (Self, DefaultGuard) {
         let recorder = Self::default();
-        let guard = tracing::subscriber::set_default(recorder.clone());
+        let guard = crate::log::install_subscriber(recorder.clone());
         (recorder, guard)
     }
 

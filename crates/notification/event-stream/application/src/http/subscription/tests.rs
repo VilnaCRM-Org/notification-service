@@ -233,7 +233,7 @@ struct FieldKinds(Arc<Mutex<Vec<Fields>>>);
 impl FieldKinds {
     fn install() -> (Self, tracing::subscriber::DefaultGuard) {
         let kinds = Self::default();
-        let guard = tracing::subscriber::set_default(kinds.clone());
+        let guard = test_support::log::install_subscriber(kinds.clone());
         (kinds, guard)
     }
 
