@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use event_stream_application::IamSettings;
 use rstest::rstest;
@@ -30,10 +31,16 @@ fn some(value: &str) -> Option<String> {
 struct TempFile(PathBuf);
 
 impl TempFile {
-    /// The file `name` of this process holding `contents`.
+    /// The file `name` of this process holding `contents`. Every call gets a path of its own: the
+    /// cases of one test and the tests of one process run on threads of the same process, so a
+    /// name that is unique per process alone would be shared.
     fn with(name: &str, contents: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("service-config-{}-{name}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "service-config-{}-{number}-{name}",
+            std::process::id()
+        ));
         std::fs::write(&path, contents).unwrap();
         Self(path)
     }
