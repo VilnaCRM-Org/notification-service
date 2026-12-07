@@ -11,6 +11,9 @@ mod compose_iam;
 #[cfg(test)]
 mod compose_kafka;
 #[cfg(test)]
+#[path = "compose_kafka/tests.rs"]
+mod compose_kafka_tests;
+#[cfg(test)]
 mod compose_service;
 #[cfg(test)]
 mod contract;
