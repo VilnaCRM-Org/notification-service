@@ -15,6 +15,7 @@ pub mod error;
 pub mod graphql;
 pub mod http;
 pub mod iam;
+pub mod iam_tail;
 pub mod query;
 pub mod settings;
 pub mod status;
@@ -30,6 +31,10 @@ pub use http::frame::Frame;
 pub use http::hub::{Delivery, Hub, HubError, HubSettings, StreamCloser, Subscriber};
 pub use http::subscription::{NoReplayPermit, ReplaySettings, Subscriptions};
 pub use iam::{IamRecord, IamRejectReason, MAX_IAM_RECORD_BYTES, parse_iam_record};
+pub use iam_tail::{
+    IamPorts, IamReason, IamSettings, IamShared, IamState, IamTailState, MakeTail, TailIamEvents,
+    supervise_iam,
+};
 pub use query::EventTypeView;
 pub use query::list_event_types::{ListEventTypes, ListEventTypesHandler};
 pub use settings::{InvalidSetting, StoreWait};
