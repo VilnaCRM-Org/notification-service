@@ -67,7 +67,7 @@ fail() {
 case "${component}" in
   service)
     commit="$("${git_cmd}" -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || echo local)"
-    if [[ -n "$("${git_cmd}" -C "${root}" status --porcelain 2>/dev/null)" ]]; then
+    if [[ -n "$("${git_cmd}" -C "${root}" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
       commit="${commit}-dirty"
     fi
     image="notification-org-e2e:${commit}"

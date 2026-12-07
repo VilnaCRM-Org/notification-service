@@ -55,7 +55,7 @@ validate-alerts: ## Check the alert rules of deploy/observability with promtool:
 .PHONY: e2e-org e2e-org-down e2e-org-check
 
 # Not gates of make ci: the list of gates is in the protected make/gates.mk. Each target is a one-line wrapper of
-# scripts/e2e-org.sh, which holds the logic (docs/org-e2e.md).
+# scripts/e2e-org.sh, which holds the logic and names its variables in its header.
 e2e-org: ## Run the org-wide end-to-end suite against the real gateway, IAM, service, Kafka and Valkey Cluster (needs Docker)
 	$(REQUIRE_DOCKER)
 	scripts/e2e-org.sh run

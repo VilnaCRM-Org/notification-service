@@ -30,7 +30,7 @@
 #           input and nothing else.
 #
 # Environment: ORG_E2E_BASE (the directory of the runs, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
-# ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (set by `up`), HOST_UID and HOST_GID (the
+# ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (named by `up` from the build script; an image that the caller names wins and is only checked under ORG_E2E_PREBUILT=1), HOST_UID and HOST_GID (the
 # user of the containers that write the run directory; default: the caller's ids), ORG_E2E_WAIT (seconds to wait
 # for the project, default 360), ORG_E2E_POLL (seconds between two looks, default 2), DOCKER, GIT and CARGO (the
 # commands).
@@ -104,8 +104,13 @@ new_run_dir() {
 
 # prune_runs: keeps the last three run directories; a failed removal is a warning (a container may own a file).
 prune_runs() {
-  local names old
-  mapfile -t names < <(find "${base}/run" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  local names=() name old path
+  # Plain glob and loop: the bash of macOS is 3.2 and its find is BSD.
+  for path in "${base}"/run/*/; do
+    [[ -d "${path}" ]] || continue
+    name="${path%/}"
+    names+=("${name##*/}")
+  done
   ((${#names[@]} > keep_runs)) || return 0
   for old in "${names[@]:0:${#names[@]}-keep_runs}"; do
     rm -rf "${base}/run/${old}" 2>/dev/null || echo "e2e-org: warning: could not remove ${base}/run/${old}" >&2
@@ -132,17 +137,34 @@ load_run_dir() {
   export ORG_E2E_RUN_DIR ORG_E2E_KAFKA_PASSWORD
 }
 
+# image_of <component> <variable>: an image that the caller names in <variable> wins (it is only checked under
+# ORG_E2E_PREBUILT=1); otherwise the build script names it, and builds it unless the images are prebuilt.
+image_of() {
+  local name
+  if [[ -n "${!2:-}" ]]; then
+    if [[ "${ORG_E2E_PREBUILT:-}" == "1" ]]; then
+      "${docker_cmd}" image inspect "${!2}" >/dev/null 2>&1 || fail harness "the image ${!2} is not loaded (ORG_E2E_PREBUILT=1)"
+    fi
+    return 0
+  fi
+  name="$(bash "${root}/scripts/e2e-org-build.sh" "$1")"
+  printf -v "$2" '%s' "${name}"
+}
+
 up() {
   export_user
   check_port ORG_E2E_RECORDER_PORT
   check_port ORG_E2E_KAFKA_PORT
   check_port ORG_E2E_SERVICE_PORT
+  check_port ORG_E2E_GATEWAY_PORT
+  check_port ORG_E2E_GATEWAY_INTERNAL_PORT
+  check_port ORG_E2E_IAM_PORT
   mkdir -p "${base}/run"
   new_run_dir
   bash "${root}/scripts/e2e-org-credentials.sh" init
   ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
-  ORG_E2E_SERVICE_IMAGE="$(bash "${root}/scripts/e2e-org-build.sh" service)"
-  ORG_E2E_GATEWAY_IMAGE="$(bash "${root}/scripts/e2e-org-build.sh" gateway)"
+  image_of service ORG_E2E_SERVICE_IMAGE
+  image_of gateway ORG_E2E_GATEWAY_IMAGE
   export ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
   # Not `up --wait`: Compose fails it when a one-shot job (kafka-init) exits while it waits (measured).
   if ! compose up --detach; then
@@ -156,6 +178,14 @@ up() {
   print_pins
 }
 
+# is_job <service>: the one-shot jobs of the project, the only services that may be ready by having exited 0.
+is_job() {
+  case "$1" in
+    kafka-tls-setup | kafka-init | iam-migrate | iam-endpoints) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # poll_services: sets `unready` (what the first service that is not ready is doing) and `failed` (a job failed or a
 # container died: waiting cannot help). Succeeds when the project has containers and every one is ready: running
 # without a health check or healthy, or a one-shot job that exited 0.
@@ -167,7 +197,7 @@ poll_services() {
   while IFS='|' read -r service state health code; do
     [[ -n "${service}" ]] || continue
     seen=1
-    if [[ "${state}" == exited && "${code}" == 0 ]] || [[ "${state}" == running && ( -z "${health}" || "${health}" == healthy ) ]]; then
+    if [[ "${state}" == exited && "${code}" == 0 ]] && is_job "${service}" || [[ "${state}" == running && ( -z "${health}" || "${health}" == healthy ) ]]; then
       continue
     fi
     if [[ "${state}" == exited || "${state}" == dead ]]; then
@@ -234,7 +264,8 @@ collect_logs() {
 run() {
   local status=0
   trap 'finish_run $?' EXIT
-  up || exit $?
+  # Plain call: a function on the left of `||` runs without errexit, so a failed step would not stop it.
+  up
   "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org || status=$?
   exit "${status}"
 }
@@ -302,7 +333,7 @@ scope() {
   fi
   while IFS= read -r path; do
     case "${path}" in
-      tests/e2e/* | scripts/e2e-org*.sh | .github/workflows/org-e2e.yml | make/service.mk | event-types.yaml | Cargo.lock | crates/* | docs/org-e2e.md)
+      tests/e2e/* | producer-kit/* | .github/openapi-spec/* | .github/graphql-spec/* | docker-compose.yml | Makefile | scripts/kafka-tls-setup.sh | scripts/valkey-cluster-node.sh | xtask/* | scripts/e2e-org*.sh | .github/workflows/org-e2e.yml | make/service.mk | event-types.yaml | Cargo.lock | crates/* | docs/org-e2e.md)
         echo "relevant=true"
         return 0
         ;;
@@ -313,7 +344,13 @@ scope() {
 
 # redact: standard input with every JWT-shaped token and the SCRAM password replaced.
 redact() {
-  awk -v secret="${ORG_E2E_KAFKA_PASSWORD:-}" '
+  local secret="${ORG_E2E_KAFKA_PASSWORD:-}" run_dir="${ORG_E2E_RUN_DIR:-}"
+  # The run's own password file when there is one; never load_run_dir's placeholder.
+  if [[ -z "${secret}" ]]; then
+    [[ -z "${run_dir}" && -f "${base}/current" ]] && run_dir="$(<"${base}/current")"
+    [[ -n "${run_dir}" && -f "${run_dir}/kafka-password" ]] && secret="$(<"${run_dir}/kafka-password")"
+  fi
+  awk -v secret="${secret}" '
     {
       line = $0
       while (match(line, /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/)) {
