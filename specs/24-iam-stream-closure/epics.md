@@ -323,6 +323,8 @@ As a maintainer, I want evidence that the second tail costs delivery nothing, so
 
 **Tests:** the smoke run itself.
 
+**Result (wave 7):** `make smoke-load-tests` passed (exit 0) on the production image of this branch with the stack's own settings: `IAM_EVENTS_ENABLED=true` (the default) and the topic `iam.events.v1` created by the broker of `docker-compose.yml`. The three scenarios `health`, `history` and `subscriptions` kept their thresholds: `health` `checks` 100.00 % (above 0.99) and `http_req_duration` p(99) 4.68 ms (below 50 ms); `history` `thresholds crossed: none`, 3 489 checks passed, 0 failed; `subscriptions` `checks` 100.00 % (700 of 700), `event_delivery_latency` p(99) 18.84 ms and `http_req_duration` p(99) 17.71 ms (both below 50 ms); the reports are `tests/Load/results/smoke-health.html`, `smoke-history.html` and `smoke-subscriptions.html` (git-ignored). No budget or threshold file changed. **Deviations (sandbox only, nothing committed):** the image build of `make smoke-load-tests` fails in this sandbox because the build container does not trust the proxy CA, so the image was built from a copy of the `Dockerfile` outside the repository that adds the CA bundle (`--build-context`) and passed with `BUILD_IMAGE=0 APP_IMAGE=...`; and the sandbox's hard limit of 20 000 open files refuses the 1 048 576 of `ulimits.nofile`, so the run used a temporary edit of `docker-compose.yml` to 20 000 that was reverted (`git checkout`) after the run. The status of the IAM tail on the run was not read (the smoke scenarios do not read it); the e2e scenarios and `scripts/ci/helm-smoke.sh` assert it.
+
 **Depends on:** 4.2
 
 ## Epic 6: Verification
