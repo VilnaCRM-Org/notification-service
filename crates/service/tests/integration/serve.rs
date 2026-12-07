@@ -37,6 +37,18 @@ fn dead_server(scratch: &Scratch, extra: &[(&str, &str)]) -> Server {
     server
 }
 
+/// How many entries have `message`.
+fn count(messages: &[&str], message: &str) -> usize {
+    messages.iter().filter(|found| **found == message).count()
+}
+
+/// The one entry with `message`.
+fn line_of<'a>(lines: &'a [Value], message: &str) -> &'a Value {
+    let found = messages_of(lines, message);
+    assert_eq!(found.len(), 1, "{message}: {lines:?}");
+    found[0]
+}
+
 /// Whether the entry belongs to a request that waited for readiness.
 fn waits_for_readiness(line: &Value) -> bool {
     line["span"]["request_id"] == READINESS
@@ -205,26 +217,43 @@ fn an_idle_service_with_the_broker_down_stops_on_sigterm_within_two_seconds() {
         "{:?}",
         started.elapsed()
     );
+    // The event tail and the IAM tail are two tasks, so the order of their entries is not fixed;
+    // each writes its fault once (the IAM tail on the change of its health, never a panic entry).
+    let messages = finished.messages();
+    assert_eq!(count(&messages, "listening"), 1, "{messages:?}");
     assert_eq!(
-        finished.messages(),
-        [
-            "listening",
-            "event topic unreachable",
-            "shutdown signal received",
-            "stopped"
-        ]
+        count(&messages, "event topic unreachable"),
+        1,
+        "{messages:?}"
     );
-    assert_eq!(finished.lines[1]["level"], "WARN");
+    assert_eq!(count(&messages, "IAM tail failed"), 1, "{messages:?}");
+    assert_eq!(
+        count(&messages, "shutdown signal received"),
+        1,
+        "{messages:?}"
+    );
+    assert_eq!(messages.len(), 5, "{messages:?}");
+    assert_eq!(messages.last(), Some(&"stopped"));
+    let unreachable = line_of(&finished.lines, "event topic unreachable");
+    assert_eq!(unreachable["level"], "WARN");
     assert!(
-        finished.lines[1]["error"]
+        unreachable["error"]
             .as_str()
             .is_some_and(|error| error.starts_with("the topic is unavailable")),
-        "{}",
-        finished.lines[1]
+        "{unreachable}"
     );
-    assert_eq!(finished.lines[2]["signal"], "SIGTERM");
-    assert_eq!(finished.lines[2]["level"], "INFO");
-    assert_eq!(finished.lines[3]["level"], "INFO");
+    let iam = line_of(&finished.lines, "IAM tail failed");
+    assert_eq!(iam["level"], "WARN");
+    assert!(
+        iam["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("the topic is unavailable")),
+        "{iam}"
+    );
+    let signal = line_of(&finished.lines, "shutdown signal received");
+    assert_eq!(signal["signal"], "SIGTERM");
+    assert_eq!(signal["level"], "INFO");
+    assert_eq!(line_of(&finished.lines, "stopped")["level"], "INFO");
     assert!(
         finished.lines.iter().all(|line| !line["target"]
             .as_str()
@@ -245,10 +274,11 @@ fn sigint_stops_the_service_like_sigterm() {
     let finished = server.finish();
 
     assert_eq!(finished.code, Some(0));
-    assert_eq!(finished.lines[2]["signal"], "SIGINT");
-    assert_eq!(finished.lines[3]["message"], "stopped");
-    assert_eq!(finished.lines[2]["level"], "INFO");
-    assert_eq!(finished.lines[3]["level"], "INFO");
+    let signal = line_of(&finished.lines, "shutdown signal received");
+    assert_eq!(signal["signal"], "SIGINT");
+    assert_eq!(signal["level"], "INFO");
+    assert_eq!(line_of(&finished.lines, "stopped")["level"], "INFO");
+    assert_eq!(finished.lines.last().unwrap()["message"], "stopped");
 }
 
 #[test]

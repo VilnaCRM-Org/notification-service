@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use event_stream_application::IamSettings;
 use event_stream_application::tail::TailEvents;
 use event_stream_application::{
     EventPublisher, Hub, HubError, HubSettings, TailPorts, TailSettings, TailState, Window,
@@ -25,8 +26,9 @@ use super::{
     after_round,
 };
 use crate::cli::{KafkaArgs, ServeArgs};
-use crate::config::Config;
+use crate::config::{Config, IamEventsConfig};
 use crate::history::{HistoryAdapters, HistoryBackground, HistoryHealth, SourceFactory, wire};
+use crate::iam::{IamAdapters, IamInputs, TailSource};
 
 /// `KAFKA_RETRY_DELAY` of the tests.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -587,6 +589,116 @@ async fn a_stuck_history_task_is_aborted_when_its_wait_ends() {
     settle().await;
 
     assert_eq!(Arc::strong_count(&stuck), 1, "the stuck task was dropped");
+}
+
+/// A probe whose calls never answer, as a broker that holds a metadata request open.
+#[derive(Debug)]
+struct SilentProbe;
+
+#[async_trait]
+impl TopicProbe for SilentProbe {
+    async fn partition_count(&self) -> Result<Option<u32>, TopicError> {
+        std::future::pending().await
+    }
+
+    async fn watermarks(&self) -> Result<Watermarks, TopicError> {
+        std::future::pending().await
+    }
+
+    async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        std::future::pending().await
+    }
+}
+
+/// A probe that answers, with a reader whose fetch never returns: a long poll in flight.
+#[derive(Debug)]
+struct LongPollProbe;
+
+#[async_trait]
+impl TopicProbe for LongPollProbe {
+    async fn partition_count(&self) -> Result<Option<u32>, TopicError> {
+        Ok(Some(1))
+    }
+
+    async fn watermarks(&self) -> Result<Watermarks, TopicError> {
+        Ok(marks(0, 0))
+    }
+
+    async fn offset_at(&self, _time: SystemTime) -> Result<Option<Cursor>, TopicError> {
+        Ok(None)
+    }
+}
+
+#[derive(Debug)]
+struct LongPollTail;
+
+#[async_trait]
+impl TopicTail for LongPollTail {
+    async fn seek(&mut self, _position: Cursor) -> Result<(), TopicError> {
+        Ok(())
+    }
+
+    async fn fetch(&mut self) -> Result<Batch, TopicError> {
+        std::future::pending().await
+    }
+}
+
+#[derive(Debug)]
+struct LongPollSource;
+
+impl TailSource for LongPollSource {
+    fn new_tail(&self) -> Box<dyn TopicTail> {
+        Box::new(LongPollTail)
+    }
+}
+
+/// The IAM background on `probe` and a reader that long-polls.
+fn stuck_iam(probe: Arc<dyn TopicProbe>, hub: &Arc<Hub>) -> crate::iam::IamBackground {
+    let iam = crate::iam::wire(
+        &IamEventsConfig {
+            enabled: true,
+            topic: "iam.events.v1".to_owned(),
+            settings: IamSettings {
+                lookback: Duration::from_mins(15),
+                grace: Duration::from_secs(30),
+            },
+            required: false,
+        },
+        IamInputs {
+            adapters: IamAdapters {
+                probe,
+                tails: Arc::new(LongPollSource),
+            },
+            hub: Arc::clone(hub),
+            metrics: Arc::new(test_support::metrics::RecordingIamMetrics::new()),
+            clock: Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+            retry_delay: RETRY_DELAY,
+            stale_after: Duration::from_secs(10),
+        },
+    );
+    iam.background.unwrap()
+}
+
+#[rstest::rstest]
+#[case::metadata_call_that_does_not_answer(true)]
+#[case::long_poll_in_flight(false)]
+#[tokio::test(start_paused = true)]
+async fn an_iam_tail_stuck_in_a_broker_call_never_delays_the_shutdown(#[case] silent: bool) {
+    let fakes = Fakes::new();
+    let mut node = node(fakes.ports());
+    let probe: Arc<dyn TopicProbe> = if silent {
+        Arc::new(SilentProbe)
+    } else {
+        Arc::new(LongPollProbe)
+    };
+    node.background.iam = Some(stuck_iam(probe, &node.hub));
+
+    let running = node.background.spawn();
+    settle().await;
+    let took = timed_shutdown(running).await;
+
+    assert!(node.hub.is_closed());
+    assert_eq!(took, Duration::ZERO, "the IAM task is cut at once");
 }
 
 #[tokio::test(start_paused = true)]
