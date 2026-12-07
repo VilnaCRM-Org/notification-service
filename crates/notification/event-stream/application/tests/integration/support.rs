@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
-use test_support::clock::FixedClock;
 
 use axum::extract::DefaultBodyLimit;
 use event_stream_application::StoreWait;
@@ -20,6 +19,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use test_support::bus::FakeQueryBus;
 use test_support::catch_up::FakeOwnerNotifications;
 use test_support::catch_up::metrics::RecordingCatchUpMetrics;
+use test_support::clock::FixedClock;
 use test_support::fixture::{scoped_event, stored_event};
 use test_support::static_topic::StaticTopic;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

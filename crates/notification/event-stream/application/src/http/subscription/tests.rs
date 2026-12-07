@@ -4,7 +4,6 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
-use test_support::clock::FixedClock;
 
 use async_trait::async_trait;
 use event_stream_domain::{
@@ -13,6 +12,7 @@ use event_stream_domain::{
     Transport,
 };
 use rstest::rstest;
+use test_support::clock::FixedClock;
 use test_support::fixture::scope;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::metrics::MetricCall;

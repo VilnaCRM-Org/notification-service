@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 /// How far after its apply time the effective time `E'` of a closure is believed.
 ///
-/// IAM's `FUTURE_TOLERANCE` (300 s), the clamp of an `occurredAt` ahead of its clock, plus the largest
-/// `JWT_CLOCK_SKEW` (60 s). A later `E'` is a clock error upstream.
+/// IAM's `FUTURE_TOLERANCE` (300 s), the clamp of an `occurredAt` ahead of its clock, plus the
+/// largest `JWT_CLOCK_SKEW` (60 s). A later `E'` is a clock error upstream.
 pub const MAX_EFFECTIVE_AHEAD: Duration = Duration::from_secs(360);
 
 /// `IAM_CLOSE_GRACE` and `IAM_EVENTS_LOOKBACK`.
