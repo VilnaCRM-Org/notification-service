@@ -165,6 +165,9 @@ impl AppWorld {
         let topic = self.iam.topic.clone().expect("the node has an IAM topic");
         assert!(self.iam.broker.is_none(), "the IAM topic already exists");
         self.iam.broker = Some(Broker::create(&topic).await);
+        // The 2 s of the next commit are counted from a tail that already reads the topic: the
+        // rounds that failed while the topic was missing sleep `KAFKA_RETRY_DELAY` each.
+        self.wait_for_iam_state("running", None).await;
     }
 
     /// Opens the stream `name` of `principal` on `transport`; the user is the scope of the stream,
@@ -256,13 +259,17 @@ impl AppWorld {
     /// Commits one IAM record of `event_type` with `data` in a transaction, as the relay of IAM
     /// does. The record carries the `occurredAt` and the Kafka timestamp of `at`, which is now
     /// when `None`; the acknowledgement of the commit is the instant that the 2 s are counted from.
+    /// The record key and the `aggregateId` member of `data` are `key`, the aggregate id that the
+    /// relay of IAM uses as the record key.
     pub(crate) async fn commit_iam_record(
         &mut self,
         event_type: &str,
-        data: Value,
+        key: &str,
+        mut data: Value,
         at: Option<Timestamp>,
     ) {
         let at = at.unwrap_or_else(Timestamp::now);
+        data["aggregateId"] = json!(key);
         self.iam.sequence = self.iam.sequence.saturating_add(1);
         let number = self.iam.sequence;
         let value = json!({
@@ -284,15 +291,16 @@ impl AppWorld {
         .expect("a transactional producer");
         producer.begin().expect("a transaction begins");
         let record = Record::new(topic.as_str(), value.into_bytes())
+            .key(key.as_bytes().to_vec())
             .partition(0)
             .timestamp(at.as_millisecond());
         let delivered = bounded(producer.send(record))
             .await
             .expect("the broker takes the record");
         bounded(producer.commit()).await.expect("the commit");
+        self.iam.committed = Some(Instant::now());
         bounded(producer.close()).await.expect("close the producer");
         drop(producer);
-        self.iam.committed = Some(Instant::now());
         self.iam.offset = Some(u64::try_from(delivered.offset).expect("an offset"));
     }
 
@@ -315,7 +323,7 @@ impl AppWorld {
                 .checked_sub(SignedDuration::from_secs(seconds))
                 .expect("an instant in range")
         });
-        self.commit_iam_record("iam.session.revoked", data, at)
+        self.commit_iam_record("iam.session.revoked", session, data, at)
             .await;
     }
 
@@ -324,7 +332,7 @@ impl AppWorld {
         let user = self.history_user(user);
         let at = Timestamp::now();
         let data = json!({ "userId": user, "tokensValidAfter": Self::micros(at), "policyVersion": version });
-        self.commit_iam_record("iam.user_tokens.cut_off", data, Some(at))
+        self.commit_iam_record("iam.user_tokens.cut_off", &user, data, Some(at))
             .await;
     }
 
@@ -332,7 +340,7 @@ impl AppWorld {
     pub(crate) async fn commit_global_cut_off(&mut self, version: i64) {
         let at = Timestamp::now();
         let data = json!({ "tokensValidAfter": Self::micros(at), "policyVersion": version });
-        self.commit_iam_record("iam.global_tokens.cut_off", data, Some(at))
+        self.commit_iam_record("iam.global_tokens.cut_off", "global", data, Some(at))
             .await;
     }
 

@@ -112,8 +112,11 @@ Feature: Streams of revoked sessions and users are closed
 
   # The grace is 120 s, so that the case does not depend on the default of 30 s or on the start-up time
   # of a slow runner. Only the streams that are registered when a record is applied are reached, which
-  # is why the stream opens before the topic exists. The record is found by the first lookup, made for
-  # the boot instant B, and t0 <= B because the step takes it before the node starts.
+  # is why the stream opens before the topic exists. The scenario proves the time rule for a record
+  # dated before the boot (t0 <= B because the step takes t0 before the node starts) and within the
+  # grace of the stream; that the lookup is made for the boot instant B is proven by the test
+  # `the_boot_instant_is_read_once_from_the_clock_of_the_adapters_in_application`. The step waits for
+  # the tail to run before it commits, so the 2 s start from a tail that reads.
 
   Scenario: A record from before the boot, within the grace of the stream, ends a stream without a policy version (D6, FR-2)
     Given the environment variable "IAM_CLOSE_GRACE" is set to "120s"
