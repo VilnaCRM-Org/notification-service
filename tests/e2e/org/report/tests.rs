@@ -1,0 +1,629 @@
+//! Tests of the report (story 3.3b): the build, the redaction, the JSON schema of D15, the markdown, the exit status,
+//! the selection check and the step summary.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::pending::{Found, Register, not_started, runs};
+use crate::report::guard::{Guard, State};
+use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
+use crate::report::render::{json, markdown, status_text, write};
+use crate::report::{
+    Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status, build, check_of,
+    failure_of, log_service, selection_check, split_component, tail, waiting_on,
+};
+
+const PASSWORD: &str = "s3cr3t-scram-password-of-the-run";
+const USER: &str = "0194f0aa-1b2c-7d3e-8f40-5a6b7c8d9e0f";
+
+fn token() -> String {
+    format!(
+        "{}.{}.{}",
+        "eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJvcmctYWRtaW4ifQ", "c2lnbmF0dXJl"
+    )
+}
+
+fn found(file: &str, line: usize, name: &str, tags: &[&str]) -> Found {
+    Found {
+        file: file.to_owned(),
+        line,
+        name: name.to_owned(),
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+    }
+}
+
+/// S1 passes, S2 fails, S4 is pending on XR-4, S7 passes with an outage, S3 is outside the expression.
+fn scenarios() -> Vec<Found> {
+    vec![
+        found("01_s1.feature", 4, "Broadcast", &["org", "S1"]),
+        found("02_s2.feature", 4, "Owner only", &["org", "S2"]),
+        found("03_s3.feature", 4, "Forged", &["org", "S3"]),
+        found(
+            "04_s4.feature",
+            4,
+            "Core service",
+            &["org", "S4", "pending", "dep_XR_4"],
+        ),
+        found("99_s7.feature", 4, "Outage", &["org", "S7", "destructive"]),
+    ]
+}
+
+fn failure() -> Failure {
+    let mut failure = failure_of(
+        &format!(
+            "notification-service: a frame did not arrive\nexpected: event e1 for {USER}\nactual: {} nothing",
+            token()
+        ),
+        "Then each client receives the event",
+    );
+    failure.log_excerpt = String::new();
+    failure
+}
+
+fn started() -> Vec<Started> {
+    let quick = |file: &str, line: usize| Started {
+        file: file.to_owned(),
+        line,
+        failure: None,
+        producer: Some("stand-in".to_owned()),
+        outage: None,
+        duration_ms: 1_250,
+    };
+    vec![
+        quick("01_s1.feature", 4),
+        Started {
+            failure: Some(failure()),
+            ..quick("02_s2.feature", 4)
+        },
+        Started {
+            producer: None,
+            outage: Some(Outage {
+                window: 10_000,
+                recovery: 340,
+                peak_proof_age: 10_550,
+                bound: 30_000,
+            }),
+            ..quick("99_s7.feature", 4)
+        },
+    ]
+}
+
+fn log(lines: usize) -> String {
+    (1..=lines)
+        .map(|number| {
+            format!(
+                "line {number} {} {USER} {{\"data\":{{\"message\":\"hello\"}}}} {PASSWORD}",
+                token()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn report_with(checks: Vec<Check>, guard: Guard, logs: &BTreeMap<String, String>) -> Report {
+    let register = Register::standard().expect("the register");
+    let found = scenarios();
+    let expression = Some("not @S3".parse().expect("an expression"));
+    let dropped = not_started(&found, &register, expression.as_ref());
+    let mut run = crate::report::Run {
+        commit: "abc123".to_owned(),
+        started: "2026-12-07T10:00:00Z".to_owned(),
+        duration_ms: 65_000,
+        leg: "lock".to_owned(),
+        pins: BTreeMap::from([("gateway".to_owned(), "https://x/gw.git@834205".to_owned())]),
+        images: BTreeMap::from([("service".to_owned(), "notification-org-e2e:abc".to_owned())]),
+        selection: Some("not @S3".to_owned()),
+    };
+    run.duration_ms = 65_000;
+    build(&Inputs {
+        run,
+        register: &register,
+        found: &found,
+        started: &started(),
+        not_started: &dropped,
+        checks,
+        guard,
+        logs,
+        redactor: &Redactor::new([PASSWORD.to_owned()]),
+    })
+}
+
+fn report() -> Report {
+    let logs = BTreeMap::from([("notification-service".to_owned(), log(70))]);
+    report_with(Vec::new(), Guard::default(), &logs)
+}
+
+#[test]
+fn the_report_lists_every_scenario_in_run_order_with_its_status() {
+    let report = report();
+    let seen: Vec<(&str, Status)> = report
+        .scenarios
+        .iter()
+        .map(|s| (s.id.as_str(), s.status))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("S1", Status::Passed),
+            ("S2", Status::Failed),
+            ("S3", Status::Skipped),
+            ("S4", Status::Pending),
+            ("S7", Status::Passed),
+        ]
+    );
+    assert_eq!(report.scenarios[2].reason.as_deref(), Some("filtered"));
+    assert_eq!(report.scenarios[3].dependencies, ["XR-4"]);
+    assert_eq!(report.scenarios[0].producer.as_deref(), Some("stand-in"));
+    assert_eq!(report.scenarios[4].producer, None);
+    assert_eq!(report.count(Status::Passed), 2);
+    assert_eq!(report.count(Status::Failed), 1);
+    assert_eq!(report.count(Status::Pending), 1);
+    assert_eq!(report.count(Status::Skipped), 1);
+}
+
+#[test]
+fn a_scenario_that_was_selected_and_never_finished_is_a_failure_of_the_harness() {
+    let register = Register::standard().expect("the register");
+    let found = scenarios();
+    let report = build(&Inputs {
+        run: crate::report::Run::default(),
+        register: &register,
+        found: &found,
+        started: &[],
+        not_started: &not_started(&found, &register, None),
+        checks: Vec::new(),
+        guard: Guard::default(),
+        logs: &BTreeMap::new(),
+        redactor: &Redactor::default(),
+    });
+    let lost: Vec<&str> = report
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario.status == Status::Failed)
+        .map(|scenario| scenario.id.as_str())
+        .collect();
+    assert_eq!(
+        lost,
+        ["S1", "S2", "S3", "S7"],
+        "the pending one is not lost"
+    );
+    assert_eq!(
+        report.scenarios[0]
+            .failure
+            .as_ref()
+            .expect("a failure")
+            .component,
+        "harness"
+    );
+    assert!(report.failed());
+}
+
+#[test]
+fn the_excerpt_is_the_last_sixty_lines_of_the_log_of_the_component_with_every_pattern_redacted() {
+    let report = report();
+    let failure = report.scenarios[1].failure.as_ref().expect("a failure");
+    let lines: Vec<&str> = failure.log_excerpt.lines().collect();
+    assert_eq!(lines.len(), EXCERPT_LINES);
+    assert!(lines[0].starts_with("line 11 "), "{}", lines[0]);
+    assert!(lines[59].starts_with("line 70 "));
+    assert_eq!(
+        lines[59],
+        format!("line 70 {TOKEN} {UUID} {{{DATA}}} {SECRET}")
+    );
+    assert_eq!(failure.component, "notification-service");
+    assert_eq!(failure.step, "Then each client receives the event");
+    assert!(failure.actual.contains(TOKEN) && !failure.actual.contains("eyJ"));
+    assert!(
+        failure.expected.contains(USER),
+        "an expected id stays readable in a field"
+    );
+}
+
+#[test]
+fn a_log_of_exactly_sixty_lines_is_kept_whole_and_a_shorter_one_too() {
+    assert_eq!(tail(&log(60)).lines().count(), 60);
+    assert!(tail(&log(60)).starts_with("line 1 "));
+    assert_eq!(tail(&log(61)).lines().count(), 60);
+    assert!(tail(&log(61)).starts_with("line 2 "));
+    assert_eq!(tail(&log(3)).lines().count(), 3);
+    assert_eq!(tail(""), "");
+}
+
+#[test]
+fn a_failure_without_a_log_has_an_empty_excerpt() {
+    let report = report_with(Vec::new(), Guard::default(), &BTreeMap::new());
+    assert_eq!(
+        report.scenarios[1]
+            .failure
+            .as_ref()
+            .expect("a failure")
+            .log_excerpt,
+        ""
+    );
+}
+
+#[test]
+fn the_component_is_the_prefix_of_the_message_and_the_harness_otherwise() {
+    for component in crate::report::COMPONENTS {
+        assert_eq!(
+            split_component(&format!("{component}: text")),
+            (component, "text")
+        );
+    }
+    assert_eq!(
+        split_component("no component here"),
+        ("harness", "no component here")
+    );
+    assert_eq!(
+        split_component("gatewayish: text"),
+        ("harness", "gatewayish: text")
+    );
+    assert_eq!(split_component("  gateway:text"), ("gateway", "text"));
+    assert_eq!(
+        check_of("iam: seed failed"),
+        Check {
+            component: "iam".to_owned(),
+            what: "seed failed".to_owned()
+        }
+    );
+    assert_eq!(check_of("pin check: floating").component, "harness");
+}
+
+#[test]
+fn the_failure_carries_a_component_a_step_an_expected_and_an_actual_value() {
+    let failure = failure_of(
+        "gateway: the open was refused\nexpected: 200\nactual: 403 forbidden",
+        "When A opens",
+    );
+    assert_eq!(
+        failure,
+        Failure {
+            component: "gateway".to_owned(),
+            step: "When A opens".to_owned(),
+            expected: "200".to_owned(),
+            actual: "403 forbidden".to_owned(),
+            log_excerpt: String::new(),
+        }
+    );
+    let assertion = failure_of(
+        "assertion `left == right` failed\n  left: 1\n right: 2",
+        "Then x",
+    );
+    assert_eq!(
+        (assertion.expected.as_str(), assertion.actual.as_str()),
+        ("2", "1")
+    );
+    assert_eq!(assertion.component, "harness");
+    let named = failure_of(
+        "assertion `left == right` failed: notification-service: a frame of another event arrived\n  left: Some(\"a\")\n right: Some(\"b\")",
+        "Then x",
+    );
+    assert_eq!(named.component, "notification-service");
+    assert_eq!(
+        (named.expected.as_str(), named.actual.as_str()),
+        ("Some(\"b\")", "Some(\"a\")")
+    );
+    let not_equal = failure_of(
+        "assertion `left != right` failed: gateway: same\n  left: 1\n right: 1",
+        "Then x",
+    );
+    assert_eq!(
+        (not_equal.component.as_str(), not_equal.actual.as_str()),
+        ("gateway", "1")
+    );
+    let plain = failure_of("kafka: no record", "Then y");
+    assert_eq!(
+        (plain.expected.as_str(), plain.actual.as_str()),
+        ("", "no record")
+    );
+}
+
+#[test]
+fn the_component_of_a_log_is_the_service_that_tells_most_about_it() {
+    for (component, service) in [
+        ("kafka", Some("kafka-tls")),
+        ("notification-service", Some("notification-service")),
+        ("gateway", Some("iam-gateway")),
+        ("iam", Some("iam-control")),
+        ("valkey", Some("valkey-1")),
+        ("client", None),
+        ("harness", None),
+    ] {
+        assert_eq!(log_service(component), service, "{component}");
+    }
+}
+
+#[test]
+fn report_json_has_the_schema_of_d15() {
+    let guard = Guard {
+        states: BTreeMap::from([("XR-4".to_owned(), State::Merged)]),
+        warnings: vec!["XR-4 is merged".to_owned()],
+        lag: vec!["lock is 3 commits behind VilnaCRM-Org/api-gateway-service main".to_owned()],
+    };
+    let logs = BTreeMap::new();
+    let text = json(&report_with(Vec::new(), guard, &logs)).expect("json");
+    assert!(text.ends_with("}\n"));
+    let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    for key in ["commit", "started", "duration_ms", "pins", "images"] {
+        assert!(value["run"].get(key).is_some(), "run.{key}");
+    }
+    let first = &value["scenarios"][0];
+    for key in ["id", "name", "status", "producer", "duration_ms", "failure"] {
+        assert!(first.get(key).is_some(), "scenarios[].{key}");
+    }
+    assert_eq!(value["scenarios"][0]["status"], "passed");
+    assert_eq!(value["scenarios"][1]["status"], "failed");
+    assert_eq!(value["scenarios"][2]["status"], "skipped");
+    assert_eq!(value["scenarios"][3]["status"], "pending");
+    let failure = &value["scenarios"][1]["failure"];
+    for key in ["component", "step", "expected", "actual", "log_excerpt"] {
+        assert!(failure.get(key).is_some(), "failure.{key}");
+    }
+    let pending = &value["pending"][0];
+    assert_eq!(pending["id"], "S4");
+    assert_eq!(pending["dependency"], "XR-4");
+    assert_eq!(pending["resolved"], true);
+    assert!(
+        pending["flip"]
+            .as_str()
+            .expect("flip")
+            .contains("@dep_XR_4")
+    );
+    assert_eq!(value["warnings"][0], "XR-4 is merged");
+    assert_eq!(value["scenarios"][4]["outage"]["window_ms"], 10_000);
+}
+
+#[test]
+fn report_json_and_markdown_contain_no_token_secret_or_data_member() {
+    let report = report();
+    for text in [json(&report).expect("json"), markdown(&report)] {
+        assert!(!text.contains("eyJ"), "a token");
+        assert!(!text.contains(PASSWORD), "the password");
+        assert!(
+            !text.contains("\"message\":\"hello\"") && !text.contains("hello"),
+            "a data member"
+        );
+    }
+}
+
+#[test]
+fn report_md_shows_the_table_a_section_per_failure_the_pins_and_the_producer_label() {
+    let text = markdown(&report());
+    assert!(
+        text.contains("| S1 | Broadcast | passed | producer=stand-in | 1.250 s |  |"),
+        "{text}"
+    );
+    assert!(text.contains(
+        "| S2 | Owner only | failed | producer=stand-in | 1.250 s | notification-service |"
+    ));
+    assert!(text.contains("| S3 | Forged | skipped (filtered) |"));
+    assert!(text.contains("| S4 | Core service | pending (XR-4) |"));
+    assert!(
+        text.contains("| S7 | Outage | passed |  | 1.250 s |  |"),
+        "no label where the stand-in was not used"
+    );
+    assert_eq!(
+        text.matches("### S2: Owner only").count(),
+        1,
+        "one section per failure"
+    );
+    assert!(text.contains("- step: Then each client receives the event"));
+    assert!(text.contains("- pin gateway: `https://x/gw.git@834205`"));
+    assert!(text.contains("- image service: `notification-org-e2e:abc`"));
+    assert!(text.contains("- 2 passed, 1 failed, 1 pending, 1 skipped"));
+    assert!(text.contains("selection `ORG_E2E_TAGS=not @S3`"));
+}
+
+#[test]
+fn report_md_shows_w_r_and_the_peak_proof_age_for_scenario_7() {
+    let text = markdown(&report());
+    assert!(text.contains("### S7 outage: Outage"));
+    assert!(text.contains("- W (the pause of the broker): 10.000 s"));
+    assert!(text.contains("- R (recovery of the proof after the unpause): 0.340 s"));
+    assert!(text.contains("- peak proof age: 10.550 s (the bound of the gateway: 30.000 s)"));
+    assert_eq!(text.matches("## Outage").count(), 1);
+}
+
+#[test]
+fn report_md_names_the_dependency_of_a_pending_scenario_with_its_link_and_flip() {
+    let text = markdown(&report());
+    assert!(text.contains("- S4 waits on XR-4 ([feat: Kafka publisher"));
+    assert!(text.contains("(https://github.com/VilnaCRM-Org/core-service/issues/396)"));
+    assert!(text.contains("flip: remove @pending @dep_XR_4 from scenario 4"));
+}
+
+#[test]
+fn the_status_words_of_the_table() {
+    let report = report();
+    let words: Vec<String> = report.scenarios.iter().map(status_text).collect();
+    assert_eq!(
+        words,
+        [
+            "passed",
+            "failed",
+            "skipped (filtered)",
+            "pending (XR-4)",
+            "passed"
+        ]
+    );
+}
+
+#[test]
+fn report_md_lists_warnings_lag_and_failed_checks() {
+    let guard = Guard {
+        warnings: vec!["PR-57: state unknown (no gh)".to_owned()],
+        lag: vec!["lock is 0 commits behind VilnaCRM-Org/api-gateway-service main".to_owned()],
+        ..Guard::default()
+    };
+    let checks = vec![check_of("contract: a type is not registered")];
+    let text = markdown(&report_with(checks, guard, &BTreeMap::new()));
+    assert!(text.contains("- lock is 0 commits behind VilnaCRM-Org/api-gateway-service main"));
+    assert!(text.contains("- warning: PR-57: state unknown (no gh)"));
+    assert!(text.contains("## Failed checks"));
+    assert!(text.contains("- `contract`: a type is not registered"));
+}
+
+#[test]
+fn the_exit_status_is_failure_exactly_when_a_scenario_or_a_check_failed() {
+    let clean = |statuses: &[Status]| {
+        let mut report = report();
+        report.scenarios.truncate(statuses.len());
+        for (scenario, status) in report.scenarios.iter_mut().zip(statuses) {
+            scenario.status = *status;
+        }
+        report.checks.clear();
+        report
+    };
+    assert!(!clean(&[Status::Passed, Status::Passed]).failed());
+    assert!(
+        !clean(&[Status::Passed, Status::Pending, Status::Skipped]).failed(),
+        "pending and skipped never fail"
+    );
+    assert!(clean(&[Status::Passed, Status::Failed]).failed());
+    assert!(clean(&[Status::Failed]).failed());
+    assert!(
+        !clean(&[]).failed(),
+        "an empty report passes: the selection check is what catches an empty run"
+    );
+    let mut report = clean(&[Status::Passed]);
+    report.checks.push(check_of("contract: a pin check failed"));
+    assert!(
+        report.failed(),
+        "a failed check fails a run whose scenarios passed"
+    );
+    let pin = report_with(
+        vec![check_of("harness: pin check: floating tag")],
+        Guard::default(),
+        &BTreeMap::new(),
+    );
+    assert!(pin.failed());
+}
+
+#[test]
+fn a_selection_that_matches_nothing_is_a_failure_of_the_harness_and_never_a_silent_green() {
+    let found = scenarios();
+    let expression = "@S9".parse().expect("an expression");
+    let selected = found
+        .iter()
+        .filter(|scenario| runs(&scenario.tags, Some(&expression)))
+        .count();
+    assert_eq!(selected, 0);
+    let check = selection_check(Some("@S9"), selected, None).expect("a failed check");
+    assert_eq!(check.component, "harness");
+    assert!(
+        check
+            .what
+            .contains("ORG_E2E_TAGS=`@S9` selects no scenario"),
+        "{}",
+        check.what
+    );
+    let all_pending = "@S4".parse().expect("an expression");
+    let pending_only = found
+        .iter()
+        .filter(|scenario| runs(&scenario.tags, Some(&all_pending)))
+        .count();
+    assert!(
+        selection_check(Some("@S4"), pending_only, None).is_some(),
+        "a pending scenario does not run"
+    );
+    assert!(selection_check(Some("@S1"), 1, None).is_none());
+    assert!(
+        selection_check(None, 0, None).is_none(),
+        "no expression: every scenario may be pending"
+    );
+}
+
+#[test]
+fn a_run_that_finished_fewer_scenarios_than_it_selected_is_a_failure_of_the_harness() {
+    for (selected, finished) in [(3, 2), (3, 0), (1, 4)] {
+        let check = selection_check(None, selected, Some(finished)).expect("a failed check");
+        assert_eq!(check.component, "harness");
+        assert!(check.what.contains(&format!(
+            "selected {selected} scenarios and finished {finished}"
+        )));
+    }
+    assert!(selection_check(None, 3, Some(3)).is_none());
+    assert!(selection_check(Some("@org"), 3, Some(3)).is_none());
+}
+
+#[test]
+fn the_dependencies_that_a_pending_scenario_waits_on_come_from_the_classification() {
+    let register = Register::standard().expect("the register");
+    let dropped = not_started(&scenarios(), &register, None);
+    assert_eq!(
+        waiting_on(&dropped).into_iter().collect::<Vec<_>>(),
+        ["XR-4"]
+    );
+    let filtered = not_started(
+        &scenarios(),
+        &register,
+        Some(&"@S1".parse().expect("expression")),
+    );
+    assert_eq!(
+        waiting_on(&filtered).len(),
+        1,
+        "a pending scenario outside the expression is still pending"
+    );
+}
+
+fn directory() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "report-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    drop(fs::remove_dir_all(&dir));
+    dir
+}
+
+#[test]
+fn the_markdown_is_appended_to_the_step_summary_and_nothing_else_is() {
+    let dir = directory();
+    let summary = dir.join("summary.md");
+    fs::create_dir_all(&dir).expect("a directory");
+    fs::write(&summary, "# an earlier step\n").expect("a summary");
+    let report = report();
+    let written = write(&report, &dir.join("out"), Some(&summary)).expect("written");
+    let markdown = markdown(&report);
+    assert_eq!(fs::read_to_string(&written).expect("report.md"), markdown);
+    assert_eq!(
+        fs::read_to_string(&summary).expect("summary"),
+        format!("# an earlier step\n{markdown}"),
+        "appended, with the earlier content kept and nothing added"
+    );
+    write(&report, &dir.join("out"), Some(&summary)).expect("a second run");
+    assert_eq!(
+        fs::read_to_string(&summary)
+            .expect("summary")
+            .matches("# org-e2e report")
+            .count(),
+        2
+    );
+    let json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("out/report.json")).expect("report.json"),
+    )
+    .expect("json");
+    assert_eq!(json["run"]["commit"], "abc123");
+    let mut names: Vec<String> = fs::read_dir(dir.join("out"))
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["report.json", "report.md"]);
+}
+
+#[test]
+fn without_a_step_summary_only_the_two_files_are_written_and_an_unwritable_target_is_an_error() {
+    let dir = directory();
+    write(&report(), &dir, None).expect("written");
+    assert!(dir.join("report.md").is_file() && dir.join("report.json").is_file());
+    let file = dir.join("report.md");
+    let error = write(&report(), &file.join("below-a-file"), None).expect_err("an error");
+    assert!(error.starts_with("harness: "), "{error}");
+    let bad_summary =
+        write(&report(), &dir, Some(&dir.join("missing/summary.md"))).expect_err("an error");
+    assert!(bad_summary.starts_with("harness: "), "{bad_summary}");
+}

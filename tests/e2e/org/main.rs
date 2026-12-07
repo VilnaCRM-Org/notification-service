@@ -26,10 +26,6 @@ mod contract;
 #[cfg(test)]
 mod gateway_seed;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the runner uses the filter and the check; the report (story 3.3b) and the unit tests of org_harness use the rest"
-)]
 mod pending;
 #[cfg(test)]
 mod pins;
@@ -55,6 +51,12 @@ mod report;
 )]
 mod run_dir;
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the runner uses part of this module; the unit tests of org_harness and the scenario stories use the rest"
+)]
+mod stack;
+#[cfg(test)]
 mod steps;
 #[cfg(test)]
 #[expect(
@@ -76,6 +78,7 @@ mod wire;
 )]
 mod world;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -83,15 +86,23 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cucumber::World as _;
-use cucumber::writer::Stats as _;
+use cucumber::gherkin::tagexpr::TagOperation;
+use cucumber::writer::{Basic, Normalize, Tee};
+use cucumber::{World as _, WriterExt as _};
 
 use clients::{Extras, Item, Subscription, Transport};
 use gateway_seed::http::{Client, Request};
 use gateway_seed::{Inputs, Probe, Seeded, Target};
+use pending::{Found, Register};
 use recorder::{
     Allow, Recorder, bind_after_failed_probe, default_bind, gateway_of, inspect_async, subnets_of,
 };
+use report::collect::{Collector, Extras as WorldExtras};
+use report::guard::GhCli;
+use report::lock::Pins;
+use report::redact::Redactor;
+use report::{Check, Inputs as ReportInputs, Report, Run, Started, guard, lock, render};
+use stack::Stack;
 use tokens::{Credentials, Principal, RunnerStderr};
 use world::{Endpoints, OrgWorld, Ports, Principals, Suite};
 
@@ -349,48 +360,79 @@ async fn check_paths(world: &mut OrgWorld) -> Result<(), String> {
     Ok(())
 }
 
-fn report(line: &str) {
+fn say(line: &str) {
     let mut stderr = std::io::stderr().lock();
     drop(writeln!(stderr, "e2e-org: {line}"));
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let org = Path::new(env!("CARGO_MANIFEST_DIR")).join("org");
-    if let Err(errors) = pins::check_directory(&org) {
-        for error in errors {
-            report(&format!("pin check: {error}"));
-        }
-        return ExitCode::FAILURE;
+/// What the run decided before it started the scenarios.
+struct Plan {
+    scenarios: Vec<Found>,
+    register: Register,
+    expression: Option<TagOperation>,
+    selection: Option<String>,
+    selected: usize,
+}
+
+/// The checks that run before a container is touched: the pins, the register and the tags, the options, the
+/// selection. A failure of any of them is a failed check of the report (exit status 1).
+fn plan(org: &Path) -> Result<Plan, Vec<Check>> {
+    if let Err(errors) = pins::check_directory(org) {
+        return Err(errors
+            .iter()
+            .map(|error| report::check_of(&format!("harness: pin check: {error}")))
+            .collect());
     }
-    if let Err(errors) = pending::check_directory(&org) {
-        for error in errors {
-            report(&format!("harness: pending check: {error}"));
-        }
-        return ExitCode::FAILURE;
+    if let Err(errors) = pending::check_directory(org) {
+        return Err(errors
+            .iter()
+            .map(|error| report::check_of(&format!("harness: pending check: {error}")))
+            .collect());
     }
     // The filter is the only selection: cucumber's own `--tags` and `--name` would replace it.
-    let expression = match pending::refuse_overrides(arguments(), lookup)
+    let expression = pending::refuse_overrides(arguments(), lookup)
         .and_then(|()| pending::expression(lookup))
-    {
-        Ok(expression) => expression,
-        Err(error) => {
-            report(&error);
-            return ExitCode::FAILURE;
-        }
-    };
-    let suite = match start().await {
-        Ok(suite) => Arc::new(suite),
-        Err(error) => {
-            report(&error);
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Err(error) = check_world(Arc::clone(&suite)).await {
-        report(&error);
-        return ExitCode::FAILURE;
+        .map_err(|error| vec![report::check_of(&error)])?;
+    let register = Register::standard().map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| report::check_of(error))
+            .collect::<Vec<_>>()
+    })?;
+    let scenarios = pending::scan(&org.join("features"))
+        .map_err(|error| vec![report::check_of(&format!("harness: {error}"))])?;
+    let selection = lookup(pending::TAGS_VARIABLE);
+    let selected = scenarios
+        .iter()
+        .filter(|found| pending::runs(&found.tags, expression.as_ref()))
+        .count();
+    if let Some(check) = report::selection_check(selection.as_deref(), selected, None) {
+        return Err(vec![check]);
     }
-    report(&format!(
+    Ok(Plan {
+        scenarios,
+        register,
+        expression,
+        selection,
+        selected,
+    })
+}
+
+/// The scenarios, one at a time, through the filter of `ORG_E2E_TAGS` and the pending register.
+#[expect(
+    clippy::future_not_send,
+    reason = "the stream of events of the cucumber runner is not Send; main runs it on its own thread"
+)]
+async fn run_scenarios(plan: &Plan, collector: &Collector) -> Result<(), Vec<Check>> {
+    let suite = Arc::new(
+        start()
+            .await
+            .map_err(|error| vec![report::check_of(&error)])?,
+    );
+    check_world(Arc::clone(&suite))
+        .await
+        .map_err(|error| vec![report::check_of(&error)])?;
+    say(&format!(
         "seeded: upstream {}, specs {} and {}, roles {} and {}",
         suite.seeded.upstream,
         suite.seeded.openapi,
@@ -402,22 +444,30 @@ async fn main() -> ExitCode {
         world::install(Arc::clone(&suite)),
         "the suite is installed once"
     );
-    let writer = OrgWorld::cucumber()
+    let (before, after) = (collector.clone(), collector.clone());
+    OrgWorld::cucumber()
         .max_concurrent_scenarios(1)
-        // The command line is not parsed (`refuse_overrides` ran above): `--tags` and `--name` would replace the
-        // filter below, and a pending scenario would start.
+        .with_writer(Tee::new(
+            Basic::stdout::<OrgWorld>().summarized(),
+            Normalize::new(collector.writer()),
+        ))
+        // The command line is not parsed (`refuse_overrides` ran in the plan): `--tags` and `--name` would replace
+        // the filter below, and a pending scenario would start.
         .with_default_cli()
         // Every skipped step fails the run, also in a scenario, rule or feature tagged `@allow.skipped`, as in the
         // in-process runner (FR55).
         .fail_on_skipped_with(|_feature, _rule, _scenario| true)
-        .before(|_feature, _rule, _scenario, world| {
+        .before(move |_feature, _rule, _scenario, world| {
+            before.begin();
             Box::pin(async move {
                 if let Err(error) = world.refresh_tokens().await {
                     panic!("{error}");
                 }
             })
         })
-        .after(|_feature, _rule, _scenario, _event, world| {
+        .after(move |feature, _rule, scenario, finished, world| {
+            let extras = world.as_deref().map_or_else(WorldExtras::default, OrgWorld::extras);
+            after.end(feature, scenario, finished, extras);
             Box::pin(async move {
                 if let Some(world) = world {
                     world.close_clients().await;
@@ -428,11 +478,204 @@ async fn main() -> ExitCode {
         // `fail_on_skipped_with` never sees them (story 3.3a).
         .filter_run(
             concat!(env!("CARGO_MANIFEST_DIR"), "/org/features"),
-            pending::filter(expression),
+            pending::filter(plan.expression.clone()),
         )
         .await;
     suite.close().await;
-    if writer.execution_has_failed() {
+    Ok(())
+}
+
+/// The directory of the report: the run directory of the stack, else `target/e2e-org`.
+fn report_directory() -> PathBuf {
+    find_run_dir().unwrap_or_else(|_| {
+        lookup("ORG_E2E_BASE").map_or_else(|| root().join("target/e2e-org"), PathBuf::from)
+    })
+}
+
+/// The commit of the checkout under test.
+async fn checkout_commit() -> String {
+    if let Some(sha) = lookup("GITHUB_SHA") {
+        return sha;
+    }
+    let output = tokio::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root())
+        .output();
+    match tokio::time::timeout(Duration::from_secs(10), output).await {
+        Ok(Ok(output)) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+        _ => "unknown".to_owned(),
+    }
+}
+
+/// The tail of the log of the compose service of every component that a failure names, when the stack still runs.
+async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let docker = PathBuf::from(lookup("DOCKER").unwrap_or_else(|| "docker".to_owned()));
+    let project = lookup("ORG_E2E_PROJECT").unwrap_or_else(|| "notification-org-e2e".to_owned());
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("org/compose");
+    let stack = Stack::new(&docker, &project, &directory, Vec::new());
+    let mut logs = BTreeMap::new();
+    for component in components {
+        let Some(service) = report::log_service(component) else {
+            continue;
+        };
+        if let Ok(text) = stack.logs(service, report::EXCERPT_LINES).await {
+            logs.insert(component.clone(), text);
+        }
+    }
+    logs
+}
+
+/// The lock of the run: its pins and the sources whose lag the guard reads.
+fn read_lock(org: &Path) -> (Pins, Vec<Check>) {
+    let overrides: BTreeMap<String, String> = lookup("ORG_E2E_GATEWAY_COMMIT")
+        .map(|commit| ("gateway".to_owned(), commit))
+        .into_iter()
+        .collect();
+    let read = std::fs::read_to_string(org.join("images.lock"))
+        .map_err(|error| format!("harness: images.lock: {error}"))
+        .and_then(|text| lock::read(&text, &overrides));
+    match read {
+        Ok(pins) => (pins, Vec::new()),
+        Err(error) => (Pins::default(), vec![report::check_of(&error)]),
+    }
+}
+
+/// Everything that is known when the scenarios ended or the run stopped.
+struct Finished {
+    plan: Option<Plan>,
+    checks: Vec<Check>,
+    started: Vec<Started>,
+    began: tokio::time::Instant,
+    stamp: String,
+}
+
+/// The report of the run, with the guard's questions answered and the logs of the components that failed.
+async fn assemble(org: &Path, finished: Finished) -> Report {
+    let Finished {
+        plan,
+        mut checks,
+        started,
+        began,
+        stamp,
+    } = finished;
+    let (pins, lock_checks) = read_lock(org);
+    checks.extend(lock_checks);
+    let (found, not_started, register, selection) = plan.as_ref().map_or_else(
+        || (Vec::new(), Vec::new(), None, lookup(pending::TAGS_VARIABLE)),
+        |plan| {
+            (
+                plan.scenarios.clone(),
+                pending::not_started(&plan.scenarios, &plan.register, plan.expression.as_ref()),
+                Some(&plan.register),
+                plan.selection.clone(),
+            )
+        },
+    );
+    let fallback = Register::standard().unwrap_or_default();
+    let register = register.unwrap_or(&fallback);
+    let waiting = report::waiting_on(&not_started);
+    say(&format!(
+        "register: {} dependencies, {} waited on by a pending scenario",
+        register.ids().count(),
+        waiting.len()
+    ));
+    let guard = guard::run(&GhCli::new("gh"), register, &waiting, &pins.sources).await;
+    let components: BTreeSet<String> = started
+        .iter()
+        .filter_map(|scenario| scenario.failure.as_ref())
+        .map(|failure| failure.component.clone())
+        .collect();
+    let logs = fetch_logs(&components).await;
+    let redactor = Redactor::new(lookup("ORG_E2E_KAFKA_PASSWORD"));
+    report::build(&ReportInputs {
+        run: Run {
+            commit: checkout_commit().await,
+            started: stamp,
+            duration_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            leg: if pins.heads { "heads" } else { "lock" }.to_owned(),
+            pins: pins.entries,
+            images: ["SERVICE", "GATEWAY"]
+                .iter()
+                .filter_map(|name| {
+                    lookup(&format!("ORG_E2E_{name}_IMAGE"))
+                        .map(|image| (name.to_ascii_lowercase(), image))
+                })
+                .collect(),
+            selection,
+        },
+        register,
+        found: &found,
+        started: &started,
+        not_started: &not_started,
+        checks,
+        guard,
+        logs: &logs,
+        redactor: &redactor,
+    })
+}
+
+/// Writes the report files and appends the markdown, and only that, to `$GITHUB_STEP_SUMMARY`.
+fn write_report(report: &Report) -> Result<(), String> {
+    let summary = lookup("GITHUB_STEP_SUMMARY").map(PathBuf::from);
+    let path = render::write(report, &report_directory(), summary.as_deref())?;
+    say(&format!("report: {}", path.display()));
+    Ok(())
+}
+
+/// The run: the plan, the scenarios, then the report and the exit status.
+#[tokio::main]
+async fn main() -> ExitCode {
+    let began = tokio::time::Instant::now();
+    let stamp = jiff::Timestamp::now().to_string();
+    let org = Path::new(env!("CARGO_MANIFEST_DIR")).join("org");
+    let collector = Collector::new();
+    let mut checks = Vec::new();
+    let plan = match plan(&org) {
+        Ok(plan) => Some(plan),
+        Err(failed) => {
+            checks.extend(failed);
+            None
+        }
+    };
+    if let Some(plan) = &plan
+        && let Err(failed) = run_scenarios(plan, &collector).await
+    {
+        checks.extend(failed);
+    }
+    let started = collector.started();
+    checks.extend(
+        collector
+            .parse_errors()
+            .iter()
+            .map(|error| report::check_of(error)),
+    );
+    if let Some(plan) = &plan
+        && checks.is_empty()
+    {
+        let finished = Some(started.len());
+        checks.extend(report::selection_check(None, plan.selected, finished));
+    }
+    let report = assemble(
+        &org,
+        Finished {
+            plan,
+            checks,
+            started,
+            began,
+            stamp,
+        },
+    )
+    .await;
+    for check in &report.checks {
+        say(&format!("{}: {}", check.component, check.what));
+    }
+    let written = write_report(&report);
+    if let Err(error) = &written {
+        say(error);
+    }
+    if report.failed() || written.is_err() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

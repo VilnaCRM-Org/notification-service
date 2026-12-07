@@ -1,0 +1,223 @@
+//! `report.json` and `report.md` from a `Report` (story 3.3b, D15).
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use super::{Failure, Outage, Report, ScenarioReport, Status};
+
+/// `report.json`: the report as pretty JSON with a trailing newline.
+pub(crate) fn json(report: &Report) -> Result<String, String> {
+    serde_json::to_string_pretty(report)
+        .map(|text| format!("{text}\n"))
+        .map_err(|error| format!("harness: report.json: {error}"))
+}
+
+/// The word of a status in the table: a filtered scenario is `skipped (filtered)`, a pending one names its entry.
+pub(crate) fn status_text(scenario: &ScenarioReport) -> String {
+    match (scenario.status, &scenario.reason) {
+        (Status::Passed, _) => "passed".to_owned(),
+        (Status::Failed, _) => "failed".to_owned(),
+        (Status::Skipped, Some(reason)) => format!("skipped ({reason})"),
+        (Status::Skipped, None) => "skipped".to_owned(),
+        (Status::Pending, _) => format!("pending ({})", scenario.dependencies.join(", ")),
+    }
+}
+
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace('\n', " ")
+}
+
+fn seconds(millis: u64) -> String {
+    format!("{}.{:03} s", millis / 1000, millis % 1000)
+}
+
+/// The lines of the markdown.
+#[derive(Default)]
+struct Doc(Vec<String>);
+
+impl Doc {
+    fn line(&mut self, text: impl Into<String>) {
+        self.0.push(text.into());
+    }
+
+    fn text(&self) -> String {
+        format!("{}\n", self.0.join("\n"))
+    }
+}
+
+fn header(report: &Report, doc: &mut Doc) {
+    let run = &report.run;
+    doc.line("# org-e2e report\n");
+    doc.line(format!(
+        "- commit `{}`, started {}, duration {}, pins `{}`",
+        run.commit,
+        run.started,
+        seconds(run.duration_ms),
+        run.leg
+    ));
+    if let Some(selection) = &run.selection {
+        doc.line(format!("- selection `ORG_E2E_TAGS={selection}`"));
+    }
+    doc.line(format!(
+        "- {} passed, {} failed, {} pending, {} skipped",
+        report.count(Status::Passed),
+        report.count(Status::Failed),
+        report.count(Status::Pending),
+        report.count(Status::Skipped)
+    ));
+    for (name, pin) in &run.pins {
+        doc.line(format!("- pin {name}: `{pin}`"));
+    }
+    for (name, image) in &run.images {
+        doc.line(format!("- image {name}: `{image}`"));
+    }
+}
+
+fn row(scenario: &ScenarioReport) -> String {
+    let component = scenario
+        .failure
+        .as_ref()
+        .map_or("", |failure| failure.component.as_str());
+    let producer = scenario
+        .producer
+        .as_ref()
+        .map_or_else(String::new, |label| format!("producer={label}"));
+    format!(
+        "| {} | {} | {} | {} | {} | {component} |",
+        cell(&scenario.id),
+        cell(&scenario.name),
+        cell(&status_text(scenario)),
+        cell(&producer),
+        seconds(scenario.duration_ms),
+    )
+}
+
+fn table(report: &Report, doc: &mut Doc) {
+    doc.line("\n| Scenario | Name | Status | Producer | Duration | Component |");
+    doc.line("| --- | --- | --- | --- | --- | --- |");
+    for scenario in &report.scenarios {
+        doc.line(row(scenario));
+    }
+}
+
+fn failure_section(scenario: &ScenarioReport, failure: &Failure, doc: &mut Doc) {
+    doc.line(format!(
+        "\n### {}: {} ({})\n",
+        scenario.id, scenario.name, failure.component
+    ));
+    doc.line(format!("- component: `{}`", failure.component));
+    doc.line(format!("- step: {}", failure.step));
+    doc.line(format!("- expected: {}", failure.expected));
+    doc.line(format!("- actual: {}", failure.actual));
+    if failure.log_excerpt.is_empty() {
+        doc.line("- log: none for this component");
+    } else {
+        doc.line(format!("\n```text\n{}\n```", failure.log_excerpt));
+    }
+}
+
+fn outage_section(scenario: &ScenarioReport, outage: &Outage, doc: &mut Doc) {
+    doc.line(format!("\n### {} outage: {}\n", scenario.id, scenario.name));
+    doc.line(format!(
+        "- W (the pause of the broker): {}",
+        seconds(outage.window)
+    ));
+    doc.line(format!(
+        "- R (recovery of the proof after the unpause): {}",
+        seconds(outage.recovery)
+    ));
+    doc.line(format!(
+        "- peak proof age: {} (the bound of the gateway: {})",
+        seconds(outage.peak_proof_age),
+        seconds(outage.bound)
+    ));
+}
+
+fn details(report: &Report, doc: &mut Doc) {
+    let failures: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter_map(|scenario| scenario.failure.as_ref().map(|failure| (scenario, failure)))
+        .collect();
+    if !failures.is_empty() {
+        doc.line("\n## Failures");
+    }
+    for (scenario, failure) in failures {
+        failure_section(scenario, failure, doc);
+    }
+    let outages: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter_map(|scenario| scenario.outage.as_ref().map(|outage| (scenario, outage)))
+        .collect();
+    if !outages.is_empty() {
+        doc.line("\n## Outage");
+    }
+    for (scenario, outage) in outages {
+        outage_section(scenario, outage, doc);
+    }
+}
+
+fn notes(report: &Report, doc: &mut Doc) {
+    if !report.checks.is_empty() {
+        doc.line("\n## Failed checks\n");
+    }
+    for check in &report.checks {
+        doc.line(format!("- `{}`: {}", check.component, check.what));
+    }
+    if !report.pending.is_empty() {
+        doc.line("\n## Pending\n");
+    }
+    for item in &report.pending {
+        doc.line(format!(
+            "- {} waits on {} ([{}]({})); flip: {}",
+            item.id, item.dependency, item.title, item.link, item.flip
+        ));
+    }
+    if !report.warnings.is_empty() || !report.lag.is_empty() {
+        doc.line("\n## Guard\n");
+    }
+    for line in &report.lag {
+        doc.line(format!("- {line}"));
+    }
+    for warning in &report.warnings {
+        doc.line(format!("- warning: {warning}"));
+    }
+}
+
+/// `report.md`: the header, the table, a section per failure, the outage of scenario 7, the checks, the pending list
+/// and the warnings.
+pub(crate) fn markdown(report: &Report) -> String {
+    let mut doc = Doc::default();
+    header(report, &mut doc);
+    table(report, &mut doc);
+    details(report, &mut doc);
+    notes(report, &mut doc);
+    doc.text()
+}
+
+/// Writes `report.json` and `report.md` into `directory`, and appends the markdown, and nothing else, to the file of
+/// the step summary when there is one (`$GITHUB_STEP_SUMMARY`). Returns the path of `report.md`.
+pub(crate) fn write(
+    report: &Report,
+    directory: &Path,
+    summary: Option<&Path>,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("harness: {}: {error}", directory.display()))?;
+    let text = markdown(report);
+    for (name, content) in [("report.json", json(report)?), ("report.md", text.clone())] {
+        std::fs::write(directory.join(name), content)
+            .map_err(|error| format!("harness: {name}: {error}"))?;
+    }
+    if let Some(path) = summary {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| format!("harness: {}: {error}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| format!("harness: {}: {error}", path.display()))?;
+    }
+    Ok(directory.join("report.md"))
+}

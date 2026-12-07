@@ -62,6 +62,18 @@ mod recorder_tests;
 #[cfg(test)]
 mod report;
 #[cfg(test)]
+#[path = "report/collect_tests.rs"]
+mod report_collect_tests;
+#[cfg(test)]
+#[path = "report/guard_tests.rs"]
+mod report_guard_tests;
+#[cfg(test)]
+#[path = "report/redact_tests.rs"]
+mod report_redact_tests;
+#[cfg(test)]
+#[path = "report/tests.rs"]
+mod report_tests;
+#[cfg(test)]
 mod run_dir;
 #[cfg(test)]
 #[path = "run_dir/tests.rs"]

@@ -13,6 +13,8 @@ use crate::clients::{Subscription, Transport};
 use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
 use crate::recorder::{Allow, Recorder};
+use crate::report::Outage;
+use crate::report::collect::Extras;
 use crate::tokens::{Clock, Credentials, Principal, StderrSink};
 use crate::world::{
     ADMINISTRATOR, Endpoints, NOBODY, OPERATOR, OrgWorld, Ports, Principals, Suite, install,
@@ -216,6 +218,22 @@ async fn a_world_exposes_the_run_the_endpoints_and_the_subjects_of_its_principal
     assert_eq!(world.subject(Principal::Operator), OPERATOR);
     assert_eq!(world.subject(Principal::Nobody), NOBODY);
     assert_eq!(world.open_clients(), 0);
+}
+
+#[tokio::test]
+async fn a_world_hands_its_producer_label_and_its_outage_to_the_report() {
+    let suite = suite("echo x").await;
+    let mut world = OrgWorld::on(suite);
+    assert_eq!(world.extras(), Extras::default());
+    let outage = Outage {
+        window: 10_000,
+        recovery: 340,
+        peak_proof_age: 10_550,
+        bound: 30_000,
+    };
+    world.record_outage(outage);
+    assert_eq!(world.extras().outage, Some(outage));
+    assert_eq!(world.extras().producer, None, "no event was written");
 }
 
 #[tokio::test]

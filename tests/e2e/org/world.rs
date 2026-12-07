@@ -14,6 +14,8 @@ use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
 use crate::producer::{self, Draft, KrafkaBroker, ProducerError, StandIn, SystemSource, Written};
 use crate::recorder::Recorder;
+use crate::report::Outage;
+use crate::report::collect::Extras;
 use crate::tokens::{
     Clock, Credentials, Principal, RunnerStderr, StderrSink, TokenError, Tokens, WallClock,
 };
@@ -190,6 +192,7 @@ pub(crate) struct OrgWorld {
     ids: Vec<String>,
     producer_label: Option<&'static str>,
     written: Vec<String>,
+    outage: Option<Outage>,
 }
 
 impl OrgWorld {
@@ -212,6 +215,7 @@ impl OrgWorld {
             ids: Vec::new(),
             producer_label: None,
             written: Vec::new(),
+            outage: None,
         }
     }
 
@@ -322,6 +326,19 @@ impl OrgWorld {
     /// The producer label of the scenario (`stand-in`) when it wrote an event, for the report.
     pub(crate) const fn producer_label(&self) -> Option<&'static str> {
         self.producer_label
+    }
+
+    /// Records the numbers of the outage of scenario 7 for the report.
+    pub(crate) fn record_outage(&mut self, outage: Outage) {
+        self.outage = Some(outage);
+    }
+
+    /// What the report takes from the world when its scenario ends: the producer label and the outage numbers.
+    pub(crate) fn extras(&self) -> Extras {
+        Extras {
+            producer: self.producer_label.map(str::to_owned),
+            outage: self.outage,
+        }
     }
 
     /// Writes one event with the stand-in producer, which connects on the first call and labels the world

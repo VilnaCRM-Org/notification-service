@@ -53,7 +53,7 @@ pub(crate) struct Entry {
 }
 
 /// The entries of `pending.toml` by id.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Register {
     entries: BTreeMap<String, Entry>,
 }

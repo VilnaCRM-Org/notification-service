@@ -84,5 +84,5 @@ repository = "VilnaCRM-Org/notification-service"
 number = 57
 title = "feat: close a revoked user's streams on the IAM session-revocation event (issue #24)"
 blocks = ["S6"]
-flip = "remove the tags when notification-service#24 is on main"
+flip = "merged on 2026-12-07 (13d1570, #24 is on main): scenario 6 is written without @pending @dep_PR_57, so there is no tag to remove; remove IAM_EVENTS_ENABLED=false from compose.service.yml (story 4.8)"
 proposal = "none: a pull request of this repository"

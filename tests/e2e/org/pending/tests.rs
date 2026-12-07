@@ -91,6 +91,27 @@ fn the_register_has_every_entry_with_its_blocks() {
 }
 
 #[test]
+fn pull_request_57_is_merged_so_no_scenario_of_the_suite_waits_on_it() {
+    // PR #57 (issue #24) was merged on 2026-12-07. The entry stays in the register as the record of the flip, and the
+    // flip is done: no scenario carries `@dep_PR_57`. A scenario that did would be reported pending, and the guard of
+    // the report would warn that its dependency is resolved.
+    let register = Register::standard().expect("the register");
+    assert!(
+        register
+            .get("PR-57")
+            .expect("PR-57")
+            .flip
+            .starts_with("merged on 2026-12-07")
+    );
+    let scenarios = scan(&org().join("features")).expect("the features");
+    let waiting: Vec<&Found> = scenarios
+        .iter()
+        .filter(|found| found.tags.iter().any(|tag| tag == &dependency_tag("PR-57")))
+        .collect();
+    assert!(waiting.is_empty(), "{waiting:?}");
+}
+
+#[test]
 fn every_proposal_anchor_is_a_heading_of_the_dependency_document() {
     let path = org().join("../../../specs/25-org-e2e-suite/cross-repo-dependencies.md");
     let Ok(document) = fs::read_to_string(path) else {
