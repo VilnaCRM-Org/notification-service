@@ -83,10 +83,10 @@ services:
     restart: 'no'
     networks: [org]
 
-  # core-service is the second real producer (scenario 4). It publishes no image and no seam yet (XR-2), so there is no
-  # service to start; the entry below is the shape it takes once it does.
-  # core-service:
-  #   profiles: [real-producers]
-  #   image: ${ORG_E2E_CORE_SERVICE_IMAGE}
-  #   environment: {} # KAFKA_* of the org broker with SASL_SSL and the SCRAM user `org-producer`
-  #   networks: [org]
+    # core-service is the second real producer (scenario 4). It publishes no image and no seam yet (XR-2), so there is no
+    # service to start; the entry below is the shape it takes once it does.
+    # core-service:
+    #   profiles: [real-producers]
+    #   image: ${ORG_E2E_CORE_SERVICE_IMAGE}
+    #   environment: {} # KAFKA_* of the org broker with SASL_SSL and the SCRAM user `org-producer`
+    #   networks: [org]
