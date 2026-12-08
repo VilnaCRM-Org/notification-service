@@ -553,7 +553,7 @@ async fn a_write_to_a_port_where_nothing_listens_is_refused_by_the_connection_an
         data: serde_json::json!({"message": "m"}),
     };
     let error = within(world.produce(&draft)).await.expect_err("no broker");
-    assert_eq!(error.component, "producer");
+    assert_eq!(error.component, "kafka");
     assert!(
         !error.what.contains("kafka-password cannot be read"),
         "{}",
