@@ -51,6 +51,14 @@ pub(crate) struct ProducerError {
 }
 
 impl ProducerError {
+    /// A failure of the broker itself (it did not answer or refused the connection): the component `kafka`.
+    fn broker(what: impl Into<String>) -> Self {
+        Self {
+            component: "kafka",
+            what: what.into(),
+        }
+    }
+
     fn new(what: impl Into<String>) -> Self {
         Self {
             component: COMPONENT,
@@ -328,9 +336,9 @@ async fn open(bootstrap: String, security: AuthConfig) -> Result<(Kafka, Produce
         .connect();
     let kafka = tokio::time::timeout(CONNECT_LIMIT, connect)
         .await
-        .map_err(|_elapsed| ProducerError::new("the broker did not answer in time"))?
+        .map_err(|_elapsed| ProducerError::broker("the broker did not answer in time"))?
         .map_err(|error| {
-            ProducerError::new(format!("the broker refused the connection: {error}"))
+            ProducerError::broker(format!("the broker refused the connection: {error}"))
         })?;
     let build = kafka
         .producer()

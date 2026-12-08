@@ -350,7 +350,8 @@ fn a_contract_error_becomes_a_producer_error_with_the_same_words() {
 }
 
 #[tokio::test]
-async fn a_broker_that_cannot_be_reached_or_a_run_without_a_password_fails_as_the_producer() {
+async fn a_run_without_a_password_fails_as_the_producer_and_a_broker_that_cannot_be_reached_as_kafka()
+ {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("producer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a directory");
@@ -364,7 +365,7 @@ async fn a_broker_that_cannot_be_reached_or_a_run_without_a_password_fails_as_th
     let error = KrafkaBroker::connect(address, &dir)
         .await
         .expect_err("no broker");
-    assert_eq!(error.component, "producer");
+    assert_eq!(error.component, "kafka");
     assert!(!error.what.contains("secret"), "{error}");
 }
 
