@@ -848,6 +848,49 @@ fn the_plan_is_checked_before_any_container_is_touched() {
 }
 
 #[test]
+fn a_failed_plan_writes_its_report_into_a_new_run_directory_and_leaves_the_previous_one_alone() {
+    let fixture = Fixture::new();
+    fixture.tool(
+        "cargo",
+        "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\nif [ -n \"$ORG_E2E_PLAN_ONLY\" ]; then\n  echo plan failed > \"$ORG_E2E_RUN_DIR/report.md\"\n  exit 1\nfi\nexit 0\n",
+    );
+    let previous = fixture.base().join("run/20200101T000000Z-1");
+    fs::create_dir_all(&previous).expect("a previous run");
+    fs::write(previous.join("report.md"), "the previous report\n").expect("a report");
+    fs::write(
+        fixture.base().join("current"),
+        format!("{}\n", previous.display()),
+    )
+    .expect("current");
+    let output = fixture.command(&["run"]).output().expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(previous.join("report.md")).expect("kept"),
+        "the previous report\n"
+    );
+    let current = fs::read_to_string(fixture.base().join("current")).expect("current");
+    let current = Path::new(current.trim());
+    assert_ne!(current, previous);
+    assert_eq!(
+        fs::read_to_string(current.join("report.md")).expect("a report"),
+        "plan failed\n"
+    );
+    let log = fixture.log();
+    assert!(!log.contains("up --detach"), "{log}");
+}
+
+#[test]
+fn the_run_directory_of_the_plan_is_the_one_that_up_uses() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let runs: Vec<_> = fs::read_dir(fixture.base().join("run"))
+        .expect("runs")
+        .collect();
+    assert_eq!(runs.len(), 1, "one directory for plan and stack");
+}
+
+#[test]
 fn the_plan_runs_between_the_compile_and_the_start() {
     let fixture = Fixture::new();
     let output = fixture.run(&["run"]);

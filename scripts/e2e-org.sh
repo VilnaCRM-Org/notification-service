@@ -185,7 +185,8 @@ up() {
   check_port ORG_E2E_GATEWAY_INTERNAL_PORT
   check_port ORG_E2E_IAM_PORT
   mkdir -p "${base}/run"
-  new_run_dir
+  # `run` makes the directory before its plan pass, so that a failed plan has a report of its own: reuse it.
+  [[ "${run_dir_ready:-}" == "1" ]] || new_run_dir
   bash "${root}/scripts/e2e-org-credentials.sh" init
   ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
   # Exported at once: every compose call after this point (also the ones of a failed image check) interpolates it.
@@ -336,6 +337,12 @@ run() {
   # The runner is compiled before the stack starts, so that a cold debug build does not keep the containers idle
   # inside the timeout of the job.
   "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org --no-run
+  # The run directory exists before the plan pass: a failed plan writes its report there (never into the previous
+  # run's directory) and `current` already names it, so the workflow uploads it. `up` reuses the directory.
+  check_base
+  mkdir -p "${base}/run"
+  new_run_dir
+  run_dir_ready=1
   # The pins, the tags, the options and the contract are checked before a container is pulled, built or started: the
   # runner stops after its plan under ORG_E2E_PLAN_ONLY=1 (it also builds the registry tool, so that the full run
   # does not compile it while the stack idles).
