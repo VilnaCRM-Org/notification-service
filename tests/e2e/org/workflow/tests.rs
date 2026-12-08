@@ -181,6 +181,27 @@ fn the_leg_of_the_guard_is_the_same_expression_as_the_run_name() {
 }
 
 #[test]
+fn the_gateway_repository_of_the_build_comes_from_the_lock_through_the_guard() {
+    let guard = job("guard");
+    assert_eq!(
+        text(&guard["outputs"]["gateway_repository"]),
+        "${{ steps.decide.outputs.gateway_repository }}"
+    );
+    let decide = steps("guard")
+        .into_iter()
+        .find(|step| step["id"].as_str() == Some("decide"))
+        .expect("the decide step");
+    assert!(
+        text(&decide["run"]).contains("scripts/e2e-org-pins.sh --repository gateway"),
+        "the repository is read from the lock"
+    );
+    assert!(
+        !WORKFLOW.contains("https://github.com/"),
+        "no literal repository URL in the workflow"
+    );
+}
+
+#[test]
 fn the_guard_decision_matches_the_script_for_the_three_events() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = root.join("scripts/e2e-org.sh");
@@ -347,8 +368,9 @@ fn the_build_jobs_write_the_cache_on_main_only_and_upload_one_day_artifacts() {
         );
         match context {
             Some(context) => assert_eq!(with["context"].as_str(), Some(context)),
-            None => assert!(
-                text(&with["context"]).ends_with("#${{ needs.guard.outputs.gateway_commit }}")
+            None => assert_eq!(
+                text(&with["context"]),
+                "${{ needs.guard.outputs.gateway_repository }}#${{ needs.guard.outputs.gateway_commit }}"
             ),
         }
         let upload = steps(name)
