@@ -1177,3 +1177,22 @@ async fn stack_the_seed_runs_against_the_real_iam_and_the_gateway_reaches_the_re
     .await
     .expect("the probe passes");
 }
+
+#[test]
+fn a_seed_error_with_no_detail_has_no_trailing_colon() {
+    let error = SeedError {
+        component: "gateway",
+        step: "probe".to_owned(),
+        status: Some(502),
+        detail: String::new(),
+    };
+    assert_eq!(error.to_string(), "gateway: step `probe` answered 502");
+    let detailed = SeedError {
+        detail: "bad".to_owned(),
+        ..error
+    };
+    assert_eq!(
+        detailed.to_string(),
+        "gateway: step `probe` answered 502: bad"
+    );
+}

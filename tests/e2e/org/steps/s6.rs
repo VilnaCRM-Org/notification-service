@@ -147,9 +147,9 @@ pub(crate) fn check_gateway(streams: &[Watch]) -> Result<(), String> {
 fn describe(watch: &Watch) -> String {
     match watch {
         Ok(ending) => format!(
-            "ended after {} ms (close code {:?})",
+            "ended after {} ms (close code {})",
             ending.after.as_millis(),
-            ending.close_code
+            crate::clients::close_code_text(ending.close_code)
         ),
         Err(reason) => reason.clone(),
     }

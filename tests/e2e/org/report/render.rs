@@ -43,6 +43,25 @@ fn line_of(text: &str) -> String {
     out
 }
 
+/// `text` as one inline code span: the line is flattened and the delimiter is longer than any run of backticks inside
+/// it, so nothing in it can close the span (a tag expression may hold backticks or HTML).
+fn code_span(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let longest = flat
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let delimiter = "`".repeat(longest.saturating_add(1));
+    // A space inside keeps a backtick at an edge from merging with the delimiter.
+    let pad = if flat.starts_with('`') || flat.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{delimiter}{pad}{flat}{pad}{delimiter}")
+}
+
 fn seconds(millis: u64) -> String {
     format!("{}.{:03} s", millis / 1000, millis % 1000)
 }
@@ -75,7 +94,10 @@ fn header(report: &Report, doc: &mut Doc) {
         doc.line(format!("- head `{head}` (the branch of the pull request)"));
     }
     if let Some(selection) = &run.selection {
-        doc.line(format!("- selection `ORG_E2E_TAGS={selection}`"));
+        doc.line(format!(
+            "- selection {}",
+            code_span(&format!("ORG_E2E_TAGS={selection}"))
+        ));
     }
     doc.line(format!(
         "- {} passed, {} failed, {} pending, {} skipped",
@@ -216,7 +238,7 @@ fn notes(report: &Report, doc: &mut Doc) {
         doc.line("\n## Failed checks\n");
     }
     for check in &report.checks {
-        doc.line(format!("- `{}`: {}", check.component, check.what));
+        doc.line(format!("- `{}`: {}", check.component, line_of(&check.what)));
     }
     if !report.pending.is_empty() {
         doc.line("\n## Pending\n");

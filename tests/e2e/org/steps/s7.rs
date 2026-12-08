@@ -192,14 +192,14 @@ pub(crate) fn fence_signs(observation: &timeline::Observation) -> Vec<String> {
     for (index, log) in observation.streams.iter().enumerate() {
         if let Some(end) = log.end {
             signs.push(format!(
-                "stream {} ended {} after the unpause (close code {:?})",
+                "stream {} ended {} after the unpause (close code {})",
                 stream_name(index),
                 if end.before_unpause {
                     "before".to_owned()
                 } else {
                     seconds(end.after_unpause)
                 },
-                end.close_code
+                crate::clients::close_code_text(end.close_code)
             ));
         }
     }

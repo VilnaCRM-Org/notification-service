@@ -86,7 +86,8 @@ pub(crate) async fn expect_silence(
             }
             Ok(Item::Ended { close_code, clean }) => {
                 return Err(format!(
-                    "the stream ended (close code {close_code:?}, clean {clean}) where nothing was due"
+                    "the stream ended (close code {}, clean {clean}) where nothing was due",
+                    crate::clients::close_code_text(close_code)
                 ));
             }
             // The wait itself ran out: that is the silence that was asked for.
@@ -299,7 +300,8 @@ pub(crate) async fn still_open_now(stream: &mut impl Watched) -> Result<(), Stri
             Ok(Item::KeepAlive | Item::Frame(_)) => {}
             Ok(Item::Ended { close_code, clean }) => {
                 return Err(format!(
-                    "the stream ended (close code {close_code:?}, clean {clean}) before anything was done to end it"
+                    "the stream ended (close code {}, clean {clean}) before anything was done to end it",
+                    crate::clients::close_code_text(close_code)
                 ));
             }
             Err(error)

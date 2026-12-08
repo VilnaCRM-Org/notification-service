@@ -126,7 +126,7 @@ async fn a_reads_and_stores(world: &mut OrgWorld) {
         .cursor()
         .unwrap_or_else(|| {
             panic!(
-                "notification-service: the frame of {e0} has no cursor: {:?}",
+                "notification-service: the frame of {e0} has no cursor: {}",
                 frame.data
             )
         })

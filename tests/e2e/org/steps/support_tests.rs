@@ -161,7 +161,7 @@ async fn an_end_that_is_buffered_before_the_action_is_named() {
     let mut stream = script(vec![(0, Item::KeepAlive), (0, ENDED)]);
     let error = still_open_now(&mut stream).await.expect_err("ended");
     assert!(
-        error.contains("close code Some(1008)") && error.contains("before anything was done"),
+        error.contains("close code 1008") && error.contains("before anything was done"),
         "{error}"
     );
 }

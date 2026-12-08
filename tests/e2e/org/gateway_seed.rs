@@ -61,7 +61,11 @@ impl fmt::Display for SeedError {
         if let Some(status) = self.status {
             write!(formatter, " answered {status}")?;
         }
-        write!(formatter, ": {}", self.detail)
+        if self.detail.is_empty() {
+            Ok(())
+        } else {
+            write!(formatter, ": {}", self.detail)
+        }
     }
 }
 
