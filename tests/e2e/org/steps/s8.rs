@@ -360,10 +360,16 @@ async fn opens_the_socket(world: &mut OrgWorld, origin: String) {
     reason = "cucumber fixes the step signature"
 )]
 fn the_handshake_is_open(world: &mut OrgWorld) {
+    // An open that failed noted its error, which starts with the component that it names (`attribution`).
+    let opened = world.noted("socket of the CRM origin");
+    let component = opened
+        .map(|text| crate::report::split_component(text).0)
+        .filter(|component| *component != "harness")
+        .unwrap_or("gateway");
     assert_eq!(
-        world.noted("socket of the CRM origin"),
+        opened,
         Some("101"),
-        "gateway: the handshake from the CRM origin"
+        "{component}: the handshake from the CRM origin"
     );
     let records = world
         .recorder()
