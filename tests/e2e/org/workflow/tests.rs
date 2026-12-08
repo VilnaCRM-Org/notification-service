@@ -265,7 +265,13 @@ fn every_action_is_pinned_by_a_full_sha_and_no_expression_reaches_a_run_line() {
 fn the_conditions_start_only_what_d17_names() {
     assert_eq!(
         text(&job("harness")["if"]),
-        "${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}"
+        "${{ github.event_name == 'pull_request' }}"
+    );
+    // A skipped required job reads as a pass, so the harness never skips on an event of the pull request, `labeled`
+    // included (FR-20, review S1 of the FR/NFR gate).
+    assert!(
+        !text(&job("harness")["if"]).contains("labeled"),
+        "the harness must run on every action of the pull request"
     );
     let guard = text(&job("guard")["if"]).to_owned();
     for part in [

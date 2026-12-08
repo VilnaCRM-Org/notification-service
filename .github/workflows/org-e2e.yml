@@ -34,7 +34,8 @@ concurrency:
 jobs:
   harness:
     name: Org e2e harness
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+    # Also on `labeled`: a skipped job reads as a pass to a required check, so any label would turn a red harness green.
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
