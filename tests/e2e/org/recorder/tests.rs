@@ -115,6 +115,8 @@ async fn a_request_is_recorded_with_its_exact_names_and_forwarded_unchanged() {
     assert_eq!(record.header("X-IAM-Subject"), Some("real"));
     assert_eq!(record.header("x_iam_subject"), Some("forged"));
     assert_eq!(record.header("x-iam-subject"), None);
+    assert_eq!(record.header_ignoring_case("x-iam-subject"), Some("real"));
+    assert_eq!(record.header_ignoring_case("X-Absent"), None);
     assert_eq!(record.header("Content-Length"), Some("5"));
     assert_eq!(record.header("Authorization"), Some(REDACTION));
     assert_eq!(record.header("Cookie"), Some(REDACTION));

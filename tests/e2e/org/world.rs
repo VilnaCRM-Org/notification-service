@@ -4,14 +4,16 @@
 //! result of the seed) are made once by the runner and held in a [`Suite`]; a world holds the part that belongs to
 //! one scenario: its tokens, its open clients and the ids that it made.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::clients::{ClientError, EventClient, Gateway, Resume, Subscription, Transport};
+use crate::clients::{ClientError, Connect, EventClient, Gateway, Resume, Subscription, Transport};
 use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
+use crate::gateway_seed::http::Reply;
 use crate::producer::{self, Draft, KrafkaBroker, ProducerError, StandIn, SystemSource, Written};
 use crate::recorder::Recorder;
 use crate::report::Outage;
@@ -20,6 +22,7 @@ use crate::tokens::{
     Clock, Credentials, Principal, RunnerStderr, StderrSink, TokenError, Tokens, WallClock,
 };
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 /// The service name of the administrator, the subject of its token.
 pub(crate) const ADMINISTRATOR: &str = "org-admin";
@@ -181,6 +184,17 @@ pub(crate) fn install(suite: Arc<Suite>) -> bool {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// How a client opens beyond its transport, principal and subscription.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Opening<'a> {
+    /// Where the connection resumes.
+    pub(crate) resume: Option<&'a Resume>,
+    /// The `Origin` header of a page of the CRM.
+    pub(crate) origin: Option<&'a str>,
+    /// The name of the client in the scenario (see [`OrgWorld::client_named`]); a name that is in use is replaced.
+    pub(crate) name: Option<&'a str>,
+}
+
 /// The world of one scenario.
 #[derive(Debug, cucumber::World)]
 #[world(init = Self::installed)]
@@ -188,7 +202,11 @@ pub(crate) struct OrgWorld {
     suite: Arc<Suite>,
     gateway: Gateway,
     tokens: Option<Tokens>,
-    clients: Vec<EventClient>,
+    clients: Vec<Option<EventClient>>,
+    names: BTreeMap<String, usize>,
+    notes: BTreeMap<String, String>,
+    reply: Option<Reply>,
+    started: Instant,
     ids: Vec<String>,
     producer_label: Option<&'static str>,
     written: Vec<String>,
@@ -212,6 +230,10 @@ impl OrgWorld {
             suite,
             tokens: None,
             clients: Vec::new(),
+            names: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            reply: None,
+            started: Instant::now(),
             ids: Vec::new(),
             producer_label: None,
             written: Vec::new(),
@@ -300,27 +322,91 @@ impl OrgWorld {
         principal: Principal,
         subscription: &Subscription,
     ) -> Result<usize, ClientError> {
+        self.open_client_with(transport, principal, subscription, Opening::default())
+            .await
+    }
+
+    /// [`Self::open_client`] with a resume point, an origin or a name.
+    pub(crate) async fn open_client_with(
+        &mut self,
+        transport: Transport,
+        principal: Principal,
+        subscription: &Subscription,
+        opening: Opening<'_>,
+    ) -> Result<usize, ClientError> {
         let token = self.tokens().get(principal).clone();
-        let client = EventClient::open(
-            &self.gateway,
-            transport,
-            &token,
+        let none = Resume::None;
+        let connect = Connect {
+            token: &token,
             subscription,
-            &Resume::None,
-        )
-        .await?;
-        self.clients.push(client);
-        Ok(self.clients.len().saturating_sub(1))
+            resume: opening.resume.unwrap_or(&none),
+            origin: opening.origin,
+        };
+        let client = EventClient::open_from(&self.gateway, transport, &connect).await?;
+        self.clients.push(Some(client));
+        let index = self.clients.len().saturating_sub(1);
+        if let Some(name) = opening.name {
+            self.names.insert(name.to_owned(), index);
+        }
+        Ok(index)
     }
 
     /// The open client number `index`.
     pub(crate) fn client(&mut self, index: usize) -> &mut EventClient {
-        &mut self.clients[index]
+        self.clients
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .expect("the client is open")
+    }
+
+    /// The open client that was opened under `name`.
+    pub(crate) fn client_named(&mut self, name: &str) -> &mut EventClient {
+        let index = *self
+            .names
+            .get(name)
+            .unwrap_or_else(|| panic!("no client is named {name:?}"));
+        self.client(index)
+    }
+
+    /// Closes the client that was opened under `name` and forgets the name.
+    pub(crate) async fn close_client_named(&mut self, name: &str) {
+        let index = self
+            .names
+            .remove(name)
+            .unwrap_or_else(|| panic!("no client is named {name:?}"));
+        if let Some(client) = self.clients.get_mut(index).and_then(Option::take) {
+            client.close().await;
+        }
     }
 
     /// How many clients are open.
     pub(crate) fn open_clients(&self) -> usize {
-        self.clients.len()
+        self.clients.iter().flatten().count()
+    }
+
+    /// Keeps `value` under `key` for a later step of the scenario.
+    pub(crate) fn note(&mut self, key: &str, value: impl Into<String>) {
+        self.notes.insert(key.to_owned(), value.into());
+    }
+
+    /// What a step kept under `key`.
+    pub(crate) fn noted(&self, key: &str) -> Option<&str> {
+        self.notes.get(key).map(String::as_str)
+    }
+
+    /// Keeps the answer of the last request, for the steps that read it.
+    pub(crate) fn keep_reply(&mut self, reply: Reply) {
+        self.reply = Some(reply);
+    }
+
+    /// The answer that the last step kept.
+    pub(crate) fn reply(&self) -> &Reply {
+        self.reply.as_ref().expect("a step kept an answer")
+    }
+
+    /// When the scenario began: the recorder is asked about what reached the service from then on.
+    pub(crate) const fn started(&self) -> Instant {
+        self.started
     }
 
     /// The producer label of the scenario (`stand-in`) when it wrote an event, for the report.
@@ -362,7 +448,8 @@ impl OrgWorld {
 
     /// Closes every client; the `after` hook of the runner calls it.
     pub(crate) async fn close_clients(&mut self) {
-        for client in std::mem::take(&mut self.clients) {
+        self.names.clear();
+        for client in std::mem::take(&mut self.clients).into_iter().flatten() {
             client.close().await;
         }
     }

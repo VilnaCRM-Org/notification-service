@@ -1,11 +1,12 @@
 //! The step definitions of the scenarios, one module for each scenario of the issue.
 
 mod s1;
-mod s2;
+pub(crate) mod s2;
 mod s3;
-mod s4;
-mod s5;
+pub(crate) mod s4;
+pub(crate) mod s5;
 mod s6;
 mod s7;
-mod s8;
+pub(crate) mod s8;
 mod smoke;
+mod support;

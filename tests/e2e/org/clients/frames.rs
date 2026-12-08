@@ -4,6 +4,9 @@ use serde_json::Value;
 
 use crate::wire::StreamBlock;
 
+/// The type of the signal that ends the replay of a catch-up connection.
+pub(crate) const CATCH_UP: &str = "CatchUp";
+
 /// The scope members of an event, as the producer wrote them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -44,6 +47,26 @@ impl Frame {
             scope: Scope::of(&data),
             data,
         }
+    }
+
+    /// Whether the frame is the signal that ends a replay (`CatchUp`).
+    pub(crate) fn is_catch_up(&self) -> bool {
+        self.event_type == CATCH_UP
+    }
+
+    /// The `status` of a `CatchUp` signal (`live`, `behind` or `reset`).
+    pub(crate) fn status(&self) -> Option<&str> {
+        self.data.get("status").and_then(Value::as_str)
+    }
+
+    /// The `cursor` member of the event object, or of the signal.
+    pub(crate) fn cursor(&self) -> Option<&str> {
+        self.data.get("cursor").and_then(Value::as_str)
+    }
+
+    /// The envelope id of the event object (`id` of `data`).
+    pub(crate) fn envelope_id(&self) -> Option<&str> {
+        self.data.get("id").and_then(Value::as_str)
     }
 }
 
@@ -108,6 +131,15 @@ fn graphql_result(block: &StreamBlock) -> Result<Item, String> {
 pub(crate) fn text_item(text: &str) -> Result<Item, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|error| format!("a text frame is not JSON: {error}"))?;
+    // The signal of a catch-up connection is `{"catchUp": {"status": ..}}`, the same data as the `CatchUp` block of
+    // the other transports.
+    if let Some(signal) = value.get("catchUp") {
+        return Ok(Item::Frame(Frame::new(
+            None,
+            CATCH_UP.to_owned(),
+            signal.clone(),
+        )));
+    }
     frame_of(&value).map(Item::Frame)
 }
 

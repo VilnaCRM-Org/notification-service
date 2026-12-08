@@ -22,8 +22,8 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::clients::body::Decoder;
 use crate::clients::{
-    ClientError, EventClient, Extras, FRAME_DEADLINE, Frame, Gateway, Item, Resume, Subscription,
-    Transport, document_of, frames, percent_encode, query_of,
+    ClientError, Connect, EventClient, Extras, FRAME_DEADLINE, Frame, Gateway, Item, Resume,
+    Subscription, Transport, document_of, frames, percent_encode, query_of,
 };
 use crate::tokens::Token;
 use crate::wire::StreamBlock;
@@ -291,6 +291,36 @@ fn a_websocket_text_frame_is_an_event_object_and_anything_else_is_an_error() {
             .expect_err("no data")
             .contains("data")
     );
+}
+
+#[test]
+fn the_catch_up_text_frame_of_a_websocket_is_the_signal_of_the_other_transports() {
+    let Ok(Item::Frame(frame)) = frames::text_item(
+        r#"{"catchUp":{"status":"live","retentionGap":false,"cursor":"n1.00000000000000ff.7"}}"#,
+    ) else {
+        panic!("not a frame");
+    };
+    assert!(frame.is_catch_up());
+    assert_eq!(frame.id, None);
+    assert_eq!(frame.status(), Some("live"));
+    assert_eq!(frame.cursor(), Some("n1.00000000000000ff.7"));
+    let Ok(Item::Frame(reset)) = frames::text_item(r#"{"catchUp":{"status":"reset"}}"#) else {
+        panic!("not a frame");
+    };
+    assert_eq!((reset.status(), reset.cursor()), (Some("reset"), None));
+}
+
+#[test]
+fn a_frame_gives_its_envelope_id_and_its_cursor() {
+    let Ok(Item::Frame(frame)) = frames::text_item(
+        r#"{"id":"3","type":"a","data":{"id":"e-1","type":"a","data":{},"cursor":"n1.1.3"}}"#,
+    ) else {
+        panic!("not a frame");
+    };
+    assert!(!frame.is_catch_up());
+    assert_eq!(frame.envelope_id(), Some("e-1"));
+    assert_eq!(frame.cursor(), Some("n1.1.3"));
+    assert_eq!(frame.status(), None);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -874,6 +904,37 @@ async fn a_graphql_reconnect_sends_the_last_id_in_the_header() {
     );
 }
 
+#[tokio::test]
+async fn a_stream_opened_from_an_origin_sends_it_and_keeps_the_response_headers() {
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nAccess-Control-Allow-Origin: https://crm.example.test\r\nvary: Origin\r\nvary: Accept\r\ntransfer-encoding: chunked\r\n\r\n{}",
+        chunk(":\n\n")
+    );
+    let fake = Fake::start(vec![(reply.into_bytes(), Then::Hold)]).await;
+    let client = within(EventClient::open_from(
+        &Gateway::new(fake.address),
+        Transport::Sse,
+        &Connect {
+            token: &token(),
+            subscription: &subscription(),
+            resume: &Resume::None,
+            origin: Some("https://crm.example.test"),
+        },
+    ))
+    .await
+    .expect("open");
+    assert!(
+        fake.request(0)
+            .contains("Origin: https://crm.example.test\r\n")
+    );
+    assert_eq!(
+        client.head_values("access-control-allow-origin"),
+        vec!["https://crm.example.test"]
+    );
+    assert_eq!(client.head_values("VARY"), vec!["Origin", "Accept"]);
+    assert_eq!(client.head_values("x-absent"), Vec::<&str>::new());
+}
+
 // ---- WebSocket -----------------------------------------------------------------------------------------------
 
 /// A fake WebSocket gateway: accepts one handshake, records its request head, sends `frames` as text and then a close
@@ -971,6 +1032,33 @@ async fn a_websocket_client_sends_the_token_and_the_route_host_and_reads_frames_
             clean: true
         })
     );
+    within(client.close()).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_websocket_opened_from_an_origin_sends_it_and_keeps_the_handshake_headers() {
+    let (address, head, task) = socket_server(Vec::new(), None).await;
+    let client = within(EventClient::open_from(
+        &Gateway::new(address),
+        Transport::WebSocket,
+        &Connect {
+            token: &token(),
+            subscription: &subscription(),
+            resume: &Resume::None,
+            origin: Some("https://crm.example.test"),
+        },
+    ))
+    .await
+    .expect("open");
+    let request = head.lock().expect("no panic holds the head").clone();
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("origin: https://crm.example.test\r\n"),
+        "{request}"
+    );
+    assert_eq!(client.head_values("Upgrade"), vec!["websocket"]);
     within(client.close()).await;
     task.abort();
 }

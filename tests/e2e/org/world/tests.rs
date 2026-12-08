@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::clients::{Subscription, Transport};
 use crate::contract::{Kit, Registry};
 use crate::gateway_seed::Seeded;
+use crate::gateway_seed::http::Reply;
 use crate::recorder::{Allow, Recorder};
 use crate::report::Outage;
 use crate::report::collect::Extras;
@@ -406,6 +407,70 @@ async fn a_world_opens_a_client_through_the_gateway_keeps_it_and_closes_it() {
     .expect("a frame");
     assert_eq!(frame.id.as_deref(), Some("3"));
     world.close_clients().await;
+    assert_eq!(world.open_clients(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_world_names_its_clients_closes_one_by_name_and_keeps_notes_and_an_answer() {
+    use crate::clients::Resume;
+    use crate::world::Opening;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (listener, port) = fake_gateway().await;
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut peer, _)) = listener.accept().await {
+            let mut buffer = [0_u8; 4096];
+            let read = peer.read(&mut buffer).await.expect("a request");
+            assert!(read > 0);
+            peer.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\n:\n\n\r\n")
+                .await
+                .expect("a reply");
+            held.push(peer);
+            assert!(held.len() < 16, "the fake gateway holds a few connections");
+        }
+    });
+    let suite = build_suite(&format!("echo '{FIXED}'"), Some(port)).await;
+    let mut world = OrgWorld::on(Arc::new(suite));
+    world
+        .refresh_tokens_with(&FixedClock(1000), &mut Sink::default())
+        .await
+        .expect("tokens");
+    let subscription = Subscription {
+        types: vec!["crm.broadcast".to_owned()],
+        ..Subscription::default()
+    };
+    let resume = Resume::Cursor("0".to_owned());
+    let first = within(world.open_client_with(
+        Transport::Sse,
+        Principal::UserA,
+        &subscription,
+        Opening {
+            resume: Some(&resume),
+            origin: Some("https://crm.example.test"),
+            name: Some("first"),
+        },
+    ))
+    .await
+    .expect("open");
+    let second = within(world.open_client(Transport::Sse, Principal::UserB, &subscription))
+        .await
+        .expect("open");
+    assert_eq!((first, second, world.open_clients()), (0, 1, 2));
+    assert_eq!(world.client_named("first").transport(), Transport::Sse);
+    within(world.close_client_named("first")).await;
+    assert_eq!(world.open_clients(), 1);
+    world.note("cursor", "n1.1.2");
+    assert_eq!(world.noted("cursor"), Some("n1.1.2"));
+    assert_eq!(world.noted("other"), None);
+    world.keep_reply(Reply {
+        status: 204,
+        headers: Vec::new(),
+        body: String::new(),
+    });
+    assert_eq!(world.reply().status, 204);
+    assert!(world.started() <= tokio::time::Instant::now());
+    within(world.close_clients()).await;
     assert_eq!(world.open_clients(), 0);
     server.abort();
 }

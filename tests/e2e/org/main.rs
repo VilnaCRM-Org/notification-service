@@ -8,7 +8,7 @@
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the reconnect, `options` and `post` calls, `FRAME_DEADLINE` and the resume forms are used by the scenario stories (4.x); each use removes a part of this list"
+    reason = "`post`, `address`, `open`, `transport`, the two reconnect calls, `FRAME_DEADLINE` and `MAX_FRAME_WAITS` are used by the stories 4.1, 4.2, 4.6 and 4.8; each use removes a part of this list"
 )]
 mod clients;
 #[cfg(test)]
@@ -66,7 +66,7 @@ mod wire;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the world methods of the scenario stories (4.x) are not called by the smoke feature yet"
+    reason = "`run_dir`, `principals`, `ids`, `open_clients`, `producer_label` and `record_outage` are used by the stories 4.1, 4.2, 4.6 and 4.8 and by the unit tests; each use removes a part of this list"
 )]
 mod world;
 

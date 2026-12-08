@@ -67,6 +67,15 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    /// The value of the first header called `name`, compared without regard to case: the gateway sends its own headers
+    /// in lower case, as HTTP/1.1 clients of hyper do.
+    pub(crate) fn header_ignoring_case(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(sent, _value)| sent.eq_ignore_ascii_case(name))
+            .map(|(_name, value)| value.as_str())
+    }
+
     /// The value of the first header called exactly `name`, in the spelling that was sent.
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers

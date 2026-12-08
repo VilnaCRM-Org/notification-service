@@ -271,6 +271,19 @@ impl fmt::Debug for Body {
     }
 }
 
+/// What a client opens with: the token, the subscription, where it resumes and the `Origin` of a page, if any.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Connect<'a> {
+    /// The bearer token of the principal.
+    pub(crate) token: &'a Token,
+    /// What the client subscribes to.
+    pub(crate) subscription: &'a Subscription,
+    /// Where the connection resumes.
+    pub(crate) resume: &'a Resume,
+    /// The `Origin` header of a page of the CRM.
+    pub(crate) origin: Option<&'a str>,
+}
+
 /// An open event stream of one principal.
 #[derive(Debug)]
 pub(crate) struct EventClient {
@@ -278,6 +291,7 @@ pub(crate) struct EventClient {
     subscription: Subscription,
     body: Body,
     last_id: Option<String>,
+    head: Vec<(String, String)>,
 }
 
 impl EventClient {
@@ -290,18 +304,42 @@ impl EventClient {
         subscription: &Subscription,
         resume: &Resume,
     ) -> Result<Self, ClientError> {
-        let body = match transport {
-            Transport::WebSocket => open_socket(gateway, token, subscription, resume).await?,
-            Transport::Sse | Transport::GraphQl => {
-                open_blocks(gateway, transport, token, subscription, resume).await?
-            }
+        let connect = Connect {
+            token,
+            subscription,
+            resume,
+            origin: None,
+        };
+        Self::open_from(gateway, transport, &connect).await
+    }
+
+    /// [`Self::open`] with the extras of `connect`, such as the `Origin` header of a page of the CRM.
+    pub(crate) async fn open_from(
+        gateway: &Gateway,
+        transport: Transport,
+        connect: &Connect<'_>,
+    ) -> Result<Self, ClientError> {
+        let (body, head) = match transport {
+            Transport::WebSocket => open_socket(gateway, connect).await?,
+            Transport::Sse | Transport::GraphQl => open_blocks(gateway, transport, connect).await?,
         };
         Ok(Self {
             transport,
-            subscription: subscription.clone(),
+            subscription: connect.subscription.clone(),
             body,
             last_id: None,
+            head,
         })
+    }
+
+    /// Every value of the response header `name` of the open (the head of the stream or the handshake answer), in
+    /// the order sent, the name compared without regard to case.
+    pub(crate) fn head_values(&self, name: &str) -> Vec<&str> {
+        self.head
+            .iter()
+            .filter(|(sent, _value)| sent.eq_ignore_ascii_case(name))
+            .map(|(_name, value)| value.as_str())
+            .collect()
     }
 
     /// The transport of the client.
@@ -347,6 +385,7 @@ impl EventClient {
     ) -> Result<(), ClientError> {
         let fresh = Self::open(gateway, self.transport, token, &self.subscription, resume).await?;
         self.body = fresh.body;
+        self.head = fresh.head;
         Ok(())
     }
 
@@ -453,10 +492,14 @@ fn excerpt(body: &[u8], token: &Token) -> String {
 async fn open_blocks(
     gateway: &Gateway,
     transport: Transport,
-    token: &Token,
-    subscription: &Subscription,
-    resume: &Resume,
-) -> Result<Body, ClientError> {
+    connect: &Connect<'_>,
+) -> Result<(Body, Vec<(String, String)>), ClientError> {
+    let Connect {
+        token,
+        subscription,
+        resume,
+        origin,
+    } = *connect;
     let (method, target, payload) = if transport == Transport::GraphQl {
         let body = json!({"query": document_of(subscription, resume)}).to_string();
         ("POST", "/api/graphql".to_owned(), Some(body))
@@ -476,6 +519,9 @@ async fn open_blocks(
     }
     if let Resume::LastEventId(id) = resume {
         headers.push(("Last-Event-ID", id.clone()));
+    }
+    if let Some(origin) = origin {
+        headers.push(("Origin", origin.to_owned()));
     }
     let request = Request {
         method,
@@ -506,15 +552,22 @@ async fn open_blocks(
             excerpt(&refusal, token)
         )));
     }
-    Ok(Body::Blocks(SseStream::new(opened.chunks), opened.ending))
+    Ok((
+        Body::Blocks(SseStream::new(opened.chunks), opened.ending),
+        opened.head.headers,
+    ))
 }
 
 async fn open_socket(
     gateway: &Gateway,
-    token: &Token,
-    subscription: &Subscription,
-    resume: &Resume,
-) -> Result<Body, ClientError> {
+    settings: &Connect<'_>,
+) -> Result<(Body, Vec<(String, String)>), ClientError> {
+    let Connect {
+        token,
+        subscription,
+        resume,
+        origin,
+    } = *settings;
     let target = format!("/api/events/ws?{}", query_of(subscription, resume));
     let refuse = |what: String| gateway_error(format!("WebSocket {target}: {what}"));
     let mut request = format!("ws://{GATEWAY_HOST}{target}")
@@ -528,15 +581,30 @@ async fn open_socket(
             .map_err(|_error| refuse("the id is not a header value".to_owned()))?;
         request.headers_mut().insert("Last-Event-ID", value);
     }
+    if let Some(origin) = origin {
+        let value = HeaderValue::from_str(origin)
+            .map_err(|_error| refuse("the origin is not a header value".to_owned()))?;
+        request.headers_mut().insert("Origin", value);
+    }
     let handshake = async {
         let socket = connect(gateway.address).await.map_err(WsError::Io)?;
         client_async(request, MaybeTlsStream::Plain(socket)).await
     };
-    let (socket, _response) = tokio::time::timeout(OPEN_LIMIT, handshake)
+    let (socket, response) = tokio::time::timeout(OPEN_LIMIT, handshake)
         .await
         .map_err(|_elapsed| refuse(format!("no handshake within {} ms", OPEN_LIMIT.as_millis())))?
         .map_err(|error| refuse(refusal_of(&error, token)))?;
-    Ok(Body::Socket(Box::new(socket)))
+    let head = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|text| (name.as_str().to_owned(), text.to_owned()))
+        })
+        .collect();
+    Ok((Body::Socket(Box::new(socket)), head))
 }
 
 fn refusal_of(error: &tungstenite::Error, token: &Token) -> String {

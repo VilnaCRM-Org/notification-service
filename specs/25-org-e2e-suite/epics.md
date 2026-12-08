@@ -316,6 +316,8 @@ As the CRM's maintainer, I want the browser rules of the edge proved from the CR
 
 **Depends on:** 3.2b, 3.3a
 
+**Result (wave 9):** `features/08_s8_cors_csp.feature` (`@S8 @org` on the feature; four scenarios that run and one `@pending @dep_XR_6`), `steps/s8.rs` with the unit tests of `steps/s8_tests.rs`. The expected methods, headers and max age of the preflight are read from `routes/notification-service.json` (the route policy of the seed) and not written twice. `EventClient` gains `open_from` (a `Connect` value with the `Origin` header) and `head_values` (every value of a response header of the open, also of the WebSocket handshake); the recorder gains `Record::header_ignoring_case`. Deviations: (1) the gateway sends its own headers in lower case (`x-iam-subject`, `origin`), so the steps read the recorder with a case-insensitive lookup; the exact-case `header` stays for the forged-name tests of scenario 3; (2) the other origin's WebSocket handshake reaches the service (the gateway forwards it and the service answers 403), so the step looks for the CRM's record among the records of the path and asserts that the other handshake is refused with 403 by either layer, as the criterion allows; (3) the direct response of the service is read with the same client on `127.0.0.1:18081` and the same token and origin, and the four headers are compared as lists (one value each). Proved [stack]: see the report of wave 9.
+
 ### Story 4.4: Scenario 2, owner-only delivery through the gateway
 
 As a CRM user, I want my password-change notification to reach me and nobody else, so that account events stay private end to end.
@@ -330,6 +332,8 @@ As a CRM user, I want my password-change notification to reach me and nobody els
 
 **Depends on:** 1.4, 3.2b, 3.3a
 
+**Result (wave 9):** `features/02_s2_owner_only.feature` (one scenario that runs, S2b `@pending @dep_XR_2`, the real-producer leg `@pending @dep_XR_1 @dep_XR_3`), `steps/s2.rs`, `steps/support.rs` (reads to one deadline: `read_until`, `read_replay`, `expect_silence`, `poll_until`, `get_json`) and `steps/s2_tests.rs`. The world gains `Opening` (resume, origin and a name for a client), `client_named`, `close_client_named`, `note`/`noted`, `keep_reply`/`reply` and `started` (the instant that the recorder is asked from); its clients are now kept as `Option`s so that one can be closed by name. The `CatchUp` text frame of a WebSocket (`{"catchUp": {...}}`) is read as a `Frame` of the type `CatchUp`, like the other transports. The criterion on the preflight (the registry lacks `user.account.password_changed`) was already met by `SUITE_TYPES` of `contract.rs` (story 3.2b). Deviations: (1) the marker carries the code `marker`, the first event `password_changed`; (2) the history leg opens with `notificationCursor=0` and counts the frames with the written envelope id, because user A's history also holds the events of earlier scenarios and earlier runs of the same stack; (3) the real-producer leg compiles against `RealProducer` of story 4.7 and is never started.
+
 ### Story 4.5: Scenario 5, resume without loss or repeat
 
 As a CRM client that was offline, I want exactly the events I missed, so that a reconnect shows neither a gap nor a duplicate.
@@ -343,6 +347,8 @@ As a CRM client that was offline, I want exactly the events I missed, so that a 
 - **Given** a cursor of another user and a forged cursor, **When** each is used, **Then** the two answers are equal to each other in their shape per transport (the documented 409 problem for REST, the `reset` signal on a stream; ADR 0031 D4), and nothing about the other owner is revealed; the REST problem and the stream signal are not compared with each other, because their shapes differ [stack].
 
 **Depends on:** 3.2b, 3.3a
+
+**Result (wave 9):** `features/05_s5_resume.feature` (a `Background` that stores the id and the cursor of one notification, disconnects and writes three; four scenarios), `steps/s5.rs` and `steps/s5_tests.rs`. The type is `user.account.email_changed` (history kept with no parameters). The first stream opens with `notificationCursor=0` and reads to the written envelope id, so the replay of earlier runs does not matter. Deviations: (1) a notification that arrives while a replay runs is written once, right after the `live` signal, as the protocol says (it lies above the position that the replay waited for): the step therefore reads the signal, then the missing notifications to the same deadline, and asserts the three once each, in order, with their cursors on every transport (the first run of the real stack showed the third event after the signal on SSE); (2) REST reads `after=<cursor>&types=<type>&withoutProject=true` (the view of the stream) and polls to one deadline for the three items, because the history consumer stores them a moment after the broker acknowledges; (3) the cursor of another owner is the `resumeCursor` of user B's own list (`after=0`), the forged one is `n1.00000000000000ff.1043`; REST answers are compared byte for byte with each other, SSE and WebSocket by the `reset` signal and the end, GraphQL by its `CURSOR_UNKNOWN` error result; (4) **this story's criteria ask for no W, R or peak proof age**: those numbers belong to story 4.6 (the note of wave 8 that named 4.5 is read as 4.6); `record_outage` stays unused until then.
 
 ### Story 4.6: Scenario 7, a Kafka outage
 
@@ -373,6 +379,8 @@ As the owner of the customer events, I want the scenario written so that it runs
 - **Given** `docs/org-e2e.md` (story 6.1), **When** the register row of XR-4 is written, **Then** it carries the proposed issue text of `cross-repo-dependencies.md` and the observation that core-service's event id is `customer_created_<hex>` and its event name `customer.created`.
 
 **Depends on:** 3.3a
+
+**Result (wave 9):** `features/04_s4_core_service.feature` (`@S4 @org @pending @dep_XR_4` on the feature), `steps/s4.rs` (the trait `RealProducer` with `create_customer`, `change_password`, `envelopes_of` and the constant `AVAILABLE`, its only implementation `NotAvailable`, the pure `check_envelope` for the agreed envelope: lowercase UUID id, the owner as `userId`, no member that names an e-mail address or a phone number at any depth) and `steps/s4_tests.rs` (the feature is pending in every scenario while `NotAvailable::AVAILABLE` is false, the guard fails for a feature that lost its tag, each fault of an envelope is named). The row of XR-4 in `docs/org-e2e.md` belongs to story 6.1 and is not written here; `pending.toml` already carries the proposal anchor. The report lists the scenario as `pending (XR-4)` with the link to core-service#396 and the stack is not touched.
 
 ### Story 4.8: Scenario 6, revocation (pending on #24)
 
