@@ -18,6 +18,15 @@ fn the_status_and_the_problem_type_are_read_from_the_text_of_an_error() {
 }
 
 #[test]
+fn an_answer_with_no_body_has_no_trailing_colon_and_is_read_the_same() {
+    assert_eq!(status_of("GET /x answered 502"), Some(502));
+    assert_eq!(
+        of_refusal("GET /x answered 502", true),
+        Some("notification-service")
+    );
+}
+
+#[test]
 fn a_stale_proof_of_the_gateway_is_the_broker_and_a_propagating_policy_is_iam() {
     assert_eq!(of_refusal(STALE, false), Some("kafka"));
     assert_eq!(
@@ -38,6 +47,22 @@ fn a_bad_gateway_is_the_service_only_when_the_recorder_could_not_reach_it() {
         Some("notification-service")
     );
     assert_eq!(of_refusal("GET /x answered 401: ", true), None);
+}
+
+#[test]
+fn the_503_of_a_node_that_is_starting_is_the_service_and_not_the_gateway() {
+    let starting = r#"GET /api/events/stream answered 503: {"type":"about:blank","title":"Service Unavailable","status":503,"detail":"the node is starting"}"#;
+    assert_eq!(of_refusal(starting, false), Some("notification-service"));
+    assert_eq!(of_probe(starting, false), "notification-service");
+    // The same words with another status, or inside a problem document of the gateway, are not the service's.
+    assert_eq!(of_refusal(&starting.replace("503", "502"), false), None);
+    assert_eq!(
+        of_refusal(
+            r#"answered 503: {"type":"/problems/iam_propagating","detail":"the node is starting"}"#,
+            false
+        ),
+        Some("iam")
+    );
 }
 
 #[test]

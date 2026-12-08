@@ -62,6 +62,11 @@ fn missing(deadline: Duration) -> ClientError {
     }
 }
 
+/// A WebSocket close code for a reader: `1008`, or `none` when the peer named no code.
+pub(crate) fn close_code_text(code: Option<u16>) -> String {
+    code.map_or_else(|| "none".to_owned(), |code| code.to_string())
+}
+
 fn gateway_error(what: String) -> ClientError {
     ClientError {
         component: "gateway",
@@ -394,7 +399,8 @@ impl EventClient {
                     return Err(ClientError {
                         component: SERVICE,
                         what: format!(
-                            "the stream ended where a frame was due (close code {close_code:?})"
+                            "the stream ended where a frame was due (close code {})",
+                            close_code_text(close_code)
                         ),
                     });
                 }
@@ -431,7 +437,7 @@ fn block_item(
 }
 
 /// What the next message of a WebSocket is, for the client: text, or a ping.
-enum SocketMessage {
+pub(crate) enum SocketMessage {
     Text(String),
     Ping,
 }
@@ -458,7 +464,7 @@ async fn next_socket_item(socket: &mut WebSocket) -> Result<SocketMessage, Socke
     }
 }
 
-fn text_item(message: Result<SocketMessage, SocketEnd>) -> Result<Item, ClientError> {
+pub(crate) fn text_item(message: Result<SocketMessage, SocketEnd>) -> Result<Item, ClientError> {
     match message {
         Ok(SocketMessage::Ping) => Ok(Item::KeepAlive),
         Ok(SocketMessage::Text(text)) => frames::text_item(&text).map_err(client_error),
@@ -469,6 +475,12 @@ fn text_item(message: Result<SocketMessage, SocketEnd>) -> Result<Item, ClientEr
         Err(SocketEnd::Ended) => Ok(Item::Ended {
             close_code: None,
             clean: false,
+        }),
+        // A stream that was open and failed (a reset, a protocol error) lost its peer: the service or the gateway in
+        // front of it went away. It is the upstream's, never the suite's own client (B21).
+        Err(failed @ SocketEnd::Failed(_)) => Err(ClientError {
+            component: SERVICE,
+            what: failed.to_string(),
         }),
         Err(other) => Err(client_error(other.to_string())),
     }
@@ -547,9 +559,15 @@ async fn open_blocks(
             }
         };
         drop(tokio::time::timeout(OPEN_LIMIT, read).await);
+        let body = excerpt(&refusal, token);
+        // No body: no trailing colon, a reader would look for what follows it.
+        let body = if body.is_empty() {
+            String::new()
+        } else {
+            format!(": {body}")
+        };
         return Err(gateway_error(format!(
-            "{method} {target} answered {status}: {}",
-            excerpt(&refusal, token)
+            "{method} {target} answered {status}{body}"
         )));
     }
     Ok((

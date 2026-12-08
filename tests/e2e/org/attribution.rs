@@ -22,8 +22,16 @@ pub(crate) fn of_refusal(what: &str, forward_failed: bool) -> Option<&'static st
             _ => None,
         };
     }
+    // The service's own answer while it starts (`HubError::NotReady`), passed on by the gateway: not a refusal of the
+    // gateway, which names a `/problems/` type.
+    if status_of(what) == Some(503) && what.contains(SERVICE_STARTING) {
+        return Some("notification-service");
+    }
     (matches!(status_of(what), Some(502..=504)) && forward_failed).then_some("notification-service")
 }
+
+/// The detail of the 503 that the service answers until its node has started.
+const SERVICE_STARTING: &str = "the node is starting";
 
 /// The component of a probe that the gateway or the recorder did not answer, for the seed (`gateway_seed::probe`).
 ///

@@ -1149,6 +1149,25 @@ async fn a_websocket_that_ends_without_a_close_frame_and_a_bad_frame_are_told_ap
     task.abort();
 }
 
+#[test]
+fn a_websocket_that_failed_while_open_is_the_upstreams_and_an_unexpected_frame_is_the_clients() {
+    use crate::clients::SocketMessage;
+    use crate::wire::SocketEnd;
+    let failed = crate::clients::text_item(Err(SocketEnd::Failed(
+        "WebSocket protocol error: Connection reset without closing handshake".to_owned(),
+    )))
+    .expect_err("a failed stream");
+    assert_eq!(failed.component, "notification-service");
+    assert!(failed.what.contains("Connection reset"), "{}", failed.what);
+    let binary = crate::clients::text_item(Err(SocketEnd::Unexpected("binary".to_owned())))
+        .expect_err("a binary frame");
+    assert_eq!(binary.component, "client");
+    assert!(matches!(
+        crate::clients::text_item(Ok(SocketMessage::Ping)),
+        Ok(Item::KeepAlive)
+    ));
+}
+
 #[tokio::test]
 async fn a_refused_websocket_handshake_names_the_gateway_and_the_status() {
     let reply =
