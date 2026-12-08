@@ -124,6 +124,7 @@ ci:
     - 'change-control'
     - 'contracts'
     - 'load-tests'
+    - 'org-e2e'
     - 'quality'
     - 'release'
     - 'repository'

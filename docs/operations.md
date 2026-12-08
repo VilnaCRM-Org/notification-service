@@ -14,6 +14,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Tool-version review](#tool-version-review)
 - [First measurements](#first-measurements)
 - [Build caches in CI](#build-caches-in-ci)
+- [The org-wide end-to-end suite](#the-org-wide-end-to-end-suite)
 - [Accepted findings: `.trivyignore` and `.gitleaksignore`](#accepted-findings-trivyignore-and-gitleaksignore)
 
 ## Health-probe runbook
@@ -876,6 +877,14 @@ The key `crate-isolation` (pull request #2) is checked the same way, after the m
 1. The first push to `main` after the merge: in `Crate isolation`, the gate step passed and the post step of the toolchain action printed `... Saving cache ...` for `v0-rust-crate-isolation-Linux-x64-<hash>` with its `Cache Size`. Result: to be measured after the merge of pull request #2.
 2. The rerun of one unchanged pull-request commit after that push, the run of the previous paragraph: the job prints `Restored from cache key ... full match: true.` and `Third-party crates compiled: 0`. Result: to be measured after the merge of pull request #2.
 3. The quota: in the same rerun, every other job that restores a key still restores the entry that `main` saved. A `No cache found.` there means that the quota of 10 GB evicted an entry of `main`. Then the key cannot be kept within the quota, and the counts of the table in [the package selection](#what-a-restored-cache-cannot-cover-the-package-selection) are recorded as a fifth exception of NFR40 instead. Result: to be measured after the merge of pull request #2.
+
+## The org-wide end-to-end suite
+
+`make e2e-org` runs the real gateway, IAM, the service, Kafka and the Valkey Cluster as one Compose project and proves the chain a CRM user depends on; the workflow `org-e2e.yml` runs it every night on the pinned versions and every Monday on the gateway's `main`. The full description is in [`org-e2e.md`](org-e2e.md). For the operator, three points matter:
+
+- A red nightly run names a component in its report (`gateway`, `notification-service`, `kafka`, `valkey`, `iam`, `client`, `recorder`, `producer`, `contract` or `harness`); start with the saved, redacted logs in `logs/` of the uploaded artifact.
+- The outage scenario measures how the service and the gateway behave when Kafka is unreachable for W seconds (10 by default, at most 15). An outage longer than the gateway's `FRESHNESS_HARD_BOUND` (30 s) closes the streams through the gateway by design; that is not a defect of the service.
+- The run removes its containers, networks and volumes (unless `ORG_E2E_KEEP=1`); it leaves the two images and a build cache of 2.3 to 6.5 GB behind. `make e2e-org-down` removes a kept project; `docker image rm` and `docker builder prune` free the space.
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 

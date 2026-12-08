@@ -93,6 +93,7 @@ The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and
 - [`docs/troubleshooting.md`](docs/troubleshooting.md) — common failures
 - [`docs/extension-seams.md`](docs/extension-seams.md) — where a service extends the template
 - [`docs/load-testing.md`](docs/load-testing.md) — load tests
+- [`docs/org-e2e.md`](docs/org-e2e.md) — the org-wide end-to-end suite: the real gateway, IAM, the service, Kafka and the Valkey Cluster (`make e2e-org`)
 - [`docs/repository-settings.md`](docs/repository-settings.md) — repository settings
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute
 - [`SECURITY.md`](SECURITY.md) — how to report a vulnerability

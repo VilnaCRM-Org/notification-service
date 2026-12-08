@@ -12,3 +12,6 @@
 
 # 2026-11-15: RFC 6455 sample nonce used as a Sec-WebSocket-Key in a handshake test of commit 924c561; not a credential; replaced in c83776e. Review by 2027-02-15.
 924c56165aff59d1a3bbdcf4c381b4d5e156fe09:crates/service/src/http/router/tests.rs:generic-api-key:789
+
+# 2026-12-08: fake unsigned JWT fixture of a claim-parsing test in commit 7ad4843; not a credential; replaced in the commit that adds this entry (the token is now built at run time). Review by 2027-03-08.
+7ad4843c9852a3088dd137c4c492311e308c64f2:tests/e2e/org/steps/s3_tests.rs:generic-api-key:99

@@ -24,7 +24,7 @@ use tower::ServiceExt as _;
 
 use super::{
     AppWorld, Broker, Config, EVENT_STREAM, GRAPHQL_PATH, SseEvent, SseStream, WebSocket, bounded,
-    is_event_stream,
+    chunks, is_event_stream,
 };
 
 /// The principal headers that the gateway sets on every request it forwards.
@@ -223,7 +223,7 @@ impl AppWorld {
             .expect("infallible");
         assert_eq!(response.status().as_u16(), 200, "the stream opens");
         assert!(is_event_stream(response.headers()), "an event stream");
-        SseStream::new(response.into_body())
+        SseStream::new(chunks(response.into_body()))
     }
 
     /// Opens a WebSocket of the user on the served node with the principal `headers`.
@@ -395,7 +395,12 @@ impl AppWorld {
         let ended = tokio::time::timeout_at(deadline, async {
             match client {
                 Client::Sse(stream) | Client::GraphQl(stream) => {
-                    while stream.next_block().await.is_some() {}
+                    while stream
+                        .next_block()
+                        .await
+                        .unwrap_or_else(|error| panic!("{error}"))
+                        .is_some()
+                    {}
                 }
                 Client::WebSocket(socket) => loop {
                     match socket.next().await {
@@ -425,7 +430,12 @@ impl AppWorld {
             .get_mut(name)
             .unwrap_or_else(|| panic!("no stream is named {name:?}"));
         match client {
-            Client::Sse(stream) => stream.next_event().await.id.expect("an event with an id"),
+            Client::Sse(stream) => bounded(stream.next_event())
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+                .expect("the SSE stream stays open")
+                .id
+                .expect("an event with an id"),
             Client::GraphQl(stream) => bounded(next_graphql_id(stream)).await,
             Client::WebSocket(socket) => bounded(next_socket_id(socket)).await,
         }
@@ -507,8 +517,14 @@ impl AppWorld {
             .expect("a deadline the clock can hold");
         let stream = self.sse.as_mut().expect("an SSE stream is open");
         let ended = tokio::time::timeout_at(deadline, async {
-            while let Some(block) = stream.next_block().await {
-                if let Some(event) = SseEvent::parse(&block) {
+            while let Some(block) = stream
+                .next_block()
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+            {
+                if let Some(event) =
+                    SseEvent::parse(&block).unwrap_or_else(|error| panic!("{error}"))
+                {
                     panic!("a revoked stream writes no frame and no signal: {event:?}");
                 }
             }
@@ -545,8 +561,9 @@ async fn next_graphql_id(stream: &mut SseStream) -> String {
         let block = stream
             .next_block()
             .await
+            .unwrap_or_else(|error| panic!("{error}"))
             .expect("the GraphQL stream stays open");
-        let Some(event) = SseEvent::parse(&block) else {
+        let Some(event) = SseEvent::parse(&block).unwrap_or_else(|error| panic!("{error}")) else {
             continue;
         };
         let data: Value = serde_json::from_str(event.data.as_deref().unwrap_or("null"))

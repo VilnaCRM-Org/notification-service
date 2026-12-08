@@ -1,0 +1,127 @@
+# The org-wide end-to-end stack, part 3 of 4: notification-service and its Valkey Cluster (ADR 0033, D3, D5).
+# The service is the checkout under test, built by scripts/e2e-org-build.sh service (lock entry [source.service]). It
+# runs as an operator runs it behind the gateway: the production image, TLS and SCRAM to the broker of
+# compose.kafka.yml, and the three-master cluster of docker-compose.yml. The password of the run is
+# ORG_E2E_KAFKA_PASSWORD; nothing here is a secret. The authority (ca.pem only, never the keystore of the broker) is mounted as the directory kafka-ca of the run,
+# because the certificate job makes ca.pem after the containers are created (a file mount would fail).
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+x-valkey-node: &valkey-node
+  <<: *hardening
+  image: valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8
+  entrypoint: ['bash', '/setup/valkey-cluster-node.sh']
+  user: '999:999'
+  # The nodes keep their data in memory only: a run starts from an empty history. No host port: the cluster is
+  # reached by the service inside the network.
+  tmpfs: ['/data:uid=999,gid=999']
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        info=$$(valkey-cli -p "$${VALKEY_PORT:-6379}" cluster info) && echo "$$info" | grep -q 'cluster_state:ok'
+        && echo "$$info" | grep -q 'cluster_known_nodes:3' && echo "$$info" | grep -q 'cluster_size:3'
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+    start_interval: 1s
+  restart: 'no'
+  networks: [org]
+
+services:
+  valkey-1:
+    <<: *valkey-node
+    environment:
+      VALKEY_NODE_INDEX: '1'
+      VALKEY_ANNOUNCE_HOSTNAME: valkey-1
+      VALKEY_PEERS: valkey-2:6379 valkey-3:6379
+    volumes:
+      - type: bind
+        source: ../../../../scripts/valkey-cluster-node.sh
+        target: /setup/valkey-cluster-node.sh
+        read_only: true
+
+  valkey-2:
+    <<: *valkey-node
+    environment:
+      VALKEY_NODE_INDEX: '2'
+      VALKEY_ANNOUNCE_HOSTNAME: valkey-2
+      VALKEY_PEERS: valkey-1:6379 valkey-3:6379
+    volumes:
+      - type: bind
+        source: ../../../../scripts/valkey-cluster-node.sh
+        target: /setup/valkey-cluster-node.sh
+        read_only: true
+
+  valkey-3:
+    <<: *valkey-node
+    environment:
+      VALKEY_NODE_INDEX: '3'
+      VALKEY_ANNOUNCE_HOSTNAME: valkey-3
+      VALKEY_PEERS: valkey-1:6379 valkey-2:6379
+    volumes:
+      - type: bind
+        source: ../../../../scripts/valkey-cluster-node.sh
+        target: /setup/valkey-cluster-node.sh
+        read_only: true
+
+  notification-service:
+    <<: *hardening
+    image: ${ORG_E2E_SERVICE_IMAGE}
+    depends_on:
+      kafka-tls:
+        condition: service_healthy
+      valkey-1:
+        condition: service_healthy
+      valkey-2:
+        condition: service_healthy
+      valkey-3:
+        condition: service_healthy
+    # No ulimits entry: the suite holds a handful of streams, and the binary raises its soft limit to the hard limit.
+    environment:
+      APP_ENV: prod
+      APP_PORT: '8081'
+      LOG_LEVEL: info
+      KAFKA_BOOTSTRAP_SERVERS: kafka-tls:9096
+      KAFKA_SECURITY_PROTOCOL: sasl_ssl
+      KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+      KAFKA_SASL_USERNAME: notification-service
+      KAFKA_SASL_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
+      KAFKA_TLS_CA_FILE: /etc/kafka-ca/ca.pem
+      KAFKA_TOPIC: notifications
+      VALKEY_URLS: redis://valkey-1:6379,redis://valkey-2:6379,redis://valkey-3:6379
+      # The registry of event-types.yaml: `cargo run -p xtask --bin event-types -- value` and `history-value` print
+      # these two lines, and a test of the harness compares them.
+      EVENT_TYPES: crm.broadcast,load.test,notification.unread-count,user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
+      HISTORY_EVENT_TYPES: load.test:owner,user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
+      CORS_ALLOWED_ORIGINS: https://crm.example.test
+      # Above KAFKA_REQUEST_TIMEOUT (3 s), or a slow watermark read fails the probe; scenario 7 derives its bound from it.
+      EVENT_TAIL_STALE_AFTER: 6s
+      # A keep-alive in every window of 9 s or more (scenario 7); SHUTDOWN_GRACE_PERIOD (30 s) stays longer.
+      STREAM_KEEP_ALIVE: 2s
+      # The IAM tail (issue 24) is on, as its default: scenario 6 needs it to close the streams of a revoked session.
+      # IAM_EVENTS_ENABLED is not set; IAM_EVENTS_TOPIC defaults to iam.events.v1, the topic that compose.kafka.yml makes
+      # before the broker is healthy (this service depends on that), and IAM_EVENTS_REQUIRED keeps its default.
+    volumes:
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca
+        target: /etc/kafka-ca
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - '127.0.0.1:${ORG_E2E_SERVICE_PORT:-18081}:8081'
+    healthcheck:
+      test: ['CMD', '/app/service', 'healthcheck'] # exec form: the image has no shell
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    restart: 'no'
+    # Longer than the drain of the service (SHUTDOWN_GRACE_PERIOD, 30 s), so that `compose down` never kills it mid-drain.
+    stop_grace_period: 40s
+    networks: [org]

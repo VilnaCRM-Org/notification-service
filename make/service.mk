@@ -48,3 +48,21 @@ validate-helm-chart: ## Lint, unit-test and schema-check the Helm chart and the 
 validate-alerts: ## Check the alert rules of deploy/observability with promtool: rules, rule tests, runbook sections
 	$(REQUIRE_DOCKER)
 	scripts/validate-alerts.sh
+
+# ---------------------------------------------------------------------------------------------------------------
+# The org-wide end-to-end suite (issue #25, ADR 0033): the real gateway, IAM, the service, Kafka and the Valkey Cluster
+# ---------------------------------------------------------------------------------------------------------------
+.PHONY: e2e-org e2e-org-down e2e-org-check
+
+# Not gates of make ci: the list of gates is in the protected make/gates.mk. Each target is a one-line wrapper of
+# scripts/e2e-org.sh, which holds the logic and names its variables in its header.
+e2e-org: ## Run the org-wide end-to-end suite against the real gateway, IAM, service, Kafka and Valkey Cluster (needs Docker)
+	$(REQUIRE_DOCKER)
+	scripts/e2e-org.sh run
+
+e2e-org-down: ## Remove the project of the org-wide end-to-end suite and its volumes (needs Docker)
+	$(REQUIRE_DOCKER)
+	scripts/e2e-org.sh down
+
+e2e-org-check: ## Run the unit tests of the org suite and check its compose files without a Docker daemon
+	scripts/e2e-org.sh check

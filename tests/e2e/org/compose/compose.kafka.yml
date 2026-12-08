@@ -1,0 +1,148 @@
+# The org-wide end-to-end stack, part 2 of 4: one KRaft broker with TLS from a private CA and SCRAM for every
+# component (ADR 0033, D5). The run directory is ORG_E2E_RUN_DIR, made by scripts/e2e-org.sh up; the SCRAM password
+# of the run is ORG_E2E_KAFKA_PASSWORD, written there by scripts/e2e-org-credentials.sh init.
+services:
+  # Writes the CA and the keystore of the broker into <run dir>/kafka-tls, once. The script keeps existing files, so
+  # the run directory is new for every run and the authority is per run.
+  kafka-tls-setup:
+    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    # The script writes the authority, the second authority and the broker's keystore into /certs. Only the two
+    # authorities are copied to /ca, the directory that the clients mount: the keystore (server.p12, with its key)
+    # stays with the broker.
+    entrypoint: ['bash', '-euc']
+    command:
+      - bash /setup/kafka-tls-setup.sh && install -m 0644 /certs/ca.pem /certs/other-ca.pem /ca/
+    user: '${HOST_UID:-1000}:${HOST_GID:-1000}'
+    environment:
+      CERTS_DIR: /certs
+    volumes:
+      - type: bind
+        source: ../../../../scripts/kafka-tls-setup.sh
+        target: /setup/kafka-tls-setup.sh
+        read_only: true
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-tls
+        target: /certs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca
+        target: /ca
+        bind:
+          create_host_path: false
+    tmpfs: [/tmp]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    restart: 'no'
+    networks: [org]
+
+  # SECURE (kafka-tls:9096) serves the compose network and SECURE_HOST (127.0.0.1:19097) the host, both SASL_SSL with
+  # SCRAM-SHA-512; INTERNAL and CONTROLLER are plaintext and bound to 127.0.0.1 of the container, so that no other
+  # container of the network can reach them; INTERNAL serves kafka-init (the network namespace
+  # of the broker) and the health check. SECURE_HOST is advertised as the port that is published, so that the
+  # metadata that the host-side producer reads leads back to the published port. The broker has no authorizer.
+  kafka-tls:
+    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    depends_on:
+      kafka-tls-setup:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_NODE_ID: '1'
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENERS: INTERNAL://127.0.0.1:9094,CONTROLLER://127.0.0.1:9093,SECURE://:9096,SECURE_HOST://:9097
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://localhost:9094,SECURE://kafka-tls:9096,SECURE_HOST://localhost:${ORG_E2E_KAFKA_PORT:-19097}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,SECURE:SASL_SSL,SECURE_HOST:SASL_SSL
+      KAFKA_SASL_ENABLED_MECHANISMS: SCRAM-SHA-512
+      KAFKA_LISTENER_NAME_SECURE_SCRAM___SHA___512_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
+      KAFKA_LISTENER_NAME_SECURE__HOST_SCRAM___SHA___512_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
+      # The image insists on this variable with a SASL listener; the JAAS configuration is set per listener above.
+      KAFKA_OPTS: -Dkafka.test.broker=true
+      KAFKA_SSL_KEYSTORE_TYPE: PKCS12
+      KAFKA_SSL_KEYSTORE_LOCATION: /etc/kafka/secrets/server.p12
+      KAFKA_SSL_KEYSTORE_PASSWORD: changeit
+      KAFKA_SSL_KEY_PASSWORD: changeit
+      # One node: the offsets, the transaction log of IAM's transactional relay and its minimum in-sync replicas.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+    volumes:
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-tls
+        target: /etc/kafka/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - '127.0.0.1:${ORG_E2E_KAFKA_PORT:-19097}:9097'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      # Healthy only when the three topics and the six SCRAM users that kafka-init makes exist.
+      test:
+        - CMD-SHELL
+        - >-
+          topics=$$(/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9094 --list)
+          && for topic in notifications iam.events.v1 iam.policy.state.v1; do
+          echo "$$topics" | grep -qx "$$topic" || exit 1; done
+          && users=$$(/opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9094 --describe --entity-type users)
+          && for user in notification-service org-producer iam-control iam-gateway iam-gateway-bootstrap user-service; do
+          echo "$$users" | grep -q "user-principal '$$user' are SCRAM-SHA-512" || exit 1; done
+      interval: 5s
+      timeout: 30s
+      retries: 20
+      start_period: 20s
+      start_interval: 3s
+    networks: [org]
+
+  # Makes the topics and the SCRAM users once the broker answers, in the network namespace of the broker so that it
+  # reaches the INTERNAL listener on localhost. The IAM topics have exactly the settings of
+  # scripts/kafka-topics-fixture.sh of the gateway at the pinned commit: the gate KAFKA_CONFIG_GATES=relaxed relaxes
+  # only the replication factor and min.insync.replicas, so the gateway's policy bootstrap and its relay still check
+  # the other three.
+  kafka-init:
+    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    depends_on:
+      kafka-tls:
+        condition: service_started
+    network_mode: 'service:kafka-tls'
+    environment:
+      KAFKA_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
+    entrypoint: ['bash', '-euc']
+    command:
+      - |
+        bin=/opt/kafka/bin
+        bootstrap=localhost:9094
+        for attempt in $$(seq 1 60); do
+          "$$bin/kafka-broker-api-versions.sh" --bootstrap-server "$$bootstrap" >/dev/null 2>&1 && break
+          [ "$$attempt" -lt 60 ] || { echo "kafka-init: the broker does not answer" >&2; exit 1; }
+          sleep 2
+        done
+        "$$bin/kafka-topics.sh" --bootstrap-server "$$bootstrap" --create --if-not-exists \
+          --topic notifications --partitions 1 --replication-factor 1
+        iam_topic() {
+          "$$bin/kafka-topics.sh" --bootstrap-server "$$bootstrap" --create --if-not-exists \
+            --topic "$$1" --partitions 1 --replication-factor 1 \
+            --config "cleanup.policy=$$2" \
+            --config min.insync.replicas=1 \
+            --config unclean.leader.election.enable=false \
+            --config message.timestamp.type=LogAppendTime
+          "$$bin/kafka-configs.sh" --bootstrap-server "$$bootstrap" --alter --entity-type topics --entity-name "$$1" \
+            --add-config "cleanup.policy=$$2,min.insync.replicas=1,unclean.leader.election.enable=false,message.timestamp.type=LogAppendTime"
+        }
+        iam_topic iam.events.v1 delete
+        iam_topic iam.policy.state.v1 compact
+        for user in notification-service org-producer iam-control iam-gateway iam-gateway-bootstrap user-service; do
+          "$$bin/kafka-configs.sh" --bootstrap-server "$$bootstrap" --alter --entity-type users --entity-name "$$user" \
+            --add-config "SCRAM-SHA-512=[password=$$KAFKA_PASSWORD]"
+        done
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    restart: 'no'

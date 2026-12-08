@@ -31,6 +31,12 @@ updates:
     groups:
       compose: { patterns: ['*'] }
     commit-message: { prefix: build, include: scope }
+  - package-ecosystem: docker-compose
+    directory: /tests/e2e/org/compose
+    schedule: { interval: weekly, day: monday }
+    groups:
+      org-e2e-compose: { patterns: ['*'] }
+    commit-message: { prefix: build, include: scope }
   - package-ecosystem: npm
     directory: /tests/Load
     schedule: { interval: monthly }

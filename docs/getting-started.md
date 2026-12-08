@@ -116,4 +116,5 @@ Two things carry the name.
 
 - Run every quality gate with `make ci`. The ordered list of gates is in the verification section of [`AGENTS.md`](../AGENTS.md#verification).
 - Create your own service from the template: [`new-service.md`](new-service.md).
+- Run the whole chain (gateway, IAM, service, Kafka, Valkey Cluster) in one Compose project with `make e2e-org`: [`org-e2e.md`](org-e2e.md). It needs Docker and is not a gate.
 - Look up a variable or a target: [`environment.md`](environment.md), [`make-targets.md`](make-targets.md).

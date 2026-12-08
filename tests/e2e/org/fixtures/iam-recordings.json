@@ -1,0 +1,125 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/upstreams",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"1\"",
+      "iam-policy-version": "9",
+      "iam-policy-offset": "26",
+      "location": "/api/upstreams/01a251e2-79af-7366-8acd-68110f6d98cb"
+    },
+    "body": "{\"id\":\"01a251e2-79af-7366-8acd-68110f6d98cb\",\"name\":\"notification-service\",\"namespace\":\"org\",\"service\":\"notification-service\",\"catalogService\":\"notification\",\"forwardCredentials\":false,\"port\":8080,\"protocol\":\"http1\",\"connectTimeoutMs\":250,\"responseTimeoutMs\":10000,\"concurrencyLimit\":256,\"retryBudgetPercent\":10,\"outlierConsecutiveErrors\":5,\"system\":false,\"version\":1,\"createdAt\":\"2026-12-07T19:02:06.511175Z\",\"updatedAt\":\"2026-12-07T19:02:06.511175Z\"}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/openapi-specs",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "location": "/api/openapi-specs/01a251e2-8ff0-71e4-a4fd-c0e479841b0c"
+    },
+    "body": "{\"id\":\"01a251e2-8ff0-71e4-a4fd-c0e479841b0c\",\"service\":\"notification\",\"contentHash\":\"4206824043fe493998fd416bd694ffdb70d5851b985291a8e7f5729eb6b8f434\",\"status\":\"draft\",\"uploadedBy\":\"service:org-admin\",\"createdAt\":\"2026-12-07T19:02:12.209748Z\",\"operationCount\":19,\"diff\":{\"added\":[\"GET /api/docs\",\"GET /api/docs/openapi.json\",\"GET /api/docs/{}\",\"GET /api/event-types\",\"GET /api/events/status\",\"GET /api/events/stream\",\"GET /api/events/ws\",\"GET /api/graphql\",\"GET /api/health\",\"GET /api/notifications\",\"GET /api/notifications/state\",\"GET /api/notifications/status\",\"GET /api/notifications/unread-count\",\"GET /metrics\",\"GET /ping\",\"POST /api/graphql\",\"POST /api/notifications/mark-all-read\",\"PUT /api/notifications/{}/read\",\"DELETE /api/notifications/{}\"],\"removed\":[],\"removedGrants\":[],\"wildcardGains\":[],\"flagDowngrades\":[]}}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/openapi-specs/{id}/permissions",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "iam-policy-version": "10",
+      "iam-policy-offset": "30"
+    },
+    "body": "{\"id\":\"01a251e2-8ff0-71e4-a4fd-c0e479841b0c\",\"service\":\"notification\",\"status\":\"active\",\"createdKeys\":[\"rest:notification:GET /api/docs\",\"rest:notification:GET /api/docs/openapi.json\",\"rest:notification:GET /api/docs/{}\",\"rest:notification:GET /api/event-types\",\"rest:notification:GET /api/events/status\",\"rest:notification:GET /api/events/stream\",\"rest:notification:GET /api/events/ws\",\"rest:notification:GET /api/graphql\",\"rest:notification:GET /api/health\",\"rest:notification:GET /api/notifications\",\"rest:notification:GET /api/notifications/state\",\"rest:notification:GET /api/notifications/status\",\"rest:notification:GET /api/notifications/unread-count\",\"rest:notification:GET /metrics\",\"rest:notification:GET /ping\",\"rest:notification:POST /api/graphql\",\"rest:notification:POST /api/notifications/mark-all-read\",\"rest:notification:PUT /api/notifications/{}/read\",\"rest:notification:DELETE /api/notifications/{}\"],\"policyVersion\":10}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/graphql-specs",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "location": "/api/graphql-specs/01a251e2-9077-7728-ac39-8120453523ba"
+    },
+    "body": "{\"id\":\"01a251e2-9077-7728-ac39-8120453523ba\",\"service\":\"notification\",\"contentHash\":\"2be5315e086a2bcd64d20e956040afe90e94d95887fad2b7b0851c42222dbc9f\",\"status\":\"draft\",\"uploadedBy\":\"service:org-admin\",\"createdAt\":\"2026-12-07T19:02:12.344527Z\",\"coordinateCount\":39,\"diff\":{\"added\":[\"Event.data\",\"Event.id\",\"Event.type\",\"EventStreamStatus.brokerReachable\",\"EventStreamStatus.endOffset\",\"EventStreamStatus.lag\",\"EventStreamStatus.position\",\"EventStreamStatus.reason\",\"EventStreamStatus.rejectedRecords\",\"EventStreamStatus.replayCapped\",\"EventStreamStatus.retentionLosses\",\"EventStreamStatus.state\",\"EventStreamStatus.subscribers\",\"EventStreamStatus.windowFirst\",\"EventStreamStatus.windowLast\",\"EventType.name\",\"Mutation.deleteNotification\",\"Mutation.markAllNotificationsRead\",\"Mutation.markNotificationRead\",\"Notification.id\",\"Notification.occurredAt\",\"Notification.parameters\",\"Notification.read\",\"Notification.syncCursor\",\"Notification.type\",\"NotificationPage.items\",\"NotificationPage.nextCursor\",\"NotificationPage.resumeCursor\",\"NotificationPage.retentionGap\",\"NotificationState.etag\",\"NotificationState.newestCursor\",\"NotificationState.unchanged\",\"NotificationState.unread\",\"Query.eventStreamStatus\",\"Query.eventTypes\",\"Query.notificationState\",\"Query.notifications\",\"Query.unreadNotificationCount\",\"Subscription.events\"],\"removed\":[],\"removedGrants\":[],\"wildcardGains\":[],\"flagDowngrades\":[]}}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/graphql-specs/{id}/permissions",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "iam-policy-version": "11",
+      "iam-policy-offset": "35"
+    },
+    "body": "{\"id\":\"01a251e2-9077-7728-ac39-8120453523ba\",\"service\":\"notification\",\"status\":\"active\",\"createdKeys\":[\"gql:notification:Event.data\",\"gql:notification:Event.id\",\"gql:notification:Event.type\",\"gql:notification:EventStreamStatus.brokerReachable\",\"gql:notification:EventStreamStatus.endOffset\",\"gql:notification:EventStreamStatus.lag\",\"gql:notification:EventStreamStatus.position\",\"gql:notification:EventStreamStatus.reason\",\"gql:notification:EventStreamStatus.rejectedRecords\",\"gql:notification:EventStreamStatus.replayCapped\",\"gql:notification:EventStreamStatus.retentionLosses\",\"gql:notification:EventStreamStatus.state\",\"gql:notification:EventStreamStatus.subscribers\",\"gql:notification:EventStreamStatus.windowFirst\",\"gql:notification:EventStreamStatus.windowLast\",\"gql:notification:EventType.name\",\"gql:notification:Mutation.deleteNotification\",\"gql:notification:Mutation.markAllNotificationsRead\",\"gql:notification:Mutation.markNotificationRead\",\"gql:notification:Notification.id\",\"gql:notification:Notification.occurredAt\",\"gql:notification:Notification.parameters\",\"gql:notification:Notification.read\",\"gql:notification:Notification.syncCursor\",\"gql:notification:Notification.type\",\"gql:notification:NotificationPage.items\",\"gql:notification:NotificationPage.nextCursor\",\"gql:notification:NotificationPage.resumeCursor\",\"gql:notification:NotificationPage.retentionGap\",\"gql:notification:NotificationState.etag\",\"gql:notification:NotificationState.newestCursor\",\"gql:notification:NotificationState.unchanged\",\"gql:notification:NotificationState.unread\",\"gql:notification:Query.eventStreamStatus\",\"gql:notification:Query.eventTypes\",\"gql:notification:Query.notificationState\",\"gql:notification:Query.notifications\",\"gql:notification:Query.unreadNotificationCount\",\"gql:notification:Subscription.events\",\"gql:notification:__introspection\"],\"policyVersion\":11}"
+  },
+  {
+    "method": "GET",
+    "path": "/api/route-configurations/gw.org.test",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"3587885995934243\""
+    },
+    "body": "{\"host\":\"gw.org.test\",\"version\":3587885995934243,\"routes\":[]}"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/route-configurations/gw.org.test?dryRun=true",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"3587885995934243\""
+    },
+    "body": "{\"host\":\"gw.org.test\",\"dryRun\":true,\"version\":3587885995934243,\"routeCount\":3,\"revocation\":false,\"unchanged\":0,\"added\":[{\"methods\":[\"GET\"],\"pathPattern\":\"/api/notifications\"},{\"methods\":[\"GET\"],\"pathPattern\":\"/api/events/stream\"},{\"methods\":[\"GET\"],\"pathPattern\":\"/api/events/ws\"}],\"changed\":[],\"removed\":[]}"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/route-configurations/gw.org.test",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"1498567022048751\"",
+      "iam-policy-version": "12",
+      "iam-policy-offset": "40"
+    },
+    "body": "{\"host\":\"gw.org.test\",\"dryRun\":false,\"version\":1498567022048751,\"routeCount\":3,\"revocation\":false,\"unchanged\":0,\"added\":[{\"methods\":[\"GET\"],\"pathPattern\":\"/api/notifications\"},{\"methods\":[\"GET\"],\"pathPattern\":\"/api/events/stream\"},{\"methods\":[\"GET\"],\"pathPattern\":\"/api/events/ws\"}],\"changed\":[],\"removed\":[]}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/roles",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"1\"",
+      "location": "/api/roles/01a251e3-1c77-7179-af7a-e56621051fca"
+    },
+    "body": "{\"id\":\"01a251e3-1c77-7179-af7a-e56621051fca\",\"name\":\"org-subscriber\",\"description\":\"Subscriber of the org e2e suite.\",\"kind\":\"custom\",\"grantCount\":0,\"version\":1,\"createdAt\":\"2026-12-07T19:02:48.183055Z\",\"updatedAt\":\"2026-12-07T19:02:48.183055Z\"}"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/roles/{id}/permissions",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"2\"",
+      "iam-policy-version": "13",
+      "iam-policy-offset": "43"
+    },
+    "body": "{\"roleId\":\"01a251e3-1c77-7179-af7a-e56621051fca\",\"version\":2,\"permissions\":[{\"key\":\"gql:notification:*\",\"kind\":\"gql\",\"service\":\"notification\",\"active\":true,\"wildcard\":true},{\"key\":\"rest:notification:*\",\"kind\":\"rest\",\"service\":\"notification\",\"active\":true,\"wildcard\":true}]}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/user-roles",
+    "status": 201,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "\"1\"",
+      "iam-policy-version": "14",
+      "iam-policy-offset": "46",
+      "location": "/api/user-roles/01a251e3-1cf9-733a-8d1d-c266b7e93b79"
+    },
+    "body": "{\"id\":\"01a251e3-1cf9-733a-8d1d-c266b7e93b79\",\"subject\":{\"kind\":\"user\",\"id\":\"0192e0d0-7a6e-7c4e-9a52-6a1b2c3d4e5f\"},\"roleId\":\"01a251e3-1c77-7179-af7a-e56621051fca\",\"roleName\":\"org-subscriber\",\"scope\":{\"kind\":\"global\"},\"version\":1,\"createdAt\":\"2026-12-07T19:02:48.317849Z\",\"updatedAt\":\"2026-12-07T19:02:48.317849Z\"}"
+  }
+]

@@ -1,0 +1,32 @@
+# The versions that the org suite runs (ADR 0033, D4). Checked by org/pins.rs, bumped by scripts/e2e-org-pins.sh.
+#
+# [image.<name>]  ref = "<name>:<tag>@sha256:<64 hex>"   a first-party image that its repository publishes
+# [source.<name>] repository = "<git url>", commit = "<40 hex>"   a component that the suite builds from a pinned commit
+#
+# The entry defines the variable ORG_E2E_<UPPER(name)>_IMAGE, which a compose file under compose/ uses as its
+# `image:` value. [source.service] has repository = "self" and no commit: it is the checkout under test. When a
+# repository publishes a digest, a [source.<name>] entry is replaced by an [image.<name>] entry of the same name and
+# nothing else changes. An entry that no compose file uses is a violation, so the stories that add a compose file
+# add its entry in the same commit (the service in story 2.2, the gateway in story 2.3).
+
+[meta]
+bumped = "2026-12-07"
+
+[source.service]
+repository = "self"
+
+[source.gateway]
+repository = "https://github.com/VilnaCRM-Org/api-gateway-service.git"
+commit = "834205141fd91bdaffbca08249cbf7bd361e2a0b"
+
+# user-service, the first real producer (story 5.3, XR-1, XR-5). The two images are built from the same pinned commit
+# (target frankenphp_prod for the application, app_workers for the workers) by the profile `real-producers`, which no
+# default run starts. When user-service publishes digests, replace each entry by an `[image.<name>]` table with
+# `ref = "<name>:<tag>@sha256:<64 hex>"` and nothing else changes.
+[source.user_service]
+repository = "https://github.com/VilnaCRM-Org/user-service.git"
+commit = "176f402b61e9be0fc47beb98c36e11047d289979"
+
+[source.user_service_workers]
+repository = "https://github.com/VilnaCRM-Org/user-service.git"
+commit = "176f402b61e9be0fc47beb98c36e11047d289979"

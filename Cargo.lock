@@ -944,14 +944,18 @@ dependencies = [
  "http-body-util",
  "jiff",
  "krafka",
+ "serde",
  "serde_json",
  "service",
  "shared-domain",
  "test-support",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml",
  "tower",
  "tracing-subscriber",
+ "uuid",
+ "yaml_serde",
 ]
 
 [[package]]

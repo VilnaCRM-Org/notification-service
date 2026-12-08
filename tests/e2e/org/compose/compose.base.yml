@@ -1,0 +1,8 @@
+# The org-wide end-to-end stack, part 1 of 4: the project and its network (ADR 0033, D1).
+# The other files add the broker (compose.kafka.yml), the service (compose.service.yml) and IAM with the gateway
+# (compose.iam.yml); scripts/e2e-org.sh starts them together as one project. Every published port is on 127.0.0.1.
+name: notification-org-e2e
+
+networks:
+  org:
+    driver: bridge
