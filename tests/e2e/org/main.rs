@@ -1,7 +1,8 @@
 //! The org-wide end-to-end suite: the real gateway, IAM, the service, Kafka and the Valkey Cluster as one stack.
 //!
 //! The runner is built up by the stories of issue #25 (ADR 0033). It checks the pins of the stack first, so that a
-//! floating version fails before a container starts. Then it starts the recorder, seeds the gateway once through the
+//! floating version fails before a container starts (`scripts/e2e-org.sh run` calls it with `ORG_E2E_PLAN_ONLY=1`
+//! before `up`, and the full run does the same checks again). Then it starts the recorder, seeds the gateway once through the
 //! API of IAM, proves that the gateway, the service and the recorder answer, and runs the features of
 //! `tests/e2e/org/features/` one scenario at a time. Each scenario starts with fresh tokens and closes its clients.
 
@@ -32,10 +33,6 @@ mod recorder;
 #[cfg(test)]
 mod report;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the whole module is the unit-tested twin of the run-directory logic of `scripts/e2e-org.sh` (names, creation, pruning); no runner calls it"
-)]
 mod run_dir;
 #[cfg(test)]
 #[expect(
@@ -228,7 +225,7 @@ async fn probe(
     gateway_seed::probe(endpoints.gateway, user_a.as_str(), recorder, PROBE).await
 }
 
-/// The contract preflight (FR-17): it runs before anything is started or seeded.
+/// The contract preflight (FR-17): it runs with the plan, before anything is started or seeded.
 async fn preflight_contract() -> Result<contract::Contract, String> {
     let cargo = PathBuf::from(lookup("CARGO").unwrap_or_else(|| "cargo".to_owned()));
     contract::preflight(&root(), &cargo)
@@ -243,9 +240,8 @@ async fn preflight_contract() -> Result<contract::Contract, String> {
 }
 
 /// Everything that the scenarios share, made once: the recorder, the seed and the proof that the stack answers.
-async fn start() -> Result<Suite, String> {
+async fn start(contract: contract::Contract) -> Result<Suite, String> {
     let ports = Ports::from_lookup(lookup)?;
-    let contract = preflight_contract().await?;
     let run_dir = find_run_dir()?;
     let principals = Principals::read(&run_dir)?;
     let credentials = Credentials::new(&root().join("scripts/e2e-org-credentials.sh"), &run_dir);
@@ -427,9 +423,13 @@ fn plan(org: &Path) -> Result<Plan, Vec<Check>> {
     clippy::future_not_send,
     reason = "the stream of events of the cucumber runner is not Send; main runs it on its own thread"
 )]
-async fn run_scenarios(plan: &Plan, collector: &Collector) -> Result<(), Vec<Check>> {
+async fn run_scenarios(
+    plan: &Plan,
+    contract: contract::Contract,
+    collector: &Collector,
+) -> Result<(), Vec<Check>> {
     let suite = Arc::new(
-        start()
+        start(contract)
             .await
             .map_err(|error| vec![report::check_of(&error)])?,
     );
@@ -674,8 +674,28 @@ async fn main() -> ExitCode {
             None
         }
     };
-    if let Some(plan) = &plan
-        && let Err(failed) = run_scenarios(plan, &collector).await
+    // The contract is read with the plan: a registry that does not agree with the kit fails the run before any
+    // scenario starts, so no scenario is counted as lost.
+    let mut contract = None;
+    let mut plan = plan;
+    if plan.is_some() {
+        match preflight_contract().await {
+            Ok(found) => contract = Some(found),
+            Err(error) => {
+                checks.push(report::check_of(&error));
+                plan = None;
+            }
+        }
+    }
+    // `scripts/e2e-org.sh run` asks for the plan alone before it starts a container (ORG_E2E_PLAN_ONLY=1).
+    if lookup("ORG_E2E_PLAN_ONLY").as_deref() == Some("1") && checks.is_empty() {
+        say(
+            "plan: the pins, the pending register, the tags, the options and the contract are fine",
+        );
+        return ExitCode::SUCCESS;
+    }
+    if let (Some(plan), Some(contract)) = (&plan, contract)
+        && let Err(failed) = run_scenarios(plan, contract, &collector).await
     {
         checks.extend(failed);
     }

@@ -138,6 +138,19 @@ pub(crate) struct Report {
     pub(crate) lag: Vec<String>,
 }
 
+/// `Some("101")` as `"101"`: the debug form of an option is not for a reader.
+fn unwrap_option(value: &str) -> &str {
+    value
+        .strip_prefix("Some(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(value)
+}
+
+/// `text` on one line.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The component that a message names with a prefix `component: `, and the rest. A message with no known component
 /// belongs to the `harness`.
 pub(crate) fn split_component(message: &str) -> (&'static str, &str) {
@@ -202,13 +215,24 @@ fn strip_assertion(message: &str) -> String {
 pub(crate) fn failure_of(message: &str, step: &str) -> Failure {
     let message = strip_assertion(message);
     let (component, text) = split_component(&message);
+    // The text of an `assert_eq!` has no `actual:` label; what the author wrote before the values says what was asked.
+    let asserted = text
+        .lines()
+        .any(|line| line.trim_start().starts_with("left:"));
     let (expected, text) = labelled(text, &["expected", "right"]);
     let (actual, text) = labelled(&text, &["actual", "left"]);
+    let actual = match actual {
+        Some(value) if asserted && !text.is_empty() => {
+            format!("{} ({})", unwrap_option(&value), flat(&text))
+        }
+        Some(value) => unwrap_option(&value).to_owned(),
+        None => text,
+    };
     Failure {
         component: component.to_owned(),
         step: step.to_owned(),
-        expected: expected.unwrap_or_default(),
-        actual: actual.unwrap_or(text),
+        expected: expected.map_or_else(String::new, |value| unwrap_option(&value).to_owned()),
+        actual,
         log_excerpt: String::new(),
     }
 }

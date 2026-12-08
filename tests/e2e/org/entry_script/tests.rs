@@ -17,6 +17,7 @@ echo "compose-env [$(env | grep '^COMPOSE_' | tr '\n' ' ')] for $*" >> "$FAKE_LO
 case "$*" in
   *" up --detach"*)
     echo "env RUN=$ORG_E2E_RUN_DIR PW=$ORG_E2E_KAFKA_PASSWORD SVC=$ORG_E2E_SERVICE_IMAGE GW=$ORG_E2E_GATEWAY_IMAGE UID=$HOST_UID GID=$HOST_GID" >> "$FAKE_LOG"
+    [ -z "${FAKE_UP_ERROR:-}" ] || echo "$FAKE_UP_ERROR"
     [ -z "${FAKE_UP_FAIL:-}" ] || exit 1 ;;
   *" config --quiet"*)
     [ -z "${FAKE_CONFIG_FAIL:-}" ] || exit 1
@@ -47,6 +48,7 @@ echo "cargo $*" >> "$FAKE_LOG"
 case "$*" in
   *--no-run*) exit "${FAKE_CARGO_BUILD:-0}" ;;
 esac
+[ -z "$ORG_E2E_PLAN_ONLY" ] || exit "${FAKE_PLAN:-0}"
 exit "${FAKE_CARGO:-0}"
 "#;
 
@@ -420,9 +422,9 @@ fn run_stops_at_a_failed_start_step_and_starts_and_tests_nothing() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let log = fixture.log();
     assert!(!log.contains("up --detach"), "{log}");
-    // The runner is built before the stack starts and never run.
+    // The runner is built before the stack starts and run once, for its plan alone.
     assert!(log.contains("--test e2e_org --no-run"), "{log}");
-    assert!(!log.contains("--test e2e_org\n"), "{log}");
+    assert_eq!(log.matches("--test e2e_org\n").count(), 1, "{log}");
     assert!(log.contains("down --volumes --remove-orphans"), "{log}");
     assert_eq!(stderr(&output).matches("is not loaded").count(), 1);
 }
@@ -695,7 +697,7 @@ fn run_starts_the_runner_and_removes_the_project_on_success() {
 #[test]
 fn the_output_of_the_runner_is_stamped_line_by_line() {
     let fixture = Fixture::new();
-    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\necho first step\necho second step >&2\n");
+    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\n[ -z \"$ORG_E2E_PLAN_ONLY\" ] || exit 0\necho first step\necho second step >&2\n");
     let output = fixture.run(&["run"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = format!("{}{}", stdout(&output), stderr(&output));
@@ -715,7 +717,7 @@ fn the_output_of_the_runner_is_stamped_line_by_line() {
 #[test]
 fn workflow_commands_of_the_runner_are_not_stamped() {
     let fixture = Fixture::new();
-    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\necho '::error title=org-e2e gateway S1::broken'\necho '  ::add-mask::secret-token' >&2\necho 'an ordinary line'\necho 'text ::error not at the start'\n");
+    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\n[ -z \"$ORG_E2E_PLAN_ONLY\" ] || exit 0\necho '::error title=org-e2e gateway S1::broken'\necho '  ::add-mask::secret-token' >&2\necho 'an ordinary line'\necho 'text ::error not at the start'\n");
     let output = fixture.run(&["run"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = format!("{}{}", stdout(&output), stderr(&output));
@@ -802,12 +804,72 @@ fn the_password_is_exported_before_the_images_are_checked() {
 }
 
 #[test]
+fn a_container_that_the_daemon_could_not_start_is_named_with_its_reason() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["up"])
+        .env("FAKE_UP_FAIL", "1")
+        .env(
+            "FAKE_UP_ERROR",
+            " Container notification-org-e2e-iam-migrate-1 Error response from daemon: exec: \"migrate\": executable file not found in $PATH",
+        )
+        .env("FAKE_PS", "iam-control|created||0")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains(
+            "e2e-org: iam: iam-migrate did not start: exec: \"migrate\": executable file not found"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_plan_is_checked_before_any_container_is_touched() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_PLAN", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(!log.contains("up --detach"), "{log}");
+    assert!(!log.contains("image inspect"), "{log}");
+    // Without a run the plan is the second call of cargo, after the compile.
+    let calls: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("cargo "))
+        .collect();
+    assert_eq!(calls.len(), 2, "{log}");
+    assert!(calls[0].contains("--no-run"), "{log}");
+}
+
+#[test]
+fn the_plan_runs_between_the_compile_and_the_start() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    let compile = log.find("--no-run").expect("a compile");
+    let start = log.find("up --detach").expect("a start");
+    let calls = log
+        .lines()
+        .filter(|line| line.starts_with("cargo "))
+        .count();
+    assert_eq!(calls, 3, "{log}");
+    assert!(compile < start, "{log}");
+}
+
+#[test]
 fn a_signal_saves_the_logs_exits_non_zero_and_removes_the_project() {
     for (signal, status) in [("INT", 130), ("TERM", 143)] {
         let fixture = Fixture::new();
         fixture.tool(
             "cargo",
-            &format!("#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\nkill -{signal} \"$PPID\"\nsleep 1\n"),
+            &format!("#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\n[ -z \"$ORG_E2E_PLAN_ONLY\" ] || exit 0\nkill -{signal} \"$PPID\"\nsleep 1\n"),
         );
         let output = fixture.run(&["run"]);
         assert_eq!(
@@ -830,7 +892,7 @@ fn a_signal_under_keep_unpauses_the_broker_and_keeps_the_project() {
     let fixture = Fixture::new();
     fixture.tool(
         "cargo",
-        "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\nkill -INT \"$PPID\"\nsleep 1\n",
+        "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\n[ -z \"$ORG_E2E_PLAN_ONLY\" ] || exit 0\nkill -INT \"$PPID\"\nsleep 1\n",
     );
     let output = fixture
         .command(&["run"])
@@ -943,9 +1005,9 @@ fn run_removes_the_project_when_the_start_fails() {
     assert_eq!(output.status.code(), Some(1));
     let log = fixture.log();
     assert!(log.contains("down --volumes --remove-orphans"), "{log}");
-    // The runner is built before the stack starts and never run.
+    // The runner is built before the stack starts and run once, for its plan alone.
     assert!(log.contains("--test e2e_org --no-run"), "{log}");
-    assert!(!log.contains("--test e2e_org\n"), "{log}");
+    assert_eq!(log.matches("--test e2e_org\n").count(), 1, "{log}");
 }
 
 #[test]

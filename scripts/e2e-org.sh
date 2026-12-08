@@ -31,7 +31,8 @@
 #   redact  replaces a JWT-shaped token and the SCRAM password of the run (ORG_E2E_KAFKA_PASSWORD) in standard
 #           input and nothing else.
 #
-# Environment: ORG_E2E_BASE (the directory of the runs, an absolute path below a target/ directory, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
+# Environment: ORG_E2E_PLAN_ONLY=1 (set by `run` for the runner's first call: the checks of the plan and the contract, no
+# stack), ORG_E2E_BASE (the directory of the runs, an absolute path below a target/ directory, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
 # ORG_E2E_REAL_PRODUCERS=1 (adds compose.real-producers.yml and its profile; ORG_E2E_USER_SERVICE_IMAGE and
 # ORG_E2E_USER_SERVICE_WORKERS_IMAGE name the images, which the caller builds), ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (named by `up` from the build script; an image that the caller names wins and is only checked under ORG_E2E_PREBUILT=1), HOST_UID and HOST_GID (the
 # user of the containers that write the run directory; default: the caller's ids), ORG_E2E_WAIT (seconds to wait
@@ -198,9 +199,12 @@ up() {
     || fail harness "the image ${ORG_E2E_GATEWAY_IMAGE} cannot be inspected"
   export ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE ORG_E2E_SERVICE_IMAGE_ID ORG_E2E_GATEWAY_IMAGE_ID
   # Not `up --wait`: Compose fails it when a one-shot job (kafka-init) exits while it waits (measured).
-  if ! compose up --detach; then
+  local output
+  output="${ORG_E2E_RUN_DIR}/up.log"
+  if ! compose up --detach 2>&1 | tee "${output}"; then
     poll_services || true
     report_unready
+    report_start_error "${output}"
     return 1
   fi
   wait_project || return 1
@@ -248,6 +252,17 @@ report_unready() {
   else
     echo "e2e-org: harness: the project did not start and no service reports a state" >&2
   fi
+}
+
+# report_start_error <file>: the container that Compose could not start, with the daemon's reason (the service that
+# `poll_services` finds first may only be one that waits for it).
+report_start_error() {
+  local line service
+  line="$(grep -m1 ' Error response from daemon' "$1" || true)"
+  [[ -n "${line}" ]] || return 0
+  service="${line#*Container ${project}-}"
+  service="${service%%-[0-9]* *}"
+  echo "e2e-org: $(component_of "${service}"): ${service} did not start: ${line#*Error response from daemon: }" >&2
 }
 
 # wait_project: waits for every service (ORG_E2E_WAIT seconds, default 360, NFR-1) and names the one that is not up.
@@ -321,6 +336,10 @@ run() {
   # The runner is compiled before the stack starts, so that a cold debug build does not keep the containers idle
   # inside the timeout of the job.
   "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org --no-run
+  # The pins, the tags, the options and the contract are checked before a container is pulled, built or started: the
+  # runner stops after its plan under ORG_E2E_PLAN_ONLY=1 (it also builds the registry tool, so that the full run
+  # does not compile it while the stack idles).
+  ORG_E2E_PLAN_ONLY=1 "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org 2>&1 | stamp
   # Plain call: a function on the left of `||` runs without errexit, so a failed step would not stop it.
   up
   "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org 2>&1 | stamp || status=$?

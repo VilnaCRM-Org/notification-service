@@ -337,7 +337,7 @@ fn the_failure_carries_a_component_a_step_an_expected_and_an_actual_value() {
     assert_eq!(named.component, "notification-service");
     assert_eq!(
         (named.expected.as_str(), named.actual.as_str()),
-        ("Some(\"b\")", "Some(\"a\")")
+        ("\"b\"", "\"a\" (a frame of another event arrived)")
     );
     let not_equal = failure_of(
         "assertion `left != right` failed: gateway: same\n  left: 1\n right: 1",
@@ -345,7 +345,7 @@ fn the_failure_carries_a_component_a_step_an_expected_and_an_actual_value() {
     );
     assert_eq!(
         (not_equal.component.as_str(), not_equal.actual.as_str()),
-        ("gateway", "1")
+        ("gateway", "1 (same)")
     );
     let plain = failure_of("kafka: no record", "Then y");
     assert_eq!(

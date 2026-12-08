@@ -367,8 +367,8 @@ fn the_handshake_is_open(world: &mut OrgWorld) {
         .filter(|component| *component != "harness")
         .unwrap_or("gateway");
     assert_eq!(
-        opened,
-        Some("101"),
+        opened.unwrap_or("no answer was noted"),
+        "101",
         "{component}: the handshake from the CRM origin"
     );
     let records = world

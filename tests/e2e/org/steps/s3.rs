@@ -271,7 +271,7 @@ fn the_gateway_refuses_before_the_upstream(world: &mut OrgWorld) {
     assert_eq!(
         world.reply().status,
         401,
-        "gateway: a request without a token to a protected route: {}",
+        "gateway: GET {PROTECTED} without a token: {}",
         world.reply().body
     );
     // Every record since the scenario began, not only those of the exact path: a forwarded request under another

@@ -129,7 +129,9 @@ fn failure_section(scenario: &ScenarioReport, failure: &Failure, doc: &mut Doc) 
     ));
     doc.line(format!("- component: `{}`", failure.component));
     doc.line(format!("- step: {}", failure.step));
-    doc.line(format!("- expected: {}", failure.expected));
+    if !failure.expected.is_empty() {
+        doc.line(format!("- expected: {}", failure.expected));
+    }
     doc.line(format!("- actual: {}", failure.actual));
     if failure.log_excerpt.is_empty() {
         doc.line("- log: none for this component");
