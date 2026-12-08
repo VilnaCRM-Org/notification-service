@@ -188,6 +188,28 @@ fn a_line_with_a_suppressed_count_covers_the_time_back_to_the_previous_line_of_i
 }
 
 #[test]
+fn the_failures_a_counted_line_dropped_lie_after_the_previous_line_not_before_the_counted_one() {
+    let line = |second: u32, suppressed: &str| {
+        format!(
+            "{{\"timestamp\":\"2026-12-08T13:48:{second:02}Z\",\"fields\":{{\"message\":\"m\"{suppressed}}}}}"
+        )
+    };
+    // An intermittent fault: a line at 5 s, the next failure only at 40 s, with its count.
+    let log = format!("{}\n{}", line(5, ""), line(40, ",\"suppressed\":3"));
+    let window = |from: &str, to: &str| {
+        lines_within(
+            &log,
+            from.parse().expect("a time"),
+            to.parse().expect("a time"),
+        )
+    };
+    // The drops lie in 5-15 s: a window at 8-9 s keeps the counted line.
+    assert!(window("2026-12-08T13:48:08Z", "2026-12-08T13:48:09Z").contains(":40Z"));
+    // The ten seconds before the counted line (30-40 s) hold none of them: a window at 32-33 s does not.
+    assert_eq!(window("2026-12-08T13:48:32Z", "2026-12-08T13:48:33Z"), "");
+}
+
+#[test]
 fn a_lost_stream_is_recognised_in_the_texts_of_the_clients() {
     for text in [
         "the stream ended (close code none, clean false) where nothing was due",

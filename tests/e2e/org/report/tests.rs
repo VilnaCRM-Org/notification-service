@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::attribution::GatewayOutage;
 use crate::pending::{Found, Register, not_started, runs};
 use crate::report::guard::{Guard, State};
 use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
@@ -1089,6 +1090,35 @@ fn component_of_second(run: &[Started]) -> &str {
         .map_or("", |failure| failure.component.as_str())
 }
 
+fn at(second: u32) -> jiff::Timestamp {
+    format!("2026-12-08T13:48:{second:02}Z")
+        .parse()
+        .expect("a time")
+}
+
+fn run_start() -> jiff::Timestamp {
+    "2026-12-08T13:40:00Z".parse().expect("a time")
+}
+
+fn gateway(status: &str, started: u32, finished: Option<u32>) -> crate::stack::GatewayState {
+    crate::stack::GatewayState {
+        status: status.to_owned(),
+        started_at: Some(at(started)),
+        finished_at: finished.map(at),
+    }
+}
+
+/// A gateway that was started before the run and exited at `second` of the window.
+fn exited_at(second: u32) -> Option<GatewayOutage> {
+    GatewayOutage::of(
+        &crate::stack::GatewayState {
+            started_at: Some("2026-12-08T13:39:00Z".parse().expect("a time")),
+            ..gateway("exited", 0, Some(second))
+        },
+        run_start(),
+    )
+}
+
 /// B27: a gateway that is gone ends the streams of the clients; the service ran on.
 #[test]
 fn a_stream_lost_while_the_gateway_is_gone_is_the_gateways() {
@@ -1098,7 +1128,10 @@ fn a_stream_lost_while_the_gateway_is_gone_is_the_gateways() {
         "the connection ended with no close frame",
     ] {
         let mut run = lost_stream("notification-service", text);
-        assert!(reattribute_gateway(&mut run, true), "{text}");
+        assert!(
+            reattribute_gateway(&mut run, exited_at(5).as_ref()),
+            "{text}"
+        );
         assert_eq!(component_of_second(&run), "gateway", "{text}");
         assert_eq!(run[1].renamed_from.as_deref(), Some("notification-service"));
     }
@@ -1110,19 +1143,79 @@ fn a_stream_lost_while_the_gateway_runs_stays_the_services() {
         "notification-service",
         "the stream ended (close code none, clean false)",
     );
-    assert!(!reattribute_gateway(&mut run, false));
+    assert!(!reattribute_gateway(&mut run, None));
+    // A gateway that started before the run and runs on has no outage.
+    let calm = GatewayOutage::of(
+        &gateway("running", 0, None),
+        "2026-12-08T13:48:30Z".parse().expect("a time"),
+    );
+    assert_eq!(calm, None);
+    assert!(!reattribute_gateway(&mut run, calm.as_ref()));
     assert_eq!(component_of_second(&run), "notification-service");
     assert_eq!(run[1].renamed_from, None);
+}
+
+/// N2: a gateway that died after the window of the scenario does not rename it.
+#[test]
+fn a_gateway_that_died_after_the_window_does_not_rename_a_lost_stream() {
+    let mut run = lost_stream(
+        "notification-service",
+        "the stream ended (close code none, clean false)",
+    );
+    // The window is 0-10 s (+2 s slack): a death at 13 s is later, at 12 s it still counts.
+    assert!(!reattribute_gateway(&mut run, exited_at(13).as_ref()));
+    assert_eq!(component_of_second(&run), "notification-service");
+    assert!(reattribute_gateway(&mut run, exited_at(12).as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
 }
 
 #[test]
 fn a_failure_that_is_no_lost_stream_is_not_renamed_for_a_gone_gateway() {
     let mut run = lost_stream("notification-service", "event e1 did not arrive within 5s");
-    assert!(!reattribute_gateway(&mut run, true));
+    assert!(!reattribute_gateway(&mut run, exited_at(5).as_ref()));
     assert_eq!(component_of_second(&run), "notification-service");
     let mut run = lost_stream("kafka", "the stream ended");
-    assert!(!reattribute_gateway(&mut run, true));
+    assert!(!reattribute_gateway(&mut run, exited_at(5).as_ref()));
     assert_eq!(component_of_second(&run), "kafka");
+}
+
+/// B27r: a gateway that was killed and started again (or restarted) ended the streams, and its warm-up answers
+/// `iam_stale` for the proof that its Kafka reader has not yet made: both are the gateway's.
+#[test]
+fn a_restarted_gateway_names_its_lost_streams_and_its_warm_up_answers() {
+    let stale = r#"answered 503: {"type":"/problems/iam_stale"}"#;
+    // Killed at 4 s, started again at 5 s (the window is 0-10 s).
+    let restarted = GatewayOutage::of(&gateway("running", 5, Some(4)), run_start());
+    assert!(restarted.is_some());
+    let mut run = lost_stream(
+        "notification-service",
+        "the stream ended (close code none, clean false)",
+    );
+    assert!(reattribute_gateway(&mut run, restarted.as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
+    let mut run = lost_stream("kafka", stale);
+    assert!(reattribute_gateway(&mut run, restarted.as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
+    assert_eq!(run[1].renamed_from.as_deref(), Some("kafka"));
+    // A restart long before the window (the warm-up is over) leaves an `iam_stale` answer to Kafka.
+    let early = GatewayOutage::of(
+        &crate::stack::GatewayState {
+            started_at: Some("2026-12-08T13:41:00Z".parse().expect("a time")),
+            finished_at: Some("2026-12-08T13:40:59Z".parse().expect("a time")),
+            ..gateway("running", 0, None)
+        },
+        run_start(),
+    );
+    let mut run = lost_stream("kafka", stale);
+    assert!(!reattribute_gateway(&mut run, early.as_ref()));
+    assert_eq!(component_of_second(&run), "kafka");
+    // An answer of another kind stays Kafka's even in the warm-up.
+    let mut run = lost_stream("kafka", "the broker did not answer");
+    assert!(!reattribute_gateway(&mut run, restarted.as_ref()));
+    // A scenario with no known window is never renamed.
+    let mut run = lost_stream("notification-service", "the stream ended");
+    run[1].window = None;
+    assert!(!reattribute_gateway(&mut run, restarted.as_ref()));
 }
 
 /// B26: a rate-limited store warning stands for the fault since the previous line of its message.

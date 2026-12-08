@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::attribution::GatewayOutage;
 use crate::pending::{Entry, Found, NotStarted, Register};
 
 /// The components that a failure can name (D15).
@@ -307,22 +308,31 @@ pub(crate) fn reattribute(started: &mut [Started], logs: &BTreeMap<String, Strin
     changed
 }
 
-/// Renames the failures of `notification-service` that lost an open stream or connection to `gateway` when the
-/// container of the gateway is gone (exited, dead or restarting): the streams of the clients run through it, so its
-/// death ends them while the service runs on (B27). A failure that is no loss of a stream is left alone. Returns
-/// whether a failure changed.
-pub(crate) fn reattribute_gateway(started: &mut [Started], gateway_gone: bool) -> bool {
-    if !gateway_gone {
+/// Renames to `gateway` the failures that the absence of the gateway explains, by the interval in which its
+/// container was gone (`outage`, read from `docker inspect`; B27, B27r): a failure of `notification-service` that lost
+/// an open stream while the interval overlaps its scenario window, and an `iam_stale` answer (named `kafka`) of a
+/// scenario that ran in the warm-up after a restart. A failure of a window outside the interval stays, whatever
+/// became of the gateway later, and so does one of a scenario with no known window. Returns whether a failure
+/// changed.
+pub(crate) fn reattribute_gateway(started: &mut [Started], outage: Option<&GatewayOutage>) -> bool {
+    let Some(outage) = outage else {
         return false;
-    }
+    };
     let mut changed = false;
     for scenario in started.iter_mut() {
-        let Some(failure) = scenario.failure.as_mut() else {
+        let (Some(failure), Some(window)) = (scenario.failure.as_mut(), scenario.window) else {
             continue;
         };
-        if failure.component == "notification-service"
-            && crate::attribution::is_stream_loss(&failure.actual)
-        {
+        let window = (window.from, window.to);
+        let gateways = match failure.component.as_str() {
+            "notification-service" => {
+                crate::attribution::is_stream_loss(&failure.actual)
+                    && outage.ends_streams_of(window)
+            }
+            "kafka" => failure.actual.contains("/problems/iam_stale") && outage.warms_up_in(window),
+            _ => false,
+        };
+        if gateways {
             scenario.renamed_from = Some(std::mem::replace(
                 &mut failure.component,
                 "gateway".to_owned(),

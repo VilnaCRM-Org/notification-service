@@ -115,6 +115,77 @@ pub(crate) fn is_stream_loss(what: &str) -> bool {
     .any(|text| what.contains(text))
 }
 
+/// How long after its start the gateway still answers `iam_stale`: its Kafka reader has not yet proved a fresh policy.
+const GATEWAY_WARM_UP_SECONDS: i64 = 30;
+/// How far a scenario window may lie from an interval and still overlap it (the clocks of the host and of Docker).
+const OVERLAP_SLACK_SECONDS: i64 = 2;
+
+/// When the gateway was away during the run, from its container (`docker inspect`): the interval in which its
+/// container was gone (exited, dead, restarting, or between a stop and the next start) and, after a restart, the
+/// warm-up in which it answers `iam_stale` (B27r).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GatewayOutage {
+    gone_from: jiff::Timestamp,
+    /// The restart, or `None` while the container is still gone.
+    restarted_at: Option<jiff::Timestamp>,
+}
+
+impl GatewayOutage {
+    /// The outage that `state` shows, or `None` for a gateway that kept running since before `run_start`.
+    pub(crate) fn of(
+        state: &crate::stack::GatewayState,
+        run_start: jiff::Timestamp,
+    ) -> Option<Self> {
+        let finished = state.finished_at.filter(|finished| *finished >= run_start);
+        match state.status.as_str() {
+            "exited" | "dead" | "restarting" => Some(Self {
+                gone_from: finished.unwrap_or(run_start),
+                restarted_at: None,
+            }),
+            _ => {
+                let started = state.started_at.filter(|started| *started > run_start)?;
+                Some(Self {
+                    gone_from: finished
+                        .filter(|finished| *finished <= started)
+                        .unwrap_or(started),
+                    restarted_at: Some(started),
+                })
+            }
+        }
+    }
+
+    /// Whether a stream that was open in the window ended because the gateway was gone: the window overlaps the
+    /// interval from the stop to the restart's warm-up (open-ended while the container is gone).
+    pub(crate) fn ends_streams_of(&self, window: (jiff::Timestamp, jiff::Timestamp)) -> bool {
+        let until = self.restarted_at.map(warm_end);
+        overlaps(window, self.gone_from, until)
+    }
+
+    /// Whether an `iam_stale` answer in the window came from the warm-up of a restarted gateway.
+    pub(crate) fn warms_up_in(&self, window: (jiff::Timestamp, jiff::Timestamp)) -> bool {
+        self.restarted_at
+            .is_some_and(|started| overlaps(window, started, Some(warm_end(started))))
+    }
+}
+
+fn warm_end(started: jiff::Timestamp) -> jiff::Timestamp {
+    started
+        .checked_add(jiff::SignedDuration::from_secs(GATEWAY_WARM_UP_SECONDS))
+        .unwrap_or(started)
+}
+
+/// Whether `window` overlaps `[from, until]` (`until` open-ended when `None`), give or take the slack.
+fn overlaps(
+    (window_from, window_to): (jiff::Timestamp, jiff::Timestamp),
+    from: jiff::Timestamp,
+    until: Option<jiff::Timestamp>,
+) -> bool {
+    let slack = jiff::SignedDuration::from_secs(OVERLAP_SLACK_SECONDS);
+    let window_to = window_to.checked_add(slack).unwrap_or(window_to);
+    let window_from = window_from.checked_sub(slack).unwrap_or(window_from);
+    window_to >= from && until.is_none_or(|until| window_from <= until)
+}
+
 /// How far back a warning that the service rate-limited reaches when the log holds no earlier line of its message.
 const SUPPRESSED_LOOK_BACK_SECONDS: i64 = 10;
 
@@ -122,9 +193,10 @@ const SUPPRESSED_LOOK_BACK_SECONDS: i64 = 10;
 /// fault is logged when it is noticed). A line with no readable timestamp is left out.
 ///
 /// The service rate-limits a repeated warning and says how many it dropped (`"suppressed":N`). Such a line stands
-/// for the fault since the previous line of its message (at most [`SUPPRESSED_LOOK_BACK_SECONDS`] back), so it is
-/// kept when that stretch overlaps the window, though its own time lies after it (B26). A line whose stretch begins
-/// after the window is left out: a later scenario's warnings never reach an earlier one.
+/// for the failures dropped after the previous line of its message: they lie in the [`SUPPRESSED_LOOK_BACK_SECONDS`]
+/// that follow it (or in the ones before it when there is no previous line), so it is kept when that stretch
+/// overlaps the window, though its own time lies after it (B26). A line whose stretch lies outside the window is
+/// left out: a later scenario's warnings never reach an earlier one, nor an earlier scenario's a later one.
 pub(crate) fn lines_within(log: &str, from: jiff::Timestamp, to: jiff::Timestamp) -> String {
     const SLACK_SECONDS: i64 = 2;
     let to = to
@@ -140,9 +212,14 @@ pub(crate) fn lines_within(log: &str, from: jiff::Timestamp, to: jiff::Timestamp
         };
         let previous = last_of_message.insert(message_of(line), at);
         let in_window = at >= from && at <= to;
-        let covers_window = suppressed_of(line) > 0 && at >= from && {
-            let earliest = at.checked_sub(look_back).unwrap_or(at);
-            previous.map_or(earliest, |previous| previous.max(earliest)) <= to
+        let covers_window = suppressed_of(line) > 0 && {
+            // The dropped warnings lie in [previous, previous + 10 s): the limiter logs the first failure at once and
+            // the next one after the interval, with the count of those it dropped in between.
+            let start = previous.unwrap_or_else(|| at.checked_sub(look_back).unwrap_or(at));
+            let end = previous
+                .and_then(|previous| previous.checked_add(look_back).ok())
+                .map_or(at, |end| end.min(at));
+            start <= to && end >= from
         };
         if in_window || covers_window {
             kept.push(line);

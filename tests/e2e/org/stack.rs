@@ -202,12 +202,34 @@ pub(crate) fn parse_ps(text: &str) -> Result<Vec<ServiceState>, String> {
         .collect()
 }
 
-/// Whether the gateway container is gone: exited, dead or restarting (a stream through it cannot be open). A gateway
-/// that is not in `states` is not known to be gone.
-pub(crate) fn gateway_gone(states: &[ServiceState]) -> bool {
-    states.iter().any(|state| {
-        state.service == "iam-gateway"
-            && matches!(state.state.as_str(), "exited" | "dead" | "restarting")
+/// What `docker inspect` says of the gateway container: its state and the times of its last start and last end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GatewayState {
+    /// `State.Status` (`running`, `exited`, `dead`, `restarting`, `paused`...).
+    pub(crate) status: String,
+    /// `State.StartedAt`, when it is a time.
+    pub(crate) started_at: Option<jiff::Timestamp>,
+    /// `State.FinishedAt`, when it is a time (a container that never ended has year 1).
+    pub(crate) finished_at: Option<jiff::Timestamp>,
+}
+
+/// Reads the `State` object of `docker inspect --format '{{json .State}}'`.
+pub(crate) fn parse_gateway_state(text: &str) -> Result<GatewayState, String> {
+    let state: Value = serde_json::from_str(text.trim()).map_err(|error| error.to_string())?;
+    let time = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+    };
+    Ok(GatewayState {
+        status: state
+            .get("Status")
+            .and_then(Value::as_str)
+            .ok_or("the state has no `Status`")?
+            .to_owned(),
+        started_at: time("StartedAt"),
+        finished_at: time("FinishedAt"),
     })
 }
 
@@ -270,7 +292,15 @@ impl Stack {
 
     /// Runs one compose command; `component` is the one that a failure blames.
     async fn compose(&self, tail: &[&str], component: &'static str) -> Result<String, StackError> {
-        let arguments = self.arguments(tail);
+        self.exec(self.arguments(tail), component).await
+    }
+
+    /// Runs `docker` with `arguments` in the directory of the compose files.
+    async fn exec(
+        &self,
+        arguments: Vec<String>,
+        component: &'static str,
+    ) -> Result<String, StackError> {
         let command = format!("docker {}", arguments.join(" "));
         let failure = |status: Option<i32>, detail: String| StackError {
             component,
@@ -403,6 +433,36 @@ impl Stack {
             status: Some(0),
             detail: format!("the output is not JSON: {reason}"),
         })
+    }
+
+    /// The state of the gateway container as `docker inspect` reports it, or `None` when the project has no container
+    /// of the gateway.
+    pub(crate) async fn gateway_state(&self) -> Result<Option<GatewayState>, StackError> {
+        let listed = self
+            .compose(&["ps", "--all", "--quiet", "iam-gateway"], "harness")
+            .await?;
+        let Some(id) = listed.lines().map(str::trim).find(|line| !line.is_empty()) else {
+            return Ok(None);
+        };
+        let text = self
+            .exec(
+                vec![
+                    "inspect".to_owned(),
+                    "--format".to_owned(),
+                    "{{json .State}}".to_owned(),
+                    id.to_owned(),
+                ],
+                "harness",
+            )
+            .await?;
+        parse_gateway_state(&text)
+            .map(Some)
+            .map_err(|reason| StackError {
+                component: "harness",
+                command: "docker inspect".to_owned(),
+                status: Some(0),
+                detail: format!("the output is not a state: {reason}"),
+            })
     }
 
     /// The last `lines` lines of the log of a service.

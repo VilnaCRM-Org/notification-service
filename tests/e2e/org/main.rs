@@ -605,14 +605,19 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
     ));
     let guard = guard::run(&GhCli::new("gh"), register, &waiting, &pins.sources).await;
     let mut started = started;
-    // A gateway that died while streams were open ended them; the service ran on (B27).
+    // A gateway that was away ended the streams that were open and answers `iam_stale` while it warms up; the service
+    // ran on (B27, B27r). Its container says when it was away; only the scenarios of that interval are renamed.
     if started
         .iter()
         .filter_map(|scenario| scenario.failure.as_ref())
-        .any(|failure| failure.component == "notification-service")
-        && let Ok(states) = compose_stack().states().await
+        .any(|failure| matches!(failure.component.as_str(), "notification-service" | "kafka"))
+        && let Ok(run_start) = stamp.parse::<jiff::Timestamp>()
+        && let Ok(Some(state)) = compose_stack().gateway_state().await
     {
-        report::reattribute_gateway(&mut started, stack::gateway_gone(&states));
+        report::reattribute_gateway(
+            &mut started,
+            attribution::GatewayOutage::of(&state, run_start).as_ref(),
+        );
     }
     let mut logs = fetch_logs(&failed_components(&started)).await;
     // The log of the service tells a fault of the history store or of the broker from a fault of the service.

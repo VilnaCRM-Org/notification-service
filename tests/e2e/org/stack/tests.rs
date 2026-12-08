@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::stack::{ServiceState, Stack, component_of, gateway_gone, parse_ps};
+use crate::stack::{ServiceState, Stack, component_of, parse_gateway_state, parse_ps};
 
 /// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
 async fn within<F: Future>(future: F) -> F::Output {
@@ -28,6 +28,7 @@ if [ -f "$dir/fail" ] && [[ "$*" == *"$(cat "$dir/fail")"* ]]; then
 fi
 case "$*" in
   *" ps "*) cat "$dir/ps.json" ;;
+  "inspect "*) cat "$dir/inspect.json" ;;
   *" logs "*) echo "last line" ;;
 esac
 exit 0
@@ -65,6 +66,10 @@ impl Fixture {
 
     fn ps(&self, text: &str) {
         fs::write(self.dir.join("ps.json"), text).expect("ps");
+    }
+
+    fn inspect(&self, text: &str) {
+        fs::write(self.dir.join("inspect.json"), text).expect("inspect");
     }
 
     fn fail(&self, verb: &str) {
@@ -390,23 +395,58 @@ async fn the_real_producers_file_and_profile_are_passed_only_when_asked() {
 }
 
 #[test]
-fn the_gateway_is_gone_when_its_container_exited_died_or_restarts() {
-    let states = |state: &str| {
-        parse_ps(&format!(
-            "{}\n{}",
-            line("notification-service", "exited", "", 137),
-            line("iam-gateway", state, "", 0)
-        ))
-        .expect("ps")
-    };
-    for gone in ["exited", "dead", "restarting"] {
-        assert!(gateway_gone(&states(gone)), "{gone}");
-    }
-    // A running or paused gateway is not gone, and a dead service says nothing about it.
-    for there in ["running", "paused"] {
-        assert!(!gateway_gone(&states(there)), "{there}");
-    }
-    assert!(!gateway_gone(&[]));
+fn the_state_of_the_gateway_is_read_from_docker_inspect_and_a_bad_answer_is_named() {
+    let state = parse_gateway_state(
+        r#"{"Status":"running","StartedAt":"2026-12-08T13:48:05.123456789Z","FinishedAt":"2026-12-08T13:48:04.5Z","Pid":7}"#,
+    )
+    .expect("a state");
+    assert_eq!(state.status, "running");
+    assert_eq!(
+        state.started_at,
+        "2026-12-08T13:48:05.123456789Z".parse().ok()
+    );
+    assert_eq!(state.finished_at, "2026-12-08T13:48:04.5Z".parse().ok());
+    // A container that never ended has year 1 (still a time) and an unreadable time is none.
+    let never = parse_gateway_state(
+        r#"{"Status":"running","StartedAt":"junk","FinishedAt":"0001-01-01T00:00:00Z"}"#,
+    )
+    .expect("a state");
+    assert_eq!(never.started_at, None);
+    assert!(never.finished_at.is_some());
+    assert!(parse_gateway_state(r#"{"Pid":1}"#).is_err());
+    assert!(parse_gateway_state("not json").is_err());
+}
+
+#[tokio::test]
+async fn the_gateway_state_is_inspected_by_container_and_a_project_without_one_has_none() {
+    let fixture = Fixture::new();
+    fixture.ps("abc123\n");
+    fixture.inspect(r#"{"Status":"exited","StartedAt":"2026-12-08T13:00:00Z","FinishedAt":"2026-12-08T13:48:04Z"}"#);
+    let state = within(fixture.stack().gateway_state())
+        .await
+        .expect("a state")
+        .expect("a gateway");
+    assert_eq!(state.status, "exited");
+    let calls = fixture.calls();
+    assert!(calls.contains("ps --all --quiet iam-gateway"), "{calls}");
+    assert!(
+        calls.contains("inspect --format {{json .State}} abc123"),
+        "{calls}"
+    );
+    // No container: no state, and no inspect.
+    fixture.ps("");
+    assert_eq!(
+        within(fixture.stack().gateway_state()).await.expect("ok"),
+        None
+    );
+    fixture.inspect("not json");
+    fixture.ps("abc123");
+    let error = within(fixture.stack().gateway_state())
+        .await
+        .expect_err("bad");
+    assert_eq!(error.component, "harness");
+    fixture.fail("inspect");
+    assert!(within(fixture.stack().gateway_state()).await.is_err());
 }
 
 #[tokio::test]
@@ -419,7 +459,7 @@ async fn the_states_of_the_project_are_read_with_the_stopped_services_and_a_bad_
         line("kafka-tls", "running", "healthy", 0)
     ));
     let states = within(fixture.stack().states()).await.expect("states");
-    assert!(gateway_gone(&states));
+    assert_eq!(states.len(), 2);
     assert!(fixture.calls().contains("ps --all --format json"));
     fixture.ps("not json");
     let error = within(fixture.stack().states()).await.expect_err("bad");
