@@ -1,0 +1,244 @@
+name: Org e2e
+
+# The org-wide end-to-end suite of issue 25 (ADR 0033, D17, D18, D27). The leg is `lock` (the pins of tests/e2e/org/images.lock)
+# or `heads` (the main commit of the gateway, weekly); the guard reads the suffix of this run name from the list of runs.
+run-name: org-e2e ${{ github.event_name }} ${{ github.event.schedule == '47 3 * * 1' && 'heads' || inputs.pins || 'lock' }}
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+    - cron: '47 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: 'Tag expression of the scenarios to run (ORG_E2E_TAGS), empty for all'
+        required: false
+        default: ''
+      pins:
+        description: 'lock runs the pinned versions, heads builds the main commit of the gateway'
+        required: false
+        default: lock
+        type: choice
+        options: [lock, heads]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && (github.event.label.name == 'org-e2e' && 'stack' || github.run_id) || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  harness:
+    name: Org e2e harness
+    if: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/e2e-org.sh scope >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.scope.outputs.relevant == 'true' }}
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-shared-key: org-e2e-harness
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The script of `make e2e-org-check`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md).
+      - if: ${{ steps.scope.outputs.relevant == 'true' }}
+        run: scripts/e2e-org.sh check
+
+  guard:
+    name: Org e2e guard
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'org-e2e') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      gateway_commit: ${{ steps.decide.outputs.gateway_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The last successful scheduled run of the lock leg: the run name ends with the leg (D17), the REST list has no summary.
+      - id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          LEG: ${{ github.event.schedule == '47 3 * * 1' && 'heads' || inputs.pins || 'lock' }}
+        run: |
+          last=''
+          if [[ "${EVENT_NAME}" == schedule && "${LEG}" == lock ]]; then
+            last="$(gh api "repos/${REPOSITORY}/actions/workflows/org-e2e.yml/runs?event=schedule&status=success&per_page=20" \
+              --jq '[.workflow_runs[] | select(.display_title | endswith("lock"))][0].head_sha // empty')"
+          fi
+          echo "sha=${last}" >> "$GITHUB_OUTPUT"
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          LEG: ${{ github.event.schedule == '47 3 * * 1' && 'heads' || inputs.pins || 'lock' }}
+          HEAD_SHA: ${{ github.sha }}
+          LAST_SHA: ${{ steps.last.outputs.sha }}
+        run: |
+          answer="$(scripts/e2e-org.sh guard "${EVENT_NAME}" "${LEG}" "${HEAD_SHA}" "${LAST_SHA}")"
+          decision="$(sed -n 's/^decision=//p' <<<"${answer}")"
+          commit="$(sed -n 's/^gateway_commit=//p' <<<"${answer}")"
+          if [[ "${decision}" == run ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::org-e2e skipped: ${HEAD_SHA} already passed the ${LEG} leg"
+          fi
+          echo "gateway_commit=${commit}" >> "$GITHUB_OUTPUT"
+
+  build-gateway:
+    name: Org e2e gateway image
+    needs: guard
+    if: ${{ needs.guard.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      # The spike measured 2.25 GB of disk net for a cold build, so no toolchain is removed.
+      - run: df -h
+      # Docker Hub rate-limits anonymous pulls (a 429 was met on postgres): a read-only token as a repository secret,
+      # absent for a fork, which then pulls anonymously.
+      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: https://github.com/VilnaCRM-Org/api-gateway-service.git#${{ needs.guard.outputs.gateway_commit }}
+          target: prod
+          tags: org-gateway:ci
+          outputs: type=docker,dest=${{ runner.temp }}/org-gateway.tar
+          cache-from: type=gha,scope=org-gateway
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=org-gateway,mode=max' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: org-gateway
+          path: ${{ runner.temp }}/org-gateway.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  build-service:
+    name: Org e2e service image
+    needs: guard
+    if: ${{ needs.guard.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: df -h
+      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: prod
+          tags: notification-org-e2e:ci
+          outputs: type=docker,dest=${{ runner.temp }}/org-service.tar
+          cache-from: type=gha,scope=prod-image
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=prod-image,mode=max' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: org-service
+          path: ${{ runner.temp }}/org-service.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  suite:
+    name: Org e2e suite
+    needs: [guard, build-gateway, build-service]
+    if: ${{ needs.guard.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: df -h
+      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: org-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - env:
+          IMAGES: ${{ runner.temp }}/images
+        run: |
+          docker load --input "${IMAGES}/org-gateway.tar"
+          docker load --input "${IMAGES}/org-service.tar"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-shared-key: org-e2e-suite
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The script of `make e2e-org`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md). The
+      # images are the ones loaded above, so the tag that scripts/e2e-org-build.sh computes from the checkout is not used.
+      # The report appends itself to the step summary with the leg and the head commit.
+      - id: run
+        env:
+          ORG_E2E_PREBUILT: '1'
+          ORG_E2E_SERVICE_IMAGE: notification-org-e2e:ci
+          ORG_E2E_GATEWAY_IMAGE: org-gateway:ci
+          ORG_E2E_GATEWAY_COMMIT: ${{ needs.guard.outputs.gateway_commit }}
+          ORG_E2E_TAGS: ${{ inputs.tags }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/e2e-org.sh run
+      # An allowlist: the run directory also holds the keystore, the CA material, the key pair and the SCRAM password.
+      - if: ${{ always() }}
+        id: stage
+        run: |
+          stage="${RUNNER_TEMP}/org-e2e-upload"
+          mkdir -p "${stage}"
+          run_dir="$(cat target/e2e-org/current 2>/dev/null || true)"
+          if [[ -n "${run_dir}" && -d "${run_dir}" ]]; then
+            for name in report.json report.md; do
+              [[ -f "${run_dir}/${name}" ]] && cp "${run_dir}/${name}" "${stage}/${name}"
+            done
+            [[ -d "${run_dir}/logs" ]] && cp -R "${run_dir}/logs" "${stage}/logs"
+          fi
+          echo "dir=${stage}" >> "$GITHUB_OUTPUT"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: org-e2e-report
+          path: ${{ steps.stage.outputs.dir }}
+          retention-days: 14
+          if-no-files-found: warn

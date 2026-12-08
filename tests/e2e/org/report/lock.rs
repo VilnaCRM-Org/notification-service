@@ -28,6 +28,10 @@ struct RawLock {
     source: BTreeMap<String, RawSource>,
 }
 
+/// The sources that only the profile `real-producers` uses (story 5.3): a default run does not start them, so the
+/// report neither pins nor asks the lag of them.
+const PROFILE_SOURCES: [&str; 2] = ["user_service", "user_service_workers"];
+
 /// What the report takes from the lock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pins {
@@ -47,6 +51,9 @@ pub(crate) fn read(text: &str, overrides: &BTreeMap<String, String>) -> Result<P
         pins.entries.insert(name, image.r#ref);
     }
     for (name, source) in raw.source {
+        if PROFILE_SOURCES.contains(&name.as_str()) {
+            continue;
+        }
         let Some(commit) = overrides
             .get(&name)
             .cloned()

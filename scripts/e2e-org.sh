@@ -30,7 +30,8 @@
 #           input and nothing else.
 #
 # Environment: ORG_E2E_BASE (the directory of the runs, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
-# ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (named by `up` from the build script; an image that the caller names wins and is only checked under ORG_E2E_PREBUILT=1), HOST_UID and HOST_GID (the
+# ORG_E2E_REAL_PRODUCERS=1 (adds compose.real-producers.yml and its profile; ORG_E2E_USER_SERVICE_IMAGE and
+# ORG_E2E_USER_SERVICE_WORKERS_IMAGE name the images, which the caller builds), ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (named by `up` from the build script; an image that the caller names wins and is only checked under ORG_E2E_PREBUILT=1), HOST_UID and HOST_GID (the
 # user of the containers that write the run directory; default: the caller's ids), ORG_E2E_WAIT (seconds to wait
 # for the project, default 360), ORG_E2E_POLL (seconds between two looks, default 2), DOCKER, GIT and CARGO (the
 # commands).
@@ -76,6 +77,10 @@ compose() {
   for file in "${compose_files[@]}"; do
     args+=(-f "${file}")
   done
+  # The real producers (story 5.3) are a profile of one more file; nothing starts them unless the caller asks.
+  if [[ "${ORG_E2E_REAL_PRODUCERS:-}" == "1" ]]; then
+    args+=(-f compose.real-producers.yml --profile real-producers)
+  fi
   (cd "${compose_dir}" && "${docker_cmd}" "${args[@]}" "$@")
 }
 
@@ -295,6 +300,9 @@ check() {
   ORG_E2E_GATEWAY_IMAGE="org-gateway:check"
   export ORG_E2E_RUN_DIR ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
   compose config --quiet
+  # The profile of the real producers: no service of it starts by default, and its file parses with the others.
+  ORG_E2E_USER_SERVICE_IMAGE="user-service:check" ORG_E2E_USER_SERVICE_WORKERS_IMAGE="user-service-workers:check" \
+    ORG_E2E_REAL_PRODUCERS=1 compose config --quiet
 }
 
 guard() {

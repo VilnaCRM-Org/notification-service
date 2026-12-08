@@ -1,0 +1,92 @@
+# The org-wide end-to-end stack, the profile `real-producers` (story 5.3, ADR 0033): user-service as a real producer in
+# place of the stand-in. No service here starts by default: scripts/e2e-org.sh adds this file and the profile only when
+# ORG_E2E_REAL_PRODUCERS=1, and `docker compose --profile real-producers config --quiet` checks it (make e2e-org-check).
+# The images ORG_E2E_USER_SERVICE_IMAGE (target frankenphp_prod) and ORG_E2E_USER_SERVICE_WORKERS_IMAGE (target
+# app_workers) are named by the caller: scripts/e2e-org-build.sh builds the two first-party images of the stack only,
+# and user-service publishes no image yet (XR-1). The user `user-service` of the broker exists always (kafka-init).
+# Not started: nothing here was run (no machine with the memory for it); the variables beyond the Kafka, MongoDB and
+# Redis ones that user-service's production configuration may need are not known, so the real leg stays pending.
+services:
+  user-service-database:
+    profiles: [real-producers]
+    image: mongo:8.0@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand({ ping: 1 }).ok']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: 'no'
+    networks: [org]
+
+  user-service-redis:
+    profiles: [real-producers]
+    image: redis:8.0.0-alpine@sha256:0779069b3c24a47a2f681855c1c01d046793e7c5f7d2b079c2aa0652c42eaf0e
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: 'no'
+    networks: [org]
+
+  user-service:
+    profiles: [real-producers]
+    image: ${ORG_E2E_USER_SERVICE_IMAGE}
+    depends_on:
+      kafka-tls:
+        condition: service_healthy
+      user-service-database:
+        condition: service_healthy
+      user-service-redis:
+        condition: service_healthy
+    environment: &user-service-environment
+      APP_ENV: prod
+      SERVER_NAME: ':80'
+      MONGODB_URL: mongodb://root:${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}@user-service-database:27017
+      REDIS_URL: redis://user-service-redis:6379/0
+      ACCOUNT_NOTIFICATIONS_ENABLED: 'true'
+      NOTIFICATION_EVENTS_TRANSPORT_DSN: redis://user-service-redis:6379/notification-events
+      FAILED_NOTIFICATION_EVENTS_TRANSPORT_DSN: redis://user-service-redis:6379/failed-notification-events
+      KAFKA_BOOTSTRAP_SERVERS: kafka-tls:9096
+      KAFKA_CLIENT_ID: user-service
+      KAFKA_SECURITY_PROTOCOL: sasl_ssl
+      KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+      KAFKA_SASL_USERNAME: user-service
+      KAFKA_SASL_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
+      KAFKA_NOTIFICATION_TOPIC: notifications
+      KAFKA_DELIVERY_TIMEOUT_MS: '5000'
+    # The authority of the run. user-service reads no CA-file setting at the pinned commit (an open point of XR-1), so the
+    # directory is mounted for the day it does; until then the TLS check of librdkafka uses the system store.
+    volumes:
+      - type: bind
+        source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca
+        target: /etc/kafka-ca
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - '127.0.0.1:${ORG_E2E_USER_SERVICE_PORT:-18082}:80'
+    restart: 'no'
+    networks: [org]
+
+  user-service-workers:
+    profiles: [real-producers]
+    image: ${ORG_E2E_USER_SERVICE_WORKERS_IMAGE}
+    depends_on:
+      user-service:
+        condition: service_started
+    environment: *user-service-environment
+    restart: 'no'
+    networks: [org]
+
+  # core-service is the second real producer (scenario 4). It publishes no image and no seam yet (XR-2), so there is no
+  # service to start; the entry below is the shape it takes once it does.
+  # core-service:
+  #   profiles: [real-producers]
+  #   image: ${ORG_E2E_CORE_SERVICE_IMAGE}
+  #   environment: {} # KAFKA_* of the org broker with SASL_SSL and the SCRAM user `org-producer`
+  #   networks: [org]

@@ -20,6 +20,9 @@ mod compose_kafka;
 #[path = "compose_kafka/tests.rs"]
 mod compose_kafka_tests;
 #[cfg(test)]
+#[path = "compose_real_producers/tests.rs"]
+mod compose_real_producers_tests;
+#[cfg(test)]
 mod compose_service;
 #[cfg(test)]
 #[path = "compose_service/tests.rs"]
@@ -123,6 +126,9 @@ mod wire;
 #[cfg(test)]
 #[path = "../wire/tests.rs"]
 mod wire_tests;
+#[cfg(test)]
+#[path = "workflow/tests.rs"]
+mod workflow_tests;
 #[cfg(test)]
 mod world;
 #[cfg(test)]

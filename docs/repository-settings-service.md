@@ -12,6 +12,18 @@ The jobs of the workflows that this service adds to those of the template. [`rep
 
 The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template.
 
+## `org-e2e.yml` (Org e2e)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `harness` | Org e2e harness | none (`scripts/e2e-org.sh check`, the script of `make e2e-org-check`; it ends green on a change that no harness test reads) | yes, once a maintainer adds it after its first green run |
+| `guard` | Org e2e guard | none (decides `run` or `skip` and resolves the gateway commit once, `scripts/e2e-org.sh guard`) | no (it runs for the nightly, a dispatch and the `org-e2e` label only) |
+| `build-gateway` | Org e2e gateway image | none (builds the pinned api-gateway-service commit and hands the image over as an artifact) | no (stack run only) |
+| `build-service` | Org e2e service image | none (builds this checkout and hands the image over as an artifact) | no (stack run only) |
+| `suite` | Org e2e suite | none (`scripts/e2e-org.sh run` with the loaded images, the script of `make e2e-org`) | no (45 minutes and the whole stack: a pull request runs it when a maintainer adds the label `org-e2e`, and a push does not run it again) |
+
+The jobs have no gate target and no place in `make ci`: `make e2e-org` needs Docker and takes too long for a gate. Only `harness` starts for an ordinary pull request. The nightly runs at 02:17 UTC on the pinned versions of `tests/e2e/org/images.lock` and is skipped when the head commit already passed it; the weekly run on Monday at 03:47 UTC builds the main commit of the gateway. The Docker Hub pulls log in with the secret `DOCKERHUB_TOKEN` (a read-only token) and the variable `DOCKERHUB_USERNAME` when the secret exists; a fork has neither and pulls anonymously, which can meet the rate limit.
+
 ## `repository.yml` (Repository)
 
 | Job | Check name | Gate | Required |

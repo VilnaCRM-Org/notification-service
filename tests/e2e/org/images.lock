@@ -18,3 +18,15 @@ repository = "self"
 [source.gateway]
 repository = "https://github.com/VilnaCRM-Org/api-gateway-service.git"
 commit = "834205141fd91bdaffbca08249cbf7bd361e2a0b"
+
+# user-service, the first real producer (story 5.3, XR-1, XR-5). The two images are built from the same pinned commit
+# (target frankenphp_prod for the application, app_workers for the workers) by the profile `real-producers`, which no
+# default run starts. When user-service publishes digests, replace each entry by an `[image.<name>]` table with
+# `ref = "<name>:<tag>@sha256:<64 hex>"` and nothing else changes.
+[source.user_service]
+repository = "https://github.com/VilnaCRM-Org/user-service.git"
+commit = "176f402b61e9be0fc47beb98c36e11047d289979"
+
+[source.user_service_workers]
+repository = "https://github.com/VilnaCRM-Org/user-service.git"
+commit = "176f402b61e9be0fc47beb98c36e11047d289979"
