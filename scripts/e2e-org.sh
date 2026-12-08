@@ -13,8 +13,10 @@
 #           with the component `harness` when an image is not loaded), starts the project (`compose up --detach`) and waits for every
 #           health check and every one-shot job (not `up --wait`, which Compose fails when a job exits meanwhile), creates the administrator of IAM and prints the pins and the image ids. A service that
 #           does not come up is named by its component: kafka, notification-service, gateway, iam or valkey.
-#   run     up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path unless
-#           ORG_E2E_KEEP=1; after a failure the logs of every service are saved, redacted, in <run dir>/logs.
+#   run     up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path (also on SIGINT and
+#           SIGTERM, with the status 130 and 143) unless ORG_E2E_KEEP=1, which only unpauses a paused service; the logs of
+#           every service are saved, redacted, in <run dir>/logs on every run, and the output of the runner is
+#           stamped with the time of each line.
 #   down    unpauses a paused service, removes the project and its volumes; a second call succeeds.
 #   check   the harness unit tests and `docker compose config --quiet` of the compose files; the compose step is
 #           skipped with a notice when the docker CLI or its compose plugin is absent (no daemon is needed).
@@ -29,7 +31,7 @@
 #   redact  replaces a JWT-shaped token and the SCRAM password of the run (ORG_E2E_KAFKA_PASSWORD) in standard
 #           input and nothing else.
 #
-# Environment: ORG_E2E_BASE (the directory of the runs, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
+# Environment: ORG_E2E_BASE (the directory of the runs, an absolute path below a target/ directory, default target/e2e-org; the tests set it), ORG_E2E_PROJECT (default notification-org-e2e), ORG_E2E_PREBUILT, ORG_E2E_KEEP,
 # ORG_E2E_REAL_PRODUCERS=1 (adds compose.real-producers.yml and its profile; ORG_E2E_USER_SERVICE_IMAGE and
 # ORG_E2E_USER_SERVICE_WORKERS_IMAGE name the images, which the caller builds), ORG_E2E_GATEWAY_COMMIT, ORG_E2E_SERVICE_IMAGE and ORG_E2E_GATEWAY_IMAGE (named by `up` from the build script; an image that the caller names wins and is only checked under ORG_E2E_PREBUILT=1), HOST_UID and HOST_GID (the
 # user of the containers that write the run directory; default: the caller's ids), ORG_E2E_WAIT (seconds to wait
@@ -69,7 +71,8 @@ export_user() {
 check_port() { # <variable name>
   local value="${!1:-}"
   [[ -z "${value}" ]] && return 0
-  [[ "${value}" =~ ^[0-9]{1,5}$ && "${value}" -ge 1 && "${value}" -le 65535 ]] || fail harness "$1 is not a port number (1 to 65535): ${value}"
+  # No leading zero: bash reads `08` as a bad octal number and `010` as 8.
+  [[ "${value}" =~ ^[1-9][0-9]{0,4}$ && "${value}" -le 65535 ]] || fail harness "$1 is not a port number (1 to 65535): ${value}"
 }
 
 compose() {
@@ -156,8 +159,16 @@ image_of() {
   printf -v "$2" '%s' "${name}"
 }
 
+# The directory of the runs: absolute and below a target/ directory, as scripts/e2e-org-credentials.sh requires of the
+# run directory, so that a base that it would refuse is refused here, before a run directory is made.
+check_base() {
+  [[ "${base}" == /* ]] || fail harness "ORG_E2E_BASE must be an absolute path: ${base}"
+  [[ "${base}/run/x" == /*/target/* ]] || fail harness "ORG_E2E_BASE must be below a target/ directory: ${base}"
+}
+
 up() {
   export_user
+  check_base
   check_port ORG_E2E_RECORDER_PORT
   check_port ORG_E2E_KAFKA_PORT
   check_port ORG_E2E_SERVICE_PORT
@@ -170,7 +181,12 @@ up() {
   ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
   image_of service ORG_E2E_SERVICE_IMAGE
   image_of gateway ORG_E2E_GATEWAY_IMAGE
-  export ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
+  # The ids of the images go to the report (NFR-4): a tag can move, an id cannot.
+  ORG_E2E_SERVICE_IMAGE_ID="$("${docker_cmd}" image inspect --format '{{.Id}}' "${ORG_E2E_SERVICE_IMAGE}")" \
+    || fail harness "the image ${ORG_E2E_SERVICE_IMAGE} cannot be inspected"
+  ORG_E2E_GATEWAY_IMAGE_ID="$("${docker_cmd}" image inspect --format '{{.Id}}' "${ORG_E2E_GATEWAY_IMAGE}")" \
+    || fail harness "the image ${ORG_E2E_GATEWAY_IMAGE} cannot be inspected"
+  export ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE ORG_E2E_SERVICE_IMAGE_ID ORG_E2E_GATEWAY_IMAGE_ID
   # Not `up --wait`: Compose fails it when a one-shot job (kafka-init) exits while it waits (measured).
   if ! compose up --detach; then
     poll_services || true
@@ -237,11 +253,17 @@ wait_project() {
 }
 
 print_pins() {
-  local image
   echo "pins: gateway $(bash "${root}/scripts/e2e-org-pins.sh" --print gateway)"
-  for image in "${ORG_E2E_SERVICE_IMAGE}" "${ORG_E2E_GATEWAY_IMAGE}"; do
-    echo "image: ${image} $("${docker_cmd}" image inspect --format '{{.Id}}' "${image}")"
-  done
+  echo "image: ${ORG_E2E_SERVICE_IMAGE} ${ORG_E2E_SERVICE_IMAGE_ID}"
+  echo "image: ${ORG_E2E_GATEWAY_IMAGE} ${ORG_E2E_GATEWAY_IMAGE_ID}"
+}
+
+# unpause_all: every paused service of the project (scenario 7 pauses the broker; a signal can end it there).
+unpause_all() {
+  local service
+  while read -r service; do
+    [[ -n "${service}" ]] && compose unpause "${service}" >/dev/null 2>&1 || true
+  done < <(compose ps --status paused --services 2>/dev/null || true)
 }
 
 down() {
@@ -249,10 +271,7 @@ down() {
   load_run_dir
   : "${ORG_E2E_SERVICE_IMAGE:=notification-org-e2e:down}" "${ORG_E2E_GATEWAY_IMAGE:=org-gateway:down}"
   export ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
-  local service
-  while read -r service; do
-    [[ -n "${service}" ]] && compose unpause "${service}" >/dev/null 2>&1 || true
-  done < <(compose ps --status paused --services 2>/dev/null || true)
+  unpause_all
   compose down --volumes --remove-orphans
 }
 
@@ -266,23 +285,42 @@ collect_logs() {
   done < <(compose ps --all --services 2>/dev/null || true)
 }
 
+# stamp: standard input with the UTC time in front of every line (NFR-11), so that a step line says when it ran.
+stamp() {
+  local line
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "${line}"
+  done
+}
+
 run() {
   local status=0
+  # A signal ends the shell with $? = 0 in the EXIT trap, so the signals have their own traps and statuses (130 and 143):
+  # the logs are saved and the exit status is not zero. A signal that reaches only the shell waits for the runner to end.
   trap 'finish_run $?' EXIT
+  trap 'finish_run 130' INT
+  trap 'finish_run 143' TERM
+  # The runner is compiled before the stack starts, so that a cold debug build does not keep the containers idle
+  # inside the timeout of the job.
+  "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org --no-run
   # Plain call: a function on the left of `||` runs without errexit, so a failed step would not stop it.
   up
-  "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org || status=$?
+  "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org 2>&1 | stamp || status=$?
   exit "${status}"
 }
 
+# finish_run <status>: the logs are saved on every run (the baseline of the artifact, NFR-11), then the project is
+# removed, or only unpaused under ORG_E2E_KEEP=1, so that a kept stack never holds a paused broker.
 finish_run() {
   local status="$1"
-  trap - EXIT
-  if [[ "${status}" -ne 0 && -n "${ORG_E2E_RUN_DIR:-}" ]]; then
+  trap - EXIT INT TERM
+  if [[ -n "${ORG_E2E_RUN_DIR:-}" && -d "${ORG_E2E_RUN_DIR}" ]]; then
     collect_logs
   fi
   if [[ "${ORG_E2E_KEEP:-}" != "1" ]]; then
     down || true
+  else
+    unpause_all
   fi
   exit "${status}"
 }

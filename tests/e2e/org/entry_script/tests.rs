@@ -42,6 +42,9 @@ exit 0
 
 const CARGO: &str = r#"#!/usr/bin/env bash
 echo "cargo $*" >> "$FAKE_LOG"
+case "$*" in
+  *--no-run*) exit "${FAKE_CARGO_BUILD:-0}" ;;
+esac
 exit "${FAKE_CARGO:-0}"
 "#;
 
@@ -294,6 +297,10 @@ fn a_port_that_is_not_a_number_stops_up_before_anything_runs() {
         ("ORG_E2E_GATEWAY_PORT", "0"),
         ("ORG_E2E_GATEWAY_INTERNAL_PORT", "70000"),
         ("ORG_E2E_IAM_PORT", "iam"),
+        ("ORG_E2E_IAM_PORT", "08"),
+        ("ORG_E2E_IAM_PORT", "0080"),
+        ("ORG_E2E_IAM_PORT", "010"),
+        ("ORG_E2E_IAM_PORT", "00443"),
     ] {
         let fixture = Fixture::new();
         let output = fixture
@@ -305,6 +312,11 @@ fn a_port_that_is_not_a_number_stops_up_before_anything_runs() {
         assert!(
             stderr(&output).contains(&format!("harness: {variable} is not a port number")),
             "{}",
+            stderr(&output)
+        );
+        assert!(
+            !stderr(&output).contains("value too great"),
+            "no bash error for {variable}={value}: {}",
             stderr(&output)
         );
         assert_eq!(fixture.log(), "", "nothing ran for {variable}={value}");
@@ -406,7 +418,9 @@ fn run_stops_at_a_failed_start_step_and_starts_and_tests_nothing() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let log = fixture.log();
     assert!(!log.contains("up --detach"), "{log}");
-    assert!(!log.contains("cargo test"), "{log}");
+    // The runner is built before the stack starts and never run.
+    assert!(log.contains("--test e2e_org --no-run"), "{log}");
+    assert!(!log.contains("--test e2e_org\n"), "{log}");
     assert!(log.contains("down --volumes --remove-orphans"), "{log}");
     assert_eq!(stderr(&output).matches("is not loaded").count(), 1);
 }
@@ -671,14 +685,120 @@ fn run_starts_the_runner_and_removes_the_project_on_success() {
         "{log}"
     );
     assert!(log.contains("down --volumes --remove-orphans"), "{log}");
-    assert!(
-        !fixture
-            .base()
-            .join("run")
-            .join(&fixture.runs()[0])
-            .join("logs")
-            .exists()
+    // The logs are saved on every run (NFR-11), and the runner's output is stamped with the time of each line.
+    let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+    assert!(dir.join("logs/svc-a.log").exists());
+}
+
+#[test]
+fn the_output_of_the_runner_is_stamped_line_by_line() {
+    let fixture = Fixture::new();
+    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\necho first step\necho second step >&2\n");
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    for step in ["first step", "second step"] {
+        let line = text
+            .lines()
+            .find(|line| line.ends_with(step))
+            .expect("a line");
+        let stamp = line.strip_suffix(step).expect("the step").trim_end();
+        assert!(
+            stamp.len() == 11 && stamp.starts_with('[') && stamp.ends_with("Z]"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_signal_saves_the_logs_exits_non_zero_and_removes_the_project() {
+    for (signal, status) in [("INT", 130), ("TERM", 143)] {
+        let fixture = Fixture::new();
+        fixture.tool(
+            "cargo",
+            &format!("#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\nkill -{signal} \"$PPID\"\nsleep 1\n"),
+        );
+        let output = fixture.run(&["run"]);
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{signal}: {}",
+            stderr(&output)
+        );
+        let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+        assert!(dir.join("logs/svc-a.log").exists(), "{signal}");
+        assert!(
+            fixture.log().contains("down --volumes --remove-orphans"),
+            "{signal}"
+        );
+    }
+}
+
+#[test]
+fn a_signal_under_keep_unpauses_the_broker_and_keeps_the_project() {
+    let fixture = Fixture::new();
+    fixture.tool(
+        "cargo",
+        "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\nkill -INT \"$PPID\"\nsleep 1\n",
     );
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_KEEP", "1")
+        .env("FAKE_PAUSED", "kafka-tls\n")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let log = fixture.log();
+    assert!(log.contains("unpause kafka-tls"), "{log}");
+    assert!(!log.contains("down --volumes"), "{log}");
+}
+
+#[test]
+fn a_kept_stack_is_unpaused_after_an_ordinary_failure_too() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_KEEP", "1")
+        .env("FAKE_CARGO", "1")
+        .env("FAKE_PAUSED", "kafka-tls\n")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        fixture.log().contains("unpause kafka-tls"),
+        "{}",
+        fixture.log()
+    );
+}
+
+#[test]
+fn a_base_outside_a_target_directory_is_refused_before_a_run_directory_is_made() {
+    let fixture = Fixture::new();
+    for base in [
+        PathBuf::from("/nonexistent-org-e2e/base"),
+        PathBuf::from("target/e2e-org"),
+    ] {
+        let output = fixture
+            .command(&["up"])
+            .env("ORG_E2E_BASE", &base)
+            .output()
+            .expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{}", base.display());
+        let text = stderr(&output);
+        assert!(text.contains("harness: ORG_E2E_BASE must be"), "{text}");
+        assert!(!base.exists() || base.is_relative(), "no directory is made");
+    }
+    assert_eq!(fixture.log(), "");
+}
+
+#[test]
+fn up_prints_and_exports_the_ids_of_the_images_for_the_report() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["up"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains(" sha256:abc123"), "{text}");
+    assert_eq!(text.matches("image: ").count(), 2, "{text}");
 }
 
 #[test]
@@ -732,7 +852,32 @@ fn run_removes_the_project_when_the_start_fails() {
     assert_eq!(output.status.code(), Some(1));
     let log = fixture.log();
     assert!(log.contains("down --volumes --remove-orphans"), "{log}");
-    assert!(!log.contains("cargo test"), "{log}");
+    // The runner is built before the stack starts and never run.
+    assert!(log.contains("--test e2e_org --no-run"), "{log}");
+    assert!(!log.contains("--test e2e_org\n"), "{log}");
+}
+
+#[test]
+fn the_runner_is_built_before_the_stack_starts() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fixture.log();
+    let build = log.find("--test e2e_org --no-run").expect("a build");
+    let start = log.find(" up --detach").expect("a start");
+    assert!(build < start, "{log}");
+}
+
+#[test]
+fn a_runner_that_does_not_build_starts_no_container() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_CARGO_BUILD", "101")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(101));
+    assert!(!fixture.log().contains(" up --detach"), "{}", fixture.log());
 }
 
 #[test]
