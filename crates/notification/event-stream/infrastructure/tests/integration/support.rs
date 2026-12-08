@@ -197,11 +197,16 @@ impl TestTopic {
         grown[&self.name].clone().unwrap();
     }
 
+    /// Waits until the metadata names `partitions` partitions and the broker answers an offset
+    /// query: a partition can be named before its leader serves `ListOffsets`, which then fails
+    /// with `NotLeaderForPartition`.
     async fn wait_for_partitions(&self, partitions: i32) {
         let probe = self.readers().probe();
         let expected = u32::try_from(partitions).ok();
         bounded(async {
-            while bounded(probe.partition_count()).await.unwrap() != expected {
+            while bounded(probe.partition_count()).await.unwrap() != expected
+                || bounded(probe.watermarks()).await.is_err()
+            {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
