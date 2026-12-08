@@ -12,8 +12,8 @@ use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
 use crate::report::render::{annotations, json, markdown, status_text, write};
 use crate::report::{
     ATTRIBUTION_LINES, Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status,
-    build, check_of, failure_of, log_service, reattribute, selection_check, split_component, tail,
-    waiting_on,
+    build, check_of, failure_of, log_service, reattribute, reattribute_gateway, selection_check,
+    split_component, tail, waiting_on,
 };
 
 const PASSWORD: &str = "s3cr3t-scram-password-of-the-run";
@@ -736,10 +736,30 @@ fn the_values_of_a_failure_carry_no_debug_quotes_or_repeated_component() {
         "Then x",
     );
     assert_eq!(failure.expected, "101");
+    // The value names another component than the failure: its own attribution stays (N1).
     assert_eq!(
         failure.actual,
-        "WebSocket ws://x: answered 502 Bad Gateway (the handshake from the CRM origin)"
+        "notification-service: WebSocket ws://x: answered 502 Bad Gateway (the handshake from the CRM origin)"
     );
+    // The failure's own component repeated in the value goes, asserted or not (N1, B25r).
+    let own = failure_of(
+        "assertion `left == right` failed: gateway: the handshake\n  left: \"gateway: answered 502\"\n right: \"gateway: 101\"",
+        "Then x",
+    );
+    assert_eq!(
+        (own.expected.as_str(), own.actual.as_str()),
+        ("101", "answered 502 (the handshake)")
+    );
+    let doubled = failure_of(
+        "notification-service: notification-service: GET /api/events/status: the connection failed",
+        "Given x",
+    );
+    assert_eq!(
+        doubled.actual,
+        "GET /api/events/status: the connection failed"
+    );
+    let other = failure_of("gateway: notification-service: GET /x: refused", "Given x");
+    assert_eq!(other.actual, "notification-service: GET /x: refused");
     assert_eq!(crate::clients::close_code_text(Some(1008)), "1008");
     assert_eq!(crate::clients::close_code_text(None), "none");
 }
@@ -1023,4 +1043,123 @@ fn the_header_names_the_head_of_the_branch_when_the_commit_is_a_merge() {
         "{}",
         markdown(&report)
     );
+}
+
+/// B28: a problem document in an asserted value names the same component as when a client opens a stream.
+#[test]
+fn the_same_stale_refusal_has_one_name_in_an_asserted_and_in_an_opened_step() {
+    let stale = r#"{"type":"/problems/iam_stale","status":503}"#;
+    let asserted = failure_of(
+        &format!(
+            "assertion `left == right` failed: gateway: the gateway answers 401\n  left: 503 ({stale})\n right: 401"
+        ),
+        "Then the gateway answers 401",
+    );
+    assert_eq!(asserted.component, "kafka");
+    let propagating = failure_of(
+        r#"gateway: answered 503: {"type":"/problems/iam_propagating"}"#,
+        "Then x",
+    );
+    assert_eq!(propagating.component, "iam");
+    // Another problem type, or none, stays the gateway's; so does a failure of another component.
+    let other = failure_of(
+        r#"gateway: answered 503: {"type":"/problems/other"}"#,
+        "Then x",
+    );
+    assert_eq!(other.component, "gateway");
+    let bare = failure_of("gateway: answered 503 with no body", "Then x");
+    assert_eq!(bare.component, "gateway");
+    let service = failure_of(
+        &format!("notification-service: answered 503: {stale}"),
+        "Then x",
+    );
+    assert_eq!(service.component, "notification-service");
+}
+
+fn lost_stream(component: &str, text: &str) -> Vec<Started> {
+    let mut run = started();
+    run[1].failure = Some(failure_of(&format!("{component}: {text}"), "Then x"));
+    run
+}
+
+fn component_of_second(run: &[Started]) -> &str {
+    run[1]
+        .failure
+        .as_ref()
+        .map_or("", |failure| failure.component.as_str())
+}
+
+/// B27: a gateway that is gone ends the streams of the clients; the service ran on.
+#[test]
+fn a_stream_lost_while_the_gateway_is_gone_is_the_gateways() {
+    for text in [
+        "A/SSE received more than the one broadcast: the stream ended (close code none, clean false) where nothing was due",
+        "WebSocket x: the connection failed: Connection reset without closing handshake",
+        "the connection ended with no close frame",
+    ] {
+        let mut run = lost_stream("notification-service", text);
+        assert!(reattribute_gateway(&mut run, true), "{text}");
+        assert_eq!(component_of_second(&run), "gateway", "{text}");
+        assert_eq!(run[1].renamed_from.as_deref(), Some("notification-service"));
+    }
+}
+
+#[test]
+fn a_stream_lost_while_the_gateway_runs_stays_the_services() {
+    let mut run = lost_stream(
+        "notification-service",
+        "the stream ended (close code none, clean false)",
+    );
+    assert!(!reattribute_gateway(&mut run, false));
+    assert_eq!(component_of_second(&run), "notification-service");
+    assert_eq!(run[1].renamed_from, None);
+}
+
+#[test]
+fn a_failure_that_is_no_lost_stream_is_not_renamed_for_a_gone_gateway() {
+    let mut run = lost_stream("notification-service", "event e1 did not arrive within 5s");
+    assert!(!reattribute_gateway(&mut run, true));
+    assert_eq!(component_of_second(&run), "notification-service");
+    let mut run = lost_stream("kafka", "the stream ended");
+    assert!(!reattribute_gateway(&mut run, true));
+    assert_eq!(component_of_second(&run), "kafka");
+}
+
+/// B26: a rate-limited store warning stands for the fault since the previous line of its message.
+#[test]
+fn a_rate_limited_store_warning_covers_the_window_before_it() {
+    let at = |second: u32, suppressed: &str| {
+        format!(
+            "notification-service-1  | {{\"timestamp\":\"2026-12-08T13:48:{second:02}.250000Z\",\"fields\":{{\"message\":\"history database call failed\"{suppressed}}}}}"
+        )
+    };
+    // The window is 13:48:00-10; the warnings are at 3 and, after a gap of dropped ones, at 13 with 7 suppressed.
+    let logs = |text: String| BTreeMap::from([("notification-service".to_owned(), text)]);
+    let mut run = started();
+    let log = format!("{}\n{}", at(3, ""), at(13, ",\"suppressed\":7"));
+    assert!(reattribute(&mut run, &logs(log)));
+    assert_eq!(component_of_second(&run), "valkey");
+    // Without the counter the later line is outside the window (and 3 s is inside: renamed by the first line).
+    let mut run = started();
+    run[1].window = Some(window("2026-12-08T13:48:05Z", "2026-12-08T13:48:08Z"));
+    assert!(!reattribute(
+        &mut run,
+        &logs(format!("{}\n{}", at(3, ""), at(13, "")))
+    ));
+    // With it, the stretch 3-13 covers the window 5-8.
+    assert!(reattribute(
+        &mut run,
+        &logs(format!("{}\n{}", at(3, ""), at(13, ",\"suppressed\":7")))
+    ));
+    assert_eq!(component_of_second(&run), "valkey");
+}
+
+/// B14 stays: the warnings of a later scenario do not reach an earlier one through the counter.
+#[test]
+fn a_rate_limited_warning_of_a_later_scenario_does_not_reach_an_earlier_one() {
+    let log = "notification-service-1  | {\"timestamp\":\"2026-12-08T13:48:40.250000Z\",\"fields\":{\"message\":\"history kafka call failed\",\"suppressed\":3}}".to_owned();
+    let mut run = started();
+    let logs = BTreeMap::from([("notification-service".to_owned(), log)]);
+    assert!(!reattribute(&mut run, &logs));
+    assert_eq!(component_of_second(&run), "notification-service");
 }

@@ -605,6 +605,15 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
     ));
     let guard = guard::run(&GhCli::new("gh"), register, &waiting, &pins.sources).await;
     let mut started = started;
+    // A gateway that died while streams were open ended them; the service ran on (B27).
+    if started
+        .iter()
+        .filter_map(|scenario| scenario.failure.as_ref())
+        .any(|failure| failure.component == "notification-service")
+        && let Ok(states) = compose_stack().states().await
+    {
+        report::reattribute_gateway(&mut started, stack::gateway_gone(&states));
+    }
     let mut logs = fetch_logs(&failed_components(&started)).await;
     // The log of the service tells a fault of the history store or of the broker from a fault of the service.
     if report::reattribute(&mut started, &logs) {

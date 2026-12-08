@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::stack::{ServiceState, Stack, component_of, parse_ps};
+use crate::stack::{ServiceState, Stack, component_of, gateway_gone, parse_ps};
 
 /// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
 async fn within<F: Future>(future: F) -> F::Output {
@@ -387,4 +387,43 @@ async fn the_real_producers_file_and_profile_are_passed_only_when_asked() {
         calls.contains("-f compose.iam.yml -f compose.real-producers.yml --profile real-producers pause kafka-tls"),
         "{calls}"
     );
+}
+
+#[test]
+fn the_gateway_is_gone_when_its_container_exited_died_or_restarts() {
+    let states = |state: &str| {
+        parse_ps(&format!(
+            "{}\n{}",
+            line("notification-service", "exited", "", 137),
+            line("iam-gateway", state, "", 0)
+        ))
+        .expect("ps")
+    };
+    for gone in ["exited", "dead", "restarting"] {
+        assert!(gateway_gone(&states(gone)), "{gone}");
+    }
+    // A running or paused gateway is not gone, and a dead service says nothing about it.
+    for there in ["running", "paused"] {
+        assert!(!gateway_gone(&states(there)), "{there}");
+    }
+    assert!(!gateway_gone(&[]));
+}
+
+#[tokio::test]
+async fn the_states_of_the_project_are_read_with_the_stopped_services_and_a_bad_answer_is_the_harness()
+ {
+    let fixture = Fixture::new();
+    fixture.ps(&format!(
+        "{}\n{}",
+        line("iam-gateway", "exited", "", 137),
+        line("kafka-tls", "running", "healthy", 0)
+    ));
+    let states = within(fixture.stack().states()).await.expect("states");
+    assert!(gateway_gone(&states));
+    assert!(fixture.calls().contains("ps --all --format json"));
+    fixture.ps("not json");
+    let error = within(fixture.stack().states()).await.expect_err("bad");
+    assert_eq!(error.component, "harness");
+    fixture.fail("ps");
+    assert!(within(fixture.stack().states()).await.is_err());
 }

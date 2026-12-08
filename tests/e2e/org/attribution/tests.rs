@@ -159,3 +159,46 @@ fn a_connection_that_the_service_refused_or_reset_is_recognised() {
     ));
     assert!(!service_refused("GET /x answered 502: "));
 }
+
+#[test]
+fn a_line_with_a_suppressed_count_covers_the_time_back_to_the_previous_line_of_its_message() {
+    let line = |second: u32, message: &str, suppressed: &str| {
+        format!(
+            "{{\"timestamp\":\"2026-12-08T13:48:{second:02}Z\",\"fields\":{{\"message\":\"{message}\"{suppressed}}}}}"
+        )
+    };
+    let counted = ",\"suppressed\":7";
+    let from = "2026-12-08T13:48:20Z".parse().expect("a time");
+    let to = "2026-12-08T13:48:21Z".parse().expect("a time");
+    // The previous line of the message is at 14, the counted one at 30: the stretch 14-30 covers the window 20-21.
+    let log = format!("{}\n{}", line(14, "m", ""), line(30, "m", counted));
+    assert!(lines_within(&log, from, to).contains(":30Z"));
+    // With no count it does not.
+    let log = format!("{}\n{}", line(14, "m", ""), line(30, "m", ""));
+    assert_eq!(lines_within(&log, from, to), "");
+    // The look back is bounded: a previous line 30 s earlier reaches only 10 s back (from 40, not before 30).
+    let log = format!("{}\n{}", line(1, "m", ""), line(40, "m", counted));
+    assert_eq!(lines_within(&log, from, to), "");
+    // A previous line of another message does not count: the stretch is 10 s at most, 30-10=20 reaches the window.
+    let log = format!("{}\n{}", line(29, "other", ""), line(30, "m", counted));
+    assert!(lines_within(&log, from, to).contains(":30Z"));
+    // A counted line whose stretch begins after the window is out (a later scenario).
+    let log = format!("{}\n{}", line(25, "m", ""), line(30, "m", counted));
+    assert!(!lines_within(&log, from, to).contains(":30Z"));
+}
+
+#[test]
+fn a_lost_stream_is_recognised_in_the_texts_of_the_clients() {
+    for text in [
+        "the stream ended (close code none, clean false) where nothing was due",
+        "the connection failed: reset",
+        "the connection ended with no close frame",
+        "the peer closed the socket with code 1013",
+        "Connection reset by peer",
+    ] {
+        assert!(crate::attribution::is_stream_loss(text), "{text}");
+    }
+    assert!(!crate::attribution::is_stream_loss(
+        "event e1 did not arrive"
+    ));
+}

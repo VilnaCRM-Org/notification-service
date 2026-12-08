@@ -144,9 +144,9 @@ pub(crate) struct Report {
 }
 
 /// `Some("101")` as `101`: the debug form of an option or of a string is not for a reader. The quotes of a debug string
-/// go (with the escapes of `\"`), and so does a leading `component: ` that the assertion's value repeats, the
-/// component being the failure's own field.
-fn unwrap_option(value: &str) -> String {
+/// go (with the escapes of `\"`), and so does a leading `component: ` that repeats the failure's own `component`; a
+/// prefix that names another component is the value's own attribution and stays.
+fn unwrap_option(value: &str, component: &str) -> String {
     let value = value
         .strip_prefix("Some(")
         .and_then(|rest| rest.strip_suffix(')'))
@@ -155,19 +155,14 @@ fn unwrap_option(value: &str) -> String {
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
         .map_or_else(|| value.to_owned(), |inner| inner.replace("\\\"", "\""));
-    split_prefix(&value).to_owned()
+    strip_own_prefix(&value, component).to_owned()
 }
 
-/// `text` without a leading `component: ` of the known components.
-fn split_prefix(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    COMPONENTS
-        .iter()
-        .find_map(|component| {
-            trimmed
-                .strip_prefix(component)
-                .and_then(|rest| rest.strip_prefix(':'))
-        })
+/// `text` without a leading `component: ` that names `component` itself.
+fn strip_own_prefix<'a>(text: &'a str, component: &str) -> &'a str {
+    text.trim_start()
+        .strip_prefix(component)
+        .and_then(|rest| rest.strip_prefix(':'))
         .map_or(text, str::trim_start)
 }
 
@@ -248,15 +243,22 @@ pub(crate) fn failure_of(message: &str, step: &str) -> Failure {
     let (actual, text) = labelled(&text, &["actual", "left"]);
     let actual = match actual {
         Some(value) if asserted && !text.is_empty() => {
-            format!("{} ({})", unwrap_option(&value), flat(&text))
+            format!("{} ({})", unwrap_option(&value, component), flat(&text))
         }
-        Some(value) => unwrap_option(&value),
-        None => text,
+        Some(value) => unwrap_option(&value, component),
+        None => strip_own_prefix(&text, component).to_owned(),
+    };
+    // The same refusal of the gateway has one name wherever it is asserted (B28): a problem document that tells what
+    // the gateway waits on (`iam_stale`: the broker) names that component, as it does when a client opens a stream.
+    let component = if component == "gateway" && actual.contains("/problems/") {
+        crate::attribution::of_refusal(&actual, false).unwrap_or(component)
+    } else {
+        component
     };
     Failure {
         component: component.to_owned(),
         step: step.to_owned(),
-        expected: expected.map_or_else(String::new, |value| unwrap_option(&value)),
+        expected: expected.map_or_else(String::new, |value| unwrap_option(&value, component)),
         actual,
         log_excerpt: String::new(),
     }
@@ -298,6 +300,32 @@ pub(crate) fn reattribute(started: &mut [Started], logs: &BTreeMap<String, Strin
             scenario.renamed_from = Some(std::mem::replace(
                 &mut failure.component,
                 component.to_owned(),
+            ));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Renames the failures of `notification-service` that lost an open stream or connection to `gateway` when the
+/// container of the gateway is gone (exited, dead or restarting): the streams of the clients run through it, so its
+/// death ends them while the service runs on (B27). A failure that is no loss of a stream is left alone. Returns
+/// whether a failure changed.
+pub(crate) fn reattribute_gateway(started: &mut [Started], gateway_gone: bool) -> bool {
+    if !gateway_gone {
+        return false;
+    }
+    let mut changed = false;
+    for scenario in started.iter_mut() {
+        let Some(failure) = scenario.failure.as_mut() else {
+            continue;
+        };
+        if failure.component == "notification-service"
+            && crate::attribution::is_stream_loss(&failure.actual)
+        {
+            scenario.renamed_from = Some(std::mem::replace(
+                &mut failure.component,
+                "gateway".to_owned(),
             ));
             changed = true;
         }

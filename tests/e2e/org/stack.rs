@@ -202,6 +202,15 @@ pub(crate) fn parse_ps(text: &str) -> Result<Vec<ServiceState>, String> {
         .collect()
 }
 
+/// Whether the gateway container is gone: exited, dead or restarting (a stream through it cannot be open). A gateway
+/// that is not in `states` is not known to be gone.
+pub(crate) fn gateway_gone(states: &[ServiceState]) -> bool {
+    states.iter().any(|state| {
+        state.service == "iam-gateway"
+            && matches!(state.state.as_str(), "exited" | "dead" | "restarting")
+    })
+}
+
 /// A compose project that the harness drives.
 #[derive(Debug, Clone)]
 pub(crate) struct Stack {
@@ -381,6 +390,19 @@ impl Stack {
                 detail: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         }
+    }
+
+    /// The state of every service of the project, stopped ones included.
+    pub(crate) async fn states(&self) -> Result<Vec<ServiceState>, StackError> {
+        let text = self
+            .compose(&["ps", "--all", "--format", "json"], "harness")
+            .await?;
+        parse_ps(&text).map_err(|reason| StackError {
+            component: "harness",
+            command: "docker compose ps".to_owned(),
+            status: Some(0),
+            detail: format!("the output is not JSON: {reason}"),
+        })
     }
 
     /// The last `lines` lines of the log of a service.
