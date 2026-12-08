@@ -524,7 +524,8 @@ fn compose_stack() -> Stack {
         .with_real_producers(lookup("ORG_E2E_REAL_PRODUCERS").as_deref() == Some("1"))
 }
 
-/// The tail of the log of the compose service of every component that a failure names, when the stack still runs.
+/// The log of the compose service of every component that a failure names, when the stack still runs (the whole of
+/// the run: the excerpt keeps only its last `EXCERPT_LINES`, the attribution reads the window of the scenario).
 async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
     let stack = compose_stack();
     let mut logs = BTreeMap::new();
@@ -532,7 +533,7 @@ async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
         let Some(service) = report::log_service(component) else {
             continue;
         };
-        if let Ok(text) = stack.logs(service, report::EXCERPT_LINES).await {
+        if let Ok(text) = stack.logs(service, report::ATTRIBUTION_LINES).await {
             logs.insert(component.clone(), text);
         }
     }

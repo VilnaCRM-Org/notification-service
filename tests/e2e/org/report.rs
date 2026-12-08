@@ -34,6 +34,9 @@ pub(crate) const COMPONENTS: [&str; 10] = [
 ];
 /// How many lines of a component's log an excerpt keeps.
 pub(crate) const EXCERPT_LINES: usize = 60;
+/// How many lines of a component's log are fetched (the whole of a run is far less): `reattribute` reads the lines
+/// that lie in the window of the failed scenario, which are not in the last `EXCERPT_LINES` of a full run.
+pub(crate) const ATTRIBUTION_LINES: usize = 20_000;
 /// The reason of a scenario that the tag expression left out.
 pub(crate) const FILTERED: &str = "filtered";
 
@@ -140,12 +143,32 @@ pub(crate) struct Report {
     pub(crate) lag: Vec<String>,
 }
 
-/// `Some("101")` as `"101"`: the debug form of an option is not for a reader.
-fn unwrap_option(value: &str) -> &str {
-    value
+/// `Some("101")` as `101`: the debug form of an option or of a string is not for a reader. The quotes of a debug string
+/// go (with the escapes of `\"`), and so does a leading `component: ` that the assertion's value repeats, the
+/// component being the failure's own field.
+fn unwrap_option(value: &str) -> String {
+    let value = value
         .strip_prefix("Some(")
         .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or(value)
+        .unwrap_or(value);
+    let value = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .map_or_else(|| value.to_owned(), |inner| inner.replace("\\\"", "\""));
+    split_prefix(&value).to_owned()
+}
+
+/// `text` without a leading `component: ` of the known components.
+fn split_prefix(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    COMPONENTS
+        .iter()
+        .find_map(|component| {
+            trimmed
+                .strip_prefix(component)
+                .and_then(|rest| rest.strip_prefix(':'))
+        })
+        .map_or(text, str::trim_start)
 }
 
 /// `text` on one line.
@@ -227,13 +250,13 @@ pub(crate) fn failure_of(message: &str, step: &str) -> Failure {
         Some(value) if asserted && !text.is_empty() => {
             format!("{} ({})", unwrap_option(&value), flat(&text))
         }
-        Some(value) => unwrap_option(&value).to_owned(),
+        Some(value) => unwrap_option(&value),
         None => text,
     };
     Failure {
         component: component.to_owned(),
         step: step.to_owned(),
-        expected: expected.map_or_else(String::new, |value| unwrap_option(&value).to_owned()),
+        expected: expected.map_or_else(String::new, |value| unwrap_option(&value)),
         actual,
         log_excerpt: String::new(),
     }

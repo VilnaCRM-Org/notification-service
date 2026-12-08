@@ -11,8 +11,9 @@ use crate::report::guard::{Guard, State};
 use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
 use crate::report::render::{annotations, json, markdown, status_text, write};
 use crate::report::{
-    Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status, build, check_of,
-    failure_of, log_service, reattribute, selection_check, split_component, tail, waiting_on,
+    ATTRIBUTION_LINES, Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status,
+    build, check_of, failure_of, log_service, reattribute, selection_check, split_component, tail,
+    waiting_on,
 };
 
 const PASSWORD: &str = "s3cr3t-scram-password-of-the-run";
@@ -338,7 +339,7 @@ fn the_failure_carries_a_component_a_step_an_expected_and_an_actual_value() {
     assert_eq!(named.component, "notification-service");
     assert_eq!(
         (named.expected.as_str(), named.actual.as_str()),
-        ("\"b\"", "\"a\" (a frame of another event arrived)")
+        ("b", "a (a frame of another event arrived)")
     );
     let not_equal = failure_of(
         "assertion `left != right` failed: gateway: same\n  left: 1\n right: 1",
@@ -726,6 +727,49 @@ fn a_note_is_one_escaped_line_of_markdown() {
     assert_eq!(line, "- S1: a \\| b c \\`d\\` \\[e\\](f) \\*g\\*", "{text}");
 }
 
+/// ESC-2 (B23): the selection line and the failed checks are escaped as the failure fields are.
+/// RPT-11 (B25): no debug forms in the values of a failure.
+#[test]
+fn the_values_of_a_failure_carry_no_debug_quotes_or_repeated_component() {
+    let failure = failure_of(
+        "assertion `left == right` failed: gateway: the handshake from the CRM origin\n  left: \"notification-service: WebSocket ws://x: answered 502 Bad Gateway\"\n right: \"101\"",
+        "Then x",
+    );
+    assert_eq!(failure.expected, "101");
+    assert_eq!(
+        failure.actual,
+        "WebSocket ws://x: answered 502 Bad Gateway (the handshake from the CRM origin)"
+    );
+    assert_eq!(crate::clients::close_code_text(Some(1008)), "1008");
+    assert_eq!(crate::clients::close_code_text(None), "none");
+}
+
+#[test]
+fn the_selection_and_the_failed_checks_cannot_inject_markup() {
+    let mut report = report();
+    report.run.selection = Some("@S1 and `</details>`".to_owned());
+    report.checks = vec![check_of("contract: line one\n  <b>two</b> | `x` _y_")];
+    let text = markdown(&report);
+    let selection = text
+        .lines()
+        .find(|line| line.starts_with("- selection"))
+        .expect("the selection line");
+    assert_eq!(
+        selection,
+        "- selection `` ORG_E2E_TAGS=@S1 and `</details>` ``"
+    );
+    let failed = text
+        .lines()
+        .skip_while(|line| *line != "## Failed checks")
+        .nth(2)
+        .expect("the check line");
+    assert!(
+        failed.contains("line one \\<b\\>two\\</b\\> \\| \\`x\\` \\_y\\_"),
+        "{failed}"
+    );
+    assert!(!text.contains("\n  <b>"), "{text}");
+}
+
 #[test]
 fn a_dependency_that_is_not_filed_is_text_and_not_a_link() {
     let mut report = report();
@@ -827,6 +871,45 @@ fn a_refused_or_reset_connection_to_the_service_is_never_renamed() {
             "{actual}"
         );
     }
+}
+
+/// ATTR-12 (B24): in a full run the scenario's own warnings are older than the last `EXCERPT_LINES` lines of the log.
+/// The whole log renames the failure, and the excerpt still holds only the tail.
+#[test]
+fn a_store_warning_older_than_the_excerpt_tail_still_renames_the_failure() {
+    let mut lines = vec![service_line(5, "history database call failed")];
+    lines.extend((0..200).map(|_| service_line(40, "request completed")));
+    let log = lines.join("\n");
+    const { assert!(ATTRIBUTION_LINES > EXCERPT_LINES) };
+    let mut run = started();
+    let logs = BTreeMap::from([("notification-service".to_owned(), log.clone())]);
+    // The tail alone, as before the fix, finds nothing.
+    let tail_only = BTreeMap::from([("notification-service".to_owned(), tail(&log))]);
+    assert!(!reattribute(&mut started(), &tail_only));
+    assert!(reattribute(&mut run, &logs));
+    assert_eq!(
+        run[1]
+            .failure
+            .as_ref()
+            .map(|failure| failure.component.as_str()),
+        Some("valkey")
+    );
+    let mut logs = logs;
+    logs.insert("valkey".to_owned(), "valkey-1  | down".to_owned());
+    let report = report_from(&run, Vec::new(), Guard::default(), &logs);
+    let excerpt = &report.scenarios[1]
+        .failure
+        .as_ref()
+        .expect("a failure")
+        .log_excerpt;
+    assert!(
+        excerpt.contains("--- notification-service ---"),
+        "{excerpt}"
+    );
+    assert!(
+        excerpt.matches("request completed").count() <= EXCERPT_LINES,
+        "{excerpt}"
+    );
 }
 
 #[test]
