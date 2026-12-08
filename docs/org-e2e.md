@@ -44,6 +44,7 @@ The ports of the host (each overridable by the variable in the second column):
 | 18443 | `ORG_E2E_GATEWAY_PORT` | the data plane of the gateway, the way every client reaches the service |
 | 19090 | `ORG_E2E_GATEWAY_INTERNAL_PORT` | the internal listener of the gateway, which serves `/internal/freshness` (scenario 7) |
 | 18082 | `ORG_E2E_IAM_PORT` | the control plane of IAM |
+| 18083 | `ORG_E2E_USER_SERVICE_PORT` | user-service, only under `ORG_E2E_REAL_PRODUCERS=1` |
 | 18081 | `ORG_E2E_SERVICE_PORT` | the service itself (scenario 6 opens one stream here directly) |
 | 19097 | `ORG_E2E_KAFKA_PORT` | the TLS and SCRAM listener of the broker |
 | 18095 | `ORG_E2E_RECORDER_PORT` | the recorder |
@@ -79,7 +80,7 @@ Bump one pin with `scripts/e2e-org-pins.sh --bump <name>` (a source takes the co
 
 ```bash
 make e2e-org-check     # no Docker daemon: the 528 harness tests and `docker compose config --quiet`
-make e2e-org           # the whole stack: build, start, run the 14 scenarios, tear down (about 80 s once the images are built)
+make e2e-org           # the whole stack: build, start, run the 14 scenarios, tear down (96 to 100 s once the images are built, 132 s with the cached build)
 make e2e-org-down      # remove the project and its volumes (a second call succeeds)
 ```
 
@@ -98,26 +99,27 @@ The variables (all of them are described in [`make-targets-service.md`](make-tar
 | `ORG_E2E_GATEWAY_CONTEXT` | a local, clean checkout of the gateway at the pinned commit, used as the build context instead of the Git URL |
 | `ORG_E2E_PROJECT`, `ORG_E2E_BASE`, `ORG_E2E_WAIT`, `ORG_E2E_POLL`, `ORG_E2E_BUILD_ARGS`, `ORG_E2E_GATEWAY_COMMIT` | the compose project, the directory of the runs, the wait for the project (360 s) and the poll (2 s), extra words for `docker build`, and the gateway commit that was built (for the report) |
 
-A run is `up` (a fresh run directory, the credentials, the images, the project, and a wait for every health check and every one-shot job), then the runner (`cargo test --test e2e_org`), then `down` on every exit path unless `ORG_E2E_KEEP=1`. After a failure the logs of every service are saved, redacted of tokens and of the run's SCRAM password, in `<run dir>/logs`. A service that does not come up is named by its component: `kafka`, `notification-service`, `gateway`, `iam` or `valkey`. The exit status is 0 on success, 1 when a scenario, a pin, the contract check or the harness failed, and 2 on a usage error; pending and filtered scenarios never change it.
+A run builds the runner (`cargo test --no-run`, so that a cold compile does not keep the stack idle), then `up` (a fresh run directory, the credentials, the images, the project, and a wait for every health check and every one-shot job), then the runner (`cargo test --test e2e_org`; every line of its output starts with the UTC time), then `down` on every exit path, a signal included (SIGINT ends the run with status 130, SIGTERM with 143), unless `ORG_E2E_KEEP=1`, which only unpauses a paused service. The logs of every service are saved, redacted of tokens and of the run's SCRAM password, in `<run dir>/logs` on every run, passed or failed. A service that does not come up is named by its component: `kafka`, `notification-service`, `gateway`, `iam` or `valkey`. `scripts/e2e-org.sh run` exits 0 on success, 1 when a scenario, a pin, the contract check or the harness failed, and 2 on a usage error; `make e2e-org` exits 2 for every failure, which is the status of `make` itself. Pending and filtered scenarios never change it. `ORG_E2E_BASE` must be an absolute path below a `target/` directory (the credentials script refuses any other run directory); `up` refuses another base with the component `harness` before it makes a directory.
 
-On a machine with little memory, or under a Docker Desktop that does not give containers the host's loopback, the recorder is the first thing to look at: the run fails with the component `recorder` or `gateway` when the gateway cannot reach it, and the message names `ORG_E2E_RECORDER_BIND`.
+On a machine with little memory, or under a Docker Desktop that does not give containers the host's loopback, the recorder is the first thing to look at: the run fails with the component `recorder` when the gateway cannot reach it (a 502 or 503 that the recorder never saw), and the message names `ORG_E2E_RECORDER_BIND` and `ORG_E2E_RECORDER_ALLOW`. A 502 while the recorder could not reach the service is named `notification-service`; a `503` of the gateway with the problem type `iam_stale` is named `kafka`, because the gateway proves its policy fresh through its Kafka reader.
 
 ## How to read `report.md`
 
 The runner writes `report.json` (data first, D15) and `report.md` into the run directory and appends the markdown, and nothing else, to `$GITHUB_STEP_SUMMARY`. Sections of `report.md`, in order:
 
-1. **The header.** The commit, the start time and duration, the leg (`lock` or `heads`), the counts (passed, failed, pending, skipped), the pins and the image ids.
-2. **The table.** One row per scenario: the scenario number, the name, the status (`passed`, `failed`, `pending (<ids>)`, `skipped (filtered)`), the producer label (`producer=stand-in` for a scenario that used the stand-in), the duration and, for a failure, the component that failed. A failure also carries the step, the expected and the actual value and the last 60 lines of the component's log, redacted.
-3. **`## Outage`.** The numbers of scenario 7: W, R and the peak proof age against the bound.
-4. **`## Observations`.** One line for each free-text `notes` entry of a scenario (`notes` in `report.json`): scenario 6 says which line closed the streams, how long each took and with which close code; scenario 7 repeats W, R and the peak on one line. Each note is redacted like a failure and written on one escaped line.
-5. **`## Pending`.** For each pending scenario: the register entry, its link and its flip text.
-6. **`## Guard`.** Warnings, never failures: whether the dependency of a pending scenario is merged or closed (asked of `gh api`; a question that cannot be answered is a warning) and how many commits `main` is ahead of each pinned source (`lock is N commits behind`).
+1. **The header.** The commit, the start time and duration, the leg (`lock` or `heads`), the `selection` line when `ORG_E2E_TAGS` is set, the counts (passed, failed, pending, skipped), the pins (the two first-party sources and, as `third-party`, the digest of every third-party image of the compose files) and the images with their ids (`sha256:...`).
+2. **The table.** One row per scenario: the scenario number, the name, the status (`passed`, `failed`, `pending (<ids>)`, `skipped (filtered)`), the producer label (`producer=stand-in` for a scenario that used the stand-in), the duration and, for a failure, the component that failed.
+3. **`## Failures`.** One section per failed scenario: the component, the step, the expected and the actual value and the last 60 lines of the log of the component, redacted. (A failure of a check, such as a pin or the contract, is a line of the console and of the table of checks.)
+4. **`## Outage`.** The numbers of scenario 7: W, R and the peak proof age against the bound.
+5. **`## Observations`.** One line for each free-text `notes` entry of a scenario (`notes` in `report.json`): scenario 6 says which line closed the streams, how long each took and with which close code; scenario 7 repeats W, R and the peak on one line. Each note is redacted like a failure and written on one escaped line.
+6. **`## Pending`.** For each pending scenario: the register entry, its link and its flip text.
+7. **`## Guard`.** Warnings, never failures: whether the dependency of a pending scenario is merged or closed (asked of `gh api`; a question that cannot be answered is a warning) and how many commits `main` is ahead of each pinned source (`lock is N commits behind`).
 
-A component names who to ask: `gateway` (IAM, the gateway, its configuration), `notification-service`, `kafka`, `valkey`, `recorder`, `producer` (the stand-in) or `harness` (the suite itself, a pin or a malformed variable).
+A component names who to ask: `gateway` (the gateway, its configuration), `iam` (IAM's control plane and its seed), `notification-service`, `kafka`, `valkey`, `recorder`, `client` (the suite's own headless clients), `producer` (the stand-in), `contract` (the preflight of the event registry) or `harness` (the suite itself, a pin or a malformed variable). The runtime faults are named from their evidence: a failure of `notification-service` whose log shows a failed call to the history store is `valkey`, one that shows a failed call to the broker is `kafka`, and a stand-in record that the broker never acknowledged is `kafka`. Under GitHub Actions every failure is also an `::error title=org-e2e <component> <scenario>::` annotation.
 
 ## The scenarios
 
-The runner starts the features under `tests/e2e/org/features/` one scenario at a time, in file order, each with fresh tokens and its own user, event and project ids (D19); the suite never deletes a topic or flushes the cluster. Fourteen scenarios run on fresh state in about 80 s in total (the run of the suite itself takes about 40 s; the rest is the start of the stack).
+The runner starts the features under `tests/e2e/org/features/` one scenario at a time, in file order, each with fresh tokens and its own user, event and project ids (D19); the suite never deletes a topic or flushes the cluster. Fourteen scenarios run on fresh state in 96 to 132 s in total (the run of the suite itself takes about 50 s; the rest is the start of the stack and, with the cached build, the compile).
 
 | Scenario | Feature | What it proves | Status |
 | --- | --- | --- | --- |
@@ -171,7 +173,7 @@ The unit tests of the harness live under `tests/e2e/org/` as `*/tests.rs` or `*_
 
 | Job | Runs for | What |
 | --- | --- | --- |
-| `harness` | every pull request that changes a path that a harness test reads | `scripts/e2e-org.sh check`; always ends green or red, so it can be a required check |
+| `harness` | every action of a pull request, the label events included; the work is done only when the change touches a path that a harness test reads | `scripts/e2e-org.sh check`; always ends green or red, never skipped, so it can be a required check |
 | `guard` | the nightly, a dispatch, and a pull request when the label `org-e2e` is added | decides `run` or `skip` and resolves the gateway commit once |
 | `build-gateway` | when the guard says `run` | builds the pinned gateway commit and hands the image over as an artifact |
 | `build-service` | when the guard says `run` | builds this checkout and hands the image over as an artifact |

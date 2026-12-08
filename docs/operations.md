@@ -882,7 +882,7 @@ The key `crate-isolation` (pull request #2) is checked the same way, after the m
 
 `make e2e-org` runs the real gateway, IAM, the service, Kafka and the Valkey Cluster as one Compose project and proves the chain a CRM user depends on; the workflow `org-e2e.yml` runs it every night on the pinned versions and every Monday on the gateway's `main`. The full description is in [`org-e2e.md`](org-e2e.md). For the operator, three points matter:
 
-- A red nightly run names a component in its report (`gateway`, `notification-service`, `kafka`, `valkey`, `recorder`, `producer` or `harness`); start with the saved, redacted logs in `logs/` of the uploaded artifact.
+- A red nightly run names a component in its report (`gateway`, `notification-service`, `kafka`, `valkey`, `iam`, `client`, `recorder`, `producer`, `contract` or `harness`); start with the saved, redacted logs in `logs/` of the uploaded artifact.
 - The outage scenario measures how the service and the gateway behave when Kafka is unreachable for W seconds (10 by default, at most 15). An outage longer than the gateway's `FRESHNESS_HARD_BOUND` (30 s) closes the streams through the gateway by design; that is not a defect of the service.
 - The run leaves containers and a build cache of 2.3 to 6.5 GB behind. `make e2e-org-down` removes the project; `docker builder prune` frees the cache.
 
