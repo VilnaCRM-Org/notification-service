@@ -16,6 +16,7 @@ use crate::gateway_seed::http::Reply;
 use crate::recorder::{Allow, Recorder};
 use crate::report::Outage;
 use crate::report::collect::Extras;
+use crate::stack::Stack;
 use crate::tokens::{Clock, Credentials, Principal, StderrSink};
 use crate::world::{
     ADMINISTRATOR, Endpoints, NOBODY, OPERATOR, OrgWorld, Ports, Principals, Suite, install,
@@ -48,7 +49,8 @@ fn the_ports_default_to_those_of_the_compose_files() {
             iam: 18082,
             service: 18081,
             broker: 19097,
-            recorder: 18095
+            recorder: 18095,
+            internal: 19090
         }
     );
 }
@@ -58,9 +60,13 @@ fn a_port_variable_overrides_its_default_and_only_its_own() {
     let ports = Ports::from_lookup(lookup(&[
         ("ORG_E2E_GATEWAY_PORT", "20443"),
         ("ORG_E2E_KAFKA_PORT", " 29097 "),
+        ("ORG_E2E_GATEWAY_INTERNAL_PORT", "29090"),
     ]))
     .expect("overrides");
-    assert_eq!((ports.gateway, ports.broker), (20443, 29097));
+    assert_eq!(
+        (ports.gateway, ports.broker, ports.internal),
+        (20443, 29097, 29090)
+    );
     assert_eq!(
         (ports.iam, ports.service, ports.recorder),
         (18082, 18081, 18095)
@@ -93,6 +99,7 @@ fn the_endpoints_are_on_loopback_with_the_recorder_where_it_listens() {
     assert_eq!(endpoints.iam.port(), 18082);
     assert_eq!(endpoints.service.port(), 18081);
     assert_eq!(endpoints.broker.port(), 19097);
+    assert_eq!(endpoints.internal.port(), 19090);
     assert_eq!(endpoints.recorder, recorder);
 }
 
@@ -206,6 +213,13 @@ async fn suite_of(credentials: Credentials, dir: PathBuf, gateway_port: Option<u
         },
         registry: Arc::new(Registry::read(&checkout()).expect("the registry")),
         kit: Arc::new(Kit::read(&checkout().join("producer-kit")).expect("the kit")),
+        outage_window: None,
+        stack: Stack::new(
+            Path::new("docker"),
+            "notification-org-e2e",
+            &checkout(),
+            Vec::new(),
+        ),
         stand_in: tokio::sync::OnceCell::new(),
     }
 }
@@ -245,6 +259,37 @@ async fn a_world_hands_its_producer_label_and_its_outage_to_the_report() {
     world.record_outage(outage);
     assert_eq!(world.extras().outage, Some(outage));
     assert_eq!(world.extras().producer, None, "no event was written");
+}
+
+#[tokio::test]
+async fn a_world_hands_its_observations_to_the_report_in_order() {
+    let suite = suite("echo x").await;
+    let mut world = OrgWorld::on(suite);
+    world.report_note("the streams were closed by the service");
+    world.report_note(String::from("in 0.4 s"));
+    assert_eq!(
+        world.extras().notes,
+        ["the streams were closed by the service", "in 0.4 s"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_gives_the_time_since_a_step_noted_it() {
+    let suite = suite("echo x").await;
+    let mut world = OrgWorld::on(suite);
+    world.mark("revoked");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.since("revoked"), Duration::from_secs(3));
+    world.mark("revoked");
+    assert_eq!(world.since("revoked"), Duration::ZERO, "a mark is replaced");
+}
+
+#[tokio::test]
+#[should_panic(expected = "no step marked")]
+async fn a_key_that_no_step_marked_is_a_fault_of_the_harness() {
+    let suite = suite("echo x").await;
+    let world = OrgWorld::on(suite);
+    let _elapsed = world.since("never");
 }
 
 #[tokio::test]
@@ -449,6 +494,7 @@ async fn a_world_names_its_clients_closes_one_by_name_and_keeps_notes_and_an_ans
             resume: Some(&resume),
             origin: Some("https://crm.example.test"),
             name: Some("first"),
+            headers: &[],
         },
     ))
     .await

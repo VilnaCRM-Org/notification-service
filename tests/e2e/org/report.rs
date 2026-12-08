@@ -89,6 +89,8 @@ pub(crate) struct ScenarioReport {
     pub(crate) failure: Option<Failure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) outage: Option<Outage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<String>,
 }
 
 /// A scenario that waits on a register entry.
@@ -234,6 +236,8 @@ pub(crate) struct Started {
     pub(crate) failure: Option<Failure>,
     pub(crate) producer: Option<String>,
     pub(crate) outage: Option<Outage>,
+    /// What the scenario observed that a reader of the report wants to know (which line closed a stream).
+    pub(crate) notes: Vec<String>,
     pub(crate) duration_ms: u64,
 }
 
@@ -287,6 +291,7 @@ fn scenario_base(found: &Found, status: Status) -> ScenarioReport {
         dependencies: Vec::new(),
         failure: None,
         outage: None,
+        notes: Vec::new(),
     }
 }
 
@@ -312,6 +317,7 @@ fn started_report(found: &Found, started: &Started, inputs: &Inputs<'_>) -> Scen
         duration_ms: started.duration_ms,
         failure,
         outage: started.outage,
+        notes: started.notes.clone(),
         ..scenario_base(found, Status::Passed)
     }
 }

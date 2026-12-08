@@ -292,6 +292,8 @@ async fn start() -> Result<Suite, String> {
         seeded,
         registry: Arc::new(contract.registry),
         kit: Arc::new(contract.kit),
+        stack: compose_stack(),
+        outage_window: lookup("ORG_E2E_OUTAGE"),
         stand_in: tokio::sync::OnceCell::new(),
     })
 }
@@ -521,12 +523,18 @@ async fn checkout_commit() -> String {
     }
 }
 
-/// The tail of the log of the compose service of every component that a failure names, when the stack still runs.
-async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
+/// The compose project of the run. The variables that its files need (`ORG_E2E_RUN_DIR` and the others) are those of
+/// the process: `scripts/e2e-org.sh run` exports them.
+fn compose_stack() -> Stack {
     let docker = PathBuf::from(lookup("DOCKER").unwrap_or_else(|| "docker".to_owned()));
     let project = lookup("ORG_E2E_PROJECT").unwrap_or_else(|| "notification-org-e2e".to_owned());
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("org/compose");
-    let stack = Stack::new(&docker, &project, &directory, Vec::new());
+    Stack::new(&docker, &project, &directory, Vec::new())
+}
+
+/// The tail of the log of the compose service of every component that a failure names, when the stack still runs.
+async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let stack = compose_stack();
     let mut logs = BTreeMap::new();
     for component in components {
         let Some(service) = report::log_service(component) else {

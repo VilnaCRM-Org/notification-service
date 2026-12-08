@@ -155,6 +155,10 @@ async fn run(
                     peak_proof_age: 3,
                     bound: 4,
                 }),
+                notes: (scenario.name == "Passes")
+                    .then(|| "a line".to_owned())
+                    .into_iter()
+                    .collect(),
             };
             after.end(feature, scenario, finished, extras);
             Box::pin(async {})
@@ -183,6 +187,7 @@ async fn the_outcome_of_every_started_scenario_comes_from_the_after_hook_and_the
     assert!(passes.failure.is_none());
     assert_eq!(passes.producer.as_deref(), Some("stand-in"));
     assert_eq!(passes.outage.map(|outage| outage.recovery), Some(2));
+    assert_eq!(passes.notes, ["a line"]);
     let failed = by_line(&started, 8).failure.as_ref().expect("a failure");
     assert_eq!(failed.component, "gateway");
     assert_eq!(

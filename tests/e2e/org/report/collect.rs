@@ -20,6 +20,7 @@ use super::{Outage, Started, failure_of};
 pub(crate) struct Extras {
     pub(crate) producer: Option<String>,
     pub(crate) outage: Option<Outage>,
+    pub(crate) notes: Vec<String>,
 }
 
 /// A scenario that ended, before the step text is joined.
@@ -172,6 +173,7 @@ impl Collector {
                         .map(|(problem, step)| failure_of(&problem.message, &step)),
                     producer: ended.extras.producer.clone(),
                     outage: ended.extras.outage,
+                    notes: ended.extras.notes.clone(),
                     duration_ms: ended.duration_ms,
                 }
             })

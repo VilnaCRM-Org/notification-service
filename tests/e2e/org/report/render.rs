@@ -133,6 +133,22 @@ fn outage_section(scenario: &ScenarioReport, outage: &Outage, doc: &mut Doc) {
     ));
 }
 
+fn observations(report: &Report, doc: &mut Doc) {
+    let observed: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter(|scenario| !scenario.notes.is_empty())
+        .collect();
+    if !observed.is_empty() {
+        doc.line("\n## Observations");
+    }
+    for scenario in observed {
+        for note in &scenario.notes {
+            doc.line(format!("- {}: {note}", scenario.id));
+        }
+    }
+}
+
 fn details(report: &Report, doc: &mut Doc) {
     let failures: Vec<_> = report
         .scenarios
@@ -156,6 +172,7 @@ fn details(report: &Report, doc: &mut Doc) {
     for (scenario, outage) in outages {
         outage_section(scenario, outage, doc);
     }
+    observations(report, doc);
 }
 
 fn notes(report: &Report, doc: &mut Doc) {

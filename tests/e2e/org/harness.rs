@@ -86,8 +86,14 @@ mod stack_tests;
 #[cfg(test)]
 mod steps;
 #[cfg(test)]
+#[path = "steps/s1_tests.rs"]
+mod steps_s1_tests;
+#[cfg(test)]
 #[path = "steps/s2_tests.rs"]
 mod steps_s2_tests;
+#[cfg(test)]
+#[path = "steps/s3_tests.rs"]
+mod steps_s3_tests;
 #[cfg(test)]
 #[path = "steps/s4_tests.rs"]
 mod steps_s4_tests;
@@ -95,8 +101,17 @@ mod steps_s4_tests;
 #[path = "steps/s5_tests.rs"]
 mod steps_s5_tests;
 #[cfg(test)]
+#[path = "steps/s6_tests.rs"]
+mod steps_s6_tests;
+#[cfg(test)]
+#[path = "steps/s7_tests.rs"]
+mod steps_s7_tests;
+#[cfg(test)]
 #[path = "steps/s8_tests.rs"]
 mod steps_s8_tests;
+#[cfg(test)]
+#[path = "steps/support_tests.rs"]
+mod steps_support_tests;
 #[cfg(test)]
 mod tokens;
 #[cfg(test)]

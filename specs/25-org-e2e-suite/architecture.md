@@ -127,7 +127,7 @@ Durations. **Measured by the spike** (four vCPU, pin 8342051): `build-gateway` c
 | Gateway seed, route fixture | `tests/e2e/org/gateway_seed.rs`, `routes/notification-service.json` (story 2.4a) |
 | Stack driver (up, wait, pause, unpause, logs), run directory and its pruning, entry script, guard decision, scope, redact | `tests/e2e/org/stack.rs`, `org/run_dir.rs`, `scripts/e2e-org.sh` (story 3.1) |
 | World, clients through the gateway, per-scenario tokens (and the decode test of their claims), runner order | `tests/e2e/org/world.rs`, `clients.rs`, `tokens.rs`, `main.rs`, `steps/` skeleton (story 3.2a) |
-| Stand-in producer, contract preflight with the schema subset, smoke feature | `tests/e2e/org/producer.rs`, `contract.rs`, `features/00_smoke.feature` (story 3.2b) |
+| Stand-in producer, contract preflight with the schema subset | `tests/e2e/org/producer.rs`, `contract.rs` (story 3.2b; the smoke feature it first shipped was replaced by `features/01_s1_broadcast.feature` in story 4.1) |
 | Pending register, tag filter with inheritance, feature order, line scanner | `tests/e2e/org/pending.rs`, `pending.toml`, the filter of `main.rs` (story 3.3a) |
 | Report (JSON and markdown, redaction, exit status), `gh` guard and lag lines, step summary | `tests/e2e/org/report.rs`, the `after` hook and exit of `main.rs` (story 3.3b) |
 | Scenarios 1, 3, 8, 4, 6, 2, 5, 7 | `tests/e2e/org/features/<nn>_s<n>_*.feature`, `tests/e2e/org/steps/s<n>.rs` (stories 4.1 to 4.8) |

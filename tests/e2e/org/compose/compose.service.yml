@@ -102,9 +102,9 @@ services:
       EVENT_TAIL_STALE_AFTER: 6s
       # A keep-alive in every window of 9 s or more (scenario 7); SHUTDOWN_GRACE_PERIOD (30 s) stays longer.
       STREAM_KEEP_ALIVE: 2s
-      # Scenario 6 flips this to true. PR #57 defaults the setting to true, which would change every scenario while
-      # scenario 6 is pending; main ignores the variable.
-      IAM_EVENTS_ENABLED: 'false'
+      # The IAM tail (issue 24) is on, as its default: scenario 6 needs it to close the streams of a revoked session.
+      # IAM_EVENTS_ENABLED is not set; IAM_EVENTS_TOPIC defaults to iam.events.v1, the topic that compose.kafka.yml makes
+      # before the broker is healthy (this service depends on that), and IAM_EVENTS_REQUIRED keeps its default.
     volumes:
       - type: bind
         source: ${ORG_E2E_RUN_DIR:?run scripts/e2e-org.sh up}/kafka-ca

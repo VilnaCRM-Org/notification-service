@@ -345,3 +345,71 @@ async fn output_that_is_not_json_is_a_failure_of_the_harness() {
     assert_eq!(error.component, "harness");
     assert!(error.detail.contains("not JSON"));
 }
+
+#[test]
+fn the_blocking_recovery_unpauses_and_returns_when_the_service_is_ready() {
+    let fixture = Fixture::new();
+    fixture.ps(&line("kafka-tls", "running", "healthy", 0));
+    fixture
+        .stack()
+        .recover_blocking("kafka-tls", 3, TICK)
+        .expect("ready");
+    let calls = fixture.calls();
+    assert!(calls.contains("unpause kafka-tls"), "{calls}");
+    assert!(calls.contains("ps --all --format json"), "{calls}");
+}
+
+#[test]
+fn the_blocking_recovery_reads_the_health_even_when_the_unpause_fails() {
+    let fixture = Fixture::new();
+    fixture.fail("unpause");
+    fixture.ps(&line("kafka-tls", "running", "healthy", 0));
+    assert!(
+        fixture
+            .stack()
+            .recover_blocking("kafka-tls", 2, TICK)
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_blocking_recovery_fails_with_the_last_state_when_the_service_never_is_ready() {
+    let fixture = Fixture::new();
+    fixture.ps(&line("kafka-tls", "running", "starting", 0));
+    let error = fixture
+        .stack()
+        .recover_blocking("kafka-tls", 2, TICK)
+        .expect_err("not ready");
+    assert_eq!(error.component, "kafka");
+    assert!(error.detail.contains("starting"), "{error}");
+    let missing = fixture.stack().recover_blocking("other", 1, TICK);
+    assert!(
+        missing
+            .expect_err("absent")
+            .detail
+            .contains("not in the project")
+    );
+}
+
+#[test]
+fn the_blocking_recovery_names_a_ps_that_fails_and_a_docker_that_cannot_start() {
+    let fixture = Fixture::new();
+    fixture.fail(" ps ");
+    let error = fixture
+        .stack()
+        .recover_blocking("kafka-tls", 1, TICK)
+        .expect_err("ps fails");
+    assert!(error.detail.contains("boom"), "{error}");
+    fixture.ps("garbage");
+    fs::remove_file(fixture.dir.join("fail")).expect("no failure");
+    let error = fixture
+        .stack()
+        .recover_blocking("kafka-tls", 1, TICK)
+        .expect_err("not JSON");
+    assert!(error.detail.contains("not JSON"), "{error}");
+    let stack = Stack::new(&fixture.dir.join("missing"), "p", &fixture.dir, Vec::new());
+    let error = stack
+        .recover_blocking("kafka-tls", 1, TICK)
+        .expect_err("cannot start");
+    assert!(error.detail.contains("could not start"), "{error}");
+}

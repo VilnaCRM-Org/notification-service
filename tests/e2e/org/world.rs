@@ -18,6 +18,7 @@ use crate::producer::{self, Draft, KrafkaBroker, ProducerError, StandIn, SystemS
 use crate::recorder::Recorder;
 use crate::report::Outage;
 use crate::report::collect::Extras;
+use crate::stack::Stack;
 use crate::tokens::{
     Clock, Credentials, Principal, RunnerStderr, StderrSink, TokenError, Tokens, WallClock,
 };
@@ -44,6 +45,8 @@ pub(crate) struct Ports {
     pub(crate) broker: u16,
     /// The recorder, the upstream of the gateway (`ORG_E2E_RECORDER_PORT`).
     pub(crate) recorder: u16,
+    /// The internal listener of the gateway, which serves `/internal/freshness` (`ORG_E2E_GATEWAY_INTERNAL_PORT`).
+    pub(crate) internal: u16,
 }
 
 impl Ports {
@@ -61,6 +64,7 @@ impl Ports {
             service: port("ORG_E2E_SERVICE_PORT", 18081)?,
             broker: port("ORG_E2E_KAFKA_PORT", 19097)?,
             recorder: port("ORG_E2E_RECORDER_PORT", 18095)?,
+            internal: port("ORG_E2E_GATEWAY_INTERNAL_PORT", 19090)?,
         })
     }
 }
@@ -78,6 +82,8 @@ pub(crate) struct Endpoints {
     pub(crate) broker: SocketAddr,
     /// The recorder.
     pub(crate) recorder: SocketAddr,
+    /// The internal listener of the gateway.
+    pub(crate) internal: SocketAddr,
 }
 
 impl Endpoints {
@@ -90,6 +96,7 @@ impl Endpoints {
             service: SocketAddr::new(loopback, ports.service),
             broker: SocketAddr::new(loopback, ports.broker),
             recorder,
+            internal: SocketAddr::new(loopback, ports.internal),
         }
     }
 }
@@ -151,6 +158,10 @@ pub(crate) struct Suite {
     pub(crate) registry: Arc<Registry>,
     /// The conformance kit, whose samples agree with the envelope rules.
     pub(crate) kit: Arc<Kit>,
+    /// The compose project, which scenario 7 pauses the broker of.
+    pub(crate) stack: Stack,
+    /// The window of the outage of scenario 7 in seconds (`ORG_E2E_OUTAGE`), when the run sets one.
+    pub(crate) outage_window: Option<String>,
     /// The stand-in producer, connected by the first scenario that writes an event and closed after the last one.
     pub(crate) stand_in: OnceCell<StandIn<KrafkaBroker, SystemSource>>,
 }
@@ -193,6 +204,8 @@ pub(crate) struct Opening<'a> {
     pub(crate) origin: Option<&'a str>,
     /// The name of the client in the scenario (see [`OrgWorld::client_named`]); a name that is in use is replaced.
     pub(crate) name: Option<&'a str>,
+    /// Further request headers, by the names to send (scenario 3 forges identity headers).
+    pub(crate) headers: &'a [(&'a str, &'a str)],
 }
 
 /// The world of one scenario.
@@ -211,6 +224,8 @@ pub(crate) struct OrgWorld {
     producer_label: Option<&'static str>,
     written: Vec<String>,
     outage: Option<Outage>,
+    report_notes: Vec<String>,
+    marks: BTreeMap<String, Instant>,
 }
 
 impl OrgWorld {
@@ -238,7 +253,14 @@ impl OrgWorld {
             producer_label: None,
             written: Vec::new(),
             outage: None,
+            report_notes: Vec::new(),
+            marks: BTreeMap::new(),
         }
+    }
+
+    /// The window of the outage that the run asks for, in seconds.
+    pub(crate) fn outage_setting(&self) -> Option<&str> {
+        self.suite.outage_window.as_deref()
     }
 
     /// The run directory.
@@ -254,6 +276,11 @@ impl OrgWorld {
     /// The principals of the run.
     pub(crate) fn principals(&self) -> &Principals {
         &self.suite.principals
+    }
+
+    /// The compose project of the run.
+    pub(crate) fn stack(&self) -> &Stack {
+        &self.suite.stack
     }
 
     /// The recorder of the run.
@@ -341,6 +368,7 @@ impl OrgWorld {
             subscription,
             resume: opening.resume.unwrap_or(&none),
             origin: opening.origin,
+            headers: opening.headers,
         };
         let client = EventClient::open_from(&self.gateway, transport, &connect).await?;
         self.clients.push(Some(client));
@@ -379,6 +407,11 @@ impl OrgWorld {
         }
     }
 
+    /// Every open client, in the order they were opened.
+    pub(crate) fn clients_mut(&mut self) -> impl Iterator<Item = &mut EventClient> {
+        self.clients.iter_mut().flatten()
+    }
+
     /// How many clients are open.
     pub(crate) fn open_clients(&self) -> usize {
         self.clients.iter().flatten().count()
@@ -392,6 +425,19 @@ impl OrgWorld {
     /// What a step kept under `key`.
     pub(crate) fn noted(&self, key: &str) -> Option<&str> {
         self.notes.get(key).map(String::as_str)
+    }
+
+    /// Marks the instant that it is now under `key`, for [`Self::since`].
+    pub(crate) fn mark(&mut self, key: &str) {
+        self.marks.insert(key.to_owned(), Instant::now());
+    }
+
+    /// The time since [`Self::mark`] was called with `key`; a key that was never marked is a fault of the harness.
+    pub(crate) fn since(&self, key: &str) -> std::time::Duration {
+        self.marks
+            .get(key)
+            .unwrap_or_else(|| panic!("harness: no step marked {key:?}"))
+            .elapsed()
     }
 
     /// Keeps the answer of the last request, for the steps that read it.
@@ -419,11 +465,18 @@ impl OrgWorld {
         self.outage = Some(outage);
     }
 
-    /// What the report takes from the world when its scenario ends: the producer label and the outage numbers.
+    /// Adds a line that the report shows under the observations of the scenario.
+    pub(crate) fn report_note(&mut self, line: impl Into<String>) {
+        self.report_notes.push(line.into());
+    }
+
+    /// What the report takes from the world when its scenario ends: the producer label, the outage numbers and the
+    /// observations.
     pub(crate) fn extras(&self) -> Extras {
         Extras {
             producer: self.producer_label.map(str::to_owned),
             outage: self.outage,
+            notes: self.report_notes.clone(),
         }
     }
 

@@ -298,6 +298,7 @@ async fn the_security_headers(world: &mut OrgWorld) {
                 subscription: &subscription,
                 resume: &Resume::None,
                 origin: Some(CRM),
+                headers: &[],
             },
         ),
     )

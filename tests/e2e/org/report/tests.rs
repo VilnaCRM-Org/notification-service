@@ -69,6 +69,7 @@ fn started() -> Vec<Started> {
         failure: None,
         producer: Some("stand-in".to_owned()),
         outage: None,
+        notes: Vec::new(),
         duration_ms: 1_250,
     };
     vec![
@@ -424,6 +425,30 @@ fn report_md_shows_w_r_and_the_peak_proof_age_for_scenario_7() {
     assert!(text.contains("- R (recovery of the proof after the unpause): 0.340 s"));
     assert!(text.contains("- peak proof age: 10.550 s (the bound of the gateway: 30.000 s)"));
     assert_eq!(text.matches("## Outage").count(), 1);
+}
+
+#[test]
+fn report_md_lists_the_observations_of_a_scenario_and_the_json_keeps_them() {
+    let mut observed = started();
+    observed[0].notes = vec!["the streams ended by the service".to_owned()];
+    let logs = BTreeMap::new();
+    let mut report = report_with(Vec::new(), Guard::default(), &logs);
+    let plain = markdown(&report);
+    assert!(!plain.contains("## Observations"));
+    report.scenarios[0].notes.clone_from(&observed[0].notes);
+    let text = markdown(&report);
+    assert!(text.contains("## Observations\n"), "{text}");
+    assert!(
+        text.contains("- S1: the streams ended by the service"),
+        "{text}"
+    );
+    let json = serde_json::to_string(&report.scenarios[0]).expect("json");
+    assert!(
+        json.contains("\"notes\":[\"the streams ended by the service\"]"),
+        "{json}"
+    );
+    let other = serde_json::to_string(&report.scenarios[1]).expect("json");
+    assert!(!other.contains("notes"), "{other}");
 }
 
 #[test]

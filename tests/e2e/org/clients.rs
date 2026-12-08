@@ -14,15 +14,16 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Error as WsError};
 use tokio_tungstenite::{MaybeTlsStream, client_async};
 
 use crate::gateway_seed::GATEWAY_HOST;
 use crate::gateway_seed::http::{CallError, Client, Reply, Request, connect};
 use crate::tokens::Token;
-use crate::wire::{SocketEnd, SseStream, StreamBlock, WebSocket, next_text};
+use crate::wire::{SocketEnd, SseStream, StreamBlock, WebSocket};
 pub(crate) use frames::{Frame, Item};
 
 /// How long a frame may take to arrive (D14).
@@ -282,6 +283,8 @@ pub(crate) struct Connect<'a> {
     pub(crate) resume: &'a Resume,
     /// The `Origin` header of a page of the CRM.
     pub(crate) origin: Option<&'a str>,
+    /// Further request headers, by the names to send: a scenario that forges identity headers sets them here.
+    pub(crate) headers: &'a [(&'a str, &'a str)],
 }
 
 /// An open event stream of one principal.
@@ -309,6 +312,7 @@ impl EventClient {
             subscription,
             resume,
             origin: None,
+            headers: &[],
         };
         Self::open_from(gateway, transport, &connect).await
     }
@@ -389,8 +393,8 @@ impl EventClient {
         Ok(())
     }
 
-    /// The next thing on the stream within `deadline`. A WebSocket reports no keep-alive: the wire reader passes
-    /// pings over.
+    /// The next thing on the stream within `deadline`. A ping of a WebSocket is a keep-alive, as a comment is on the
+    /// other transports; a pong is passed over.
     pub(crate) async fn next_item(&mut self, deadline: Duration) -> Result<Item, ClientError> {
         let item = match &mut self.body {
             Body::Blocks(stream, ending) => {
@@ -401,10 +405,10 @@ impl EventClient {
                 block_item(self.transport, block, ending)?
             }
             Body::Socket(socket) => {
-                let text = tokio::time::timeout(deadline, next_text(socket))
+                let message = tokio::time::timeout(deadline, next_socket_item(socket))
                     .await
                     .map_err(|_elapsed| missing(deadline))?;
-                text_item(text)?
+                text_item(message)?
             }
         };
         if let Item::Frame(Frame { id: Some(id), .. }) = &item {
@@ -465,9 +469,38 @@ fn block_item(
     item.map_err(client_error)
 }
 
-fn text_item(text: Result<String, SocketEnd>) -> Result<Item, ClientError> {
-    match text {
-        Ok(text) => frames::text_item(&text).map_err(client_error),
+/// What the next message of a WebSocket is, for the client: text, or a ping.
+enum SocketMessage {
+    Text(String),
+    Ping,
+}
+
+/// The next text frame or ping of `socket`, with no time limit; a pong is passed over. A close frame, a frame of
+/// another kind and a failed connection are the ends that [`SocketEnd`] names.
+async fn next_socket_item(socket: &mut WebSocket) -> Result<SocketMessage, SocketEnd> {
+    use futures_util::StreamExt as _;
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Text(text))) => {
+                return Ok(SocketMessage::Text(text.as_str().to_owned()));
+            }
+            Some(Ok(Message::Ping(_))) => return Ok(SocketMessage::Ping),
+            Some(Ok(Message::Pong(_))) => {}
+            Some(Ok(Message::Close(frame))) => {
+                return Err(SocketEnd::Closed(frame.map(|frame| u16::from(frame.code))));
+            }
+            Some(Ok(Message::Binary(_))) => return Err(SocketEnd::Unexpected("binary".to_owned())),
+            Some(Ok(Message::Frame(_))) => return Err(SocketEnd::Unexpected("raw".to_owned())),
+            Some(Err(error)) => return Err(SocketEnd::Failed(error.to_string())),
+            None => return Err(SocketEnd::Ended),
+        }
+    }
+}
+
+fn text_item(message: Result<SocketMessage, SocketEnd>) -> Result<Item, ClientError> {
+    match message {
+        Ok(SocketMessage::Ping) => Ok(Item::KeepAlive),
+        Ok(SocketMessage::Text(text)) => frames::text_item(&text).map_err(client_error),
         Err(SocketEnd::Closed(code)) => Ok(Item::Ended {
             close_code: code,
             clean: true,
@@ -499,6 +532,7 @@ async fn open_blocks(
         subscription,
         resume,
         origin,
+        headers: extra,
     } = *connect;
     let (method, target, payload) = if transport == Transport::GraphQl {
         let body = json!({"query": document_of(subscription, resume)}).to_string();
@@ -523,6 +557,11 @@ async fn open_blocks(
     if let Some(origin) = origin {
         headers.push(("Origin", origin.to_owned()));
     }
+    headers.extend(
+        extra
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned())),
+    );
     let request = Request {
         method,
         target: &target,
@@ -567,6 +606,7 @@ async fn open_socket(
         subscription,
         resume,
         origin,
+        headers: extra,
     } = *settings;
     let target = format!("/api/events/ws?{}", query_of(subscription, resume));
     let refuse = |what: String| gateway_error(format!("WebSocket {target}: {what}"));
@@ -585,6 +625,13 @@ async fn open_socket(
         let value = HeaderValue::from_str(origin)
             .map_err(|_error| refuse("the origin is not a header value".to_owned()))?;
         request.headers_mut().insert("Origin", value);
+    }
+    for (name, value) in extra {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_error| refuse("a header name is not valid".to_owned()))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|_error| refuse("a header value is not valid".to_owned()))?;
+        request.headers_mut().append(name, value);
     }
     let handshake = async {
         let socket = connect(gateway.address).await.map_err(WsError::Io)?;

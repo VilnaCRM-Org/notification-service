@@ -256,6 +256,79 @@ impl Stack {
             .map(drop)
     }
 
+    /// Unpauses `service` and waits until it is ready, for a drop guard: no runtime is needed, so it also runs while a
+    /// panic unwinds. A service that is not paused is not an error (the unpause says so and the health is read
+    /// anyway); `attempts` looks, `interval` apart, are made at the state of the service.
+    pub(crate) fn recover_blocking(
+        &self,
+        service: &str,
+        attempts: u32,
+        interval: Duration,
+    ) -> Result<(), StackError> {
+        // A service that is not paused answers an error here, and the health below decides.
+        drop(self.compose_blocking(&["unpause", service], component_of(service)));
+        let mut last = format!("{service} was not looked at");
+        for _attempt in 0..attempts {
+            match self
+                .ps_blocking()
+                .map(|states| states.into_iter().find(|state| state.service == service))
+            {
+                Ok(Some(state)) if state.is_ready() => return Ok(()),
+                Ok(Some(state)) => last = state.describe(),
+                Ok(None) => last = format!("{service} is not in the project"),
+                Err(error) => last = error.to_string(),
+            }
+            std::thread::sleep(interval);
+        }
+        Err(StackError {
+            component: component_of(service),
+            command: format!("wait for {service} after an unpause"),
+            status: None,
+            detail: last,
+        })
+    }
+
+    fn ps_blocking(&self) -> Result<Vec<ServiceState>, StackError> {
+        let text = self.compose_blocking(&["ps", "--all", "--format", "json"], "harness")?;
+        parse_ps(&text).map_err(|reason| StackError {
+            component: "harness",
+            command: "docker compose ps".to_owned(),
+            status: Some(0),
+            detail: format!("the output is not JSON: {reason}"),
+        })
+    }
+
+    fn compose_blocking(
+        &self,
+        tail: &[&str],
+        component: &'static str,
+    ) -> Result<String, StackError> {
+        let arguments = self.arguments(tail);
+        let command = format!("docker {}", arguments.join(" "));
+        let output = std::process::Command::new(&self.docker)
+            .args(&arguments)
+            .current_dir(&self.directory)
+            .envs(self.environment.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| StackError {
+                component,
+                command: command.clone(),
+                status: None,
+                detail: format!("could not start: {error}"),
+            })?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(StackError {
+                component,
+                command,
+                status: output.status.code(),
+                detail: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+    }
+
     /// The last `lines` lines of the log of a service.
     pub(crate) async fn logs(&self, service: &str, lines: usize) -> Result<String, StackError> {
         let tail = lines.to_string();

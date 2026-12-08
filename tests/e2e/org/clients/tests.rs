@@ -919,6 +919,7 @@ async fn a_stream_opened_from_an_origin_sends_it_and_keeps_the_response_headers(
             subscription: &subscription(),
             resume: &Resume::None,
             origin: Some("https://crm.example.test"),
+            headers: &[],
         },
     ))
     .await
@@ -936,6 +937,9 @@ async fn a_stream_opened_from_an_origin_sends_it_and_keeps_the_response_headers(
 }
 
 // ---- WebSocket -----------------------------------------------------------------------------------------------
+
+/// The frame of a fake WebSocket gateway that is sent as a ping.
+const PING: &str = "<ping>";
 
 /// A fake WebSocket gateway: accepts one handshake, records its request head, sends `frames` as text and then a close
 /// frame with `close`, and keeps the connection until the test ends.
@@ -968,7 +972,12 @@ async fn socket_server(
             .expect("a handshake reply");
         let mut socket = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
         for frame in frames {
-            socket.send(Message::text(frame)).await.expect("a send");
+            let message = if frame == PING {
+                Message::Ping(Vec::new().into())
+            } else {
+                Message::text(frame)
+            };
+            socket.send(message).await.expect("a send");
         }
         if let Some(code) = close {
             let frame = CloseFrame {
@@ -1047,6 +1056,7 @@ async fn a_websocket_opened_from_an_origin_sends_it_and_keeps_the_handshake_head
             subscription: &subscription(),
             resume: &Resume::None,
             origin: Some("https://crm.example.test"),
+            headers: &[],
         },
     ))
     .await
@@ -1059,6 +1069,65 @@ async fn a_websocket_opened_from_an_origin_sends_it_and_keeps_the_handshake_head
         "{request}"
     );
     assert_eq!(client.head_values("Upgrade"), vec!["websocket"]);
+    within(client.close()).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_websocket_ping_is_a_keep_alive_and_the_frame_after_it_is_read() {
+    let text = r#"{"id":"12","type":"crm.broadcast","data":{}}"#.to_owned();
+    let (address, _head, task) = socket_server(vec![PING.to_owned(), text], None).await;
+    let mut client = within(EventClient::open(
+        &Gateway::new(address),
+        Transport::WebSocket,
+        &token(),
+        &subscription(),
+        &Resume::None,
+    ))
+    .await
+    .expect("open");
+    assert_eq!(
+        within(client.next_item(FRAME_DEADLINE)).await,
+        Ok(Item::KeepAlive)
+    );
+    let frame = within(client.next_frame(FRAME_DEADLINE))
+        .await
+        .expect("a frame");
+    assert_eq!(frame.id.as_deref(), Some("12"));
+    within(client.close()).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn extra_headers_are_sent_on_the_handshake_by_the_names_given() {
+    let (address, head, task) = socket_server(Vec::new(), None).await;
+    let client = within(EventClient::open_from(
+        &Gateway::new(address),
+        Transport::WebSocket,
+        &Connect {
+            token: &token(),
+            subscription: &subscription(),
+            resume: &Resume::None,
+            origin: None,
+            headers: &[("X-IAM-Subject", "user-b"), ("X_IAM_Subject", "user-b")],
+        },
+    ))
+    .await
+    .expect("open");
+    let request = head.lock().expect("no panic holds the head").clone();
+    assert!(
+        request.contains("X-IAM-Subject: user-b\r\n")
+            || request
+                .to_ascii_lowercase()
+                .contains("x-iam-subject: user-b\r\n"),
+        "{request}"
+    );
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("x_iam_subject: user-b\r\n"),
+        "{request}"
+    );
     within(client.close()).await;
     task.abort();
 }

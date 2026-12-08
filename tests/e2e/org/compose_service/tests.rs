@@ -164,8 +164,10 @@ fn the_timings_follow_the_scenario_bounds() {
     assert_eq!(app("STREAM_KEEP_ALIVE"), "2s");
     assert_eq!(app("CORS_ALLOWED_ORIGINS"), "https://crm.example.test");
     assert_eq!(app("APP_ENV"), "prod");
-    assert_eq!(app("IAM_EVENTS_ENABLED"), "false");
-    assert!(SERVICE.contains("Scenario 6 flips this to true"));
+    assert!(
+        service("notification-service")["environment"]["IAM_EVENTS_ENABLED"].is_null(),
+        "the IAM tail of issue 24 is on (its default): scenario 6 needs it"
+    );
 }
 
 #[test]
