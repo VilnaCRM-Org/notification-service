@@ -95,6 +95,20 @@ fn the_lock_has_the_user_service_entries_at_the_pinned_commit() {
 }
 
 #[test]
+fn the_two_stores_set_no_new_privileges() {
+    for name in ["user-service-database", "user-service-redis"] {
+        assert!(
+            service(name)["security_opt"]
+                .as_sequence()
+                .is_some_and(|options| options
+                    .iter()
+                    .any(|option| option.as_str() == Some("no-new-privileges:true"))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_two_first_party_services_drop_their_capabilities_and_have_a_health_check() {
     for name in ["user-service", "user-service-workers"] {
         let service = service(name);

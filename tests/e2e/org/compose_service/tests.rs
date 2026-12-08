@@ -6,10 +6,10 @@ use std::path::Path;
 
 use yaml_serde::Value;
 
+use crate::compose_pin::agreed;
+
 const SERVICE: &str = include_str!("../compose/compose.service.yml");
 const REGISTRY: &str = include_str!("../../../../event-types.yaml");
-const VALKEY_IMAGE: &str =
-    "valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
 const NODES: [&str; 3] = ["valkey-1", "valkey-2", "valkey-3"];
 
 fn document() -> Value {
@@ -64,10 +64,26 @@ fn the_service_runs_the_image_of_the_lock_variable() {
 }
 
 #[test]
+fn compose_waits_for_the_drain_of_the_service_before_it_kills_it() {
+    // SHUTDOWN_GRACE_PERIOD of the service defaults to 30 s (crates/service/src/config.rs).
+    let grace = service("notification-service")["stop_grace_period"]
+        .as_str()
+        .expect("a stop grace period")
+        .trim_end_matches('s')
+        .parse::<u64>()
+        .expect("seconds");
+    assert!(grace > 30, "{grace}");
+}
+
+#[test]
 fn the_nodes_run_the_setup_script_of_the_compose_stack_with_the_pinned_image() {
     for (index, name) in NODES.iter().enumerate() {
         let node = service(name);
-        assert_eq!(node["image"].as_str(), Some(VALKEY_IMAGE), "{name}");
+        assert_eq!(
+            node["image"].as_str(),
+            Some(agreed("valkey/valkey").as_str()),
+            "{name}"
+        );
         assert_eq!(
             node["entrypoint"][1].as_str(),
             Some("/setup/valkey-cluster-node.sh")

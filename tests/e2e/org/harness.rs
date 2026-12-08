@@ -25,6 +25,8 @@ mod compose_iam_tests;
 #[path = "compose_kafka/tests.rs"]
 mod compose_kafka_tests;
 #[cfg(test)]
+mod compose_pin;
+#[cfg(test)]
 #[path = "compose_real_producers/tests.rs"]
 mod compose_real_producers_tests;
 #[cfg(test)]

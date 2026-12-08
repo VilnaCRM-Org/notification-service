@@ -50,7 +50,6 @@ git_cmd="${GIT:-git}"
 cargo_cmd="${CARGO:-cargo}"
 compose_files=(compose.base.yml compose.kafka.yml compose.service.yml compose.iam.yml)
 keep_runs=3
-repository="https://github.com/VilnaCRM-Org/api-gateway-service.git"
 
 usage() {
   echo "usage: scripts/e2e-org.sh up | run | down | check | guard <event> <leg> <head_sha> <last_success_sha> | scope | redact" >&2
@@ -396,6 +395,8 @@ guard() {
     decision=skip
   fi
   if [[ "${leg}" == heads ]]; then
+    # The one place that names the repository of the gateway is the lock.
+    repository="$(bash "${root}/scripts/e2e-org-pins.sh" --repository gateway)" || fail harness "the lock names no gateway repository"
     commit="$("${git_cmd}" ls-remote "${repository}" refs/heads/main | awk '{ print $1; exit }')" \
       || fail harness "git ls-remote of ${repository} failed"
     [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || fail harness "git ls-remote of ${repository} answered no commit"
@@ -416,7 +417,7 @@ scope() {
   fi
   while IFS= read -r path; do
     case "${path}" in
-      tests/e2e/* | producer-kit/* | .github/openapi-spec/* | .github/graphql-spec/* | docker-compose.yml | Makefile | scripts/kafka-tls-setup.sh | scripts/valkey-cluster-node.sh | xtask/* | scripts/e2e-org*.sh | .github/workflows/org-e2e.yml | make/service.mk | event-types.yaml | Cargo.lock | crates/* | docs/org-e2e.md)
+      tests/e2e/* | producer-kit/* | .github/openapi-spec/* | .github/graphql-spec/* | docker-compose.yml | Makefile | scripts/kafka-tls-setup.sh | scripts/valkey-cluster-node.sh | xtask/* | scripts/e2e-org*.sh | .github/workflows/org-e2e.yml | make/service.mk | event-types.yaml | Cargo.lock | crates/* | docs/org-e2e.md | specs/25-org-e2e-suite/* | rust-toolchain.toml | Cargo.toml | .cargo/*)
         echo "relevant=true"
         return 0
         ;;

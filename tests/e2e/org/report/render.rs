@@ -128,15 +128,23 @@ fn failure_section(scenario: &ScenarioReport, failure: &Failure, doc: &mut Doc) 
         scenario.id, scenario.name, failure.component
     ));
     doc.line(format!("- component: `{}`", failure.component));
-    doc.line(format!("- step: {}", failure.step));
+    doc.line(format!("- step: {}", line_of(&failure.step)));
     if !failure.expected.is_empty() {
-        doc.line(format!("- expected: {}", failure.expected));
+        doc.line(format!("- expected: {}", line_of(&failure.expected)));
     }
-    doc.line(format!("- actual: {}", failure.actual));
+    doc.line(format!("- actual: {}", line_of(&failure.actual)));
     if failure.log_excerpt.is_empty() {
         doc.line("- log: none for this component");
     } else {
-        doc.line(format!("\n```text\n{}\n```", failure.log_excerpt));
+        // A fence longer than any run of backticks in the excerpt, so that a log line cannot close it.
+        let longest = failure
+            .log_excerpt
+            .split(|character| character != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest.max(2).saturating_add(1));
+        doc.line(format!("\n{fence}text\n{}\n{fence}", failure.log_excerpt));
     }
 }
 

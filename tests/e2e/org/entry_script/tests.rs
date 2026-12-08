@@ -1243,6 +1243,10 @@ fn a_path_of_the_harness_job_is_relevant_and_a_documentation_only_change_is_not(
         "scripts/kafka-tls-setup.sh",
         "scripts/valkey-cluster-node.sh",
         "xtask/src/main.rs",
+        "specs/25-org-e2e-suite/cross-repo-dependencies.md",
+        "rust-toolchain.toml",
+        "Cargo.toml",
+        ".cargo/config.toml",
     ] {
         assert_eq!(
             scope(&fixture, &format!("README.md\n{path}")),
@@ -1251,7 +1255,7 @@ fn a_path_of_the_harness_job_is_relevant_and_a_documentation_only_change_is_not(
         );
     }
     assert_eq!(
-        scope(&fixture, "README.md\ndocs/operations.md\nspecs/25/epics.md"),
+        scope(&fixture, "README.md\ndocs/operations.md\nspecs/26/epics.md"),
         "relevant=false"
     );
     assert_eq!(scope(&fixture, ""), "relevant=false");

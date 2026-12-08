@@ -861,6 +861,21 @@ fn a_renamed_failure_keeps_the_log_of_the_service_in_its_excerpt() {
 }
 
 #[test]
+fn a_multi_line_actual_stays_in_its_list_item_and_a_log_cannot_close_the_fence() {
+    let mut run = started();
+    let failure = run[1].failure.as_mut().expect("a failure");
+    failure.actual = "first\n# not a heading".to_owned();
+    let logs = BTreeMap::from([(
+        "notification-service".to_owned(),
+        "a line\n```\n## inside".to_owned(),
+    )]);
+    let text = markdown(&report_from(&run, Vec::new(), Guard::default(), &logs));
+    assert!(text.contains("- actual: first \\# not a heading"), "{text}");
+    assert!(text.contains("\n````text\n"), "{text}");
+    assert!(text.contains("\n````\n"), "{text}");
+}
+
+#[test]
 fn the_header_lists_the_image_ids_and_the_third_party_digests() {
     let text = markdown(&report());
     assert!(

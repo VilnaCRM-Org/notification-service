@@ -152,8 +152,13 @@ fn readiness_follows_the_state() {
     assert!(state("running", "", 0).is_ready());
     assert!(!state("running", "starting", 0).is_ready());
     assert!(!state("running", "unhealthy", 0).is_ready());
-    assert!(state("exited", "", 0).is_ready());
-    assert!(!state("exited", "", 1).is_ready());
+    // Only a one-shot job is ready by having exited 0; a service that exited 0 has stopped.
+    let mut job = state("exited", "", 0);
+    job.service = "kafka-tls-setup".to_owned();
+    assert!(job.is_ready());
+    assert!(!state("exited", "", 0).is_ready());
+    job.exit_code = 1;
+    assert!(!job.is_ready());
     assert!(!state("paused", "", 0).is_ready());
     assert!(!state("restarting", "", 0).is_ready());
 }
@@ -346,5 +351,40 @@ fn the_output_of_a_command_that_ends_in_time_is_kept_whole() {
         crate::stack::output_within(&mut slow, Duration::from_millis(100))
             .expect("started")
             .is_none()
+    );
+}
+
+#[test]
+fn a_killed_command_whose_child_holds_the_pipes_does_not_hold_the_caller() {
+    // `docker` is killed at the limit while `docker-compose`, its child, still has the pipes: the call returns anyway.
+    let mut command = std::process::Command::new("bash");
+    command.args(["-c", "sleep 8 & sleep 8"]);
+    let began = tokio::time::Instant::now();
+    let output =
+        crate::stack::output_within(&mut command, Duration::from_millis(100)).expect("started");
+    assert!(output.is_none());
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn the_real_producers_file_and_profile_are_passed_only_when_asked() {
+    let fixture = Fixture::new();
+    within(fixture.stack().pause("kafka-tls"))
+        .await
+        .expect("pause");
+    let plain = fixture.calls();
+    assert!(!plain.contains("compose.real-producers.yml"), "{plain}");
+    let fixture = Fixture::new();
+    within(fixture.stack().with_real_producers(true).pause("kafka-tls"))
+        .await
+        .expect("pause");
+    let calls = fixture.calls();
+    assert!(
+        calls.contains("-f compose.iam.yml -f compose.real-producers.yml --profile real-producers pause kafka-tls"),
+        "{calls}"
     );
 }

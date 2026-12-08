@@ -10,10 +10,10 @@ use std::process::{Command, Output};
 
 use yaml_serde::Value;
 
+use crate::compose_pin::agreed;
+
 const KAFKA: &str = include_str!("../compose/compose.kafka.yml");
 const BASE: &str = include_str!("../compose/compose.base.yml");
-const BROKER_IMAGE: &str =
-    "apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837";
 const USERS: [&str; 6] = [
     "notification-service",
     "org-producer",
@@ -82,7 +82,7 @@ fn the_file_has_the_broker_its_certificate_job_and_its_initialisation_job() {
     for name in names {
         assert_eq!(
             service(name)["image"].as_str(),
-            Some(BROKER_IMAGE),
+            Some(agreed("apache/kafka").as_str()),
             "{name}"
         );
     }

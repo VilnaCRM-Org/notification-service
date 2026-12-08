@@ -376,10 +376,12 @@ fn the_build_jobs_write_the_cache_on_main_only_and_upload_one_day_artifacts() {
 fn the_docker_hub_login_is_conditional_on_the_secret_in_every_job_that_pulls() {
     for name in ["build-gateway", "build-service", "suite"] {
         assert_eq!(
-            text(&job(name)["env"]["DOCKERHUB_TOKEN"]),
-            "${{ secrets.DOCKERHUB_TOKEN }}",
+            text(&job(name)["env"]["HAS_DOCKERHUB"]),
+            "${{ secrets.DOCKERHUB_TOKEN != '' }}",
             "{name}"
         );
+        // The token itself is in no job environment: only the login step receives it, through `with`.
+        assert!(job(name)["env"]["DOCKERHUB_TOKEN"].is_null(), "{name}");
         let login = steps(name)
             .into_iter()
             .find(|step| {
@@ -388,7 +390,12 @@ fn the_docker_hub_login_is_conditional_on_the_secret_in_every_job_that_pulls() {
                     .is_some_and(|uses| uses.starts_with("docker/login-action@"))
             })
             .unwrap_or_else(|| panic!("{name} has no login"));
-        assert_eq!(text(&login["if"]), "${{ env.DOCKERHUB_TOKEN != '' }}");
+        assert_eq!(text(&login["if"]), "${{ env.HAS_DOCKERHUB == 'true' }}");
+        assert_eq!(
+            text(&login["with"]["password"]),
+            "${{ secrets.DOCKERHUB_TOKEN }}",
+            "{name}"
+        );
     }
 }
 

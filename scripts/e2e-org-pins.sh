@@ -3,10 +3,12 @@
 #
 # Usage: scripts/e2e-org-pins.sh --print <name>
 #        scripts/e2e-org-pins.sh --bump <name>
+#        scripts/e2e-org-pins.sh --repository <name>
 #
 # The pins are in tests/e2e/org/images.lock, as [source.<name>] (a repository and a 40-hex commit) or
 # [image.<name>] (a reference <name>:<tag>@sha256:<64 hex>). The checker org/pins.rs validates the file.
 #   --print <name>  prints the commit of a source or the reference of an image, and changes nothing;
+#   --repository <name>  prints the repository of a source (the one place that names it, for `git ls-remote`);
 #   --bump <name>   for a source, reads the commit of refs/heads/main of its repository with `git ls-remote` and
 #                   writes it as the `commit` of the entry; for an image, reads the digest of its tag with
 #                   `docker buildx imagetools inspect` and writes the reference with that digest. Exactly one line
@@ -17,14 +19,14 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/e2e-org-pins.sh --print <name> | --bump <name>" >&2
+  echo "usage: scripts/e2e-org-pins.sh --print <name> | --bump <name> | --repository <name>" >&2
 }
 
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -ne 2 || ( "$1" != "--print" && "$1" != "--bump" ) || ! "$2" =~ ^[a-z][a-z0-9_]*$ ]]; then
+if [[ $# -ne 2 || ( "$1" != "--print" && "$1" != "--bump" && "$1" != "--repository" ) || ! "$2" =~ ^[a-z][a-z0-9_]*$ ]]; then
   usage
   exit 2
 fi
@@ -63,6 +65,13 @@ rewrite() {
   cat "${tmp}" >"${lock}"
   rm -f "${tmp}"
 }
+
+if [[ "${mode}" == "--repository" ]]; then
+  repository="$(value "source.${name}" repository)"
+  [[ -n "${repository}" ]] || { echo "e2e-org-pins: the lock has no source '${name}'" >&2; exit 1; }
+  echo "${repository}"
+  exit 0
+fi
 
 if [[ -n "$(value "source.${name}" repository)" ]]; then
   kind=source

@@ -3,12 +3,10 @@
 
 use yaml_serde::Value;
 
+use crate::compose_pin::agreed;
+
 const IAM: &str = include_str!("../compose/compose.iam.yml");
 const LOKI: &str = include_str!("../config/loki.yaml");
-const VALKEY_IMAGE: &str =
-    "valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
-const LOKI_IMAGE: &str =
-    "grafana/loki:3.4.2@sha256:58a6c186ce78ba04d58bfe2a927eff296ba733a430df09645d56cdc158f3ba08";
 const PASSWORD: &str = "${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}";
 
 fn document() -> Value {
@@ -62,8 +60,18 @@ fn the_images_are_pinned_and_the_first_party_ones_come_from_the_lock() {
             .expect("image")
             .starts_with("postgres:16-alpine@sha256:")
     );
-    assert_eq!(service("iam-valkey")["image"].as_str(), Some(VALKEY_IMAGE));
-    assert_eq!(service("loki")["image"].as_str(), Some(LOKI_IMAGE));
+    assert_eq!(
+        service("iam-valkey")["image"].as_str(),
+        Some(agreed("valkey/valkey").as_str())
+    );
+    assert_eq!(
+        service("loki")["image"].as_str(),
+        Some(agreed("grafana/loki").as_str())
+    );
+    assert_eq!(
+        service("iam-endpoints")["image"].as_str(),
+        Some(agreed("apache/kafka").as_str())
+    );
     for name in ["iam-migrate", "iam-control", "iam-gateway"] {
         assert_eq!(
             service(name)["image"].as_str(),

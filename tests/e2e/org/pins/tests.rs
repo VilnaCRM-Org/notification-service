@@ -601,6 +601,26 @@ mod script {
     }
 
     #[test]
+    fn repository_gives_the_url_of_a_source_and_fails_for_an_image() {
+        let fixture = Fixture::new("repository", "");
+        let before = fixture.lock();
+        let gateway = fixture.run(&["--repository", "gateway"]);
+        assert!(gateway.status.success());
+        assert!(
+            String::from_utf8_lossy(&gateway.stdout)
+                .trim()
+                .starts_with("https://github.com/"),
+            "{}",
+            String::from_utf8_lossy(&gateway.stdout)
+        );
+        assert_eq!(
+            fixture.run(&["--repository", "valkey"]).status.code(),
+            Some(1)
+        );
+        assert_eq!(fixture.lock(), before);
+    }
+
+    #[test]
     fn bump_of_a_source_changes_the_commit_and_the_date_and_nothing_else() {
         let fixture = Fixture::new("source", &format!("{NEW_COMMIT}\trefs/heads/main"));
         let before = fixture.lock();

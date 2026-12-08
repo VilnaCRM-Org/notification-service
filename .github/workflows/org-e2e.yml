@@ -52,7 +52,9 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache-shared-key: org-e2e-harness
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A pull request never saves it (no push trigger runs this job on main); a cache that a PR could write would be
+          # a cache that another PR could poison.
+          cache-save-if: false
       # The script of `make e2e-org-check`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md).
       - if: ${{ steps.scope.outputs.relevant == 'true' }}
         run: scripts/e2e-org.sh check
@@ -112,13 +114,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       # The spike measured 2.25 GB of disk net for a cold build, so no toolchain is removed.
       - run: df -h
       # Docker Hub rate-limits anonymous pulls (a 429 was met on postgres): a read-only token as a repository secret,
       # absent for a fork, which then pulls anonymously.
-      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+      - if: ${{ env.HAS_DOCKERHUB == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
@@ -146,13 +148,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: df -h
-      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+      - if: ${{ env.HAS_DOCKERHUB == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
@@ -185,13 +187,13 @@ jobs:
       pull-requests: read
       issues: read
     env:
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: df -h
-      - if: ${{ env.DOCKERHUB_TOKEN != '' }}
+      - if: ${{ env.HAS_DOCKERHUB == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
@@ -209,7 +211,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache-shared-key: org-e2e-suite
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A pull request never saves it (no push trigger runs this job on main); a cache that a PR could write would be
+          # a cache that another PR could poison.
+          cache-save-if: false
       # The script of `make e2e-org`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md). The
       # images are the ones loaded above, so the tag that scripts/e2e-org-build.sh computes from the checkout is not used.
       # The report appends itself to the step summary with the leg and the head commit.

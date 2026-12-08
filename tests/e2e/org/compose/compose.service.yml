@@ -122,5 +122,6 @@ services:
       start_period: 10s
       start_interval: 1s
     restart: 'no'
-    stop_grace_period: 15s
+    # Longer than the drain of the service (SHUTDOWN_GRACE_PERIOD, 30 s), so that `compose down` never kills it mid-drain.
+    stop_grace_period: 40s
     networks: [org]

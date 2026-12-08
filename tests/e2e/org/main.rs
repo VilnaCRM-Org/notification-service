@@ -521,6 +521,7 @@ fn compose_stack() -> Stack {
     let project = lookup("ORG_E2E_PROJECT").unwrap_or_else(|| "notification-org-e2e".to_owned());
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("org/compose");
     Stack::new(&docker, &project, &directory, Vec::new())
+        .with_real_producers(lookup("ORG_E2E_REAL_PRODUCERS").as_deref() == Some("1"))
 }
 
 /// The tail of the log of the compose service of every component that a failure names, when the stack still runs.

@@ -13,6 +13,9 @@ services:
     environment:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
+    # `cap_drop: [ALL]` is not set on the two stores: their images start as root and drop to their own user with gosu,
+    # which needs CHOWN, SETUID and SETGID, and the set that works was not run here (the profile is not started yet).
+    security_opt: ['no-new-privileges:true']
     healthcheck:
       test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand({ ping: 1 }).ok']
       interval: 10s
@@ -25,6 +28,7 @@ services:
   user-service-redis:
     profiles: [real-producers]
     image: redis:8.0.0-alpine@sha256:0779069b3c24a47a2f681855c1c01d046793e7c5f7d2b079c2aa0652c42eaf0e
+    security_opt: ['no-new-privileges:true']
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s

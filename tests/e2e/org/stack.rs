@@ -7,6 +7,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -20,6 +21,9 @@ pub(crate) const FILES: [&str; 4] = [
     "compose.iam.yml",
 ];
 
+/// The file of the profile of the real producers.
+const REAL_PRODUCERS: &str = "compose.real-producers.yml";
+
 /// How long one compose command may take.
 const COMMAND_LIMIT: Duration = Duration::from_secs(120);
 /// How long a command of the blocking paths (the drop guard, the inspection of a network) may take: they run where no
@@ -28,15 +32,21 @@ pub(crate) const BLOCKING_LIMIT: Duration = Duration::from_secs(30);
 /// How often a blocking command is looked at.
 const BLOCKING_POLL: Duration = Duration::from_millis(20);
 
-/// Reads `pipe` to its end on a thread of its own.
-fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+/// How long the output of a command that was killed is waited for: a child of the command (the compose plugin of
+/// `docker`) may hold the pipes after the command is gone, and the reader would not end.
+const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+
+/// Reads `pipe` to its end on a thread of its own; the bytes arrive on the channel.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             drop(pipe.read_to_end(&mut bytes));
         }
-        bytes
-    })
+        drop(sender.send(bytes));
+    });
+    receiver
 }
 
 /// Runs `command` and returns its output, or `None` after killing it when it has not ended within `limit`. It needs no
@@ -69,13 +79,24 @@ pub(crate) fn output_within(
         drop(child.kill());
         drop(child.wait());
     }
-    let out = stdout.join().unwrap_or_default();
-    let err = stderr.join().unwrap_or_default();
+    // A command that ended has closed its pipes; one that was killed may not have (see DRAIN_LIMIT), and its output
+    // is then lost rather than waited for.
+    let out = stdout.recv_timeout(DRAIN_LIMIT).unwrap_or_default();
+    let err = stderr.recv_timeout(DRAIN_LIMIT).unwrap_or_default();
     Ok(status.map(|status| std::process::Output {
         status,
         stdout: out,
         stderr: err,
     }))
+}
+
+/// The one-shot jobs of the project: the only services that are ready by having exited 0 (`is_job` of
+/// `scripts/e2e-org.sh`). A long-running service that exited 0 has stopped.
+pub(crate) fn is_job(service: &str) -> bool {
+    matches!(
+        service,
+        "kafka-tls-setup" | "kafka-init" | "iam-migrate" | "iam-endpoints"
+    )
 }
 
 /// The component that a compose service belongs to (D15).
@@ -136,7 +157,7 @@ impl ServiceState {
     pub(crate) fn is_ready(&self) -> bool {
         match self.state.as_str() {
             "running" => self.health.is_empty() || self.health == "healthy",
-            "exited" => self.exit_code == 0,
+            "exited" => self.exit_code == 0 && is_job(&self.service),
             _ => false,
         }
     }
@@ -189,6 +210,7 @@ pub(crate) struct Stack {
     directory: PathBuf,
     environment: Vec<(String, String)>,
     blocking_limit: Duration,
+    real_producers: bool,
 }
 
 impl Stack {
@@ -206,7 +228,15 @@ impl Stack {
             directory: directory.to_path_buf(),
             environment,
             blocking_limit: BLOCKING_LIMIT,
+            real_producers: false,
         }
+    }
+
+    /// The same project with the file and the profile of the real producers (`ORG_E2E_REAL_PRODUCERS=1`), as
+    /// `scripts/e2e-org.sh` starts it, so that the services of the profile can be named.
+    pub(crate) const fn with_real_producers(mut self, enabled: bool) -> Self {
+        self.real_producers = enabled;
+        self
     }
 
     /// The same project with another limit for the commands of the blocking paths.
@@ -220,6 +250,10 @@ impl Stack {
         for file in FILES {
             arguments.push("-f".to_owned());
             arguments.push(file.to_owned());
+        }
+        if self.real_producers {
+            arguments
+                .extend(["-f", REAL_PRODUCERS, "--profile", "real-producers"].map(str::to_owned));
         }
         arguments.extend(tail.iter().map(|word| (*word).to_owned()));
         arguments
