@@ -71,6 +71,9 @@ fn header(report: &Report, doc: &mut Doc) {
         seconds(run.duration_ms),
         run.leg
     ));
+    if let Some(head) = &run.head {
+        doc.line(format!("- head `{head}` (the branch of the pull request)"));
+    }
     if let Some(selection) = &run.selection {
         doc.line(format!("- selection `ORG_E2E_TAGS={selection}`"));
     }

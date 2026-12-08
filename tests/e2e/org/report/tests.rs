@@ -138,6 +138,7 @@ fn report_from(
     let dropped = not_started(&found, &register, expression.as_ref());
     let mut run = crate::report::Run {
         commit: "abc123".to_owned(),
+        head: None,
         started: "2026-12-07T10:00:00Z".to_owned(),
         duration_ms: 65_000,
         leg: "lock".to_owned(),
@@ -926,5 +927,17 @@ fn a_green_report_has_no_annotation_and_the_password_is_not_in_one() {
     assert!(
         lines.iter().all(|line| !line.contains(PASSWORD)),
         "{lines:?}"
+    );
+}
+
+#[test]
+fn the_header_names_the_head_of_the_branch_when_the_commit_is_a_merge() {
+    let mut report = report();
+    assert!(!markdown(&report).contains("- head "));
+    report.run.head = Some("abcdef0".to_owned());
+    assert!(
+        markdown(&report).contains("- head `abcdef0`"),
+        "{}",
+        markdown(&report)
     );
 }

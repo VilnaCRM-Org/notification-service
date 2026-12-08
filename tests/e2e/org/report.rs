@@ -115,6 +115,8 @@ pub(crate) struct Check {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Run {
     pub(crate) commit: String,
+    /// The head of the branch under test, when `commit` is a merge commit of a pull request (`ORG_E2E_HEAD_SHA`).
+    pub(crate) head: Option<String>,
     pub(crate) started: String,
     pub(crate) duration_ms: u64,
     pub(crate) leg: String,

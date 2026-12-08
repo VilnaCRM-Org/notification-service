@@ -13,7 +13,8 @@
 #           with the component `harness` when an image is not loaded), starts the project (`compose up --detach`) and waits for every
 #           health check and every one-shot job (not `up --wait`, which Compose fails when a job exits meanwhile), creates the administrator of IAM and prints the pins and the image ids. A service that
 #           does not come up is named by its component: kafka, notification-service, gateway, iam or valkey.
-#   run     up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path (also on SIGINT and
+#   run     compiles the runner, runs its plan alone before any container (`ORG_E2E_PLAN_ONLY=1`: pins, tags, options, contract),
+#           then up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path (also on SIGINT and
 #           SIGTERM, with the status 130 and 143) unless ORG_E2E_KEEP=1, which only unpauses a paused service; the logs of
 #           every service are saved, redacted, in <run dir>/logs on every run, and the output of the runner is
 #           stamped with the time of each line.
@@ -259,7 +260,7 @@ report_start_error() {
   local line service
   line="$(grep -m1 ' Error response from daemon' "$1" || true)"
   [[ -n "${line}" ]] || return 0
-  service="${line#*Container ${project}-}"
+  service="${line#*Container "${project}"-}"
   service="${service%%-[0-9]* *}"
   echo "e2e-org: $(component_of "${service}"): ${service} did not start: ${line#*Error response from daemon: }" >&2
 }

@@ -617,6 +617,7 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
     report::build(&ReportInputs {
         run: Run {
             commit: checkout_commit().await,
+            head: lookup("ORG_E2E_HEAD_SHA"),
             started: stamp,
             duration_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
             leg: if pins.heads { "heads" } else { "lock" }.to_owned(),

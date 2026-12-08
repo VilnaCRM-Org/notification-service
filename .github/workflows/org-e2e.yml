@@ -224,6 +224,8 @@ jobs:
           ORG_E2E_GATEWAY_IMAGE: org-gateway:ci
           ORG_E2E_GATEWAY_COMMIT: ${{ needs.guard.outputs.gateway_commit }}
           ORG_E2E_TAGS: ${{ inputs.tags }}
+          # On a pull request the checkout is the merge commit; the report also names the head of the branch.
+          ORG_E2E_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/e2e-org.sh run
       # An allowlist: the run directory also holds the keystore, the CA material, the key pair and the SCRAM password.
