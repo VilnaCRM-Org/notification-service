@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::process::Command;
-use tokio::time::Instant;
 
 /// The compose files of the project, in the order of the command line.
 pub(crate) const FILES: [&str; 4] = [
@@ -23,6 +22,61 @@ pub(crate) const FILES: [&str; 4] = [
 
 /// How long one compose command may take.
 const COMMAND_LIMIT: Duration = Duration::from_secs(120);
+/// How long a command of the blocking paths (the drop guard, the inspection of a network) may take: they run where no
+/// runtime time is available, so a hung `docker` would otherwise block them until the limit of the job.
+pub(crate) const BLOCKING_LIMIT: Duration = Duration::from_secs(30);
+/// How often a blocking command is looked at.
+const BLOCKING_POLL: Duration = Duration::from_millis(20);
+
+/// Reads `pipe` to its end on a thread of its own.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            drop(pipe.read_to_end(&mut bytes));
+        }
+        bytes
+    })
+}
+
+/// Runs `command` and returns its output, or `None` after killing it when it has not ended within `limit`. It needs no
+/// runtime: the output is read on two threads so that a full pipe cannot stop the command, and the end is looked for
+/// every [`BLOCKING_POLL`].
+pub(crate) fn output_within(
+    command: &mut std::process::Command,
+    limit: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let polls = limit
+        .as_millis()
+        .checked_div(BLOCKING_POLL.as_millis())
+        .unwrap_or(0);
+    let mut status = None;
+    for _poll in 0..=polls {
+        if let Some(done) = child.try_wait()? {
+            status = Some(done);
+            break;
+        }
+        std::thread::sleep(BLOCKING_POLL);
+    }
+    if status.is_none() {
+        drop(child.kill());
+        drop(child.wait());
+    }
+    let out = stdout.join().unwrap_or_default();
+    let err = stderr.join().unwrap_or_default();
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout: out,
+        stderr: err,
+    }))
+}
 
 /// The component that a compose service belongs to (D15).
 pub(crate) fn component_of(service: &str) -> &'static str {
@@ -87,11 +141,6 @@ impl ServiceState {
         }
     }
 
-    /// Whether the service can no longer become ready: a job that failed or a dead container.
-    pub(crate) fn is_failed(&self) -> bool {
-        (self.state == "exited" && self.exit_code != 0) || self.state == "dead"
-    }
-
     fn describe(&self) -> String {
         format!(
             "{} is {} ({})",
@@ -139,6 +188,7 @@ pub(crate) struct Stack {
     project: String,
     directory: PathBuf,
     environment: Vec<(String, String)>,
+    blocking_limit: Duration,
 }
 
 impl Stack {
@@ -155,7 +205,14 @@ impl Stack {
             project: project.to_owned(),
             directory: directory.to_path_buf(),
             environment,
+            blocking_limit: BLOCKING_LIMIT,
         }
+    }
+
+    /// The same project with another limit for the commands of the blocking paths.
+    pub(crate) const fn with_blocking_limit(mut self, limit: Duration) -> Self {
+        self.blocking_limit = limit;
+        self
     }
 
     fn arguments(&self, tail: &[&str]) -> Vec<String> {
@@ -196,49 +253,6 @@ impl Stack {
                 output.status.code(),
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             ))
-        }
-    }
-
-    /// The state of every container of the project, ended ones included.
-    pub(crate) async fn ps(&self) -> Result<Vec<ServiceState>, StackError> {
-        let text = self
-            .compose(&["ps", "--all", "--format", "json"], "harness")
-            .await?;
-        parse_ps(&text).map_err(|reason| StackError {
-            component: "harness",
-            command: "docker compose ps".to_owned(),
-            status: Some(0),
-            detail: format!("the output is not JSON: {reason}"),
-        })
-    }
-
-    /// Waits until every service is ready, or fails at `deadline` with the component of the first service that is
-    /// not, or at once when a job failed.
-    pub(crate) async fn wait_healthy(
-        &self,
-        deadline: Duration,
-        interval: Duration,
-    ) -> Result<(), StackError> {
-        let started = Instant::now();
-        loop {
-            let states = self.ps().await?;
-            if let Some(failed) = states.iter().find(|state| state.is_failed()) {
-                return Err(waited(failed));
-            }
-            let waiting = states.iter().find(|state| !state.is_ready());
-            match waiting {
-                None if !states.is_empty() => return Ok(()),
-                Some(state) if started.elapsed() >= deadline => return Err(waited(state)),
-                None if started.elapsed() >= deadline => {
-                    return Err(StackError {
-                        component: "harness",
-                        command: "wait for the services".to_owned(),
-                        status: None,
-                        detail: "the project has no container".to_owned(),
-                    });
-                }
-                _ => tokio::time::sleep(interval).await,
-            }
         }
     }
 
@@ -305,17 +319,23 @@ impl Stack {
     ) -> Result<String, StackError> {
         let arguments = self.arguments(tail);
         let command = format!("docker {}", arguments.join(" "));
-        let output = std::process::Command::new(&self.docker)
+        let mut process = std::process::Command::new(&self.docker);
+        process
             .args(&arguments)
             .current_dir(&self.directory)
-            .envs(self.environment.iter().map(|(key, value)| (key, value)))
-            .stdin(Stdio::null())
-            .output()
+            .envs(self.environment.iter().map(|(key, value)| (key, value)));
+        let output = output_within(&mut process, self.blocking_limit)
             .map_err(|error| StackError {
                 component,
                 command: command.clone(),
                 status: None,
                 detail: format!("could not start: {error}"),
+            })?
+            .ok_or_else(|| StackError {
+                component,
+                command: command.clone(),
+                status: None,
+                detail: format!("no end within {:?}; it was killed", self.blocking_limit),
             })?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -337,14 +357,5 @@ impl Stack {
             component_of(service),
         )
         .await
-    }
-}
-
-fn waited(state: &ServiceState) -> StackError {
-    StackError {
-        component: component_of(&state.service),
-        command: format!("wait for {}", state.service),
-        status: None,
-        detail: state.describe(),
     }
 }

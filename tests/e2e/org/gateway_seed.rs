@@ -108,6 +108,8 @@ pub(crate) struct Principals {
     pub(crate) user_a: String,
     /// The user id of user B.
     pub(crate) user_b: String,
+    /// The user id of user C, the user whose session scenario 6 revokes.
+    pub(crate) user_c: String,
     /// The service name of the operator, a service principal other than the administrator.
     pub(crate) operator: String,
 }
@@ -394,6 +396,7 @@ async fn grant_roles(
     for (step, kind, subject, role) in [
         ("assign-user-a", "user", &principals.user_a, &subscriber),
         ("assign-user-b", "user", &principals.user_b, &subscriber),
+        ("assign-user-c", "user", &principals.user_c, &subscriber),
         (
             "assign-operator",
             "service",

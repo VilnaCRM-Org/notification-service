@@ -30,6 +30,8 @@ pub(crate) enum Principal {
     UserA,
     /// User B, the other user with the subscriber role.
     UserB,
+    /// User C, the user whose session scenario 6 revokes: no other scenario uses it.
+    UserC,
     /// The administrator `org-admin`, a service principal that seeds the gateway.
     Administrator,
     /// The operator `org-operator`, a service principal with the operator role.
@@ -40,9 +42,10 @@ pub(crate) enum Principal {
 
 impl Principal {
     /// Every principal, in the order in which the tokens are minted.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::UserA,
         Self::UserB,
+        Self::UserC,
         Self::Administrator,
         Self::Operator,
         Self::Nobody,
@@ -53,6 +56,7 @@ impl Principal {
         match self {
             Self::UserA => "user-a",
             Self::UserB => "user-b",
+            Self::UserC => "user-c",
             Self::Administrator => "org-admin",
             Self::Operator => "org-operator",
             Self::Nobody => "org-nobody",

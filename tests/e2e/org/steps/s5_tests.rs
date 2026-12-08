@@ -30,6 +30,25 @@ fn the_ids_of_a_replay_leave_out_the_signal() {
     assert_eq!(ids_of(&frames), vec!["e1".to_owned(), "e2".to_owned()]);
 }
 
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| (*id).to_owned()).collect()
+}
+
+#[test]
+fn a_replay_must_hold_all_three_before_the_signal() {
+    let wanted = ids(&["e1", "e2", "e3"]);
+    assert_eq!(check_replay("SSE", &wanted, &wanted), Ok(()));
+    for replayed in [ids(&[]), ids(&["e1", "e2"]), ids(&["e1", "e3", "e2"])] {
+        let error = check_replay("SSE", &replayed, &wanted).expect_err("not the three");
+        assert!(
+            error.starts_with("notification-service: SSE replayed "),
+            "{error}"
+        );
+    }
+    let error = check_replay("WebSocket", &[], &wanted).expect_err("empty");
+    assert!(error.contains("replayed 0 of the 3"), "{error}");
+}
+
 #[test]
 fn the_view_names_the_type_and_every_project() {
     assert_eq!(percent_encode(TYPE), "user.account.email_changed");

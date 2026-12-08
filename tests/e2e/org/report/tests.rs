@@ -104,6 +104,15 @@ fn log(lines: usize) -> String {
 }
 
 fn report_with(checks: Vec<Check>, guard: Guard, logs: &BTreeMap<String, String>) -> Report {
+    report_from(&started(), checks, guard, logs)
+}
+
+fn report_from(
+    started: &[Started],
+    checks: Vec<Check>,
+    guard: Guard,
+    logs: &BTreeMap<String, String>,
+) -> Report {
     let register = Register::standard().expect("the register");
     let found = scenarios();
     let expression = Some("not @S3".parse().expect("an expression"));
@@ -122,7 +131,7 @@ fn report_with(checks: Vec<Check>, guard: Guard, logs: &BTreeMap<String, String>
         run,
         register: &register,
         found: &found,
-        started: &started(),
+        started,
         not_started: &dropped,
         checks,
         guard,
@@ -651,4 +660,54 @@ fn without_a_step_summary_only_the_two_files_are_written_and_an_unwritable_targe
     let bad_summary =
         write(&report(), &dir, Some(&dir.join("missing/summary.md"))).expect_err("an error");
     assert!(bad_summary.starts_with("harness: "), "{bad_summary}");
+}
+
+#[test]
+fn a_note_is_redacted_like_a_failure_before_it_reaches_the_report() {
+    let mut observed = started();
+    observed[0].notes = vec![format!(
+        "the token was {} and the password {PASSWORD}",
+        token()
+    )];
+    let report = report_from(&observed, Vec::new(), Guard::default(), &BTreeMap::new());
+    let note = &report.scenarios[0].notes[0];
+    assert!(note.contains(TOKEN) && note.contains(SECRET), "{note}");
+    assert!(!note.contains(PASSWORD) && !note.contains("eyJ"), "{note}");
+    for text in [markdown(&report), json(&report).expect("json")] {
+        assert!(
+            !text.contains(PASSWORD) && !text.contains("eyJhbGci"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_note_is_one_escaped_line_of_markdown() {
+    let mut report = report();
+    report.scenarios[0].notes = vec!["a | b\nc `d` [e](f) *g*".to_owned()];
+    let text = markdown(&report);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("- S1:"))
+        .expect("the note of S1");
+    assert_eq!(line, "- S1: a \\| b c \\`d\\` \\[e\\](f) \\*g\\*", "{text}");
+}
+
+#[test]
+fn a_dependency_that_is_not_filed_is_text_and_not_a_link() {
+    let mut report = report();
+    report.pending[0].link = format!("https://github.com/Org/repo{}", crate::report::NOT_FILED);
+    let text = markdown(&report);
+    let line = text
+        .lines()
+        .find(|line| line.contains("waits on"))
+        .expect("the pending line");
+    assert!(
+        line.contains(&format!(
+            "({} (https://github.com/Org/repo (not filed)))",
+            report.pending[0].title
+        )),
+        "{line}"
+    );
+    assert!(!line.contains("]("), "{line}");
 }

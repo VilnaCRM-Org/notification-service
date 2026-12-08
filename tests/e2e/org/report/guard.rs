@@ -70,6 +70,9 @@ pub(crate) enum State {
     Open,
     Merged,
     Closed,
+    /// An issue closed as `not_planned`, or a pull request closed without a merge: the work was not done, so the
+    /// dependency is not resolved.
+    NotPlanned,
     Unknown(String),
     /// An external item that nobody has filed: there is nothing to ask.
     NotFiled,
@@ -97,7 +100,7 @@ impl Guard {
     pub(crate) fn resolved(&self, id: &str) -> Option<bool> {
         match self.states.get(id)? {
             State::Merged | State::Closed => Some(true),
-            State::Open => Some(false),
+            State::Open | State::NotPlanned => Some(false),
             State::Unknown(_) | State::NotFiled => None,
         }
     }
@@ -108,11 +111,13 @@ fn question(entry: &Entry) -> (String, &'static str) {
     match entry.kind {
         Kind::PullRequest => (
             format!("repos/{}/pulls/{}", entry.repository, entry.number),
-            "if .merged then \"merged\" else .state end",
+            // A pull request that was closed without a merge is not a resolved dependency either.
+            "if .merged then \"merged\" elif .state == \"closed\" then \"not_planned\" else .state end",
         ),
         Kind::Issue | Kind::External => (
             format!("repos/{}/issues/{}", entry.repository, entry.number),
-            ".state",
+            // An issue closed as `not_planned` is not a resolved dependency.
+            "if .state == \"closed\" and .state_reason == \"not_planned\" then \"not_planned\" else .state end",
         ),
     }
 }
@@ -128,6 +133,7 @@ pub(crate) async fn state_of(gh: &impl Gh, entry: &Entry) -> State {
             "open" => State::Open,
             "merged" => State::Merged,
             "closed" => State::Closed,
+            "not_planned" => State::NotPlanned,
             other => State::Unknown(format!("unexpected answer `{other}`")),
         },
         Err(reason) => State::Unknown(reason),
@@ -146,6 +152,10 @@ fn warning_of(id: &str, entry: &Entry, state: &State) -> Option<String> {
                 "closed"
             },
             entry.flip
+        )),
+        State::NotPlanned => Some(format!(
+            "{id} ({}#{}) was closed as not planned: the dependency is not resolved and the tag stays; decide whether the scenario still has a future",
+            entry.repository, entry.number
         )),
         State::Unknown(reason) => Some(format!(
             "{id} ({}#{}): state unknown ({reason})",

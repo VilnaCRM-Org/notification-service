@@ -223,11 +223,17 @@ pub(crate) async fn inspect_async(
 
 /// The output of `docker network inspect <network>` of the command `docker`.
 pub(crate) fn inspect(docker: &Path, network: &str) -> Result<String, InspectError> {
-    let output = Command::new(docker)
-        .args(["network", "inspect", network])
-        .output()
+    let mut command = Command::new(docker);
+    command.args(["network", "inspect", network]);
+    let output = crate::stack::output_within(&mut command, crate::stack::BLOCKING_LIMIT)
         .map_err(|error| InspectError {
             reason: error.to_string(),
+        })?
+        .ok_or_else(|| InspectError {
+            reason: format!(
+                "no end within {:?}; the command was killed",
+                crate::stack::BLOCKING_LIMIT
+            ),
         })?;
     if !output.status.success() {
         return Err(InspectError {

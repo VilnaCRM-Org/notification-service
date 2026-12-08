@@ -183,7 +183,7 @@ async fn an_outage_that_the_gateway_survives_is_observed_and_passes_every_check(
         assert!(observation.served >= u32::try_from(window.as_secs()).expect("small") * 2 - 2);
         assert_eq!(observation.fenced_answers, 0);
         assert!(
-            observation.peak >= window && observation.peak < HARD_BOUND,
+            observation.peak >= window && observation.peak < *HARD_BOUND,
             "{observation:?}"
         );
         let recovery = observation.recovery.expect("recovered");
@@ -257,7 +257,7 @@ async fn a_503_and_a_peak_at_the_bound_are_fences_too() {
     let mut peaked = observation;
     peaked.fenced_answers = 0;
     peaked.streams.clear();
-    peaked.peak = HARD_BOUND;
+    peaked.peak = *HARD_BOUND;
     assert!(
         check_not_fenced(&peaked)
             .expect_err("peak")
@@ -433,4 +433,17 @@ fn the_feature_is_the_destructive_one_and_not_pending() {
         assert!(found[0].tags.contains(&tag.to_owned()), "{tag}");
     }
     assert!(!found[0].tags.contains(&"pending".to_owned()));
+}
+
+#[test]
+fn the_hard_bound_is_read_from_the_compose_file_of_iam() {
+    use crate::steps::s7::timeline::hard_bound_of;
+    let real = include_str!("../compose/compose.iam.yml");
+    assert_eq!(hard_bound_of(real), Ok(Duration::from_secs(30)));
+    assert_eq!(*HARD_BOUND, Duration::from_secs(30));
+    let longer = "services:\n  iam-gateway:\n    environment:\n      FRESHNESS_HARD_BOUND: 45s\n";
+    assert_eq!(hard_bound_of(longer), Ok(Duration::from_secs(45)));
+    let error =
+        hard_bound_of("services:\n  iam-gateway:\n    environment: {}\n").expect_err("none");
+    assert!(error.contains("FRESHNESS_HARD_BOUND"), "{error}");
 }

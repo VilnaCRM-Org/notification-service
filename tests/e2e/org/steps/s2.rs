@@ -8,6 +8,7 @@
 use cucumber::{given, then, when};
 use serde_json::json;
 
+use super::s3::{check_identity, identity_of};
 use super::s4::{NotAvailable, RealProducer as _};
 use super::support::{DELIVERY, QUIET, expect_silence, read_replay};
 use crate::clients::{Resume, Subscription, Transport};
@@ -71,19 +72,17 @@ fn the_recorder_shows_the_subjects(world: &mut OrgWorld) {
     let records = world
         .recorder()
         .query(STREAM_PATH, world.started(), tokio::time::Instant::now());
-    let subjects: Vec<Option<&str>> = records
-        .iter()
-        .map(|record| record.header_ignoring_case("X-IAM-Subject"))
-        .collect();
-    let expected = [
-        world.subject(Principal::UserA),
-        world.subject(Principal::UserB),
-    ];
+    // The same check as scenario 3: the subject, its kind, the session and the policy version are the gateway's, one
+    // of each, for the request of each user (FR-8), in the order that the streams were opened.
     assert_eq!(
-        subjects,
-        vec![Some(expected[0].as_str()), Some(expected[1].as_str())],
-        "recorder: the X-IAM-Subject of the two stream requests, in the order they were opened"
+        records.len(),
+        2,
+        "recorder: the two stream requests that the scenario opened"
     );
+    for (record, principal) in records.iter().zip([Principal::UserA, Principal::UserB]) {
+        check_identity(record, &identity_of(world, principal))
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
 }
 
 async fn write_for(world: &mut OrgWorld, principal: Principal, code: &str, note: &str) {

@@ -169,7 +169,7 @@ pub(crate) fn numbers(observation: &timeline::Observation) -> String {
             .recovery
             .map_or_else(|| "not reached".to_owned(), seconds),
         seconds(observation.peak),
-        seconds(HARD_BOUND)
+        seconds(*HARD_BOUND)
     )
 }
 
@@ -197,7 +197,7 @@ pub(crate) fn fence_signs(observation: &timeline::Observation) -> Vec<String> {
             ));
         }
     }
-    if observation.peak >= HARD_BOUND {
+    if observation.peak >= *HARD_BOUND {
         signs.push("the proof age reached the bound".to_owned());
     }
     signs
@@ -262,7 +262,7 @@ pub(crate) fn check_served(observation: &timeline::Observation) -> Result<(), St
 
 /// The proof age stayed below the bound and fell below 1.5 s within 20 s of the unpause.
 pub(crate) fn check_recovered(observation: &timeline::Observation) -> Result<(), String> {
-    if observation.peak >= HARD_BOUND {
+    if observation.peak >= *HARD_BOUND {
         return Err(format!(
             "gateway: the proof age reached the bound; {}",
             numbers(observation)
@@ -285,7 +285,7 @@ pub(crate) fn outage_of(observation: &timeline::Observation) -> Outage {
         window: millis(observation.measured),
         recovery: millis(observation.recovery.unwrap_or(RECOVERY_DEADLINE)),
         peak_proof_age: millis(observation.peak),
-        bound: millis(HARD_BOUND),
+        bound: millis(*HARD_BOUND),
     }
 }
 

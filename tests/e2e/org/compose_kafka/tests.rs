@@ -361,7 +361,15 @@ fn init_writes_the_keys_the_password_and_the_ids_and_signs_no_token() {
     let password = fs::read_to_string(dir.join("kafka-password")).expect("the password");
     assert_eq!(password.trim().len(), 48);
     let ids = fs::read_to_string(dir.join("principals.env")).expect("the ids");
-    assert_eq!(ids.lines().count(), 2);
+    assert_eq!(ids.lines().count(), 3);
+    let mut values: Vec<&str> = ids
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(_name, value)| value)
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    assert_eq!(values.len(), 3, "three users, three different ids");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     fs::remove_dir_all(&dir).expect("cleanup");
 }
@@ -441,6 +449,7 @@ fn a_token_is_signed_with_the_key_of_the_run_and_carries_the_claims_of_its_princ
     for (principal, subject, role) in [
         ("user-a", id_of("ORG_E2E_USER_A_ID"), "ROLE_USER"),
         ("user-b", id_of("ORG_E2E_USER_B_ID"), "ROLE_USER"),
+        ("user-c", id_of("ORG_E2E_USER_C_ID"), "ROLE_USER"),
         ("org-admin", "org-admin".to_owned(), "ROLE_SERVICE"),
         ("org-operator", "org-operator".to_owned(), "ROLE_SERVICE"),
         ("org-nobody", "org-nobody".to_owned(), "ROLE_SERVICE"),

@@ -120,3 +120,20 @@ fn the_feature_runs_scenario_3_in_the_org_suite_and_is_not_pending() {
         );
     }
 }
+
+#[test]
+fn the_watch_of_the_refusal_lists_every_record_since_the_start_under_any_path() {
+    let started = Instant::now();
+    let mut forwarded = record(&[]);
+    forwarded.path = "/v1/api/notifications".to_owned();
+    assert_eq!(
+        paths_since(&[forwarded], started),
+        ["GET /v1/api/notifications".to_owned()]
+    );
+    let later = started + std::time::Duration::from_secs(1);
+    assert_eq!(
+        paths_since(&[record(&[])], later),
+        Vec::<String>::new(),
+        "a record before the start does not count"
+    );
+}

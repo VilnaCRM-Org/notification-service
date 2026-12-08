@@ -264,13 +264,16 @@ fn identity(found: &Found) -> String {
         .unwrap_or_else(|| format!("{}:{}", found.file, found.line))
 }
 
+/// What the link of a dependency that is not filed yet (number 0) ends with: the report shows it as text, not as a link.
+pub(crate) const NOT_FILED: &str = " (not filed)";
+
 fn link_of(entry: &Entry) -> String {
     let path = match entry.kind {
         crate::pending::Kind::PullRequest => "pull",
         crate::pending::Kind::Issue | crate::pending::Kind::External => "issues",
     };
     if entry.number == 0 {
-        format!("https://github.com/{} (not filed)", entry.repository)
+        format!("https://github.com/{}{NOT_FILED}", entry.repository)
     } else {
         format!(
             "https://github.com/{}/{path}/{}",
@@ -317,7 +320,12 @@ fn started_report(found: &Found, started: &Started, inputs: &Inputs<'_>) -> Scen
         duration_ms: started.duration_ms,
         failure,
         outage: started.outage,
-        notes: started.notes.clone(),
+        // A note is free text of a step: it is redacted like the fields of a failure.
+        notes: started
+            .notes
+            .iter()
+            .map(|note| inputs.redactor.text(note))
+            .collect(),
         ..scenario_base(found, Status::Passed)
     }
 }

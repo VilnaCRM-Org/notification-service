@@ -8,7 +8,7 @@
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "`post`, `address`, `open`, `transport`, the two reconnect calls, `FRAME_DEADLINE` and `MAX_FRAME_WAITS` are used by the stories 4.1, 4.2, 4.6 and 4.8; each use removes a part of this list"
+    reason = "`FRAME_DEADLINE` and `MAX_FRAME_WAITS` (read by the token-budget test), `Gateway::address` and `post`, `EventClient::open` and `transport` are read by the unit tests of the clients only; the scenarios open clients with `open_from` and wait on their own deadlines"
 )]
 mod clients;
 #[cfg(test)]
@@ -30,8 +30,7 @@ mod producer;
 #[cfg(test)]
 #[expect(
     dead_code,
-    unused_imports,
-    reason = "the log queries `all` and `header`, and the re-exports of the unit tests, are used by the harness tests and the scenario stories"
+    reason = "`Record::header`, the read by the exact spelling of a header, is used by the recorder tests only; the scenarios read headers with `header_ignoring_case`"
 )]
 mod recorder;
 #[cfg(test)]
@@ -39,35 +38,27 @@ mod report;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "the run-directory helpers are the unit-tested twin of the shell of `scripts/e2e-org.sh`; no runner calls them"
+    reason = "the whole module is the unit-tested twin of the run-directory logic of `scripts/e2e-org.sh` (names, creation, pruning); no runner calls it"
 )]
 mod run_dir;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "`ps`, `wait_healthy`, `pause` and `unpause` are used by scenario 7 (story 4.6); the runner reads no state yet"
+    reason = "`Stack::with_blocking_limit` is used by the unit tests of the drop guard only"
 )]
 mod stack;
 #[cfg(test)]
 mod steps;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "the token budget (`LIFETIME`, `MARGIN`, `budget_fits`) is asserted by the harness tests only"
-)]
 mod tokens;
 #[cfg(test)]
 #[path = "../wire/mod.rs"]
 #[expect(
     dead_code,
-    reason = "the SSE event parser, `Field` and `send_command` are used by the in-process suite and by the scenario stories (4.x), not by the org runner"
+    reason = "the SSE event parser (`SseEvent`, `Field`, `parse`), `next_event`, `next_event_within`, `take_event`, `end_of`, `next_message`, `next_text` and `send_command` are used by the in-process suite (`tests/e2e/main.rs`), not by the org runner"
 )]
 mod wire;
 #[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "`run_dir`, `principals`, `ids`, `open_clients`, `producer_label` and `record_outage` are used by the stories 4.1, 4.2, 4.6 and 4.8 and by the unit tests; each use removes a part of this list"
-)]
 mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,6 +205,7 @@ async fn seed(
     let subjects = gateway_seed::Principals {
         user_a: principals.user_a.clone(),
         user_b: principals.user_b.clone(),
+        user_c: principals.user_c.clone(),
         operator: world::OPERATOR.to_owned(),
     };
     let inputs = Inputs::from_checkout().map_err(|error| format!("harness: {error}"))?;
@@ -514,6 +506,7 @@ async fn checkout_commit() -> String {
     let output = tokio::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root())
+        .kill_on_drop(true)
         .output();
     match tokio::time::timeout(Duration::from_secs(10), output).await {
         Ok(Ok(output)) if output.status.success() => {

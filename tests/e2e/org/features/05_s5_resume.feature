@@ -5,8 +5,9 @@ Feature: A client that was away reads exactly what it missed
   I want the events that I missed and no others, through the gateway
 
   # The types are registered with a history that keeps the type code only, so a replayed frame carries an empty
-  # `data` and the checks go by the envelope id. The reads of one scenario share one deadline each. A notification
-  # that arrives while a replay runs is written once, right after the `live` signal: "replays" counts both.
+  # `data` and the checks go by the envelope id. The reads of one scenario share one deadline each. The Background
+  # waits until REST lists the three events, so the stream, which waits for the history consumer, replays all three
+  # before its `live` signal.
 
   Background:
     Given user A has a catch-up stream through the gateway from the cursor 0
@@ -15,6 +16,7 @@ Feature: A client that was away reads exactly what it missed
     And user A disconnects
     And the stand-in producer writes three notification events for user A
     Then the harness knows the three ids
+    And the history store lists the three events after the stored cursor
 
   Scenario: A reconnect with Last-Event-ID delivers the three events once each, in order
     When user A reconnects on SSE with the stored stream id as Last-Event-ID

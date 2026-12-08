@@ -19,7 +19,8 @@ use crate::gateway_seed::{
     GATEWAY_HOST, Inputs, Principals, Probe, REDACTED, ROUTES, SeedError, Target, gateway_seed,
     openapi_document, probe, routes_body,
 };
-use crate::recorder::{Allow, Cidr, Recorder, default_bind, gateway_of, inspect, subnets_of};
+use crate::recorder::bind::{Cidr, inspect};
+use crate::recorder::{Allow, Recorder, default_bind, gateway_of, subnets_of};
 
 const RECORDINGS: &str = include_str!("../fixtures/iam-recordings.json");
 const TOKEN_HEAD: &str = "eyJhbGci";
@@ -27,6 +28,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 const TOKEN: &str = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvcmctYWRtaW4ifQ.c2ln";
 const USER_A: &str = "0192e0d0-7a6e-7c4e-9a52-6a1b2c3d4e5f";
 const USER_B: &str = "0192e0d0-7a6e-7c4e-9a52-6a1b2c3d4e60";
+const USER_C: &str = "0192e0d0-7a6e-7c4e-9a52-6a1b2c3d4e61";
 
 async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(LIMIT, future)
@@ -461,6 +463,7 @@ fn principals() -> Principals {
     Principals {
         user_a: USER_A.to_owned(),
         user_b: USER_B.to_owned(),
+        user_c: USER_C.to_owned(),
         operator: "org-operator".to_owned(),
     }
 }
@@ -496,6 +499,7 @@ async fn the_seed_calls_iam_in_the_order_of_the_spike() {
             "PUT /api/roles/01a251e3-1c77-7179-af7a-e56621051fca/permissions",
             "POST /api/roles",
             "PUT /api/roles/01a251e3-1c77-7179-af7a-e56621051fca/permissions",
+            "POST /api/user-roles",
             "POST /api/user-roles",
             "POST /api/user-roles",
             "POST /api/user-roles",
@@ -639,6 +643,7 @@ async fn the_users_and_the_operator_are_assigned_their_roles_globally() {
         [
             ("user".to_owned(), USER_A.to_owned()),
             ("user".to_owned(), USER_B.to_owned()),
+            ("user".to_owned(), USER_C.to_owned()),
             ("service".to_owned(), "org-operator".to_owned()),
         ]
     );
@@ -1100,6 +1105,7 @@ async fn stack_the_seed_runs_against_the_real_iam_and_the_gateway_reaches_the_re
     let principals = Principals {
         user_a: id("ORG_E2E_USER_A_ID"),
         user_b: id("ORG_E2E_USER_B_ID"),
+        user_c: id("ORG_E2E_USER_C_ID"),
         operator: "org-operator".to_owned(),
     };
     let service: SocketAddr = "127.0.0.1:18081".parse().expect("an address");

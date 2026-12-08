@@ -7,6 +7,7 @@
 //! its end about 5 s after the unpause (the spike). A drop guard unpauses the broker and waits for its health on every
 //! way out of the timeline that did not end with the unpause, a panic included.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -28,8 +29,25 @@ pub(crate) const RECOVERED_BELOW: Duration = Duration::from_millis(1500);
 pub(crate) const RECOVERY_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the streams are watched after the unpause: a fenced stream ends about 5 s after it.
 pub(crate) const WATCH_AFTER: Duration = Duration::from_secs(6);
-/// The bound at which the gateway fences itself (`FRESHNESS_HARD_BOUND` of `compose.iam.yml`).
-pub(crate) const HARD_BOUND: Duration = Duration::from_secs(30);
+/// The compose file of IAM: the source of the bound at which the gateway fences itself.
+const IAM_COMPOSE: &str = include_str!("../../compose/compose.iam.yml");
+
+/// The bound at which the gateway fences itself: `FRESHNESS_HARD_BOUND` of `iam-gateway` in `compose.iam.yml`, read
+/// from the file so that a change of the setting cannot leave the check stale.
+pub(crate) static HARD_BOUND: LazyLock<Duration> =
+    LazyLock::new(|| hard_bound_of(IAM_COMPOSE).unwrap_or_else(|error| panic!("harness: {error}")));
+
+/// `FRESHNESS_HARD_BOUND` of the service `iam-gateway` in the text of a compose file of IAM.
+pub(crate) fn hard_bound_of(compose: &str) -> Result<Duration, String> {
+    let document: serde_json::Value = yaml_serde::from_str(compose)
+        .map_err(|error| format!("compose.iam.yml is not YAML: {error}"))?;
+    document["services"]["iam-gateway"]["environment"]["FRESHNESS_HARD_BOUND"]
+        .as_str()
+        .ok_or_else(|| "compose.iam.yml sets no FRESHNESS_HARD_BOUND for iam-gateway".to_owned())
+        .and_then(|text| {
+            super::parse_duration(text).map_err(|error| format!("FRESHNESS_HARD_BOUND: {error}"))
+        })
+}
 /// The length of one read of a watched stream.
 const TICK: Duration = WINDOW_POLL;
 /// The part of the text of a stream read that ran out of time, which is no fault.

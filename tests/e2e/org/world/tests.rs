@@ -104,12 +104,16 @@ fn the_endpoints_are_on_loopback_with_the_recorder_where_it_listens() {
 }
 
 #[test]
-fn the_principals_are_read_from_their_two_lines() {
-    let text = "ORG_E2E_USER_A_ID=aaa\nORG_E2E_USER_B_ID=bbb\n";
-    let principals = Principals::parse(text).expect("both ids");
+fn the_principals_are_read_from_their_three_lines() {
+    let text = "ORG_E2E_USER_A_ID=aaa\nORG_E2E_USER_B_ID=bbb\nORG_E2E_USER_C_ID=ccc\n";
+    let principals = Principals::parse(text).expect("all ids");
     assert_eq!(
-        (principals.user_a.as_str(), principals.user_b.as_str()),
-        ("aaa", "bbb")
+        (
+            principals.user_a.as_str(),
+            principals.user_b.as_str(),
+            principals.user_c.as_str()
+        ),
+        ("aaa", "bbb", "ccc")
     );
 }
 
@@ -118,10 +122,15 @@ fn a_missing_or_empty_id_names_its_line() {
     let error = Principals::parse("ORG_E2E_USER_A_ID=aaa\n").expect_err("no B");
     assert!(error.contains("ORG_E2E_USER_B_ID"), "{error}");
     let error =
-        Principals::parse("ORG_E2E_USER_A_ID=\nORG_E2E_USER_B_ID=bbb\n").expect_err("empty A");
+        Principals::parse("ORG_E2E_USER_A_ID=aaa\nORG_E2E_USER_B_ID=bbb\n").expect_err("no C");
+    assert!(error.contains("ORG_E2E_USER_C_ID"), "{error}");
+    let error =
+        Principals::parse("ORG_E2E_USER_A_ID=\nORG_E2E_USER_B_ID=bbb\nORG_E2E_USER_C_ID=c\n")
+            .expect_err("empty A");
     assert!(error.contains("ORG_E2E_USER_A_ID"), "{error}");
-    let error = Principals::parse("XORG_E2E_USER_A_ID=aaa\nORG_E2E_USER_B_ID=b\n")
-        .expect_err("a longer name");
+    let error =
+        Principals::parse("XORG_E2E_USER_A_ID=aaa\nORG_E2E_USER_B_ID=b\nORG_E2E_USER_C_ID=c\n")
+            .expect_err("a longer name");
     assert!(error.contains("ORG_E2E_USER_A_ID"), "{error}");
 }
 
@@ -147,7 +156,7 @@ fn the_principals_file_of_a_run_is_read_and_a_missing_one_is_named() {
     assert!(error.contains("principals.env"), "{error}");
     fs::write(
         dir.join("principals.env"),
-        "ORG_E2E_USER_A_ID=a\nORG_E2E_USER_B_ID=b\n",
+        "ORG_E2E_USER_A_ID=a\nORG_E2E_USER_B_ID=b\nORG_E2E_USER_C_ID=c\n",
     )
     .expect("a file");
     assert_eq!(Principals::read(&dir).expect("read").user_b, "b");
@@ -201,6 +210,7 @@ async fn suite_of(credentials: Credentials, dir: PathBuf, gateway_port: Option<u
         principals: Principals {
             user_a: "user-a-id".to_owned(),
             user_b: "user-b-id".to_owned(),
+            user_c: "user-c-id".to_owned(),
         },
         run_dir: dir,
         recorder,
@@ -232,11 +242,9 @@ fn checkout() -> PathBuf {
 async fn a_world_exposes_the_run_the_endpoints_and_the_subjects_of_its_principals() {
     let suite = suite("echo x").await;
     let world = OrgWorld::on(Arc::clone(&suite));
-    assert_eq!(world.run_dir(), suite.run_dir.as_path());
     assert_eq!(world.endpoints().gateway.port(), 18443);
     assert_eq!(world.gateway().address(), suite.endpoints.gateway);
     assert_eq!(world.recorder().address(), suite.recorder.address());
-    assert_eq!(world.principals().user_a, "user-a-id");
     assert_eq!(world.subject(Principal::UserA), "user-a-id");
     assert_eq!(world.subject(Principal::UserB), "user-b-id");
     assert_eq!(world.subject(Principal::Administrator), ADMINISTRATOR);
@@ -293,21 +301,6 @@ async fn a_key_that_no_step_marked_is_a_fault_of_the_harness() {
 }
 
 #[tokio::test]
-async fn the_ids_of_a_scenario_are_its_own_and_are_kept() {
-    let suite = suite("echo x").await;
-    let mut first = OrgWorld::on(Arc::clone(&suite));
-    let mut second = OrgWorld::on(suite);
-    let own_one = first.new_id("order");
-    let own_two = first.new_id("order");
-    let other = second.new_id("order");
-    assert!(own_one.starts_with("order-") && own_two.starts_with("order-"));
-    assert_ne!(own_one, own_two);
-    assert_ne!(own_one, other);
-    assert_eq!(first.ids(), [own_one, own_two]);
-    assert_eq!(second.ids(), [other]);
-}
-
-#[tokio::test]
 async fn refreshing_mints_every_token_and_forwards_the_standard_error() {
     let suite = suite(&format!("echo '::add-mask::m' >&2\necho '{FIXED}'")).await;
     let mut world = OrgWorld::on(suite);
@@ -349,14 +342,12 @@ async fn closing_the_clients_of_a_world_with_none_is_harmless() {
 #[tokio::test]
 async fn the_installed_suite_is_the_one_that_a_new_world_uses_and_it_is_installed_once() {
     let first = build_suite("echo x", None).await;
-    let run_dir = first.run_dir.clone();
     assert!(install(Arc::new(first)));
     assert!(
         !install(Arc::new(build_suite("echo y", None).await)),
         "a second suite is refused"
     );
     let world = OrgWorld::installed();
-    assert_eq!(world.run_dir(), run_dir.as_path());
     assert_eq!(world.open_clients(), 0);
 }
 
@@ -522,10 +513,9 @@ async fn a_world_names_its_clients_closes_one_by_name_and_keeps_notes_and_an_ans
 }
 
 #[tokio::test]
-async fn a_world_starts_without_a_producer_label_and_without_written_events() {
+async fn a_world_starts_without_a_producer_label() {
     let world = OrgWorld::on(suite("echo x").await);
-    assert_eq!(world.producer_label(), None);
-    assert_eq!(world.written_ids(), Vec::<String>::new());
+    assert_eq!(world.extras().producer, None);
 }
 
 #[tokio::test]
@@ -540,8 +530,7 @@ async fn a_write_without_a_broker_labels_the_world_and_fails_with_the_component_
     // Nothing listens on the broker port of the test suite, and the run directory holds no password file.
     let error = within(world.produce(&draft)).await.expect_err("no broker");
     assert_eq!(error.component, "producer");
-    assert_eq!(world.producer_label(), Some("stand-in"));
-    assert_eq!(world.written_ids(), Vec::<String>::new());
+    assert_eq!(world.extras().producer.as_deref(), Some("stand-in"));
 }
 
 #[tokio::test]

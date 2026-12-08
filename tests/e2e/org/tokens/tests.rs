@@ -82,6 +82,7 @@ fn every_principal_has_its_own_name_in_the_order_of_minting() {
         [
             "user-a",
             "user-b",
+            "user-c",
             "org-admin",
             "org-operator",
             "org-nobody"

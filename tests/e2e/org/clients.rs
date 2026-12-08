@@ -291,7 +291,6 @@ pub(crate) struct Connect<'a> {
 #[derive(Debug)]
 pub(crate) struct EventClient {
     transport: Transport,
-    subscription: Subscription,
     body: Body,
     last_id: Option<String>,
     head: Vec<(String, String)>,
@@ -329,7 +328,6 @@ impl EventClient {
         };
         Ok(Self {
             transport,
-            subscription: connect.subscription.clone(),
             body,
             last_id: None,
             head,
@@ -354,43 +352,6 @@ impl EventClient {
     /// The id of the last frame that carried one.
     pub(crate) fn last_id(&self) -> Option<&str> {
         self.last_id.as_deref()
-    }
-
-    /// Opens the stream again after the last id that was received (`Last-Event-ID`).
-    pub(crate) async fn reconnect_after_last_id(
-        &mut self,
-        gateway: &Gateway,
-        token: &Token,
-    ) -> Result<(), ClientError> {
-        let id = self
-            .last_id
-            .clone()
-            .ok_or_else(|| client_error("no frame with an id was received yet".to_owned()))?;
-        self.reconnect(gateway, token, &Resume::LastEventId(id))
-            .await
-    }
-
-    /// Opens the stream again after `cursor` of the notification history (`notificationCursor`).
-    pub(crate) async fn reconnect_after_cursor(
-        &mut self,
-        gateway: &Gateway,
-        token: &Token,
-        cursor: &str,
-    ) -> Result<(), ClientError> {
-        self.reconnect(gateway, token, &Resume::Cursor(cursor.to_owned()))
-            .await
-    }
-
-    async fn reconnect(
-        &mut self,
-        gateway: &Gateway,
-        token: &Token,
-        resume: &Resume,
-    ) -> Result<(), ClientError> {
-        let fresh = Self::open(gateway, self.transport, token, &self.subscription, resume).await?;
-        self.body = fresh.body;
-        self.head = fresh.head;
-        Ok(())
     }
 
     /// The next thing on the stream within `deadline`. A ping of a WebSocket is a keep-alive, as a comment is on the

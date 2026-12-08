@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use crate::clients::{ClientError, EventClient, Extras, Frame, Item};
 use crate::gateway_seed::http::{Client, Request};
+use crate::steps::s7::{Bounds, SERVICE_COMPOSE};
 use crate::tokens::Principal;
 use crate::world::OrgWorld;
 
@@ -19,6 +20,8 @@ pub(crate) const DELIVERY: Duration = Duration::from_secs(15);
 pub(crate) const QUIET: Duration = Duration::from_millis(1500);
 /// The pause between two polls of a condition.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
+/// How many buffered items a wait that is out of time reads before it gives up.
+const MAX_BUFFERED_READS: u32 = 1024;
 /// The component that a missing frame is blamed on.
 const SERVICE: &str = "notification-service";
 
@@ -172,6 +175,41 @@ pub(crate) async fn subscribers(world: &OrgWorld) -> Result<u64, String> {
         .ok_or_else(|| "notification-service: the status has no `subscribers` number".to_owned())
 }
 
+/// The value that `read` gives twice in a row, `interval` apart: the reads go on until two of them are equal, within
+/// `deadline`. A count that is still falling (streams of an earlier scenario that the service has not noticed leaving
+/// yet) is not settled, and one that is still rising is not either.
+pub(crate) async fn settle_count(
+    deadline: Duration,
+    interval: Duration,
+    mut read: impl AsyncFnMut() -> Result<u64, String>,
+) -> Result<u64, String> {
+    let started = Instant::now();
+    let mut previous = read().await?;
+    loop {
+        if started.elapsed().saturating_add(interval) > deadline {
+            return Err(format!(
+                "the number of streams did not settle within {} ms (last read {previous})",
+                deadline.as_millis()
+            ));
+        }
+        tokio::time::sleep(interval).await;
+        let current = read().await?;
+        if current == previous {
+            return Ok(current);
+        }
+        previous = current;
+    }
+}
+
+/// The number of streams that the service holds, once it has settled: two reads of `subscribers` that are two
+/// keep-alives apart (`STREAM_KEEP_ALIVE` of the compose file of the service) are equal, so that no stream of the
+/// scenario before is still being noticed as gone.
+pub(crate) async fn settled_subscribers(world: &OrgWorld) -> Result<u64, String> {
+    let bounds = Bounds::of(SERVICE_COMPOSE)?;
+    let interval = bounds.keep_alive.saturating_mul(2);
+    settle_count(DELIVERY, interval, async || subscribers(world).await).await
+}
+
 /// What a step needs of an open stream: the next thing on it. A real client implements it, and the unit tests give
 /// scripted streams in its place.
 pub(crate) trait Watched {
@@ -212,10 +250,16 @@ pub(crate) async fn await_end(
     deadline: Duration,
 ) -> Result<Ending, ClientError> {
     let started = Instant::now();
+    let mut reads_at_deadline = 0_u32;
     loop {
         let left = deadline.saturating_sub(started.elapsed());
         if left.is_zero() {
-            return Err(still_open(deadline));
+            // What is buffered already is read, with no time to wait: an end that came before the deadline is an
+            // end, even when the caller's budget ran out before the wait began. The reads are bounded.
+            if reads_at_deadline >= MAX_BUFFERED_READS {
+                return Err(still_open(deadline));
+            }
+            reads_at_deadline = reads_at_deadline.saturating_add(1);
         }
         match stream.watch(left).await {
             Ok(Item::Ended { close_code, clean }) => {
@@ -243,5 +287,27 @@ fn still_open(deadline: Duration) -> ClientError {
             "the stream was still open {} ms after it was due to end",
             deadline.as_millis()
         ),
+    }
+}
+
+/// Checks that `stream` has not ended: what is buffered is read (events and keep-alives are passed over, with no time
+/// to wait), and an end among it is the error text. A step calls it before the action that is meant to end the stream,
+/// so that an end that has another cause is not taken for the effect.
+pub(crate) async fn still_open_now(stream: &mut impl Watched) -> Result<(), String> {
+    loop {
+        match stream.watch(Duration::ZERO).await {
+            Ok(Item::KeepAlive | Item::Frame(_)) => {}
+            Ok(Item::Ended { close_code, clean }) => {
+                return Err(format!(
+                    "the stream ended (close code {close_code:?}, clean {clean}) before anything was done to end it"
+                ));
+            }
+            Err(error)
+                if error.component == SERVICE && error.what.starts_with("no frame within") =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error.to_string()),
+        }
     }
 }

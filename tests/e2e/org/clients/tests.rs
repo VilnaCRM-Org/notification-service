@@ -783,53 +783,42 @@ async fn a_block_that_is_not_an_event_stream_block_is_the_component_client() {
 }
 
 #[tokio::test]
-async fn a_reconnect_after_the_last_id_sends_last_event_id_and_one_after_a_cursor_sends_the_cursor()
-{
-    let first = format!("{}{}", stream_head(), chunk(&sse_frame("7", EVENT)));
-    let again = format!("{}{}", stream_head(), chunk(&sse_frame("8", EVENT)));
+async fn a_resume_after_the_last_id_sends_last_event_id_and_one_after_a_cursor_sends_the_cursor() {
+    let head = format!("{}{}", stream_head(), chunk(&sse_frame("8", EVENT)));
     let fake = Fake::start(vec![
-        (first.into_bytes(), Then::Hold),
-        (again.clone().into_bytes(), Then::Hold),
-        (again.into_bytes(), Then::Hold),
+        (head.clone().into_bytes(), Then::Hold),
+        (head.into_bytes(), Then::Hold),
     ])
     .await;
-    let gateway = Gateway::new(fake.address);
-    let mut client = open(&fake, Transport::Sse, &Resume::None)
+    let mut client = open(&fake, Transport::Sse, &Resume::LastEventId("7".to_owned()))
         .await
         .expect("open");
     assert_eq!(client.last_id(), None);
-    let error = within(client.reconnect_after_last_id(&gateway, &token()))
-        .await
-        .expect_err("no id yet");
-    assert_eq!(error.component, "client");
-    within(client.next_frame(FRAME_DEADLINE))
-        .await
-        .expect("a frame");
-    within(client.reconnect_after_last_id(&gateway, &token()))
-        .await
-        .expect("a reconnect");
     assert!(
-        fake.request(1).contains("Last-Event-ID: 7\r\n"),
+        fake.request(0).contains("Last-Event-ID: 7\r\n"),
         "{}",
-        fake.request(1)
+        fake.request(0)
     );
-    assert!(!fake.request(1).contains("notificationCursor"));
+    assert!(!fake.request(0).contains("notificationCursor"));
     let frame = within(client.next_frame(FRAME_DEADLINE))
         .await
         .expect("a frame");
     assert_eq!(frame.id.as_deref(), Some("8"));
-    within(client.reconnect_after_cursor(&gateway, &token(), "n1.00000000000000ff.1"))
-        .await
-        .expect("a reconnect");
-    let request = fake.request(2);
+    assert_eq!(client.last_id(), Some("8"));
+    open(
+        &fake,
+        Transport::Sse,
+        &Resume::Cursor("n1.00000000000000ff.1".to_owned()),
+    )
+    .await
+    .expect("open with a cursor");
+    let request = fake.request(1);
     assert!(
         request.contains("&notificationCursor=n1.00000000000000ff.1 HTTP/1.1"),
         "{request}"
     );
     assert!(!request.contains("Last-Event-ID"));
 }
-
-// ---- GraphQL over SSE ------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_graphql_client_posts_a_subscription_and_reads_next_blocks_and_the_completion() {
@@ -880,27 +869,21 @@ async fn a_graphql_client_posts_a_subscription_and_reads_next_blocks_and_the_com
 }
 
 #[tokio::test]
-async fn a_graphql_reconnect_sends_the_last_id_in_the_header() {
+async fn a_graphql_resume_sends_the_last_id_in_the_header() {
     let next = "event: next\nid: 4\ndata: {\"data\":{\"events\":{\"id\":\"4\",\"type\":\"a\",\"data\":{}}}}\n\n";
     let reply = format!("{}{}", stream_head(), chunk(next));
-    let fake = Fake::start(vec![
-        (reply.clone().into_bytes(), Then::Hold),
-        (reply.into_bytes(), Then::Hold),
-    ])
-    .await;
-    let mut client = open(&fake, Transport::GraphQl, &Resume::None)
-        .await
-        .expect("open");
-    within(client.next_frame(FRAME_DEADLINE))
-        .await
-        .expect("a frame");
-    within(client.reconnect_after_last_id(&Gateway::new(fake.address), &token()))
-        .await
-        .expect("a reconnect");
+    let fake = Fake::start(vec![(reply.into_bytes(), Then::Hold)]).await;
+    open(
+        &fake,
+        Transport::GraphQl,
+        &Resume::LastEventId("4".to_owned()),
+    )
+    .await
+    .expect("open");
     assert!(
-        fake.request(1).contains("Last-Event-ID: 4\r\n"),
+        fake.request(0).contains("Last-Event-ID: 4\r\n"),
         "{}",
-        fake.request(1)
+        fake.request(0)
     );
 }
 

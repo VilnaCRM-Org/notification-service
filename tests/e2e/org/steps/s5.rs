@@ -60,6 +60,24 @@ fn three(world: &OrgWorld) -> [String; 3] {
     ["e1", "e2", "e3"].map(|key| noted(world, key))
 }
 
+/// Checks that the frames before the `live` signal of `transport` are exactly the `wanted` notifications, in order: a
+/// replay that is empty, short or in another order, with the rest arriving as live frames, is a fault of the store.
+pub(crate) fn check_replay(
+    transport: &str,
+    replayed: &[String],
+    wanted: &[String],
+) -> Result<(), String> {
+    if replayed == wanted {
+        Ok(())
+    } else {
+        Err(format!(
+            "notification-service: {transport} replayed {} of the {} stored notifications before the live signal ({replayed:?}, not {wanted:?})",
+            replayed.iter().filter(|id| wanted.contains(id)).count(),
+            wanted.len()
+        ))
+    }
+}
+
 pub(crate) fn ids_of(frames: &[Frame]) -> Vec<String> {
     frames
         .iter()
@@ -241,23 +259,11 @@ async fn each_transport_replays_the_three(world: &mut OrgWorld) {
             (Some("live"), Some(false)),
             "notification-service: the signal after the replay on {name}"
         );
-        // A notification that arrives while the replay runs is written once, after the signal, as a live frame
-        // (it is above the position that the replay waited for): the three come once each, in order, either way.
-        let mut seen = frames;
-        while seen.len() < wanted.len() {
-            let frame = client
-                .next_frame(DELIVERY)
-                .await
-                .unwrap_or_else(|error| panic!("{error}"));
-            seen.push(frame);
-        }
-        assert_eq!(
-            ids_of(&seen),
-            wanted,
-            "notification-service: the notifications that {name} writes after the cursor"
-        );
+        // The Background waited until the store lists the three, and the stream waits for the progress mark of the
+        // history consumer before it replays, so the replay holds all three before the signal (story 4.5).
+        check_replay(name, &ids_of(&frames), &wanted).unwrap_or_else(|error| panic!("{error}"));
         assert!(
-            seen.iter().all(|frame| frame
+            frames.iter().all(|frame| frame
                 .cursor()
                 .is_some_and(|cursor| cursor.starts_with("n1."))),
             "notification-service: every notification on {name} carries its cursor"
@@ -301,8 +307,8 @@ fn view(world: &OrgWorld, principal: Principal) -> String {
     )
 }
 
-#[when("user A reads the notifications after the stored cursor through the gateway")]
-async fn a_reads_after_the_cursor(world: &mut OrgWorld) {
+/// The REST page of the notifications of user A after the stored cursor, once it lists the three events.
+async fn page_with_the_three(world: &OrgWorld) -> Result<Value, String> {
     let target = format!(
         "/api/notifications?{}&after={}&limit=100",
         view(world, Principal::UserA),
@@ -310,14 +316,12 @@ async fn a_reads_after_the_cursor(world: &mut OrgWorld) {
     );
     let wanted = three(world).len();
     // The history consumer stores the three events a moment after the broker acknowledged them: poll to one deadline.
-    let (world_ref, target_ref) = (&*world, &target);
-    let page = poll_until(
+    let target_ref = &target;
+    poll_until(
         DELIVERY,
         "the three notifications on the REST page",
         async || {
-            let (status, json, _text) = get_json(world_ref, Principal::UserA, target_ref)
-                .await
-                .ok()?;
+            let (status, json, _text) = get_json(world, Principal::UserA, target_ref).await.ok()?;
             (status == 200
                 && json["items"]
                     .as_array()
@@ -326,7 +330,25 @@ async fn a_reads_after_the_cursor(world: &mut OrgWorld) {
         },
     )
     .await
-    .unwrap_or_else(|error| panic!("notification-service: {error}"));
+}
+
+#[then("the history store lists the three events after the stored cursor")]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "cucumber fixes the step signature"
+)]
+async fn the_store_lists_the_three(world: &mut OrgWorld) {
+    // A reconnect replays what the store holds: it is read first, so that a replay that is empty can only be a fault.
+    page_with_the_three(world)
+        .await
+        .unwrap_or_else(|error| panic!("notification-service: {error}"));
+}
+
+#[when("user A reads the notifications after the stored cursor through the gateway")]
+async fn a_reads_after_the_cursor(world: &mut OrgWorld) {
+    let page = page_with_the_three(world)
+        .await
+        .unwrap_or_else(|error| panic!("notification-service: {error}"));
     world.note("page", page.to_string());
 }
 

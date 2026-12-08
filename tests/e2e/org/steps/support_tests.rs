@@ -130,3 +130,72 @@ async fn silence_passes_and_an_event_or_an_end_does_not() {
     .await;
     assert_eq!(value, Ok(3));
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_end_that_is_buffered_is_read_even_when_the_budget_is_spent() {
+    let mut stream = script(vec![(0, Item::KeepAlive), (0, ENDED)]);
+    let ending = await_end(&mut stream, Duration::ZERO)
+        .await
+        .expect("the buffered end is read");
+    assert_eq!(ending.after, Duration::ZERO);
+    let mut quiet = script(Vec::new());
+    let error = await_end(&mut quiet, Duration::ZERO)
+        .await
+        .expect_err("nothing is buffered");
+    assert!(error.what.contains("still open 0 ms"), "{}", error.what);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_is_open_now_when_nothing_but_events_is_buffered() {
+    let mut stream = script(vec![(0, Item::KeepAlive), (500, ENDED)]);
+    assert_eq!(still_open_now(&mut stream).await, Ok(()));
+    assert_eq!(
+        stream.0.len(),
+        1,
+        "the keep-alive was read, the late end was not"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_that_is_buffered_before_the_action_is_named() {
+    let mut stream = script(vec![(0, Item::KeepAlive), (0, ENDED)]);
+    let error = still_open_now(&mut stream).await.expect_err("ended");
+    assert!(
+        error.contains("close code Some(1008)") && error.contains("before anything was done"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_count_is_settled_when_two_reads_agree_and_not_while_it_falls() {
+    let mut reads = VecDeque::from([9_u64, 7, 4, 4]);
+    let settled = settle_count(
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+        async || Ok(reads.pop_front().expect("a read")),
+    )
+    .await;
+    assert_eq!(settled, Ok(4));
+    assert!(reads.is_empty(), "the reads stop at the first equal pair");
+    let mut next = 100_u64;
+    let error = settle_count(Duration::from_secs(4), Duration::from_secs(1), async || {
+        next -= 1;
+        Ok(next)
+    })
+    .await
+    .expect_err("never settles");
+    assert!(error.contains("did not settle within 4000 ms"), "{error}");
+    let error = settle_count(Duration::from_secs(4), Duration::from_secs(1), async || {
+        Err("down".to_owned())
+    })
+    .await
+    .expect_err("a failed read");
+    assert_eq!(error, "down");
+}
+
+#[test]
+fn the_settling_interval_is_two_keep_alives_of_the_compose_file() {
+    use crate::steps::s7::{Bounds, SERVICE_COMPOSE};
+    let bounds = Bounds::of(SERVICE_COMPOSE).expect("the bounds");
+    assert!(bounds.keep_alive.saturating_mul(2) < DELIVERY);
+}

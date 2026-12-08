@@ -14,9 +14,11 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::recorder::bind::{BindError, Cidr, inspect};
+use crate::recorder::relay::REDACTION;
 use crate::recorder::{
-    Allow, BindError, Cidr, Kind, REDACTION, Recorder, bind_after_failed_probe, default_bind,
-    gateway_of, inspect, inspect_async, subnets_of,
+    Allow, Kind, Recorder, bind_after_failed_probe, default_bind, gateway_of, inspect_async,
+    subnets_of,
 };
 
 const LIMIT: Duration = Duration::from_secs(10);

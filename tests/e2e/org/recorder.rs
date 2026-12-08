@@ -13,8 +13,8 @@
 //! connection is not recorded (the gateway opens a connection per upgrade); and the upstream must be registered as
 //! HTTP/1.1, because an h2c preface would be recorded as the request `PRI *` (the seed registers `http1`).
 
-mod bind;
-mod relay;
+pub(crate) mod bind;
+pub(crate) mod relay;
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -28,10 +28,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 pub(crate) use bind::{
-    Allow, BindError, Cidr, bind_after_failed_probe, default_bind, gateway_of, inspect,
-    inspect_async, subnets_of,
+    Allow, bind_after_failed_probe, default_bind, gateway_of, inspect_async, subnets_of,
 };
-pub(crate) use relay::REDACTION;
 
 /// How long the accept loop waits after a failed accept before it tries again.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);

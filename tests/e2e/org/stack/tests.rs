@@ -19,6 +19,9 @@ async fn within<F: Future>(future: F) -> F::Output {
 const FAKE: &str = r#"#!/usr/bin/env bash
 dir="$(dirname "$0")"
 echo "$PWD | $FAKE_MARK | $*" >> "$dir/calls"
+if [ -f "$dir/hang" ] && [[ "$*" == *"$(cat "$dir/hang")"* ]]; then
+  exec sleep 60
+fi
 if [ -f "$dir/fail" ] && [[ "$*" == *"$(cat "$dir/fail")"* ]]; then
   echo "boom: $(cat "$dir/fail")" >&2
   exit 7
@@ -77,7 +80,6 @@ fn line(service: &str, state: &str, health: &str, exit: i64) -> String {
     format!(r#"{{"Service":"{service}","State":"{state}","Health":"{health}","ExitCode":{exit}}}"#)
 }
 
-const QUICK: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(40);
 
 #[test]
@@ -145,7 +147,7 @@ fn state(state: &str, health: &str, exit_code: i64) -> ServiceState {
 }
 
 #[test]
-fn readiness_and_failure_follow_the_state() {
+fn readiness_follows_the_state() {
     assert!(state("running", "healthy", 0).is_ready());
     assert!(state("running", "", 0).is_ready());
     assert!(!state("running", "starting", 0).is_ready());
@@ -154,110 +156,6 @@ fn readiness_and_failure_follow_the_state() {
     assert!(!state("exited", "", 1).is_ready());
     assert!(!state("paused", "", 0).is_ready());
     assert!(!state("restarting", "", 0).is_ready());
-    assert!(state("exited", "", 1).is_failed());
-    assert!(!state("exited", "", 0).is_failed());
-    assert!(state("dead", "", 0).is_failed());
-    assert!(!state("running", "unhealthy", 0).is_failed());
-}
-
-#[tokio::test]
-async fn wait_healthy_returns_when_every_service_is_ready() {
-    let fixture = Fixture::new();
-    fixture.ps(&format!(
-        "{}\n{}\n",
-        line("kafka-tls", "running", "healthy", 0),
-        line("kafka-init", "exited", "", 0)
-    ));
-    fixture
-        .stack()
-        .wait_healthy(QUICK, TICK)
-        .await
-        .expect("ready");
-}
-
-#[tokio::test]
-async fn wait_healthy_fails_at_the_deadline_with_the_component_and_the_last_status() {
-    for (service, component) in [
-        ("kafka-tls", "kafka"),
-        ("notification-service", "notification-service"),
-        ("iam-gateway", "gateway"),
-        ("iam-control", "iam"),
-        ("valkey-2", "valkey"),
-    ] {
-        let fixture = Fixture::new();
-        fixture.ps(&format!(
-            "{}\n{}\n",
-            line("loki", "running", "healthy", 0),
-            line(service, "running", "unhealthy", 0)
-        ));
-        let started = tokio::time::Instant::now();
-        let error = fixture
-            .stack()
-            .wait_healthy(QUICK, TICK)
-            .await
-            .expect_err("unhealthy");
-        assert!(
-            started.elapsed() >= QUICK,
-            "{service} waited for the deadline"
-        );
-        assert_eq!(error.component, component);
-        assert!(
-            error
-                .detail
-                .contains(&format!("{service} is running (unhealthy)")),
-            "{error}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn wait_healthy_fails_at_once_for_a_job_that_failed() {
-    let fixture = Fixture::new();
-    fixture.ps(&format!("{}\n", line("kafka-init", "exited", "", 2)));
-    let started = tokio::time::Instant::now();
-    let error = fixture
-        .stack()
-        .wait_healthy(Duration::from_secs(30), TICK)
-        .await
-        .expect_err("failed");
-    assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(error.component, "kafka");
-    assert!(error.to_string().contains("kafka-init is exited"));
-}
-
-#[tokio::test]
-async fn wait_healthy_sees_a_service_that_becomes_ready_before_the_deadline() {
-    let fixture = Fixture::new();
-    fixture.ps(&format!(
-        "{}\n",
-        line("iam-control", "running", "starting", 0)
-    ));
-    let dir = fixture.dir.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        fs::write(
-            dir.join("ps.json"),
-            format!("{}\n", line("iam-control", "running", "healthy", 0)),
-        )
-        .expect("ps");
-    });
-    fixture
-        .stack()
-        .wait_healthy(Duration::from_secs(5), TICK)
-        .await
-        .expect("ready in time");
-}
-
-#[tokio::test]
-async fn a_project_without_a_container_is_not_healthy() {
-    let fixture = Fixture::new();
-    let error = fixture
-        .stack()
-        .wait_healthy(Duration::from_millis(100), TICK)
-        .await
-        .expect_err("empty");
-    assert_eq!(error.component, "harness");
-    assert!(error.detail.contains("no container"));
 }
 
 #[tokio::test]
@@ -337,15 +235,6 @@ async fn a_docker_that_cannot_start_is_a_failure_without_a_status() {
     );
 }
 
-#[tokio::test]
-async fn output_that_is_not_json_is_a_failure_of_the_harness() {
-    let fixture = Fixture::new();
-    fixture.ps("garbage");
-    let error = within(fixture.stack().ps()).await.expect_err("fails");
-    assert_eq!(error.component, "harness");
-    assert!(error.detail.contains("not JSON"));
-}
-
 #[test]
 fn the_blocking_recovery_unpauses_and_returns_when_the_service_is_ready() {
     let fixture = Fixture::new();
@@ -412,4 +301,50 @@ fn the_blocking_recovery_names_a_ps_that_fails_and_a_docker_that_cannot_start() 
         .recover_blocking("kafka-tls", 1, TICK)
         .expect_err("cannot start");
     assert!(error.detail.contains("could not start"), "{error}");
+}
+
+#[test]
+fn a_hung_docker_is_killed_at_the_limit_and_the_guard_goes_on_to_name_it() {
+    let fixture = Fixture::new();
+    fs::write(fixture.dir.join("hang"), " ps ").expect("hang");
+    let stack = fixture
+        .stack()
+        .with_blocking_limit(Duration::from_millis(300));
+    let started = tokio::time::Instant::now();
+    let error = stack
+        .recover_blocking("kafka-tls", 1, TICK)
+        .expect_err("a ps that never ends");
+    assert!(error.detail.contains("no end within 300ms"), "{error}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the hung command was killed, not waited for"
+    );
+    let calls = fixture.calls();
+    assert!(
+        calls.contains("unpause kafka-tls"),
+        "the unpause ran first: {calls}"
+    );
+}
+
+#[test]
+fn the_output_of_a_command_that_ends_in_time_is_kept_whole() {
+    let mut command = std::process::Command::new("bash");
+    command.args(["-c", "head -c 300000 /dev/zero | tr '\\0' x; echo oops >&2"]);
+    let output = crate::stack::output_within(&mut command, Duration::from_secs(20))
+        .expect("started")
+        .expect("ended in time");
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout.len(),
+        300_000,
+        "a full pipe does not stop the command"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "oops\n");
+    let mut slow = std::process::Command::new("sleep");
+    slow.arg("30");
+    assert!(
+        crate::stack::output_within(&mut slow, Duration::from_millis(100))
+            .expect("started")
+            .is_none()
+    );
 }

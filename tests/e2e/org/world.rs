@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::clients::{ClientError, Connect, EventClient, Gateway, Resume, Subscription, Transport};
@@ -103,11 +102,17 @@ impl Endpoints {
 
 /// The subjects of the principals.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the fields are the users of the lines `ORG_E2E_USER_<X>_ID` of `principals.env`"
+)]
 pub(crate) struct Principals {
     /// The user id of user A.
     pub(crate) user_a: String,
     /// The user id of user B.
     pub(crate) user_b: String,
+    /// The user id of user C, the user whose session scenario 6 revokes.
+    pub(crate) user_c: String,
 }
 
 impl Principals {
@@ -119,7 +124,7 @@ impl Principals {
         Self::parse(&text)
     }
 
-    /// The ids of the lines `ORG_E2E_USER_A_ID=` and `ORG_E2E_USER_B_ID=` of `text`.
+    /// The ids of the lines `ORG_E2E_USER_A_ID=`, `ORG_E2E_USER_B_ID=` and `ORG_E2E_USER_C_ID=` of `text`.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let value = |name: &str| {
             text.lines()
@@ -135,6 +140,7 @@ impl Principals {
         Ok(Self {
             user_a: value("ORG_E2E_USER_A_ID")?,
             user_b: value("ORG_E2E_USER_B_ID")?,
+            user_c: value("ORG_E2E_USER_C_ID")?,
         })
     }
 }
@@ -193,8 +199,6 @@ pub(crate) fn install(suite: Arc<Suite>) -> bool {
     SUITE.set(suite).is_ok()
 }
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
 /// How a client opens beyond its transport, principal and subscription.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Opening<'a> {
@@ -220,9 +224,7 @@ pub(crate) struct OrgWorld {
     notes: BTreeMap<String, String>,
     reply: Option<Reply>,
     started: Instant,
-    ids: Vec<String>,
     producer_label: Option<&'static str>,
-    written: Vec<String>,
     outage: Option<Outage>,
     report_notes: Vec<String>,
     marks: BTreeMap<String, Instant>,
@@ -249,9 +251,7 @@ impl OrgWorld {
             notes: BTreeMap::new(),
             reply: None,
             started: Instant::now(),
-            ids: Vec::new(),
             producer_label: None,
-            written: Vec::new(),
             outage: None,
             report_notes: Vec::new(),
             marks: BTreeMap::new(),
@@ -263,19 +263,9 @@ impl OrgWorld {
         self.suite.outage_window.as_deref()
     }
 
-    /// The run directory.
-    pub(crate) fn run_dir(&self) -> &Path {
-        &self.suite.run_dir
-    }
-
     /// The endpoints.
     pub(crate) fn endpoints(&self) -> &Endpoints {
         &self.suite.endpoints
-    }
-
-    /// The principals of the run.
-    pub(crate) fn principals(&self) -> &Principals {
-        &self.suite.principals
     }
 
     /// The compose project of the run.
@@ -298,6 +288,7 @@ impl OrgWorld {
         match principal {
             Principal::UserA => self.suite.principals.user_a.clone(),
             Principal::UserB => self.suite.principals.user_b.clone(),
+            Principal::UserC => self.suite.principals.user_c.clone(),
             Principal::Administrator => ADMINISTRATOR.to_owned(),
             Principal::Operator => OPERATOR.to_owned(),
             Principal::Nobody => NOBODY.to_owned(),
@@ -327,19 +318,6 @@ impl OrgWorld {
         self.tokens
             .as_ref()
             .expect("the before hook mints the tokens")
-    }
-
-    /// An id that no other scenario of the run has: `<prefix>-<run>-<number>`.
-    pub(crate) fn new_id(&mut self, prefix: &str) -> String {
-        let number = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{prefix}-{}-{number}", std::process::id());
-        self.ids.push(id.clone());
-        id
-    }
-
-    /// The ids that the scenario made.
-    pub(crate) fn ids(&self) -> &[String] {
-        &self.ids
     }
 
     /// Opens a client of `transport` for `principal` and keeps it; the number is its place for [`Self::client`].
@@ -376,6 +354,32 @@ impl OrgWorld {
         if let Some(name) = opening.name {
             self.names.insert(name.to_owned(), index);
         }
+        Ok(index)
+    }
+
+    /// Opens an SSE client of `principal` on the service itself, not through the gateway, with `headers` as the only
+    /// identity that the service gets (scenario 6 holds a stream that the gateway cannot end).
+    pub(crate) async fn open_client_on_service(
+        &mut self,
+        principal: Principal,
+        subscription: &Subscription,
+        headers: &[(&str, &str)],
+        name: &str,
+    ) -> Result<usize, ClientError> {
+        let token = self.tokens().get(principal).clone();
+        let none = Resume::None;
+        let connect = Connect {
+            token: &token,
+            subscription,
+            resume: &none,
+            origin: None,
+            headers,
+        };
+        let direct = Gateway::new(self.suite.endpoints.service);
+        let client = EventClient::open_from(&direct, Transport::Sse, &connect).await?;
+        self.clients.push(Some(client));
+        let index = self.clients.len().saturating_sub(1);
+        self.names.insert(name.to_owned(), index);
         Ok(index)
     }
 
@@ -455,11 +459,6 @@ impl OrgWorld {
         self.started
     }
 
-    /// The producer label of the scenario (`stand-in`) when it wrote an event, for the report.
-    pub(crate) const fn producer_label(&self) -> Option<&'static str> {
-        self.producer_label
-    }
-
     /// Records the numbers of the outage of scenario 7 for the report.
     pub(crate) fn record_outage(&mut self, outage: Outage) {
         self.outage = Some(outage);
@@ -489,14 +488,7 @@ impl OrgWorld {
             .stand_in
             .get_or_try_init(|| suite.connect_stand_in())
             .await?;
-        let written = stand_in.produce(draft).await?;
-        self.written.push(written.id.clone());
-        Ok(written)
-    }
-
-    /// The ids of the events that the stand-in wrote in the scenario, in order.
-    pub(crate) fn written_ids(&self) -> &[String] {
-        &self.written
+        stand_in.produce(draft).await
     }
 
     /// Closes every client; the `after` hook of the runner calls it.

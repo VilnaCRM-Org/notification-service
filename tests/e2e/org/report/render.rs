@@ -27,6 +27,22 @@ fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace('\n', " ")
 }
 
+/// `text` as the text of one list item: lines joined by a space, and the characters that Markdown reads escaped.
+fn line_of(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(flat.len());
+    for character in flat.chars() {
+        if matches!(
+            character,
+            '\\' | '`' | '|' | '*' | '_' | '[' | ']' | '<' | '>' | '#'
+        ) {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out
+}
+
 fn seconds(millis: u64) -> String {
     format!("{}.{:03} s", millis / 1000, millis % 1000)
 }
@@ -144,7 +160,8 @@ fn observations(report: &Report, doc: &mut Doc) {
     }
     for scenario in observed {
         for note in &scenario.notes {
-            doc.line(format!("- {}: {note}", scenario.id));
+            // One line of Markdown: a newline would end the item and a bare `|` or backtick would change its shape.
+            doc.line(format!("- {}: {}", scenario.id, line_of(note)));
         }
     }
 }
@@ -186,9 +203,15 @@ fn notes(report: &Report, doc: &mut Doc) {
         doc.line("\n## Pending\n");
     }
     for item in &report.pending {
+        // An entry that is not filed has no address to link to: its title is plain text and the repository follows.
+        let what = if item.link.ends_with(crate::report::NOT_FILED) {
+            format!("{} ({})", item.title, item.link)
+        } else {
+            format!("[{}]({})", item.title, item.link)
+        };
         doc.line(format!(
-            "- {} waits on {} ([{}]({})); flip: {}",
-            item.id, item.dependency, item.title, item.link, item.flip
+            "- {} waits on {} ({what}); flip: {}",
+            item.id, item.dependency, item.flip
         ));
     }
     if !report.warnings.is_empty() || !report.lag.is_empty() {

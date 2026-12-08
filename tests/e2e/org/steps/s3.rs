@@ -130,7 +130,7 @@ fn subscription_of(world: &OrgWorld, principal: Principal) -> Subscription {
 }
 
 /// The identity that the token of `principal` stands for.
-fn identity_of(world: &OrgWorld, principal: Principal) -> Identity {
+pub(crate) fn identity_of(world: &OrgWorld, principal: Principal) -> Identity {
     let token = world.tokens().get(principal).as_str().to_owned();
     Identity {
         subject: world.subject(principal),
@@ -252,6 +252,16 @@ async fn a_request_without_a_token(world: &mut OrgWorld) {
     world.keep_reply(reply);
 }
 
+/// The paths of the records that the recorder holds from `since` on, whatever they are: a request that the gateway
+/// forwarded under another path (a prefix, a trailing slash) would be among them.
+pub(crate) fn paths_since(records: &[Record], since: Instant) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record.at >= since)
+        .map(|record| format!("{} {}", record.method, record.path))
+        .collect()
+}
+
 #[then("the gateway answers 401 and the recorder holds no record of it")]
 #[expect(
     clippy::needless_pass_by_ref_mut,
@@ -264,12 +274,46 @@ fn the_gateway_refuses_before_the_upstream(world: &mut OrgWorld) {
         "gateway: a request without a token to a protected route: {}",
         world.reply().body
     );
-    let records = world
-        .recorder()
-        .query(PROTECTED, world.started(), Instant::now());
+    // Every record since the scenario began, not only those of the exact path: a forwarded request under another
+    // path would otherwise pass this check without a trace.
+    let reached = paths_since(&world.recorder().all(), world.started());
     assert!(
-        records.is_empty(),
-        "gateway: the refused request reached the service ({} records on {PROTECTED}): the refusal must happen before the upstream",
-        records.len()
+        reached.is_empty(),
+        "gateway: the refused request reached the service ({reached:?}): the refusal must happen before the upstream"
+    );
+}
+
+#[then(
+    "a request with the token of user A to the same route reaches the service on the path that was watched"
+)]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "cucumber fixes the step signature"
+)]
+async fn the_same_request_with_a_token_is_recorded(world: &mut OrgWorld) {
+    // The positive control: the watch of the step before sees what it is meant to see.
+    let target = format!("{PROTECTED}?userId={}", world.subject(Principal::UserA));
+    let token = world.tokens().get(Principal::UserA).clone();
+    let reply = world
+        .gateway()
+        .get(
+            &target,
+            Extras {
+                token: Some(&token),
+                ..Extras::default()
+            },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        reply.status, 200,
+        "notification-service: the notifications of user A with her token: {}",
+        reply.body
+    );
+    let seen = paths_since(&world.recorder().all(), world.started());
+    assert_eq!(
+        seen,
+        [format!("GET {PROTECTED}")],
+        "recorder: the request with a token is recorded on the path that the refused one would have taken"
     );
 }

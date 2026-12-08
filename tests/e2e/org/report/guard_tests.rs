@@ -85,7 +85,7 @@ async fn a_merged_pull_request_warns_that_the_dependency_is_resolved() {
     assert_eq!(
         fake.asked(),
         [
-            "repos/VilnaCRM-Org/notification-service/pulls/57 if .merged then \"merged\" else .state end"
+            "repos/VilnaCRM-Org/notification-service/pulls/57 if .merged then \"merged\" elif .state == \"closed\" then \"not_planned\" else .state end"
         ]
     );
 }
@@ -342,4 +342,31 @@ fn the_lock_gives_the_pins_the_sources_and_the_override_of_the_weekly_leg() {
     .expect("same");
     assert!(!same.heads, "the lock's own commit is not drift");
     assert!(lock::read("[[", &none).is_err());
+}
+
+#[tokio::test]
+async fn an_issue_closed_as_not_planned_is_not_resolved_and_the_question_asks_for_the_reason() {
+    let fake = Fake::new(&[("issues/396", Ok("not_planned"))]);
+    let guard = run(&fake, &register(), &waiting(&["XR-4"]), &[]).await;
+    assert_eq!(guard.states["XR-4"], State::NotPlanned);
+    assert_eq!(guard.resolved("XR-4"), Some(false));
+    assert_eq!(guard.warnings.len(), 1);
+    assert!(
+        guard.warnings[0].contains("closed as not planned")
+            && !guard.warnings[0].contains("dependency resolved"),
+        "{:?}",
+        guard.warnings
+    );
+    assert!(
+        fake.asked()[0].contains("state_reason"),
+        "{:?}",
+        fake.asked()
+    );
+}
+
+#[tokio::test]
+async fn a_pull_request_closed_without_a_merge_is_not_resolved() {
+    let fake = Fake::new(&[("pulls/57", Ok("not_planned"))]);
+    let guard = run(&fake, &register(), &waiting(&["PR-57"]), &[]).await;
+    assert_eq!(guard.resolved("PR-57"), Some(false));
 }

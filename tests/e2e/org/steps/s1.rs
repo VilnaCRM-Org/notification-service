@@ -9,7 +9,9 @@ use cucumber::{given, then, when};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
-use super::support::{DELIVERY, QUIET, expect_silence, poll_until, subscribers};
+use super::support::{
+    DELIVERY, QUIET, expect_silence, poll_until, settled_subscribers, subscribers,
+};
 use crate::clients::{ClientError, Frame, Subscription, Transport};
 use crate::producer::Draft;
 use crate::tokens::Principal;
@@ -127,14 +129,25 @@ pub(crate) fn attribute(outcomes: &[Outcome]) -> Result<(), String> {
     expr = "user A and user B each have an SSE, a WebSocket and a GraphQL stream through the gateway for {string}"
 )]
 async fn six_clients_are_open(world: &mut OrgWorld, event_type: String) {
-    let baseline = subscribers(world)
+    open_six(world, USERS, &event_type).await;
+}
+
+/// Opens an SSE, a WebSocket and a GraphQL stream of each of the two `users`, named `<user>/<transport>`, and keeps
+/// the number of streams that the service held before, once that number has settled: the streams of the scenario
+/// before this one may still be closing (the service learns that a client left at its next keep-alive write).
+pub(crate) async fn open_six(
+    world: &mut OrgWorld,
+    users: [(Principal, &str); 2],
+    event_type: &str,
+) {
+    let baseline = settled_subscribers(world)
         .await
-        .unwrap_or_else(|error| panic!("{error}"));
+        .unwrap_or_else(|error| panic!("notification-service: {error}"));
     world.note("baseline", baseline.to_string());
-    for (principal, user) in USERS {
+    for (principal, user) in users {
         for (transport, name) in TRANSPORTS {
             let subscription = Subscription {
-                types: vec![event_type.clone()],
+                types: vec![event_type.to_owned()],
                 user_id: Some(world.subject(principal)),
                 project_id: None,
             };
@@ -161,6 +174,11 @@ async fn six_clients_are_open(world: &mut OrgWorld, event_type: String) {
     reason = "cucumber fixes the step signature"
 )]
 async fn all_six_are_connected(world: &mut OrgWorld) {
+    await_six_connected(world).await;
+}
+
+/// Waits until the service holds the six streams that [`open_six`] opened.
+pub(crate) async fn await_six_connected(world: &OrgWorld) {
     assert_eq!(
         world.open_clients(),
         labels().len(),
@@ -171,9 +189,8 @@ async fn all_six_are_connected(world: &mut OrgWorld) {
         .noted("baseline")
         .and_then(|text| text.parse().ok())
         .unwrap_or(0);
-    let world_ref = &*world;
     poll_until(DELIVERY, "the streams that the service holds", async || {
-        let held = subscribers(world_ref).await.ok()?;
+        let held = subscribers(world).await.ok()?;
         (held >= baseline.saturating_add(6)).then_some(held)
     })
     .await
