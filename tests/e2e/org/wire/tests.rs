@@ -1,5 +1,5 @@
 //! Tests of the wire clients: the parsers on chunks and on fake servers of a loopback socket. Only the target
-//! `org_harness` includes this file (`tests/e2e/org/harness.rs`), because the `e2e` target has `harness = false`
+//! `org_harness` includes this file (`tests/e2e/org/harness.rs`; it lives under `org/wire/`), because the `e2e` target has `harness = false`
 //! and `make unit-tests` runs only libraries and binaries; the tests need no broker and no Docker daemon.
 //!
 //! Every await sits inside [`within`]; the tests that wait on a timer of the code under test run on paused time and

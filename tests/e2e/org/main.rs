@@ -12,12 +12,6 @@
 )]
 mod clients;
 #[cfg(test)]
-mod compose_iam;
-#[cfg(test)]
-mod compose_kafka;
-#[cfg(test)]
-mod compose_service;
-#[cfg(test)]
 mod contract;
 #[cfg(test)]
 mod gateway_seed;

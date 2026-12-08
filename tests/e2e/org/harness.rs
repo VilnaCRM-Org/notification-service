@@ -1,6 +1,10 @@
 //! The unit tests of the org suite (ADR 0033, D26): libtest tests that need no broker and no Docker daemon.
 //!
-//! The `wire` module of `tests/e2e/wire/` is included by path, with its tests in `wire/tests.rs`.
+//! The `wire` module of `tests/e2e/wire/` is included by path, with its tests in `org/wire/tests.rs`.
+//!
+//! The compose-text tests live in `compose_iam/`, `compose_kafka/`, `compose_service/` and
+//! `compose_real_producers/`; the tests of `scripts/e2e-org.sh` live in `entry_script/tests.rs` (the script is not
+//! a Rust module).
 //!
 //! Run them with `cargo test --locked -p e2e-tests --features org --test org_harness`.
 
@@ -10,20 +14,14 @@ mod clients;
 #[path = "clients/tests.rs"]
 mod clients_tests;
 #[cfg(test)]
-mod compose_iam;
-#[cfg(test)]
 #[path = "compose_iam/tests.rs"]
 mod compose_iam_tests;
-#[cfg(test)]
-mod compose_kafka;
 #[cfg(test)]
 #[path = "compose_kafka/tests.rs"]
 mod compose_kafka_tests;
 #[cfg(test)]
 #[path = "compose_real_producers/tests.rs"]
 mod compose_real_producers_tests;
-#[cfg(test)]
-mod compose_service;
 #[cfg(test)]
 #[path = "compose_service/tests.rs"]
 mod compose_service_tests;
@@ -32,8 +30,6 @@ mod contract;
 #[cfg(test)]
 #[path = "contract/tests.rs"]
 mod contract_tests;
-#[cfg(test)]
-mod entry_script;
 #[cfg(test)]
 #[path = "entry_script/tests.rs"]
 mod entry_script_tests;
@@ -124,7 +120,7 @@ mod tokens_tests;
 #[path = "../wire/mod.rs"]
 mod wire;
 #[cfg(test)]
-#[path = "../wire/tests.rs"]
+#[path = "wire/tests.rs"]
 mod wire_tests;
 #[cfg(test)]
 #[path = "workflow/tests.rs"]

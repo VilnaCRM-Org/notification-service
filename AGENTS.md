@@ -62,6 +62,8 @@ make bats
 
 For a change that touches only documentation, run `make lint-repo docs-check`. A change below `deploy/` also runs `make validate-helm-chart`; it is no gate of `make ci`, because a gate needs an allow rule in a protected file, and it needs Docker and network access.
 
+`make e2e-tests` in the list is the in-process suite. `make e2e-org` is the org-wide suite against the real gateway, IAM, Kafka and Valkey Cluster; it is no gate, needs Docker and takes minutes. A change under `tests/e2e/org/`, `scripts/e2e-org*.sh` or `.github/workflows/org-e2e.yml` also runs `make e2e-org-check` (no Docker daemon needed); see [`docs/org-e2e.md`](docs/org-e2e.md).
+
 ## Close-Out
 
 When you finish, state which targets you ran and their result, which targets you did not run and why, and every deviation from a skill or from these rules.

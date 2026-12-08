@@ -14,7 +14,8 @@ description: Use when writing, running or debugging tests at any level.
 
 - `make unit-tests` runs unit and documentation tests; no backing service is needed.
 - `make integration-tests` runs the integration binaries against the Kafka broker, which it starts through `ensure-deps`.
-- `make e2e-tests` runs the Gherkin scenarios under `features/`.
+- `make e2e-tests` runs the Gherkin scenarios under `features/` in process, with no gateway.
+- `make e2e-org` runs the org-wide suite against the real gateway, IAM, Kafka and Valkey Cluster in Docker; it is not a gate (see `docs/org-e2e.md`), and `make e2e-org-check` runs its harness tests without Docker.
 - `make tests-with-coverage` runs the unit and integration suites once under instrumentation and enforces the coverage floor.
 - `make mutation-tests-diff` mutates the code changed against the base ref.
 - `make bats` runs the Makefile tests under `tests/CLI/bats/`.

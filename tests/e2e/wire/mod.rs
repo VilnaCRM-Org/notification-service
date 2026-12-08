@@ -4,7 +4,7 @@
 //! The in-process suite (`tests/e2e/world.rs`) and the org suite (`tests/e2e/org/`, ADR 0033) read the answers of
 //! the service with these parsers, so a frame means the same in both. The module depends on `tokio`,
 //! `tokio-tungstenite` and `futures-util` and on nothing of the application or of an HTTP stack: a stream is any
-//! stream of byte chunks ([`Chunks`]), whatever carried them. Its tests are included by `org/harness.rs` only (the
+//! stream of byte chunks ([`Chunks`]), whatever carried them. Its tests (`org/wire/tests.rs`) are included by `org/harness.rs` only (the
 //! `e2e` target has `harness = false`), so no runner holds code that only tests use.
 
 use std::fmt;
