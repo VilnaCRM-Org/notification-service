@@ -627,7 +627,10 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
                         .map(|id| (name.to_ascii_lowercase(), id))
                 })
                 .collect(),
-            third_party: pins::third_party_images(org),
+            third_party: pins::third_party_images(
+                org,
+                lookup("ORG_E2E_REAL_PRODUCERS").as_deref() == Some("1"),
+            ),
             images: ["SERVICE", "GATEWAY"]
                 .iter()
                 .filter_map(|name| {

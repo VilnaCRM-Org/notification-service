@@ -733,10 +733,12 @@ fn the_literal_images_are_the_third_party_ones_by_service() {
 #[test]
 fn the_third_party_images_of_the_suite_are_all_pinned_by_digest() {
     let org = Path::new(env!("CARGO_MANIFEST_DIR")).join("org");
-    let images = third_party_images(&org);
+    let images = third_party_images(&org, false);
     assert!(images.len() >= 5, "{images:?}");
+    assert!(!images.contains_key("user-service-database"), "{images:?}");
+    assert!(third_party_images(&org, true).contains_key("user-service-database"));
     for (service, image) in &images {
         assert!(image.contains("@sha256:"), "{service}: {image}");
     }
-    assert!(third_party_images(&org.join("missing")).is_empty());
+    assert!(third_party_images(&org.join("missing"), true).is_empty());
 }

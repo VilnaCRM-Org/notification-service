@@ -460,10 +460,19 @@ pub(crate) fn literal_images(compose_files: &[(String, String)]) -> BTreeMap<Str
     images
 }
 
-/// [`literal_images`] of the compose files below the directory of the org suite; an unreadable directory gives none.
-pub(crate) fn third_party_images(org_dir: &Path) -> BTreeMap<String, String> {
-    read_compose_files(&org_dir.join("compose"))
-        .map_or_else(|_| BTreeMap::new(), |files| literal_images(&files))
+/// [`literal_images`] of the compose files below the directory of the org suite that the run starts: the profile
+/// file `compose.real-producers.yml` only when `with_profile` is set; an unreadable directory gives none.
+pub(crate) fn third_party_images(org_dir: &Path, with_profile: bool) -> BTreeMap<String, String> {
+    read_compose_files(&org_dir.join("compose")).map_or_else(
+        |_error| BTreeMap::new(),
+        |files| {
+            let started: Vec<(String, String)> = files
+                .into_iter()
+                .filter(|(name, _text)| with_profile || name != "compose.real-producers.yml")
+                .collect();
+            literal_images(&started)
+        },
+    )
 }
 
 /// The `image:` value of every service of a compose document.
