@@ -8,9 +8,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 
 /// The compose files of the project, in the order of the command line.
@@ -273,6 +275,75 @@ pub(crate) fn parse_gateway_events(text: &str) -> Result<Vec<GatewayEvent>, Stri
     }
     events.sort_by_key(|event| event.at);
     Ok(events)
+}
+
+/// How long a new subscription is watched for an end at once.
+const WATCH_START_CHECK: Duration = Duration::from_millis(300);
+/// How long the end of the stream of a stopped subscription is waited for.
+const WATCH_DRAIN_LIMIT: Duration = Duration::from_secs(5);
+
+/// Adds the event of one line of the stream of `docker events` to `events`. A line that is no `die` or `start`, or is
+/// not JSON (a daemon message, a cut line), adds nothing.
+pub(crate) fn collect_gateway_event(events: &Mutex<Vec<GatewayEvent>>, line: &str) {
+    if let Ok(found) = parse_gateway_events(line)
+        && let Ok(mut all) = events.lock()
+    {
+        all.extend(found);
+        all.sort_by_key(|event| event.at);
+    }
+}
+
+/// The child process of a subscription.
+type WatchChild = Arc<Mutex<Option<tokio::process::Child>>>;
+
+/// Kills the process of a subscription (at once, with no wait: it may run where no runtime is left).
+fn kill_watch(child: &WatchChild) {
+    if let Ok(mut guard) = child.lock()
+        && let Some(process) = guard.as_mut()
+    {
+        drop(process.start_kill());
+    }
+}
+
+/// The shell that runs `docker events` for a subscription: it ends the command when its standard input closes, which
+/// happens when the runner ends for any reason (a signal or a kill included), so that no `docker events` outlives it.
+const WATCH_SHELL: &str = r#"exec 3<&0; "$@" 3<&- & watched=$!; { cat <&3 >/dev/null; kill "$watched" 2>/dev/null; } & wait "$watched""#;
+
+/// A live subscription to the stops and starts of the gateway container (`docker events` with no end). The daemon
+/// keeps only its last 256 events for all containers, so a replay at report time loses the first outage of a busy
+/// daemon (B31); the subscription keeps every event from the moment it starts.
+#[derive(Debug)]
+pub(crate) struct GatewayWatch {
+    child: WatchChild,
+    /// The standard input of the shell: it closes when the runner ends, and the shell then ends the command.
+    held: Option<tokio::process::ChildStdin>,
+    events: Arc<Mutex<Vec<GatewayEvent>>>,
+    reader: tokio::task::JoinHandle<()>,
+    errors: tokio::task::JoinHandle<()>,
+}
+
+impl GatewayWatch {
+    /// Ends the subscription and returns every event that it collected, in time order.
+    pub(crate) async fn stop(mut self) -> Vec<GatewayEvent> {
+        // The shell ends `docker events` when its input closes; the shell itself is killed here.
+        drop(self.held.take());
+        kill_watch(&self.child);
+        let waited = self.child.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(mut process) = waited {
+            drop(tokio::time::timeout(WATCH_DRAIN_LIMIT, process.wait()).await);
+        }
+        drop(tokio::time::timeout(WATCH_DRAIN_LIMIT, &mut self.reader).await);
+        self.errors.abort();
+        self.events.lock().map_or_default(|events| events.clone())
+    }
+}
+
+impl Drop for GatewayWatch {
+    fn drop(&mut self) {
+        kill_watch(&self.child);
+        self.reader.abort();
+        self.errors.abort();
+    }
 }
 
 /// A compose project that the harness drives.
@@ -549,6 +620,97 @@ impl Stack {
                 status: Some(0),
                 detail: format!("the output is not events: {reason}"),
             })
+    }
+
+    /// Subscribes to the stops and starts of the gateway container from now on (`docker events` with no end, killed
+    /// with the handle). `Ok(None)` when the project has no container of the gateway; an error when the subscription
+    /// cannot start, so that the caller falls back to the replay.
+    pub(crate) async fn watch_gateway(&self) -> Result<Option<GatewayWatch>, StackError> {
+        let listed = self
+            .compose(&["ps", "--all", "--quiet", "iam-gateway"], "harness")
+            .await?;
+        let Some(id) = listed.lines().map(str::trim).find(|line| !line.is_empty()) else {
+            return Ok(None);
+        };
+        let arguments = [
+            "events",
+            "--filter",
+            &format!("container={id}"),
+            "--filter",
+            "event=die",
+            "--filter",
+            "event=start",
+            "--format",
+            "{{json .}}",
+        ];
+        let command = format!("docker {}", arguments.join(" "));
+        let failure = |detail: String| StackError {
+            component: "harness",
+            command: command.clone(),
+            status: None,
+            detail,
+        };
+        let mut process = Command::new("sh");
+        process
+            .args(["-c", WATCH_SHELL, "docker-events"])
+            .arg(&self.docker)
+            .args(arguments)
+            .current_dir(&self.directory)
+            .envs(self.environment.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = process
+            .spawn()
+            .map_err(|error| failure(format!("could not start: {error}")))?;
+        // `wait` closes the standard input of the child, which would end the command: the pipe stays open here.
+        let held = child.stdin.take();
+        let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            drop(child.start_kill());
+            return Err(failure("no pipe to read".to_owned()));
+        };
+        // A command that ends at once with a failure (no daemon, a refused filter) is no subscription: the caller
+        // falls back to the replay.
+        if let Ok(Ok(status)) = tokio::time::timeout(WATCH_START_CHECK, child.wait()).await
+            && !status.success()
+        {
+            // The shell keeps the pipe open until its input closes, so only what was written is read.
+            let mut buffer = [0_u8; 2048];
+            let read = tokio::time::timeout(WATCH_START_CHECK, stderr.read(&mut buffer))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(0);
+            let detail = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            return Err(StackError {
+                component: "harness",
+                command: command.clone(),
+                status: status.code(),
+                detail,
+            });
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                collect_gateway_event(&sink, &line);
+            }
+        });
+        // The pipe of the errors is read so that it never fills and stops the command.
+        let errors = tokio::spawn(async move {
+            let mut pipe = BufReader::new(stderr);
+            let mut buffer = [0_u8; 1024];
+            while matches!(pipe.read(&mut buffer).await, Ok(read) if read > 0) {}
+        });
+        Ok(Some(GatewayWatch {
+            child: Arc::new(Mutex::new(Some(child))),
+            held,
+            events,
+            reader,
+            errors,
+        }))
     }
 
     /// The last `lines` lines of the log of a service.

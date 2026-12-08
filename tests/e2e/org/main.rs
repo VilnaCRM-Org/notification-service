@@ -37,7 +37,7 @@ mod run_dir;
 #[cfg(test)]
 #[expect(
     dead_code,
-    reason = "`Stack::with_blocking_limit` is used by the unit tests of the drop guard only"
+    reason = "`Stack::with_blocking_limit` is used by the unit tests of the drop guard only, and the live subscription of the gateway by the runner"
 )]
 mod stack;
 #[cfg(test)]
@@ -489,6 +489,20 @@ async fn run_scenarios(
     Ok(())
 }
 
+/// The subscription to the stops and starts of the gateway, or `None` (with a warning) when it cannot start; the report
+/// then replays the events and reads the container (B31).
+async fn start_gateway_watch() -> Option<stack::GatewayWatch> {
+    match compose_stack().watch_gateway().await {
+        Ok(watch) => watch,
+        Err(error) => {
+            say(&format!(
+                "warning: no live subscription to the gateway events ({error}); the report replays them"
+            ));
+            None
+        }
+    }
+}
+
 /// The directory of the report: the run directory of the stack, else `target/e2e-org`.
 fn report_directory() -> PathBuf {
     find_run_dir().unwrap_or_else(|_| {
@@ -571,6 +585,8 @@ struct Finished {
     started: Vec<Started>,
     began: tokio::time::Instant,
     stamp: String,
+    /// The live subscription to the stops and starts of the gateway, when it could start (B31).
+    watch: Option<stack::GatewayWatch>,
 }
 
 /// The report of the run, with the guard's questions answered and the logs of the components that failed.
@@ -581,7 +597,13 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
         started,
         began,
         stamp,
+        watch,
     } = finished;
+    // The subscription ends here, whatever the scenarios found; its events are read only when a failure needs them.
+    let collected = match watch {
+        Some(watch) => Some(watch.stop().await),
+        None => None,
+    };
     let (pins, lock_checks) = read_lock(org);
     checks.extend(lock_checks);
     let (found, not_started, register, selection) = plan.as_ref().map_or_else(
@@ -615,15 +637,22 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
         && let Ok(Some(state)) = compose_stack().gateway_state().await
     {
         // Every stop and start of the container since the run began (a gateway restarted twice has two outages,
-        // B27r2); when the events cannot be read, the last stop and start that `inspect` keeps.
-        let outage = match compose_stack()
-            .gateway_events(run_start, jiff::Timestamp::now())
-            .await
-        {
-            Ok(Some(events)) if !events.is_empty() => {
-                attribution::GatewayOutage::from_events(&events, &state, run_start)
+        // B27r2), as the live subscription saw them: the daemon keeps only its last 256 events, so a replay at report
+        // time loses the first outage of a busy daemon (B31). The state of the container is merged in, so that a
+        // missed tail event still shows. Without a subscription: the replay, then the last stop and start that
+        // `inspect` keeps.
+        let outage = if let Some(events) = &collected {
+            attribution::GatewayOutage::from_events(events, &state, run_start)
+        } else {
+            match compose_stack()
+                .gateway_events(run_start, jiff::Timestamp::now())
+                .await
+            {
+                Ok(Some(events)) if !events.is_empty() => {
+                    attribution::GatewayOutage::from_events(&events, &state, run_start)
+                }
+                _ => attribution::GatewayOutage::of(&state, run_start),
             }
-            _ => attribution::GatewayOutage::of(&state, run_start),
         };
         report::reattribute_gateway(&mut started, outage.as_ref());
     }
@@ -719,10 +748,13 @@ async fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if let (Some(plan), Some(contract)) = (&plan, contract)
-        && let Err(failed) = run_scenarios(plan, contract, &collector).await
-    {
-        checks.extend(failed);
+    let mut watch = None;
+    if let (Some(plan), Some(contract)) = (&plan, contract) {
+        // The stack is up: the outages of the gateway are recorded from here (B31).
+        watch = start_gateway_watch().await;
+        if let Err(failed) = run_scenarios(plan, contract, &collector).await {
+            checks.extend(failed);
+        }
     }
     let started = collector.started();
     checks.extend(
@@ -745,6 +777,7 @@ async fn main() -> ExitCode {
             started,
             began,
             stamp,
+            watch,
         },
     )
     .await;

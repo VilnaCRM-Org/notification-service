@@ -184,6 +184,29 @@ impl GatewayOutage {
             }
         }
         let gone_now = matches!(state.status.as_str(), "exited" | "dead" | "restarting");
+        // The container's own last start is a safety net for a start that no event shows (the tail of the stream
+        // that ended before the daemon delivered it): an outage still shows.
+        let slack = jiff::SignedDuration::from_secs(OVERLAP_SLACK_SECONDS);
+        if !gone_now
+            && let Some(started) = state.started_at.filter(|started| *started > run_start)
+            && !intervals.iter().any(|interval: &Interval| {
+                interval
+                    .restarted_at
+                    .is_some_and(|seen| seen.duration_since(started).abs() <= slack)
+            })
+        {
+            intervals.push(Interval {
+                gone_from: open
+                    .take()
+                    .or_else(|| {
+                        state
+                            .finished_at
+                            .filter(|finished| *finished >= run_start && *finished <= started)
+                    })
+                    .unwrap_or(started),
+                restarted_at: Some(started),
+            });
+        }
         if let Some(gone_from) = open {
             intervals.push(Interval {
                 gone_from,

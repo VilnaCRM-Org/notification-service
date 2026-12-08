@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::stack::{
-    GatewayEvent, ServiceState, Stack, component_of, parse_gateway_events, parse_gateway_state,
-    parse_ps,
+    GatewayEvent, ServiceState, Stack, collect_gateway_event, component_of, parse_gateway_events,
+    parse_gateway_state, parse_ps,
 };
 
 /// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
@@ -546,4 +546,97 @@ async fn the_events_of_the_gateway_are_asked_by_container_and_bounded_in_time() 
             .await
             .is_err()
     );
+}
+
+#[test]
+fn the_collector_adds_the_events_of_the_streamed_lines_and_skips_the_others() {
+    let events = std::sync::Mutex::new(Vec::new());
+    for line in [
+        r#"{"Action":"die","timeNano":1796737205000000000}"#,
+        "",
+        "Error response from daemon",
+        r#"{"Action":"exec_start","timeNano":1796737206000000000}"#,
+        r#"{"Action":"start","timeNano":1796737204000000000}"#,
+    ] {
+        collect_gateway_event(&events, line);
+    }
+    let seconds: Vec<(bool, i64)> = events
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|event| (event.started, event.at.as_second()))
+        .collect();
+    assert_eq!(seconds, vec![(true, 1_796_737_204), (false, 1_796_737_205)]);
+}
+
+#[tokio::test]
+async fn the_subscription_to_the_gateway_has_no_end_and_keeps_what_it_streamed() {
+    let fixture = Fixture::new();
+    fixture.ps("abc123\n");
+    fixture.events(concat!(
+        r#"{"Action":"die","timeNano":1796737205000000000}"#,
+        "\n",
+        r#"{"Action":"start","timeNano":1796737210000000000}"#,
+        "\n",
+    ));
+    let watch = within(fixture.stack().watch_gateway())
+        .await
+        .expect("started")
+        .expect("a gateway");
+    // The fake ends its stream at once; the events stay. It is given the time to print before `stop` kills it.
+    within(async {
+        while !fixture.calls().contains("events --filter") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    })
+    .await;
+    let events = within(watch.stop()).await;
+    assert_eq!(events.len(), 2);
+    let calls = fixture.calls();
+    assert!(
+        calls.contains(
+            "events --filter container=abc123 --filter event=die --filter event=start --format {{json .}}"
+        ),
+        "{calls}"
+    );
+    assert!(!calls.contains("--until"), "{calls}");
+    fixture.ps("");
+    assert!(
+        within(fixture.stack().watch_gateway())
+            .await
+            .expect("ok")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_subscription_that_cannot_start_is_an_error_and_one_that_hangs_is_killed_on_stop() {
+    let fixture = Fixture::new();
+    fixture.ps("abc123");
+    let missing = Stack::new(
+        &fixture.dir.join("absent"),
+        "notification-org-e2e",
+        &fixture.dir,
+        Vec::new(),
+    );
+    let error = within(missing.watch_gateway())
+        .await
+        .expect_err("no docker");
+    assert_eq!(error.component, "harness");
+    // A command that ends at once with a failure is no subscription either.
+    fixture.fail("events");
+    let error = within(fixture.stack().watch_gateway())
+        .await
+        .expect_err("refused");
+    assert_eq!(error.status, Some(7));
+    assert!(error.detail.contains("boom"), "{}", error.detail);
+    fs::remove_file(fixture.dir.join("fail")).expect("no failure");
+    // A command that never ends is killed by `stop`, and the events that it printed stay.
+    fs::write(fixture.dir.join("hang"), "events").expect("hang");
+    let watch = within(fixture.stack().watch_gateway())
+        .await
+        .expect("started")
+        .expect("a gateway");
+    assert_eq!(within(watch.stop()).await, Vec::<GatewayEvent>::new());
 }

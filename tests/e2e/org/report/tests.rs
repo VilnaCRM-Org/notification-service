@@ -1339,8 +1339,74 @@ fn the_outages_of_the_events_end_open_when_the_last_event_is_a_stop_or_the_conta
     assert!(reattribute_gateway(&mut run, outage.as_ref()));
     // Events before the run, and a gateway that kept running, are no outage.
     let before = [event(false, "13:48:00"), event(true, "13:48:01")];
-    let calm = gateway("running", 0, None);
+    // Started before the run, never stopped since.
+    let calm = crate::stack::GatewayState {
+        status: "running".to_owned(),
+        started_at: "2026-12-08T13:39:00Z".parse().ok(),
+        finished_at: None,
+    };
     let early = [event(false, "13:30:00"), event(true, "13:30:01")];
     assert_eq!(GatewayOutage::from_events(&early, &calm, run_start()), None);
     assert!(GatewayOutage::from_events(&before, &calm, run_start()).is_some());
+}
+
+/// B31: the live subscription keeps the first outage that a replay of a busy daemon (only the last 256 events) lost.
+#[test]
+fn the_first_outage_of_the_live_events_is_found_though_the_replay_lost_it() {
+    let lost = "the stream ended (close code none, clean false)";
+    let current = gateway("running", 5, Some(4));
+    let current = crate::stack::GatewayState {
+        started_at: "2026-12-08T13:50:01Z".parse().ok(),
+        finished_at: "2026-12-08T13:50:00Z".parse().ok(),
+        ..current
+    };
+    let live = [
+        event(false, "13:48:04"),
+        event(true, "13:48:05"),
+        event(false, "13:50:00"),
+        event(true, "13:50:01"),
+    ];
+    let replay = &live[2..];
+    let first = window("2026-12-08T13:48:00Z", "2026-12-08T13:48:10Z");
+    let mut run = lost_stream("notification-service", lost);
+    run[1].window = Some(first);
+    let from_replay = GatewayOutage::from_events(replay, &current, run_start());
+    assert!(!reattribute_gateway(&mut run, from_replay.as_ref()));
+    let from_live = GatewayOutage::from_events(&live, &current, run_start());
+    assert!(reattribute_gateway(&mut run, from_live.as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
+}
+
+/// B31: the state of the container is merged in, so that a start the stream missed still gives an outage.
+#[test]
+fn a_start_that_the_live_events_missed_is_found_from_the_state_of_the_container() {
+    let lost = "the stream ended (close code none, clean false)";
+    let current = crate::stack::GatewayState {
+        status: "running".to_owned(),
+        started_at: "2026-12-08T13:50:01Z".parse().ok(),
+        finished_at: "2026-12-08T13:50:00Z".parse().ok(),
+    };
+    let mut run = lost_stream("notification-service", lost);
+    run[1].window = Some(window("2026-12-08T13:50:00Z", "2026-12-08T13:50:10Z"));
+    // No event at all, and only the stop of the outage: both still show it.
+    for events in [vec![], vec![event(false, "13:50:00")]] {
+        let outage = GatewayOutage::from_events(&events, &current, run_start());
+        let mut run = run.clone();
+        assert!(reattribute_gateway(&mut run, outage.as_ref()));
+    }
+    // A start that the events did show is not counted twice, and a calm gateway is no outage.
+    let seen = [event(false, "13:50:00"), event(true, "13:50:01")];
+    assert!(GatewayOutage::from_events(&seen, &current, run_start()).is_some());
+    assert_eq!(
+        GatewayOutage::from_events(
+            &[],
+            &crate::stack::GatewayState {
+                status: "running".to_owned(),
+                started_at: "2026-12-08T13:39:00Z".parse().ok(),
+                finished_at: None,
+            },
+            run_start()
+        ),
+        None
+    );
 }
