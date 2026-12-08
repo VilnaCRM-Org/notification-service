@@ -12,7 +12,7 @@ use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
 use crate::report::render::{json, markdown, status_text, write};
 use crate::report::{
     Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status, build, check_of,
-    failure_of, log_service, selection_check, split_component, tail, waiting_on,
+    failure_of, log_service, reattribute, selection_check, split_component, tail, waiting_on,
 };
 
 const PASSWORD: &str = "s3cr3t-scram-password-of-the-run";
@@ -710,4 +710,28 @@ fn a_dependency_that_is_not_filed_is_text_and_not_a_link() {
         "{line}"
     );
     assert!(!line.contains("]("), "{line}");
+}
+
+#[test]
+fn a_fault_of_the_service_that_its_log_explains_is_named_after_the_store_or_the_broker() {
+    let logs = |text: &str| BTreeMap::from([("notification-service".to_owned(), text.to_owned())]);
+    let mut run = started();
+    assert!(reattribute(
+        &mut run,
+        &logs("history database call failed\nhistory kafka call failed")
+    ));
+    let component = |run: &[Started]| {
+        run.iter()
+            .filter_map(|scenario| scenario.failure.as_ref())
+            .map(|failure| failure.component.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(component(&run), ["valkey"]);
+    let mut run = started();
+    assert!(reattribute(&mut run, &logs("history kafka call failed")));
+    assert_eq!(component(&run), ["kafka"]);
+    let mut run = started();
+    assert!(!reattribute(&mut run, &logs("request completed")));
+    assert!(!reattribute(&mut run, &BTreeMap::new()));
+    assert_eq!(component(&run), ["notification-service"]);
 }

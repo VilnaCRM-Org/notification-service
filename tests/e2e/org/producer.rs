@@ -44,7 +44,7 @@ const SESSION_LIMIT: Duration = Duration::from_secs(35);
 /// A failure of the producer, in the form of the report (D15).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProducerError {
-    /// The component that failed: `producer`.
+    /// The component that failed: `producer`, or `kafka` for a record that the broker did not answer in time.
     pub(crate) component: &'static str,
     /// Why the envelope was refused or not written; it never holds a password.
     pub(crate) what: String,
@@ -240,9 +240,13 @@ impl<B: Broker, S: Source> StandIn<B, S> {
             topic: TOPIC.to_owned(),
             value: written.value.clone().into_bytes(),
         };
-        self.broker.send(record).await.map_err(|error| {
-            ProducerError::new(format!("the record was not acknowledged: {error}"))
-        })?;
+        self.broker
+            .send(record)
+            .await
+            .map_err(|error| ProducerError {
+                component: crate::attribution::of_producer(&error),
+                what: format!("the record was not acknowledged: {error}"),
+            })?;
         Ok(written)
     }
 

@@ -9,6 +9,11 @@
 //! Run them with `cargo test --locked -p e2e-tests --features org --test org_harness`.
 
 #[cfg(test)]
+mod attribution;
+#[cfg(test)]
+#[path = "attribution/tests.rs"]
+mod attribution_tests;
+#[cfg(test)]
 mod clients;
 #[cfg(test)]
 #[path = "clients/tests.rs"]

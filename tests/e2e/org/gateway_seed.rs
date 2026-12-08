@@ -495,11 +495,6 @@ pub(crate) async fn probe(
                 last = "the gateway answered 200 but the recorder saw nothing".to_owned();
             }
             Ok(reply) => {
-                component = if reply.status == 502 || reply.status == 503 {
-                    "recorder"
-                } else {
-                    "gateway"
-                };
                 status = Some(reply.status);
                 last = reply
                     .body
@@ -507,6 +502,16 @@ pub(crate) async fn probe(
                     .chars()
                     .take(EXCERPT)
                     .collect::<String>();
+                // A bare 502 or 503 is the recorder's unless the recorder tells that it could not reach the service;
+                // a problem document of the gateway names what it waits on (`attribution`).
+                component = if reply.status == 502 || reply.status == 503 || reply.status == 504 {
+                    crate::attribution::of_probe(
+                        &format!("answered {}: {last}", reply.status),
+                        recorder.forward_failed_since(since),
+                    )
+                } else {
+                    "gateway"
+                };
             }
             Err(error) => last = error.to_string(),
         }
@@ -523,10 +528,15 @@ pub(crate) async fn probe(
             ),
         });
     }
+    let detail = if component == "recorder" {
+        format!("{last}; {}", crate::attribution::RECORDER_HINT)
+    } else {
+        last
+    };
     Err(SeedError {
         component,
         step: "probe".to_owned(),
         status,
-        detail: last,
+        detail,
     })
 }

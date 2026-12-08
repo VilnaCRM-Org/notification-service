@@ -862,6 +862,38 @@ async fn the_probe_blames_the_recorder_for_a_bad_gateway_and_for_a_silent_record
     assert!(error.detail.contains("saw nothing"));
 }
 
+#[tokio::test]
+async fn the_probe_names_the_service_when_the_recorder_could_not_reach_it() {
+    let (listener, dead) = listen().await;
+    drop(listener);
+    let recorder = Recorder::start(
+        "127.0.0.1:0".parse().expect("an address"),
+        dead,
+        Allow::default(),
+    )
+    .await
+    .expect("the recorder listens");
+    let gateway = fake_gateway(502, Some(recorder.address())).await;
+    let error = within(probe(gateway, TOKEN, &recorder, QUICK))
+        .await
+        .expect_err("fails");
+    assert_eq!(
+        (error.component, error.status),
+        ("notification-service", Some(502))
+    );
+}
+
+#[tokio::test]
+async fn a_silent_recorder_names_the_variables_that_move_it() {
+    let recorder = recorder(Allow::default()).await;
+    let gateway = fake_gateway(502, None).await;
+    let error = within(probe(gateway, TOKEN, &recorder, QUICK))
+        .await
+        .expect_err("fails");
+    assert_eq!(error.component, "recorder");
+    assert!(error.detail.contains("ORG_E2E_RECORDER_BIND"), "{error}");
+}
+
 /// An address of this host that is not loopback: the one that a route to an outside address would use.
 async fn outside_address() -> std::net::IpAddr {
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0")

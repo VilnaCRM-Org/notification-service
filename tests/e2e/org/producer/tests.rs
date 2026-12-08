@@ -29,12 +29,15 @@ fn checkout() -> PathBuf {
 struct FakeBroker {
     records: Mutex<Vec<Record>>,
     fail: bool,
+    silent: bool,
     closed: Mutex<bool>,
 }
 
 impl Broker for &FakeBroker {
     fn send(&self, record: Record) -> impl Future<Output = Result<(), String>> + Send {
-        let outcome = if self.fail {
+        let outcome = if self.silent {
+            Err("no acknowledgement in time".to_owned())
+        } else if self.fail {
             Err("not enough replicas".to_owned())
         } else {
             self.records.lock().expect("lock").push(record);
@@ -299,6 +302,21 @@ async fn a_write_that_the_broker_does_not_acknowledge_is_a_failure_of_the_produc
         "{error}"
     );
     assert_eq!(error.to_string(), format!("producer: {}", error.what));
+}
+
+#[tokio::test]
+async fn a_write_that_the_broker_never_answers_is_a_failure_of_kafka() {
+    let broker = FakeBroker {
+        silent: true,
+        ..FakeBroker::default()
+    };
+    let error = stand_in(&broker)
+        .produce(&broadcast())
+        .await
+        .expect_err("no answer");
+    assert_eq!(error.component, "kafka");
+    assert!(error.what.contains("no acknowledgement in time"), "{error}");
+    assert!(error.to_string().starts_with("kafka: "));
 }
 
 #[tokio::test]

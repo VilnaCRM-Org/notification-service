@@ -221,6 +221,28 @@ pub(crate) fn log_service(component: &str) -> Option<&'static str> {
     }
 }
 
+/// Renames the failures of `notification-service` that its own log explains: a failed call to the history store is
+/// `valkey`, a failed call to the broker is `kafka` (`attribution::of_service_log`). Returns whether a failure changed.
+pub(crate) fn reattribute(started: &mut [Started], logs: &BTreeMap<String, String>) -> bool {
+    let Some(component) = logs
+        .get("notification-service")
+        .and_then(|log| crate::attribution::of_service_log(log))
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for failure in started
+        .iter_mut()
+        .filter_map(|scenario| scenario.failure.as_mut())
+    {
+        if failure.component == "notification-service" {
+            component.clone_into(&mut failure.component);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// The last `EXCERPT_LINES` lines of `log`.
 pub(crate) fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().collect();

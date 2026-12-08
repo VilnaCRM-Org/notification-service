@@ -1,0 +1,101 @@
+//! The tests of `attribution`: which component a runtime fault belongs to.
+
+use crate::attribution::{
+    RECORDER_HINT, of_probe, of_producer, of_refusal, of_service_log, problem_type, status_of,
+};
+
+const STALE: &str = r#"GET /api/events/stream answered 503: {"type":"/problems/iam_stale","title":"Service Unavailable","status":503}"#;
+const BARE: &str = "GET /api/events/stream?types=x answered 502: ";
+
+#[test]
+fn the_status_and_the_problem_type_are_read_from_the_text_of_an_error() {
+    assert_eq!(status_of(STALE), Some(503));
+    assert_eq!(status_of(BARE), Some(502));
+    assert_eq!(status_of("GET /x: the connection failed"), None);
+    assert_eq!(problem_type(STALE), Some("/problems/iam_stale"));
+    assert_eq!(problem_type(BARE), None);
+}
+
+#[test]
+fn a_stale_proof_of_the_gateway_is_the_broker_and_a_propagating_policy_is_iam() {
+    assert_eq!(of_refusal(STALE, false), Some("kafka"));
+    assert_eq!(
+        of_refusal(
+            r#"answered 503: {"type":"/problems/iam_propagating"}"#,
+            false
+        ),
+        Some("iam")
+    );
+}
+
+#[test]
+fn a_bad_gateway_is_the_service_only_when_the_recorder_could_not_reach_it() {
+    assert_eq!(of_refusal(BARE, true), Some("notification-service"));
+    assert_eq!(of_refusal(BARE, false), None);
+    assert_eq!(
+        of_refusal("GET /x answered 504: ", true),
+        Some("notification-service")
+    );
+    assert_eq!(of_refusal("GET /x answered 401: ", true), None);
+}
+
+#[test]
+fn another_problem_document_of_the_gateway_stays_the_gateway() {
+    let text = r#"answered 502: {"type":"/problems/upstream_overloaded"}"#;
+    assert_eq!(of_refusal(text, true), None);
+}
+
+#[test]
+fn a_readiness_failure_of_the_event_stream_is_the_broker() {
+    let text = r#"answered 500: {"type":"/problems/dependency-unavailable","detail":"Event stream is not ready"}"#;
+    assert_eq!(of_refusal(text, false), Some("kafka"));
+    let other = r#"answered 500: {"type":"/problems/dependency-unavailable","detail":"Cache is not working"}"#;
+    assert_eq!(of_refusal(other, false), None);
+}
+
+#[test]
+fn a_probe_that_nobody_answered_is_the_recorder_and_a_problem_document_is_the_gateway() {
+    assert_eq!(of_probe("answered 502: body", false), "recorder");
+    assert_eq!(of_probe("answered 503: ", false), "recorder");
+    assert_eq!(of_probe(STALE, false), "kafka");
+    assert_eq!(
+        of_probe(r#"answered 503: {"type":"/problems/route_missing"}"#, false),
+        "gateway"
+    );
+    assert_eq!(of_probe("answered 502: ", true), "notification-service");
+    assert!(RECORDER_HINT.contains("ORG_E2E_RECORDER_BIND"));
+}
+
+#[test]
+fn a_failed_history_store_is_valkey_even_when_the_broker_timed_out_beside_it() {
+    let log = "\"message\":\"history database call failed\",\"reason\":\"timeout\"\n\"message\":\"history kafka call failed\",\"reason\":\"timeout\"";
+    assert_eq!(of_service_log(log), Some("valkey"));
+}
+
+#[test]
+fn a_failed_broker_call_without_a_failed_store_is_kafka_and_a_quiet_log_is_nobody() {
+    assert_eq!(
+        of_service_log("\"message\":\"history kafka call failed\",\"reason\":\"broker\""),
+        Some("kafka")
+    );
+    assert_eq!(
+        of_service_log("\"message\":\"event tail failed\""),
+        Some("kafka")
+    );
+    assert_eq!(of_service_log("\"message\":\"request completed\""), None);
+    assert_eq!(of_service_log(""), None);
+}
+
+#[test]
+fn a_record_that_the_broker_did_not_answer_in_time_is_the_broker() {
+    assert_eq!(of_producer("no acknowledgement in time"), "kafka");
+    assert_eq!(
+        of_producer("the record could not be queued in time"),
+        "kafka"
+    );
+    assert_eq!(
+        of_producer("no answer from the connection in time"),
+        "kafka"
+    );
+    assert_eq!(of_producer("not enough replicas"), "producer");
+}

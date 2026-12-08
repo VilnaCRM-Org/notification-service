@@ -348,13 +348,30 @@ impl OrgWorld {
             origin: opening.origin,
             headers: opening.headers,
         };
-        let client = EventClient::open_from(&self.gateway, transport, &connect).await?;
+        let since = Instant::now();
+        let client = EventClient::open_from(&self.gateway, transport, &connect)
+            .await
+            .map_err(|error| self.attributed(error, since))?;
         self.clients.push(Some(client));
         let index = self.clients.len().saturating_sub(1);
         if let Some(name) = opening.name {
             self.names.insert(name.to_owned(), index);
         }
         Ok(index)
+    }
+
+    /// The error of an open through the gateway, named after the evidence: a 502 while the recorder could not reach the
+    /// service is the service's, a problem document of the gateway names what it waits on (`attribution`).
+    fn attributed(&self, mut error: ClientError, since: Instant) -> ClientError {
+        if error.component == "gateway"
+            && let Some(component) = crate::attribution::of_refusal(
+                &error.what,
+                self.suite.recorder.forward_failed_since(since),
+            )
+        {
+            error.component = component;
+        }
+        error
     }
 
     /// Opens an SSE client of `principal` on the service itself, not through the gateway, with `headers` as the only

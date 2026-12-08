@@ -6,6 +6,8 @@
 //! `tests/e2e/org/features/` one scenario at a time. Each scenario starts with fresh tokens and closes its clients.
 
 #[cfg(test)]
+mod attribution;
+#[cfg(test)]
 #[expect(
     dead_code,
     reason = "`FRAME_DEADLINE` and `MAX_FRAME_WAITS` (read by the token-budget test), `Gateway::address` and `post`, `EventClient::open` and `transport` are read by the unit tests of the clients only; the scenarios open clients with `open_from` and wait on their own deadlines"
@@ -534,6 +536,15 @@ async fn fetch_logs(components: &BTreeSet<String>) -> BTreeMap<String, String> {
     logs
 }
 
+/// The components that the failures of `started` name.
+fn failed_components(started: &[Started]) -> BTreeSet<String> {
+    started
+        .iter()
+        .filter_map(|scenario| scenario.failure.as_ref())
+        .map(|failure| failure.component.clone())
+        .collect()
+}
+
 /// The lock of the run: its pins and the sources whose lag the guard reads.
 fn read_lock(org: &Path) -> (Pins, Vec<Check>) {
     let overrides: BTreeMap<String, String> = lookup("ORG_E2E_GATEWAY_COMMIT")
@@ -589,12 +600,16 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
         waiting.len()
     ));
     let guard = guard::run(&GhCli::new("gh"), register, &waiting, &pins.sources).await;
-    let components: BTreeSet<String> = started
-        .iter()
-        .filter_map(|scenario| scenario.failure.as_ref())
-        .map(|failure| failure.component.clone())
-        .collect();
-    let logs = fetch_logs(&components).await;
+    let mut started = started;
+    let mut logs = fetch_logs(&failed_components(&started)).await;
+    // The log of the service tells a fault of the history store or of the broker from a fault of the service.
+    if report::reattribute(&mut started, &logs) {
+        let more: BTreeSet<String> = failed_components(&started)
+            .into_iter()
+            .filter(|component| !logs.contains_key(component))
+            .collect();
+        logs.extend(fetch_logs(&more).await);
+    }
     let redactor = Redactor::new(lookup("ORG_E2E_KAFKA_PASSWORD"));
     report::build(&ReportInputs {
         run: Run {

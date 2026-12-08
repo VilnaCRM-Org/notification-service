@@ -457,6 +457,31 @@ async fn a_service_that_is_down_answers_502() {
     assert!(String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 502 Bad Gateway"));
 }
 
+#[tokio::test]
+async fn a_service_that_is_down_is_recorded_as_a_failed_forward() {
+    let (listener, upstream) = listen("127.0.0.1:0").await;
+    drop(listener);
+    let recorder = recorder_for(upstream, Allow::default()).await;
+    let before = Instant::now();
+    assert!(!recorder.forward_failed_since(before));
+    let mut client = dial(recorder.address()).await;
+    let mut answer = Vec::new();
+    within(client.read_to_end(&mut answer))
+        .await
+        .expect("the answer");
+    assert!(recorder.forward_failed_since(before));
+    let later = Instant::now();
+    assert!(!recorder.forward_failed_since(later));
+    assert_eq!(recorder.rejected().len(), 0);
+}
+
+#[tokio::test]
+async fn a_forwarded_request_is_not_a_failed_forward() {
+    let (recorder, _answer, _received) = exchange(REQUEST, OK).await;
+    let hour_ago = Instant::now().checked_sub(HOUR).expect("an hour ago");
+    assert!(!recorder.forward_failed_since(hour_ago));
+}
+
 /// An address of this host that is not loopback: the one that a route to an outside address would use.
 async fn outside_address() -> IpAddr {
     async fn socket() -> UdpSocket {
