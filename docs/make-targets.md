@@ -228,6 +228,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
 - `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `alerts` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request that changes code.
 - `format`, `format-repo`, `static-analysis-fix` and `unused-dependencies-fix`: fix-style targets that rewrite tracked files.
+- `e2e-org`, `e2e-org-check` and `e2e-org-down`: `e2e-org` and `e2e-org-down` need a container engine and minutes of stack, and `e2e-org-check` compiles and runs the 500 or so tests of the harness. The logic of all three is tested by the `org_harness` tests, which `e2e-org-check` and the job `harness` of `org-e2e.yml` run on every change of the suite (see `docs/org-e2e.md`).
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
 
 The aliases and helper targets have no test of their own either; the target they point at, or the target that calls them, carries the test:
