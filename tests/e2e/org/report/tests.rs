@@ -62,6 +62,23 @@ fn failure() -> Failure {
     failure
 }
 
+const WINDOW_FROM: &str = "2026-12-08T13:48:00Z";
+const WINDOW_TO: &str = "2026-12-08T13:48:10Z";
+
+fn window(from: &str, to: &str) -> crate::report::Window {
+    crate::report::Window {
+        from: from.parse().expect("a time"),
+        to: to.parse().expect("a time"),
+    }
+}
+
+/// A line of the log of the service at `second` past 13:48:00.
+fn service_line(second: u32, message: &str) -> String {
+    format!(
+        "notification-service-1  | {{\"timestamp\":\"2026-12-08T13:48:{second:02}.250000Z\",\"level\":\"WARN\",\"message\":\"{message}\"}}"
+    )
+}
+
 fn started() -> Vec<Started> {
     let quick = |file: &str, line: usize| Started {
         file: file.to_owned(),
@@ -71,6 +88,8 @@ fn started() -> Vec<Started> {
         outage: None,
         notes: Vec::new(),
         duration_ms: 1_250,
+        window: Some(window(WINDOW_FROM, WINDOW_TO)),
+        renamed_from: None,
     };
     vec![
         quick("01_s1.feature", 4),
@@ -728,25 +747,117 @@ fn a_dependency_that_is_not_filed_is_text_and_not_a_link() {
 #[test]
 fn a_fault_of_the_service_that_its_log_explains_is_named_after_the_store_or_the_broker() {
     let logs = |text: &str| BTreeMap::from([("notification-service".to_owned(), text.to_owned())]);
-    let mut run = started();
-    assert!(reattribute(
-        &mut run,
-        &logs("history database call failed\nhistory kafka call failed")
-    ));
+    let inside = |message: &str| service_line(5, message);
     let component = |run: &[Started]| {
         run.iter()
             .filter_map(|scenario| scenario.failure.as_ref())
             .map(|failure| failure.component.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(component(&run), ["valkey"]);
     let mut run = started();
-    assert!(reattribute(&mut run, &logs("history kafka call failed")));
+    assert!(reattribute(
+        &mut run,
+        &logs(&format!(
+            "{}\n{}",
+            inside("history database call failed"),
+            inside("history kafka call failed")
+        ))
+    ));
+    assert_eq!(component(&run), ["valkey"]);
+    assert_eq!(
+        run.iter()
+            .find_map(|scenario| scenario.renamed_from.as_deref()),
+        Some("notification-service")
+    );
+    let mut run = started();
+    assert!(reattribute(
+        &mut run,
+        &logs(&inside("history kafka call failed"))
+    ));
     assert_eq!(component(&run), ["kafka"]);
     let mut run = started();
-    assert!(!reattribute(&mut run, &logs("request completed")));
+    assert!(!reattribute(&mut run, &logs(&inside("request completed"))));
     assert!(!reattribute(&mut run, &BTreeMap::new()));
     assert_eq!(component(&run), ["notification-service"]);
+}
+
+/// ATTR-7: the outage of scenario 7 leaves broker warnings in the tail of the log of the service, after the failure of
+/// an earlier scenario. They must not rename that failure.
+#[test]
+fn a_broker_warning_after_the_failed_scenario_does_not_rename_its_failure() {
+    let log = format!(
+        "{}\n{}\n{}",
+        service_line(2, "request completed"),
+        service_line(30, "history kafka call failed"),
+        service_line(31, "event tail failed")
+    );
+    let mut run = started();
+    let logs = BTreeMap::from([("notification-service".to_owned(), log)]);
+    assert!(!reattribute(&mut run, &logs));
+    assert_eq!(
+        run[1]
+            .failure
+            .as_ref()
+            .map(|failure| failure.component.as_str()),
+        Some("notification-service")
+    );
+    assert_eq!(run[1].renamed_from, None);
+}
+
+/// ATTR-8: a connection that the service refused or reset is the service's, even when a broker warning of the same
+/// window is in its log (it was restarting).
+#[test]
+fn a_refused_or_reset_connection_to_the_service_is_never_renamed() {
+    let log = service_line(5, "event tail failed");
+    let logs = BTreeMap::from([("notification-service".to_owned(), log)]);
+    for actual in [
+        "notification-service: GET /api/events/status: the connection failed: Connection reset by peer (os error 104)",
+        "notification-service: GET /x: the connection failed: Connection refused (os error 111)",
+    ] {
+        let mut run = started();
+        run[1].failure = Some(failure_of(actual, "Given a step"));
+        assert!(!reattribute(&mut run, &logs), "{actual}");
+        assert_eq!(
+            run[1]
+                .failure
+                .as_ref()
+                .map(|failure| failure.component.as_str()),
+            Some("notification-service"),
+            "{actual}"
+        );
+    }
+}
+
+#[test]
+fn a_scenario_with_no_window_is_never_renamed() {
+    let log = service_line(5, "event tail failed");
+    let logs = BTreeMap::from([("notification-service".to_owned(), log)]);
+    let mut run = started();
+    run[1].window = None;
+    assert!(!reattribute(&mut run, &logs));
+}
+
+#[test]
+fn a_renamed_failure_keeps_the_log_of_the_service_in_its_excerpt() {
+    let mut run = started();
+    let logs = BTreeMap::from([
+        ("kafka".to_owned(), "kafka-tls-1  | broker line".to_owned()),
+        (
+            "notification-service".to_owned(),
+            service_line(5, "event tail failed"),
+        ),
+    ]);
+    assert!(reattribute(&mut run, &logs));
+    let report = report_from(&run, Vec::new(), Guard::default(), &logs);
+    let failure = report.scenarios[1].failure.as_ref().expect("a failure");
+    assert_eq!(failure.component, "kafka");
+    let excerpt = &failure.log_excerpt;
+    assert!(excerpt.contains("broker line"), "{excerpt}");
+    assert!(
+        excerpt.contains("--- notification-service ---"),
+        "{excerpt}"
+    );
+    assert!(excerpt.contains("event tail failed"), "{excerpt}");
 }
 
 #[test]

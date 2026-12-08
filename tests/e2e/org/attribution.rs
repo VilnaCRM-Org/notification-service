@@ -79,6 +79,39 @@ pub(crate) fn of_service_log(log: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a failure text says that the service itself refused or reset the connection (it was down or restarting).
+/// Its own log cannot explain that, so no broker or store warning renames it.
+pub(crate) fn service_refused(actual: &str) -> bool {
+    [
+        "the connection failed",
+        "Connection refused",
+        "Connection reset",
+        "os error 104",
+        "os error 111",
+    ]
+    .iter()
+    .any(|text| actual.contains(text))
+}
+
+/// The lines of `log` whose JSON `timestamp` lies in the window of a scenario (and a short moment after it, as a
+/// fault is logged when it is noticed). A line with no readable timestamp is left out.
+pub(crate) fn lines_within(log: &str, from: jiff::Timestamp, to: jiff::Timestamp) -> String {
+    const SLACK_SECONDS: i64 = 2;
+    let to = to
+        .checked_add(jiff::SignedDuration::from_secs(SLACK_SECONDS))
+        .unwrap_or(to);
+    log.lines()
+        .filter(|line| timestamp_of(line).is_some_and(|at| at >= from && at <= to))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `"timestamp":"..."` of a JSON log line.
+fn timestamp_of(line: &str) -> Option<jiff::Timestamp> {
+    let (_, after) = line.split_once("\"timestamp\":\"")?;
+    after.split('"').next()?.parse().ok()
+}
+
 /// The component of a record that the stand-in producer could not write: a record that the broker did not answer in
 /// time is the broker's (`kafka`); a refusal of the broker or of the envelope stays the producer's.
 pub(crate) fn of_producer(what: &str) -> &'static str {

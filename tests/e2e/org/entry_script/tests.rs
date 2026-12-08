@@ -13,11 +13,13 @@ const REMOTE_COMMIT: &str = "1111111111111111111111111111111111111111";
 
 const DOCKER: &str = r#"#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
+echo "compose-env [$(env | grep '^COMPOSE_' | tr '\n' ' ')] for $*" >> "$FAKE_LOG.env"
 case "$*" in
   *" up --detach"*)
     echo "env RUN=$ORG_E2E_RUN_DIR PW=$ORG_E2E_KAFKA_PASSWORD SVC=$ORG_E2E_SERVICE_IMAGE GW=$ORG_E2E_GATEWAY_IMAGE UID=$HOST_UID GID=$HOST_GID" >> "$FAKE_LOG"
     [ -z "${FAKE_UP_FAIL:-}" ] || exit 1 ;;
   *" config --quiet"*)
+    [ -z "${FAKE_CONFIG_FAIL:-}" ] || exit 1
     echo "env RUN=$ORG_E2E_RUN_DIR PW=$ORG_E2E_KAFKA_PASSWORD UID=$HOST_UID GID=$HOST_GID" >> "$FAKE_LOG" ;;
   *"ps --status paused"*) printf '%s' "${FAKE_PAUSED:-}" ;;
   *"ps --all --format"*)
@@ -708,6 +710,95 @@ fn the_output_of_the_runner_is_stamped_line_by_line() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn workflow_commands_of_the_runner_are_not_stamped() {
+    let fixture = Fixture::new();
+    fixture.tool("cargo", "#!/usr/bin/env bash\necho \"cargo $*\" >> \"$FAKE_LOG\"\ncase \"$*\" in *--no-run*) exit 0 ;; esac\necho '::error title=org-e2e gateway S1::broken'\necho '  ::add-mask::secret-token' >&2\necho 'an ordinary line'\necho 'text ::error not at the start'\n");
+    let output = fixture.run(&["run"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.contains(&"::error title=org-e2e gateway S1::broken"),
+        "{text}"
+    );
+    assert!(lines.contains(&"  ::add-mask::secret-token"), "{text}");
+    let ordinary = lines
+        .iter()
+        .find(|line| line.ends_with("an ordinary line"))
+        .expect("a line");
+    assert!(ordinary.starts_with('['), "{ordinary}");
+    let inner = lines
+        .iter()
+        .find(|line| line.ends_with("text ::error not at the start"))
+        .expect("a line");
+    assert!(inner.starts_with('['), "{inner}");
+}
+
+#[test]
+fn the_compose_variables_of_the_caller_never_reach_a_compose_call() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("COMPOSE_PROJECT_NAME", "dev-stack")
+        .env("COMPOSE_FILE", "other.yml")
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let env = fs::read_to_string(fixture.dir.join("calls.env")).expect("the calls");
+    let calls: Vec<&str> = env
+        .lines()
+        .filter(|line| line.contains("for compose -p"))
+        .collect();
+    assert!(!calls.is_empty(), "{env}");
+    for call in calls {
+        assert!(call.starts_with("compose-env [] "), "{call}");
+    }
+}
+
+#[test]
+fn an_early_failure_exports_the_password_and_collects_no_logs_when_the_project_does_not_parse() {
+    // The image is not loaded, so `up` fails before the images are exported: the compose files do not interpolate.
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("ORG_E2E_SERVICE_IMAGE", "svc:missing")
+        .env("ORG_E2E_GATEWAY_IMAGE", "gw:missing")
+        .env("FAKE_INSPECT", "1")
+        .env("FAKE_CONFIG_FAIL", "1")
+        .env("COMPOSE_PROJECT_NAME", "dev-stack")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+    assert!(!dir.join("logs/svc-a.log").exists());
+    assert!(!fixture.log().contains(" logs "), "{}", fixture.log());
+}
+
+#[test]
+fn the_password_is_exported_before_the_images_are_checked() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("ORG_E2E_PREBUILT", "1")
+        .env("ORG_E2E_SERVICE_IMAGE", "svc:missing")
+        .env("ORG_E2E_GATEWAY_IMAGE", "gw:missing")
+        .env("FAKE_INSPECT", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    // The config check of collect_logs saw the run's password, not an empty one.
+    let config = fixture
+        .log()
+        .lines()
+        .find(|line| line.starts_with("env RUN=") && line.contains("UID="))
+        .map(str::to_owned)
+        .expect("a config call");
+    assert!(!config.contains("PW= "), "{config}");
+    assert!(config.contains("PW="), "{config}");
 }
 
 #[test]

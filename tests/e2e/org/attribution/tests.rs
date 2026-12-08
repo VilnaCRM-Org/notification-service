@@ -1,7 +1,8 @@
 //! The tests of `attribution`: which component a runtime fault belongs to.
 
 use crate::attribution::{
-    RECORDER_HINT, of_probe, of_producer, of_refusal, of_service_log, problem_type, status_of,
+    RECORDER_HINT, lines_within, of_probe, of_producer, of_refusal, of_service_log, problem_type,
+    service_refused, status_of,
 };
 
 const STALE: &str = r#"GET /api/events/stream answered 503: {"type":"/problems/iam_stale","title":"Service Unavailable","status":503}"#;
@@ -98,4 +99,38 @@ fn a_record_that_the_broker_did_not_answer_in_time_is_the_broker() {
         "kafka"
     );
     assert_eq!(of_producer("not enough replicas"), "producer");
+}
+
+#[test]
+fn only_the_lines_written_during_the_scenario_count() {
+    let at = |second: u32| {
+        format!("{{\"timestamp\":\"2026-12-08T13:48:{second:02}Z\",\"message\":\"m{second}\"}}")
+    };
+    let log = format!(
+        "{}\nno timestamp here\n{}\n{}\n{}",
+        at(1),
+        at(5),
+        at(11),
+        at(30)
+    );
+    let from = "2026-12-08T13:48:04Z".parse().expect("a time");
+    let to = "2026-12-08T13:48:09Z".parse().expect("a time");
+    let within = lines_within(&log, from, to);
+    assert!(within.contains("m5") && within.contains("m11"), "{within}");
+    assert!(
+        !within.contains("m1\"") && !within.contains("m30"),
+        "{within}"
+    );
+    assert!(!within.contains("no timestamp"), "{within}");
+}
+
+#[test]
+fn a_connection_that_the_service_refused_or_reset_is_recognised() {
+    assert!(service_refused(
+        "GET /x: the connection failed: Connection reset by peer (os error 104)"
+    ));
+    assert!(service_refused(
+        "tcp connect error: Connection refused (os error 111)"
+    ));
+    assert!(!service_refused("GET /x answered 502: "));
 }

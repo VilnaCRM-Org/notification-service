@@ -13,7 +13,7 @@ use cucumber::gherkin::{Feature, Scenario};
 use cucumber::{Event, World, Writer, cli, event, parser};
 use tokio::time::Instant;
 
-use super::{Outage, Started, failure_of};
+use super::{Outage, Started, Window, failure_of};
 
 /// What the world knew when its scenario ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,6 +31,7 @@ struct Ended {
     problem: Option<Problem>,
     extras: Extras,
     duration_ms: u64,
+    window: Option<Window>,
 }
 
 /// Why a scenario failed.
@@ -44,6 +45,7 @@ pub(crate) struct Problem {
 #[derive(Debug, Default)]
 struct State {
     began: Option<Instant>,
+    began_at: Option<jiff::Timestamp>,
     ended: Vec<Ended>,
     steps: BTreeMap<(String, usize), String>,
     parse_errors: Vec<String>,
@@ -113,7 +115,9 @@ impl Collector {
 
     /// The `before` hook: the scenario starts now.
     pub(crate) fn begin(&self) {
-        self.lock().began = Some(Instant::now());
+        let mut state = self.lock();
+        state.began = Some(Instant::now());
+        state.began_at = Some(jiff::Timestamp::now());
     }
 
     /// The `after` hook: the scenario ended with `finished`.
@@ -125,6 +129,7 @@ impl Collector {
         extras: Extras,
     ) {
         let mut state = self.lock();
+        let began_at = state.began_at.take();
         let duration = state.began.take().map_or(0, |began| {
             u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
@@ -134,6 +139,10 @@ impl Collector {
             problem: problem_of(finished),
             extras,
             duration_ms: duration,
+            window: began_at.map(|from| Window {
+                from,
+                to: jiff::Timestamp::now(),
+            }),
         });
     }
 
@@ -175,6 +184,8 @@ impl Collector {
                     outage: ended.extras.outage,
                     notes: ended.extras.notes.clone(),
                     duration_ms: ended.duration_ms,
+                    window: ended.window,
+                    renamed_from: None,
                 }
             })
             .collect()

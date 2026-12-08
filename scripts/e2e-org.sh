@@ -84,7 +84,15 @@ compose() {
   if [[ "${ORG_E2E_REAL_PRODUCERS:-}" == "1" ]]; then
     args+=(-f compose.real-producers.yml --profile real-producers)
   fi
-  (cd "${compose_dir}" && "${docker_cmd}" "${args[@]}" "$@")
+  # Subshell: the COMPOSE_* variables of the caller (the root Makefile exports COMPOSE_PROJECT_NAME for the dev stack)
+  # must not pick another project or other files when an interpolation fails, so they are removed for this call.
+  (
+    cd "${compose_dir}"
+    for name in $(compgen -e); do
+      case "${name}" in COMPOSE_*) unset "${name}" ;; esac
+    done
+    "${docker_cmd}" "${args[@]}" "$@"
+  )
 }
 
 # The component that a compose service belongs to (D15).
@@ -179,6 +187,8 @@ up() {
   new_run_dir
   bash "${root}/scripts/e2e-org-credentials.sh" init
   ORG_E2E_KAFKA_PASSWORD="$(<"${ORG_E2E_RUN_DIR}/kafka-password")"
+  # Exported at once: every compose call after this point (also the ones of a failed image check) interpolates it.
+  export ORG_E2E_KAFKA_PASSWORD
   image_of service ORG_E2E_SERVICE_IMAGE
   image_of gateway ORG_E2E_GATEWAY_IMAGE
   # The ids of the images go to the report (NFR-4): a tag can move, an id cannot.
@@ -186,7 +196,7 @@ up() {
     || fail harness "the image ${ORG_E2E_SERVICE_IMAGE} cannot be inspected"
   ORG_E2E_GATEWAY_IMAGE_ID="$("${docker_cmd}" image inspect --format '{{.Id}}' "${ORG_E2E_GATEWAY_IMAGE}")" \
     || fail harness "the image ${ORG_E2E_GATEWAY_IMAGE} cannot be inspected"
-  export ORG_E2E_KAFKA_PASSWORD ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE ORG_E2E_SERVICE_IMAGE_ID ORG_E2E_GATEWAY_IMAGE_ID
+  export ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE ORG_E2E_SERVICE_IMAGE_ID ORG_E2E_GATEWAY_IMAGE_ID
   # Not `up --wait`: Compose fails it when a one-shot job (kafka-init) exits while it waits (measured).
   if ! compose up --detach; then
     poll_services || true
@@ -279,6 +289,8 @@ down() {
 collect_logs() {
   local service
   mkdir -p "${ORG_E2E_RUN_DIR}/logs"
+  # A project whose files do not interpolate (an early failure of `up`) has nothing to read: skip, never guess.
+  compose config --quiet >/dev/null 2>&1 || return 0
   while read -r service; do
     [[ -n "${service}" ]] || continue
     compose logs --no-color --tail 500 "${service}" 2>&1 | redact >"${ORG_E2E_RUN_DIR}/logs/${service}.log" || true
@@ -286,10 +298,16 @@ collect_logs() {
 }
 
 # stamp: standard input with the UTC time in front of every line (NFR-11), so that a step line says when it ran.
+# A workflow command (a line whose first non-blank characters are `::`, such as ::error or ::add-mask::) passes
+# unchanged: GitHub parses a command only at the start of the line, so a prefix would turn it into plain text.
 stamp() {
   local line
   while IFS= read -r line || [[ -n "${line}" ]]; do
-    printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "${line}"
+    if [[ "${line}" =~ ^[[:space:]]*:: ]]; then
+      printf '%s\n' "${line}"
+    else
+      printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "${line}"
+    fi
   done
 }
 

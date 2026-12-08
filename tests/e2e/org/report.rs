@@ -226,21 +226,30 @@ pub(crate) fn log_service(component: &str) -> Option<&'static str> {
 }
 
 /// Renames the failures of `notification-service` that its own log explains: a failed call to the history store is
-/// `valkey`, a failed call to the broker is `kafka` (`attribution::of_service_log`). Returns whether a failure changed.
+/// `valkey`, a failed call to the broker is `kafka` (`attribution::of_service_log`). Only the lines of the log that
+/// were written while the scenario ran count (a later scenario, such as the outage of the broker, leaves its own
+/// warnings in the tail), and a connection that the service refused or reset is the service's whatever its log says.
+/// A failure of a scenario with no known window is never renamed. Returns whether a failure changed.
 pub(crate) fn reattribute(started: &mut [Started], logs: &BTreeMap<String, String>) -> bool {
-    let Some(component) = logs
-        .get("notification-service")
-        .and_then(|log| crate::attribution::of_service_log(log))
-    else {
+    let Some(log) = logs.get("notification-service") else {
         return false;
     };
     let mut changed = false;
-    for failure in started
-        .iter_mut()
-        .filter_map(|scenario| scenario.failure.as_mut())
-    {
-        if failure.component == "notification-service" {
-            component.clone_into(&mut failure.component);
+    for scenario in started.iter_mut() {
+        let (Some(failure), Some(window)) = (scenario.failure.as_mut(), scenario.window) else {
+            continue;
+        };
+        if failure.component != "notification-service"
+            || crate::attribution::service_refused(&failure.actual)
+        {
+            continue;
+        }
+        let within = crate::attribution::lines_within(log, window.from, window.to);
+        if let Some(component) = crate::attribution::of_service_log(&within) {
+            scenario.renamed_from = Some(std::mem::replace(
+                &mut failure.component,
+                component.to_owned(),
+            ));
             changed = true;
         }
     }
@@ -265,6 +274,17 @@ pub(crate) struct Started {
     /// What the scenario observed that a reader of the report wants to know (which line closed a stream).
     pub(crate) notes: Vec<String>,
     pub(crate) duration_ms: u64,
+    /// When the scenario ran (wall clock), so that a log line is read only for the scenario it belongs to.
+    pub(crate) window: Option<Window>,
+    /// The component that the failure had before `reattribute` renamed it (its log stays in the excerpt).
+    pub(crate) renamed_from: Option<String>,
+}
+
+/// The wall-clock interval of a scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) from: jiff::Timestamp,
+    pub(crate) to: jiff::Timestamp,
 }
 
 /// What `build` needs besides the scenarios.
@@ -326,10 +346,22 @@ fn scenario_base(found: &Found, status: Status) -> ScenarioReport {
 
 fn started_report(found: &Found, started: &Started, inputs: &Inputs<'_>) -> ScenarioReport {
     let failure = started.failure.clone().map(|mut failure| {
-        let excerpt = inputs
+        let mut excerpt = inputs
             .logs
             .get(&failure.component)
             .map_or_else(String::new, |log| inputs.redactor.excerpt(&tail(log)));
+        // A failure renamed after the log of the service keeps that log beside the log of the new component.
+        if let Some(log) = started
+            .renamed_from
+            .as_ref()
+            .and_then(|from| inputs.logs.get(from))
+        {
+            excerpt.push_str(&format!(
+                "\n--- {} ---\n{}",
+                started.renamed_from.as_deref().unwrap_or_default(),
+                inputs.redactor.excerpt(&tail(log))
+            ));
+        }
         failure.log_excerpt = excerpt;
         failure.step = inputs.redactor.text(&failure.step);
         failure.expected = inputs.redactor.text(&failure.expected);
