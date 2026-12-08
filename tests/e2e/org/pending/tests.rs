@@ -632,4 +632,9 @@ fn the_flip_of_the_real_producer_runs_the_profile_that_starts_it() {
             .flip
             .contains("ORG_E2E_REAL_PRODUCERS=1")
     );
+    let flip = &register.get("XR-1").expect("XR-1").flip;
+    assert!(
+        flip.contains("own password") && flip.contains("cap_drop ALL"),
+        "{flip}"
+    );
 }
