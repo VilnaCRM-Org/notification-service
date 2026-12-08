@@ -120,51 +120,103 @@ const GATEWAY_WARM_UP_SECONDS: i64 = 30;
 /// How far a scenario window may lie from an interval and still overlap it (the clocks of the host and of Docker).
 const OVERLAP_SLACK_SECONDS: i64 = 2;
 
-/// When the gateway was away during the run, from its container (`docker inspect`): the interval in which its
-/// container was gone (exited, dead, restarting, or between a stop and the next start) and, after a restart, the
-/// warm-up in which it answers `iam_stale` (B27r).
+/// One stretch in which the gateway was away: from its stop to its restart (open while it is still gone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GatewayOutage {
+struct Interval {
     gone_from: jiff::Timestamp,
     /// The restart, or `None` while the container is still gone.
     restarted_at: Option<jiff::Timestamp>,
 }
 
+/// When the gateway was away during the run: every stretch in which its container was gone (exited, dead,
+/// restarting, or between a stop and the next start) and, after each restart, the warm-up in which it answers
+/// `iam_stale` (B27r). A gateway restarted twice has two stretches (B27r2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GatewayOutage {
+    intervals: Vec<Interval>,
+}
+
 impl GatewayOutage {
-    /// The outage that `state` shows, or `None` for a gateway that kept running since before `run_start`.
+    /// The outage that `state` shows (its last stop and last start only), or `None` for a gateway that kept running
+    /// since before `run_start`. The fallback when the events of the container cannot be read.
     pub(crate) fn of(
         state: &crate::stack::GatewayState,
         run_start: jiff::Timestamp,
     ) -> Option<Self> {
         let finished = state.finished_at.filter(|finished| *finished >= run_start);
-        match state.status.as_str() {
-            "exited" | "dead" | "restarting" => Some(Self {
+        let interval = match state.status.as_str() {
+            "exited" | "dead" | "restarting" => Interval {
                 gone_from: finished.unwrap_or(run_start),
                 restarted_at: None,
-            }),
+            },
             _ => {
                 let started = state.started_at.filter(|started| *started > run_start)?;
-                Some(Self {
+                Interval {
                     gone_from: finished
                         .filter(|finished| *finished <= started)
                         .unwrap_or(started),
                     restarted_at: Some(started),
-                })
+                }
+            }
+        };
+        Some(Self {
+            intervals: vec![interval],
+        })
+    }
+
+    /// The outage that every stop and start of the container since the run began show (`events`, in time order),
+    /// with `state` for a container that is gone now though no stop was seen. `None` when the gateway never left.
+    pub(crate) fn from_events(
+        events: &[crate::stack::GatewayEvent],
+        state: &crate::stack::GatewayState,
+        run_start: jiff::Timestamp,
+    ) -> Option<Self> {
+        let mut intervals = Vec::new();
+        let mut open: Option<jiff::Timestamp> = None;
+        for event in events.iter().filter(|event| event.at >= run_start) {
+            if event.started {
+                intervals.push(Interval {
+                    gone_from: open.take().unwrap_or(event.at),
+                    restarted_at: Some(event.at),
+                });
+            } else if open.is_none() {
+                open = Some(event.at);
             }
         }
+        let gone_now = matches!(state.status.as_str(), "exited" | "dead" | "restarting");
+        if let Some(gone_from) = open {
+            intervals.push(Interval {
+                gone_from,
+                restarted_at: None,
+            });
+        } else if gone_now {
+            intervals.push(Interval {
+                gone_from: state
+                    .finished_at
+                    .filter(|finished| *finished >= run_start)
+                    .unwrap_or(run_start),
+                restarted_at: None,
+            });
+        }
+        (!intervals.is_empty()).then_some(Self { intervals })
     }
 
     /// Whether a stream that was open in the window ended because the gateway was gone: the window overlaps the
-    /// interval from the stop to the restart's warm-up (open-ended while the container is gone).
+    /// interval from a stop to the restart's warm-up (open-ended while the container is gone), for any outage.
     pub(crate) fn ends_streams_of(&self, window: (jiff::Timestamp, jiff::Timestamp)) -> bool {
-        let until = self.restarted_at.map(warm_end);
-        overlaps(window, self.gone_from, until)
+        self.intervals.iter().any(|interval| {
+            let until = interval.restarted_at.map(warm_end);
+            overlaps(window, interval.gone_from, until)
+        })
     }
 
-    /// Whether an `iam_stale` answer in the window came from the warm-up of a restarted gateway.
+    /// Whether an `iam_stale` answer in the window came from the warm-up of a restarted gateway, after any restart.
     pub(crate) fn warms_up_in(&self, window: (jiff::Timestamp, jiff::Timestamp)) -> bool {
-        self.restarted_at
-            .is_some_and(|started| overlaps(window, started, Some(warm_end(started))))
+        self.intervals.iter().any(|interval| {
+            interval
+                .restarted_at
+                .is_some_and(|started| overlaps(window, started, Some(warm_end(started))))
+        })
     }
 }
 

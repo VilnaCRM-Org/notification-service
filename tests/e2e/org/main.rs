@@ -614,10 +614,18 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
         && let Ok(run_start) = stamp.parse::<jiff::Timestamp>()
         && let Ok(Some(state)) = compose_stack().gateway_state().await
     {
-        report::reattribute_gateway(
-            &mut started,
-            attribution::GatewayOutage::of(&state, run_start).as_ref(),
-        );
+        // Every stop and start of the container since the run began (a gateway restarted twice has two outages,
+        // B27r2); when the events cannot be read, the last stop and start that `inspect` keeps.
+        let outage = match compose_stack()
+            .gateway_events(run_start, jiff::Timestamp::now())
+            .await
+        {
+            Ok(Some(events)) if !events.is_empty() => {
+                attribution::GatewayOutage::from_events(&events, &state, run_start)
+            }
+            _ => attribution::GatewayOutage::of(&state, run_start),
+        };
+        report::reattribute_gateway(&mut started, outage.as_ref());
     }
     let mut logs = fetch_logs(&failed_components(&started)).await;
     // The log of the service tells a fault of the history store or of the broker from a fault of the service.

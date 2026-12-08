@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::stack::{ServiceState, Stack, component_of, parse_gateway_state, parse_ps};
+use crate::stack::{
+    GatewayEvent, ServiceState, Stack, component_of, parse_gateway_events, parse_gateway_state,
+    parse_ps,
+};
 
 /// Awaits `future` within a limit, so that a test that waits for ever fails (the time rule of the repository).
 async fn within<F: Future>(future: F) -> F::Output {
@@ -29,6 +32,7 @@ fi
 case "$*" in
   *" ps "*) cat "$dir/ps.json" ;;
   "inspect "*) cat "$dir/inspect.json" ;;
+  "events "*) cat "$dir/events.json" ;;
   *" logs "*) echo "last line" ;;
 esac
 exit 0
@@ -70,6 +74,10 @@ impl Fixture {
 
     fn inspect(&self, text: &str) {
         fs::write(self.dir.join("inspect.json"), text).expect("inspect");
+    }
+
+    fn events(&self, text: &str) {
+        fs::write(self.dir.join("events.json"), text).expect("events");
     }
 
     fn fail(&self, verb: &str) {
@@ -466,4 +474,76 @@ async fn the_states_of_the_project_are_read_with_the_stopped_services_and_a_bad_
     assert_eq!(error.component, "harness");
     fixture.fail("ps");
     assert!(within(fixture.stack().states()).await.is_err());
+}
+
+#[test]
+fn the_events_of_the_gateway_are_its_stops_and_starts_in_time_order() {
+    let text = concat!(
+        r#"{"status":"start","Type":"container","Action":"start","timeNano":1796737210000000000}"#,
+        "\n\n",
+        r#"{"status":"die","Type":"container","Action":"die","timeNano":1796737205000000000}"#,
+        "\n",
+        r#"{"Action":"kill","timeNano":1796737204000000000}"#,
+        "\n",
+        r#"{"status":"die","time":1796737100}"#,
+    );
+    let events = parse_gateway_events(text).expect("events");
+    let seconds: Vec<(bool, i64)> = events
+        .iter()
+        .map(|event| (event.started, event.at.as_second()))
+        .collect();
+    assert_eq!(
+        seconds,
+        vec![
+            (false, 1_796_737_100),
+            (false, 1_796_737_205),
+            (true, 1_796_737_210)
+        ]
+    );
+    assert_eq!(
+        parse_gateway_events("").expect("none"),
+        Vec::<GatewayEvent>::new()
+    );
+    assert!(parse_gateway_events("not json").is_err());
+    assert!(parse_gateway_events(r#"{"Action":"die"}"#).is_err());
+}
+
+#[tokio::test]
+async fn the_events_of_the_gateway_are_asked_by_container_and_bounded_in_time() {
+    let fixture = Fixture::new();
+    fixture.ps("abc123\n");
+    fixture.events(r#"{"Action":"die","timeNano":1796737205000000000}"#);
+    let since = "2026-12-08T13:40:00Z".parse().expect("a time");
+    let until = "2026-12-08T13:50:00Z".parse().expect("a time");
+    let events = within(fixture.stack().gateway_events(since, until))
+        .await
+        .expect("events")
+        .expect("a gateway");
+    assert_eq!(events.len(), 1);
+    let calls = fixture.calls();
+    assert!(
+        calls.contains(
+            "events --since 2026-12-08T13:40:00Z --until 2026-12-08T13:50:00Z --filter container=abc123 --filter event=die --filter event=start --format {{json .}}"
+        ),
+        "{calls}"
+    );
+    fixture.ps("");
+    assert_eq!(
+        within(fixture.stack().gateway_events(since, until))
+            .await
+            .expect("ok"),
+        None
+    );
+    fixture.ps("abc123");
+    fixture.events("not json");
+    let error = within(fixture.stack().gateway_events(since, until))
+        .await
+        .expect_err("bad");
+    assert_eq!(error.component, "harness");
+    fixture.fail("events");
+    assert!(
+        within(fixture.stack().gateway_events(since, until))
+            .await
+            .is_err()
+    );
 }

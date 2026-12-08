@@ -233,6 +233,48 @@ pub(crate) fn parse_gateway_state(text: &str) -> Result<GatewayState, String> {
     })
 }
 
+/// One stop (`die`) or start of the gateway container, from `docker events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GatewayEvent {
+    /// `true` for a start, `false` for a stop (`die`).
+    pub(crate) started: bool,
+    /// When Docker recorded it.
+    pub(crate) at: jiff::Timestamp,
+}
+
+/// Reads the lines of `docker events --format '{{json .}}'`: the `die` and `start` of a container, in time order. A
+/// line that is no such event is left out; a line that is not JSON is an error.
+pub(crate) fn parse_gateway_events(text: &str) -> Result<Vec<GatewayEvent>, String> {
+    let mut events = Vec::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let event: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+        let action = event
+            .get("Action")
+            .or_else(|| event.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let started = match action {
+            "start" => true,
+            "die" => false,
+            _ => continue,
+        };
+        let at = event
+            .get("timeNano")
+            .and_then(Value::as_i64)
+            .and_then(|nanos| jiff::Timestamp::from_nanosecond(i128::from(nanos)).ok())
+            .or_else(|| {
+                event
+                    .get("time")
+                    .and_then(Value::as_i64)
+                    .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            })
+            .ok_or("an event has no time")?;
+        events.push(GatewayEvent { started, at });
+    }
+    events.sort_by_key(|event| event.at);
+    Ok(events)
+}
+
 /// A compose project that the harness drives.
 #[derive(Debug, Clone)]
 pub(crate) struct Stack {
@@ -462,6 +504,50 @@ impl Stack {
                 command: "docker inspect".to_owned(),
                 status: Some(0),
                 detail: format!("the output is not a state: {reason}"),
+            })
+    }
+
+    /// Every stop and start of the gateway container between `since` and `until` (`docker events`, so that a gateway
+    /// that was restarted twice shows both outages, B27r2), or `None` when the project has no container of the
+    /// gateway.
+    pub(crate) async fn gateway_events(
+        &self,
+        since: jiff::Timestamp,
+        until: jiff::Timestamp,
+    ) -> Result<Option<Vec<GatewayEvent>>, StackError> {
+        let listed = self
+            .compose(&["ps", "--all", "--quiet", "iam-gateway"], "harness")
+            .await?;
+        let Some(id) = listed.lines().map(str::trim).find(|line| !line.is_empty()) else {
+            return Ok(None);
+        };
+        let text = self
+            .exec(
+                vec![
+                    "events".to_owned(),
+                    "--since".to_owned(),
+                    since.to_string(),
+                    "--until".to_owned(),
+                    until.to_string(),
+                    "--filter".to_owned(),
+                    format!("container={id}"),
+                    "--filter".to_owned(),
+                    "event=die".to_owned(),
+                    "--filter".to_owned(),
+                    "event=start".to_owned(),
+                    "--format".to_owned(),
+                    "{{json .}}".to_owned(),
+                ],
+                "harness",
+            )
+            .await?;
+        parse_gateway_events(&text)
+            .map(Some)
+            .map_err(|reason| StackError {
+                component: "harness",
+                command: "docker events".to_owned(),
+                status: Some(0),
+                detail: format!("the output is not events: {reason}"),
             })
     }
 

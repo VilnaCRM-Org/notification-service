@@ -1256,3 +1256,91 @@ fn a_rate_limited_warning_of_a_later_scenario_does_not_reach_an_earlier_one() {
     assert!(!reattribute(&mut run, &logs));
     assert_eq!(component_of_second(&run), "notification-service");
 }
+
+/// A stop (`false`) or a start of the gateway container at a time of the day `13:HH:SS` of the test date.
+fn event(started: bool, time: &str) -> crate::stack::GatewayEvent {
+    crate::stack::GatewayEvent {
+        started,
+        at: format!("2026-12-08T{time}Z").parse().expect("a time"),
+    }
+}
+
+/// B27r2: a gateway stopped and started twice has two outages; a window in either one is renamed, one between them
+/// is not.
+#[test]
+fn a_gateway_restarted_twice_names_the_streams_and_warm_ups_of_both_outages() {
+    let stale = r#"answered 503: {"type":"/problems/iam_stale"}"#;
+    let lost = "the stream ended (close code none, clean false)";
+    // Down 13:48:04, up 13:48:05; down and up again at 13:50:00-01. The window of the second scenario is
+    // 13:48:00-10 (+2 s slack); the warm-up of the first start ends at 13:48:35.
+    let current = crate::stack::GatewayState {
+        status: "running".to_owned(),
+        started_at: "2026-12-08T13:50:01Z".parse().ok(),
+        finished_at: "2026-12-08T13:50:00Z".parse().ok(),
+    };
+    let events = [
+        event(false, "13:48:04"),
+        event(true, "13:48:05"),
+        event(false, "13:50:00"),
+        event(true, "13:50:01"),
+    ];
+    let outage = GatewayOutage::from_events(&events, &current, run_start());
+    assert!(outage.is_some());
+    // The inspect alone sees only the second outage: the first scenario would stay with the service.
+    let mut run = lost_stream("notification-service", lost);
+    assert!(!reattribute_gateway(
+        &mut run,
+        GatewayOutage::of(&current, run_start()).as_ref()
+    ));
+    assert!(reattribute_gateway(&mut run, outage.as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
+    let mut run = lost_stream("kafka", stale);
+    assert!(reattribute_gateway(&mut run, outage.as_ref()));
+    assert_eq!(component_of_second(&run), "gateway");
+    // A window between the outages is renamed by neither.
+    for (what, component) in [(lost, "notification-service"), (stale, "kafka")] {
+        let mut run = lost_stream(component, what);
+        run[1].window = Some(window("2026-12-08T13:49:00Z", "2026-12-08T13:49:10Z"));
+        assert!(!reattribute_gateway(&mut run, outage.as_ref()), "{what}");
+        assert_eq!(component_of_second(&run), component);
+    }
+    // A window in the second outage is renamed.
+    let mut run = lost_stream("notification-service", lost);
+    run[1].window = Some(window("2026-12-08T13:50:00Z", "2026-12-08T13:50:10Z"));
+    assert!(reattribute_gateway(&mut run, outage.as_ref()));
+}
+
+#[test]
+fn the_outages_of_the_events_end_open_when_the_last_event_is_a_stop_or_the_container_is_gone() {
+    let running = gateway("running", 5, Some(4));
+    let stopped = crate::stack::GatewayState {
+        status: "exited".to_owned(),
+        started_at: None,
+        finished_at: "2026-12-08T13:50:00Z".parse().ok(),
+    };
+    let lost = "the stream ended (close code none, clean false)";
+    // The last event is a stop: open from there, though inspect says running (a race).
+    let outage = GatewayOutage::from_events(
+        &[
+            event(false, "13:48:04"),
+            event(true, "13:48:05"),
+            event(false, "13:50:00"),
+        ],
+        &running,
+        run_start(),
+    );
+    let mut run = lost_stream("notification-service", lost);
+    run[1].window = Some(window("2026-12-08T13:50:00Z", "2026-12-08T13:50:10Z"));
+    assert!(reattribute_gateway(&mut run, outage.as_ref()));
+    // No event, the container exited: open from its finish.
+    let outage = GatewayOutage::from_events(&[], &stopped, run_start());
+    let mut run = lost_stream("notification-service", lost);
+    run[1].window = Some(window("2026-12-08T13:50:00Z", "2026-12-08T13:50:10Z"));
+    assert!(reattribute_gateway(&mut run, outage.as_ref()));
+    // Events before the run, and a gateway that kept running, are no outage.
+    let before = [event(false, "13:48:00"), event(true, "13:48:01")];
+    let calm = gateway("running", 0, None);
+    let early = [event(false, "13:30:00"), event(true, "13:30:01")];
+    assert_eq!(GatewayOutage::from_events(&early, &calm, run_start()), None);
+    assert!(GatewayOutage::from_events(&before, &calm, run_start()).is_some());
+}
