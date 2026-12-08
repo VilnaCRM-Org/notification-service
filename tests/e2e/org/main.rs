@@ -391,6 +391,8 @@ fn plan(org: &Path) -> Result<Plan, Vec<Check>> {
             .map(|error| report::check_of(&format!("harness: pending check: {error}")))
             .collect());
     }
+    steps::s7::check_setting(lookup("ORG_E2E_OUTAGE").as_deref())
+        .map_err(|error| vec![report::check_of(&error)])?;
     // The filter is the only selection: cucumber's own `--tags` and `--name` would replace it.
     let expression = pending::refuse_overrides(arguments(), lookup)
         .and_then(|()| pending::expression(lookup))
@@ -618,6 +620,14 @@ async fn assemble(org: &Path, finished: Finished) -> Report {
             duration_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
             leg: if pins.heads { "heads" } else { "lock" }.to_owned(),
             pins: pins.entries,
+            image_ids: ["SERVICE", "GATEWAY"]
+                .iter()
+                .filter_map(|name| {
+                    lookup(&format!("ORG_E2E_{name}_IMAGE_ID"))
+                        .map(|id| (name.to_ascii_lowercase(), id))
+                })
+                .collect(),
+            third_party: pins::third_party_images(org),
             images: ["SERVICE", "GATEWAY"]
                 .iter()
                 .filter_map(|name| {
@@ -692,6 +702,13 @@ async fn main() -> ExitCode {
     .await;
     for check in &report.checks {
         say(&format!("{}: {}", check.component, check.what));
+    }
+    if lookup("GITHUB_ACTIONS").is_some() {
+        let redactor = Redactor::new(lookup("ORG_E2E_KAFKA_PASSWORD"));
+        let mut stdout = std::io::stdout().lock();
+        for line in render::annotations(&report, &redactor) {
+            drop(writeln!(stdout, "{line}"));
+        }
     }
     let written = write_report(&report);
     if let Err(error) = &written {

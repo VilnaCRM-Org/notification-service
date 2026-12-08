@@ -91,14 +91,15 @@ if [[ "${kind}" == source ]]; then
     echo "e2e-org-pins: the entry '${name}' is the checkout under test and has nothing to bump" >&2
     exit 1
   fi
-  new="$("${git_cmd}" ls-remote "${repository}" refs/heads/main | awk 'NR == 1 { print $1 }')"
+  # `|| new=""`: under errexit a failed command substitution would end the script before the message below.
+  new="$("${git_cmd}" ls-remote "${repository}" refs/heads/main | awk 'NR == 1 { print $1 }')" || new=""
   if [[ ! "${new}" =~ ^[0-9a-f]{40}$ ]]; then
     echo "e2e-org-pins: ${repository} gave no commit for refs/heads/main" >&2
     exit 1
   fi
 else
   tag="${current%@*}"
-  digest="$("${docker_cmd}" buildx imagetools inspect --format '{{.Manifest.Digest}}' "${tag}")"
+  digest="$("${docker_cmd}" buildx imagetools inspect --format '{{.Manifest.Digest}}' "${tag}")" || digest=""
   if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "e2e-org-pins: ${tag} gave no sha256 digest" >&2
     exit 1

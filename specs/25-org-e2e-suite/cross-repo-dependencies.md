@@ -13,7 +13,7 @@ Constraint C1 says only notification-service is edited. Each item below is a mis
 - **Repository:** user-service
 - **Proposed title:** feat: GHCR image or build recipe and a no-mail confirmed-user token seam for the org-wide e2e suite
 - **Scenario blocked:** S2 real leg
-- **Flip test:** remove `@pending @dep_XR_1` (and `@dep_XR_3`) from the real-producer leg of scenario 2 and run `make e2e-org` with `COMPOSE_PROFILES=real-producers`
+- **Flip test:** remove `@pending @dep_XR_1` (and `@dep_XR_3`) from the real-producer leg of scenario 2 and run `make e2e-org` with `ORG_E2E_REAL_PRODUCERS=1`
 
 Proposed body:
 

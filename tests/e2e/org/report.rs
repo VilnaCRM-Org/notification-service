@@ -120,6 +120,10 @@ pub(crate) struct Run {
     pub(crate) leg: String,
     pub(crate) pins: BTreeMap<String, String>,
     pub(crate) images: BTreeMap<String, String>,
+    /// The id (`sha256:...`) of each first-party image that the run started, by component.
+    pub(crate) image_ids: BTreeMap<String, String>,
+    /// The pinned reference of each third-party image of the compose files, by service.
+    pub(crate) third_party: BTreeMap<String, String>,
     pub(crate) selection: Option<String>,
 }
 

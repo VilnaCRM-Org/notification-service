@@ -138,6 +138,12 @@ impl Bounds {
     }
 }
 
+/// The check of `ORG_E2E_OUTAGE` that the plan runs before any container starts, whether or not scenario 7 is
+/// selected: a typo is never a silent green (B10 of the QA of #25).
+pub(crate) fn check_setting(requested: Option<&str>) -> Result<(), String> {
+    Bounds::of(SERVICE_COMPOSE)?.window(requested).map(drop)
+}
+
 /// The sum of the deadlines of the scenario for the window `window` (D8, D14): the delivery of E1, the timeline, the
 /// readiness, the delivery of E2 and E3 and of the fourth client, with the windows of silence.
 pub(crate) fn deadlines(window: Duration) -> Duration {

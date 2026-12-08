@@ -114,9 +114,9 @@ fn pull_request_57_is_merged_so_no_scenario_of_the_suite_waits_on_it() {
 #[test]
 fn every_proposal_anchor_is_a_heading_of_the_dependency_document() {
     let path = org().join("../../../specs/25-org-e2e-suite/cross-repo-dependencies.md");
-    let Ok(document) = fs::read_to_string(path) else {
-        return;
-    };
+    // A missing document is a failure: a test that returns silently proves nothing (N3 of the FR/NFR gate).
+    let document =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let register = Register::standard().expect("the register");
     for id in register.ids().filter(|id| id.starts_with("XR-")) {
         let heading = format!("\n## {id}\n");
@@ -614,4 +614,22 @@ fn the_features_of_the_repository_pass_the_whole_check() {
             scenario.name
         );
     }
+}
+
+#[test]
+fn the_flip_of_the_real_producer_runs_the_profile_that_starts_it() {
+    // `COMPOSE_PROFILES=real-producers` starts nothing: the file of the profile is added only under
+    // `ORG_E2E_REAL_PRODUCERS=1` (`scripts/e2e-org.sh`), as `docs/org-e2e.md` says (B4 of the QA of #25).
+    let register = Register::standard().expect("the register");
+    for id in ["XR-1", "XR-3"] {
+        let flip = &register.get(id).expect("the entry").flip;
+        assert!(!flip.contains("COMPOSE_PROFILES"), "{id}: {flip}");
+    }
+    assert!(
+        register
+            .get("XR-1")
+            .expect("XR-1")
+            .flip
+            .contains("ORG_E2E_REAL_PRODUCERS=1")
+    );
 }

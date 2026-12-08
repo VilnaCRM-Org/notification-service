@@ -85,7 +85,13 @@ fn header(report: &Report, doc: &mut Doc) {
         doc.line(format!("- pin {name}: `{pin}`"));
     }
     for (name, image) in &run.images {
-        doc.line(format!("- image {name}: `{image}`"));
+        match run.image_ids.get(name) {
+            Some(id) => doc.line(format!("- image {name}: `{image}` (id `{id}`)")),
+            None => doc.line(format!("- image {name}: `{image}`")),
+        }
+    }
+    for (service, image) in &run.third_party {
+        doc.line(format!("- third-party {service}: `{image}`"));
     }
 }
 
@@ -234,6 +240,58 @@ pub(crate) fn markdown(report: &Report) -> String {
     details(report, &mut doc);
     notes(report, &mut doc);
     doc.text()
+}
+
+/// The longest message of an annotation.
+const ANNOTATION_MESSAGE: usize = 300;
+
+/// A workflow command value: `%`, a carriage return and a line feed are escaped, and in a property also `:` and `,`.
+fn escaped(text: &str, property: bool) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        match character {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ':' if property => out.push_str("%3A"),
+            ',' if property => out.push_str("%2C"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// One `::error title=<component> <scenario>::<what>` workflow command for every failed scenario and failed check,
+/// so that the failing component and scenario are in the title of the annotation (FR-19). The text is redacted and
+/// cut to its first line.
+pub(crate) fn annotations(report: &Report, redactor: &super::redact::Redactor) -> Vec<String> {
+    let message = |text: &str| -> String {
+        let redacted = redactor.text(text);
+        let line = redacted.lines().next().unwrap_or_default();
+        escaped(
+            &line.chars().take(ANNOTATION_MESSAGE).collect::<String>(),
+            false,
+        )
+    };
+    let mut lines = Vec::new();
+    for scenario in &report.scenarios {
+        if let Some(failure) = &scenario.failure {
+            let title = escaped(
+                &format!("org-e2e {} {}", failure.component, scenario.id),
+                true,
+            );
+            lines.push(format!(
+                "::error title={title}::{}: {}",
+                message(&scenario.name),
+                message(&format!("{} ({})", failure.actual, failure.step))
+            ));
+        }
+    }
+    for check in &report.checks {
+        let title = escaped(&format!("org-e2e {} check", check.component), true);
+        lines.push(format!("::error title={title}::{}", message(&check.what)));
+    }
+    lines
 }
 
 /// Writes `report.json` and `report.md` into `directory`, and appends the markdown, and nothing else, to the file of

@@ -4,7 +4,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::pins::{PinError, check, check_directory, parse_compose, service_images};
+use crate::pins::{
+    PinError, check, check_directory, literal_images, parse_compose, service_images,
+    third_party_images,
+};
 
 const HEX: &str = "169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
 const DIGEST: &str = "sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8";
@@ -657,6 +660,24 @@ mod script {
     }
 
     #[test]
+    fn a_failing_git_or_docker_says_so_and_changes_nothing() {
+        for (tool, name, message) in [
+            ("git", "gateway", "gave no commit"),
+            ("docker", "valkey", "gave no sha256 digest"),
+        ] {
+            let fixture = Fixture::new(&format!("broken-{tool}"), "");
+            let path = fixture.dir.join(tool);
+            fs::write(&path, "#!/usr/bin/env bash\nexit 1\n").expect("a failing fake");
+            let before = fixture.lock();
+            let output = fixture.run(&["--bump", name]);
+            assert_eq!(output.status.code(), Some(1), "{tool}");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(text.contains(message), "{tool}: {text}");
+            assert_eq!(fixture.lock(), before);
+        }
+    }
+
+    #[test]
     fn a_bad_call_exits_with_two() {
         let fixture = Fixture::new("usage", "");
         for args in [
@@ -690,4 +711,32 @@ fn a_chain_of_anchors_of_any_depth_is_resolved_and_leaves_no_merge_key() {
     let document = parse_compose(&chain(40)).expect("a chain of forty");
     assert_eq!(service_images(&document), ["valkey/valkey:9"]);
     assert!(!format!("{document:?}").contains("<<"));
+}
+
+#[test]
+fn the_literal_images_are_the_third_party_ones_by_service() {
+    let files = vec![(
+        "compose.a.yml".to_owned(),
+        "services:\n  kafka:\n    image: apache/kafka:4.0.0@sha256:aa\n  app:\n    image: ${ORG_E2E_SERVICE_IMAGE}\n  job:\n    command: x\n".to_owned(),
+    )];
+    let images = literal_images(&files);
+    assert_eq!(
+        images.iter().collect::<Vec<_>>(),
+        [(
+            &"kafka".to_owned(),
+            &"apache/kafka:4.0.0@sha256:aa".to_owned()
+        )]
+    );
+    assert!(literal_images(&[("bad.yml".to_owned(), ": : :".to_owned())]).is_empty());
+}
+
+#[test]
+fn the_third_party_images_of_the_suite_are_all_pinned_by_digest() {
+    let org = Path::new(env!("CARGO_MANIFEST_DIR")).join("org");
+    let images = third_party_images(&org);
+    assert!(images.len() >= 5, "{images:?}");
+    for (service, image) in &images {
+        assert!(image.contains("@sha256:"), "{service}: {image}");
+    }
+    assert!(third_party_images(&org.join("missing")).is_empty());
 }

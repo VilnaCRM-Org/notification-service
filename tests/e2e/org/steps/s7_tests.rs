@@ -447,3 +447,24 @@ fn the_hard_bound_is_read_from_the_compose_file_of_iam() {
         hard_bound_of("services:\n  iam-gateway:\n    environment: {}\n").expect_err("none");
     assert!(error.contains("FRESHNESS_HARD_BOUND"), "{error}");
 }
+
+#[test]
+fn the_setting_is_checked_before_the_run_whether_or_not_the_scenario_is_selected() {
+    assert_eq!(check_setting(None), Ok(()));
+    assert_eq!(check_setting(Some("9")), Ok(()));
+    assert!(
+        check_setting(Some("abc"))
+            .expect_err("not a number")
+            .contains("whole seconds")
+    );
+    assert!(
+        check_setting(Some("8"))
+            .expect_err("too short")
+            .contains("must be from")
+    );
+    assert!(
+        check_setting(Some("16"))
+            .expect_err("too long")
+            .contains("to 15 s")
+    );
+}

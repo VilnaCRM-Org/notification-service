@@ -434,6 +434,38 @@ fn has_merge_key(value: &yaml_serde::Value) -> bool {
     }
 }
 
+/// The literal `image:` reference of every service of the compose files `(file name, text)`, by service name: the
+/// third-party images, which the lock does not list (D4). An image that is a variable is first-party and left out.
+pub(crate) fn literal_images(compose_files: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut images = BTreeMap::new();
+    for (_file, text) in compose_files {
+        let Ok(document) = parse_compose(text) else {
+            continue;
+        };
+        let Some(services) = document
+            .get("services")
+            .and_then(yaml_serde::Value::as_mapping)
+        else {
+            continue;
+        };
+        for (name, service) in services {
+            let image = service.get("image").and_then(yaml_serde::Value::as_str);
+            if let (Some(name), Some(image)) = (name.as_str(), image)
+                && !image.contains('$')
+            {
+                images.insert(name.to_owned(), image.to_owned());
+            }
+        }
+    }
+    images
+}
+
+/// [`literal_images`] of the compose files below the directory of the org suite; an unreadable directory gives none.
+pub(crate) fn third_party_images(org_dir: &Path) -> BTreeMap<String, String> {
+    read_compose_files(&org_dir.join("compose"))
+        .map_or_else(|_| BTreeMap::new(), |files| literal_images(&files))
+}
+
 /// The `image:` value of every service of a compose document.
 pub(crate) fn service_images(document: &yaml_serde::Value) -> Vec<String> {
     let Some(services) = document

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::pending::{Found, Register, not_started, runs};
 use crate::report::guard::{Guard, State};
 use crate::report::redact::{DATA, Redactor, SECRET, TOKEN, UUID};
-use crate::report::render::{json, markdown, status_text, write};
+use crate::report::render::{annotations, json, markdown, status_text, write};
 use crate::report::{
     Check, EXCERPT_LINES, Failure, Inputs, Outage, Report, Started, Status, build, check_of,
     failure_of, log_service, reattribute, selection_check, split_component, tail, waiting_on,
@@ -124,6 +124,11 @@ fn report_from(
         leg: "lock".to_owned(),
         pins: BTreeMap::from([("gateway".to_owned(), "https://x/gw.git@834205".to_owned())]),
         images: BTreeMap::from([("service".to_owned(), "notification-org-e2e:abc".to_owned())]),
+        image_ids: BTreeMap::from([("service".to_owned(), "sha256:0123".to_owned())]),
+        third_party: BTreeMap::from([(
+            "kafka-tls".to_owned(),
+            "apache/kafka:4.0.0@sha256:abcd".to_owned(),
+        )]),
         selection: Some("not @S3".to_owned()),
     };
     run.duration_ms = 65_000;
@@ -356,7 +361,15 @@ fn report_json_has_the_schema_of_d15() {
     let text = json(&report_with(Vec::new(), guard, &logs)).expect("json");
     assert!(text.ends_with("}\n"));
     let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-    for key in ["commit", "started", "duration_ms", "pins", "images"] {
+    for key in [
+        "commit",
+        "started",
+        "duration_ms",
+        "pins",
+        "images",
+        "image_ids",
+        "third_party",
+    ] {
         assert!(value["run"].get(key).is_some(), "run.{key}");
     }
     let first = &value["scenarios"][0];
@@ -734,4 +747,58 @@ fn a_fault_of_the_service_that_its_log_explains_is_named_after_the_store_or_the_
     assert!(!reattribute(&mut run, &logs("request completed")));
     assert!(!reattribute(&mut run, &BTreeMap::new()));
     assert_eq!(component(&run), ["notification-service"]);
+}
+
+#[test]
+fn the_header_lists_the_image_ids_and_the_third_party_digests() {
+    let text = markdown(&report());
+    assert!(
+        text.contains("- image service: `notification-org-e2e:abc` (id `sha256:0123`)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- third-party kafka-tls: `apache/kafka:4.0.0@sha256:abcd`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_failure_is_an_error_annotation_titled_with_its_component_and_scenario() {
+    let mut report = report();
+    report
+        .checks
+        .push(check_of("pin check: floating, 100%\nsecond line"));
+    let lines = annotations(&report, &Redactor::new([PASSWORD.to_owned()]));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("::error title=org-e2e notification-service S2::"),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("Owner only"), "{lines:?}");
+    assert_eq!(
+        lines[1],
+        "::error title=org-e2e harness check::pin check: floating, 100%25"
+    );
+    assert!(lines.iter().all(|line| !line.contains('\n')));
+}
+
+#[test]
+fn a_green_report_has_no_annotation_and_the_password_is_not_in_one() {
+    let mut green = report();
+    for scenario in &mut green.scenarios {
+        scenario.failure = None;
+    }
+    assert_eq!(
+        annotations(&green, &Redactor::new([PASSWORD.to_owned()])).len(),
+        0
+    );
+    let mut leak = report();
+    leak.checks.push(check_of(&format!(
+        "harness: the password {PASSWORD} leaked"
+    )));
+    let lines = annotations(&leak, &Redactor::new([PASSWORD.to_owned()]));
+    assert!(
+        lines.iter().all(|line| !line.contains(PASSWORD)),
+        "{lines:?}"
+    );
 }
