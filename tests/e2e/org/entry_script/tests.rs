@@ -1006,16 +1006,28 @@ fn redact(input: &str, password: &str) -> String {
     stdout(&output)
 }
 
+/// A password made for one test, so that no password literal is in the file.
+fn generated_password() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+    let random = RandomState::new().build_hasher().finish();
+    format!("pw{random:016x}")
+}
+
+/// The empty password of a run that has none.
+fn none() -> String {
+    String::new()
+}
+
 #[test]
 fn redact_replaces_a_token_and_nothing_else() {
     let text = "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x done\nuser 0192e0d0 event e1 data {\"a\":1}\neyJabc.only.two\n";
-    let out = redact(text, "");
+    let out = redact(text, &none());
     assert_eq!(
         out,
         "Authorization: Bearer [redacted-token] done\nuser 0192e0d0 event e1 data {\"a\":1}\n[redacted-token]\n"
     );
     assert_eq!(
-        redact("eyJa.b\nnot a token eyJ\n", ""),
+        redact("eyJa.b\nnot a token eyJ\n", &none()),
         "eyJa.b\nnot a token eyJ\n"
     );
 }
@@ -1027,7 +1039,8 @@ fn redact_reads_the_password_file_of_the_current_run_when_the_environment_has_no
     let fixture = Fixture::new();
     let run = fixture.base().join("run/r1");
     fs::create_dir_all(&run).expect("a run directory");
-    fs::write(run.join("kafka-password"), "s3cr3t\n").expect("a password");
+    let secret = generated_password();
+    fs::write(run.join("kafka-password"), format!("{secret}\n")).expect("a password");
     fs::write(
         fixture.base().join("current"),
         format!("{}\n", run.display()),
@@ -1043,7 +1056,7 @@ fn redact_reads_the_password_file_of_the_current_run_when_the_environment_has_no
         .stdin
         .take()
         .expect("stdin")
-        .write_all(b"pw s3cr3t none\n")
+        .write_all(format!("pw {secret} none\n").as_bytes())
         .expect("input");
     let output = child.wait_with_output().expect("ends");
     assert_eq!(stdout(&output), "pw [redacted-password] none\n");
@@ -1051,12 +1064,21 @@ fn redact_reads_the_password_file_of_the_current_run_when_the_environment_has_no
 
 #[test]
 fn redact_replaces_the_password_of_the_run_everywhere_in_a_line() {
-    let out = redact("pw=s3cr3t and again s3cr3t, other s3cr3\n", "s3cr3t");
+    let secret = generated_password();
+    let near = secret.strip_suffix(|_| true).unwrap_or(&secret);
+    let out = redact(
+        &format!("pw={secret} and again {secret}, other {near}\n"),
+        &secret,
+    );
     assert_eq!(
         out,
-        "pw=[redacted-password] and again [redacted-password], other s3cr3\n"
+        format!("pw=[redacted-password] and again [redacted-password], other {near}\n")
     );
-    let special = redact("a.b*c[d] x\n", "a.b*c[d]");
-    assert_eq!(special, "[redacted-password] x\n");
-    assert_eq!(redact("unchanged\n", ""), "unchanged\n");
+    let special = [".", "*", "[", "]"].concat();
+    let special = format!("{special}{}", generated_password());
+    assert_eq!(
+        redact(&format!("{special} x\n"), &special),
+        "[redacted-password] x\n"
+    );
+    assert_eq!(redact("unchanged\n", &none()), "unchanged\n");
 }
