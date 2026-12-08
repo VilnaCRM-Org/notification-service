@@ -93,3 +93,80 @@ fn the_lock_has_the_user_service_entries_at_the_pinned_commit() {
     }
     assert!(LOCK.contains("replace each entry by an `[image.<name>]` table"));
 }
+
+#[test]
+fn the_two_first_party_services_drop_their_capabilities_and_have_a_health_check() {
+    for name in ["user-service", "user-service-workers"] {
+        let service = service(name);
+        assert_eq!(
+            service["cap_drop"][0].as_str(),
+            Some("ALL"),
+            "{name} drops every capability"
+        );
+        assert!(
+            service["security_opt"]
+                .as_sequence()
+                .is_some_and(|options| options
+                    .iter()
+                    .any(|option| option.as_str() == Some("no-new-privileges:true"))),
+            "{name} sets no-new-privileges"
+        );
+        assert!(service["healthcheck"]["test"].is_sequence(), "{name}");
+    }
+    assert_eq!(
+        service("user-service-workers")["depends_on"]["user-service"]["condition"].as_str(),
+        Some("service_healthy")
+    );
+}
+
+/// The host ports of every compose file of the suite, with the file that publishes each.
+fn published_ports() -> Vec<(String, String)> {
+    let files = [
+        (
+            "compose.kafka.yml",
+            include_str!("../compose/compose.kafka.yml"),
+        ),
+        (
+            "compose.service.yml",
+            include_str!("../compose/compose.service.yml"),
+        ),
+        (
+            "compose.iam.yml",
+            include_str!("../compose/compose.iam.yml"),
+        ),
+        ("compose.real-producers.yml", PROFILE),
+    ];
+    let mut ports = Vec::new();
+    for (file, text) in files {
+        let mut document: Value = yaml_serde::from_str(text).expect("a compose file");
+        document.apply_merge().expect("the merge keys resolve");
+        for (name, service) in document["services"].as_mapping().expect("services") {
+            for port in service["ports"].as_sequence().into_iter().flatten() {
+                ports.push((
+                    format!("{file}: {}", name.as_str().unwrap_or("?")),
+                    port.as_str().expect("a short port").to_owned(),
+                ));
+            }
+        }
+    }
+    ports
+}
+
+#[test]
+fn no_host_port_is_published_twice_across_the_compose_files() {
+    let mut seen = std::collections::BTreeMap::new();
+    let ports = published_ports();
+    assert!(ports.len() >= 6, "{ports:?}");
+    for (owner, mapping) in ports {
+        // `127.0.0.1:${VARIABLE:-default}:container`: the default is the host port of a plain run.
+        let host = mapping
+            .split_once(":${")
+            .and_then(|(_, rest)| rest.split_once(":-"))
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map_or_else(|| mapping.clone(), |(default, _)| default.to_owned());
+        assert!(mapping.starts_with("127.0.0.1:"), "{owner}: {mapping}");
+        if let Some(first) = seen.insert(host.clone(), owner.clone()) {
+            panic!("the host port {host} is published by {first} and by {owner}");
+        }
+    }
+}
