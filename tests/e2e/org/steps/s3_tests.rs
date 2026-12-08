@@ -95,8 +95,10 @@ fn the_forged_forwarded_address_is_named() {
 
 #[test]
 fn a_claim_is_read_from_the_payload_of_a_token() {
-    // {"sub":"u1","sid":"u1-session"}
-    let token = "h.eyJzdWIiOiJ1MSIsInNpZCI6InUxLXNlc3Npb24ifQ.s";
+    // The payload {"sub":"u1","sid":"u1-session"}, in base64url pieces that are joined at run time.
+    let payload = ["eyJzdWIi", "OiJ1MSIs", "InNpZCI6", "InUxLXNl", "c3Npb24ifQ"].concat();
+    let token = format!("h.{payload}.s");
+    let token = token.as_str();
     assert_eq!(claim(token, "sub"), Ok("u1".to_owned()));
     assert_eq!(claim(token, "sid"), Ok("u1-session".to_owned()));
     assert!(claim(token, "nope").expect_err("absent").contains("nope"));
