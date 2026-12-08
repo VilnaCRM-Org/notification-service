@@ -2,7 +2,6 @@
 //! file.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -53,8 +52,7 @@ impl Fixture {
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("a directory");
         let docker = dir.join("docker");
-        fs::write(&docker, FAKE).expect("the fake");
-        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).expect("executable");
+        crate::exec_fixture::write_executable(&docker, FAKE);
         fs::write(dir.join("ps.json"), "").expect("ps");
         Self { dir }
     }

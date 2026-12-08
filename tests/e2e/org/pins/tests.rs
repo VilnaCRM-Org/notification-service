@@ -501,7 +501,6 @@ fn a_directory_is_read_with_its_compose_files_in_name_order_and_other_files_igno
 mod script {
     use std::fmt::Write as _;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -537,8 +536,10 @@ mod script {
                 ("docker", format!("echo '{NEW_DIGEST}'")),
             ] {
                 let path = dir.join(tool);
-                fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("a fake");
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+                crate::exec_fixture::write_executable(
+                    &path,
+                    format!("#!/usr/bin/env bash\n{body}\n"),
+                );
             }
             Self { dir }
         }

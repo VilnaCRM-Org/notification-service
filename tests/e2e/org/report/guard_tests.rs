@@ -221,10 +221,8 @@ fn script_directory() -> PathBuf {
 }
 
 fn fake_gh(body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = script_directory().join("gh");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("a script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    crate::exec_fixture::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     path
 }
 

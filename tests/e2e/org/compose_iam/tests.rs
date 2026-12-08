@@ -311,7 +311,6 @@ fn the_file_follows_the_container_rules_and_publishes_on_the_loopback_only() {
 
 mod build {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -342,15 +341,13 @@ mod build {
         fs::create_dir_all(&dir).expect("a directory");
         let log = dir.join("calls");
         let docker = dir.join("docker");
-        fs::write(
+        crate::exec_fixture::write_executable(
             &docker,
             format!(
                 "#!/usr/bin/env bash\necho \"$*\" >> '{}'\n[ \"$1 $2\" = 'image inspect' ] && exit {inspect}\nexit 0\n",
                 log.display()
             ),
-        )
-        .expect("the fake");
-        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).expect("executable");
+        );
         (docker, log)
     }
 
@@ -362,15 +359,13 @@ mod build {
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("a directory");
         let git = dir.join("git");
-        fs::write(
+        crate::exec_fixture::write_executable(
             &git,
             format!(
                 "#!/usr/bin/env bash\ncase \"$3 $4\" in\n  'rev-parse HEAD') echo '{head}';;\n  'rev-parse --short=12') echo '{short}';;\n  'status --porcelain') printf '%s' '{status}';;\nesac\n",
                 short = head.get(..12).unwrap_or(head),
             ),
-        )
-        .expect("the fake");
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("executable");
+        );
         git
     }
 

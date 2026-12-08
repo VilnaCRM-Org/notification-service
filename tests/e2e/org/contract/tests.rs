@@ -3,7 +3,6 @@
 //! this file.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -552,8 +551,7 @@ fn the_compose_values_must_equal_the_output_of_the_registry_tool() {
 
 fn fake_cargo(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("cargo");
-    fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("a fake cargo");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    crate::exec_fixture::write_executable(&path, format!("#!/usr/bin/env bash\n{body}\n"));
     path
 }
 

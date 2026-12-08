@@ -41,6 +41,8 @@ mod contract_tests;
 #[path = "entry_script/tests.rs"]
 mod entry_script_tests;
 #[cfg(test)]
+mod exec_fixture;
+#[cfg(test)]
 mod gateway_seed;
 #[cfg(test)]
 #[path = "gateway_seed/tests.rs"]

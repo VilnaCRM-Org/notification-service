@@ -2,7 +2,7 @@
 //! script. Only the target `org_harness` includes this file.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,8 +75,7 @@ impl Fixture {
 
     fn tool(&self, name: &str, text: &str) -> PathBuf {
         let path = self.dir.join("bin").join(name);
-        fs::write(&path, text).expect("a fake tool");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+        crate::exec_fixture::write_executable(&path, text);
         path
     }
 

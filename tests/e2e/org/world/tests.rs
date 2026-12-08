@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -186,8 +185,7 @@ async fn suite(script_body: &str) -> Arc<Suite> {
 async fn build_suite(script_body: &str, gateway_port: Option<u16>) -> Suite {
     let dir = directory();
     let script = dir.join("credentials.sh");
-    fs::write(&script, format!("#!/usr/bin/env bash\n{script_body}\n")).expect("a script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+    crate::exec_fixture::write_executable(&script, format!("#!/usr/bin/env bash\n{script_body}\n"));
     suite_of(Credentials::new(&script, &dir), dir, gateway_port).await
 }
 

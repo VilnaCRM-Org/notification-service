@@ -2,7 +2,6 @@
 //! standard error of the script and the budget of D8. Only the target `org_harness` includes this file.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -43,8 +42,7 @@ fn directory(name: &str) -> PathBuf {
 
 fn script(dir: &Path, text: &str) -> PathBuf {
     let path = dir.join("credentials.sh");
-    fs::write(&path, text).expect("a fake script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    crate::exec_fixture::write_executable(&path, text);
     path
 }
 
