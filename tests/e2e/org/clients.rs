@@ -635,7 +635,16 @@ async fn open_socket(
 
 fn refusal_of(error: &tungstenite::Error, token: &Token) -> String {
     if let WsError::Http(response) = error {
-        format!("answered {}", response.status())
+        // The problem document of the refusal tells what the gateway waits on (B28r), as it does for an SSE open.
+        let body = response
+            .body()
+            .as_deref()
+            .map(|bytes| excerpt(bytes, token))
+            .filter(|text| !text.is_empty());
+        body.map_or_else(
+            || format!("answered {}", response.status()),
+            |body| format!("answered {}: {body}", response.status()),
+        )
     } else {
         error.to_string().replace(token.as_str(), "[redacted]")
     }

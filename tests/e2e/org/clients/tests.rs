@@ -1187,6 +1187,39 @@ async fn a_refused_websocket_handshake_names_the_gateway_and_the_status() {
     assert!(!error.what.contains(TOKEN));
 }
 
+/// B28r: the problem document of a refused handshake is part of the refusal, redacted, so that its type names the
+/// component that the gateway waits on.
+#[tokio::test]
+async fn a_refused_websocket_handshake_carries_the_redacted_problem_document() {
+    let body = format!(r#"{{"type":"/problems/iam_stale","detail":"{TOKEN}"}}"#);
+    let reply = format!(
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes();
+    let fake = Fake::start(vec![(reply, Then::Close)]).await;
+    let error = within(EventClient::open(
+        &Gateway::new(fake.address),
+        Transport::WebSocket,
+        &token(),
+        &subscription(),
+        &Resume::None,
+    ))
+    .await
+    .expect_err("refused");
+    assert!(
+        error.what.contains("answered 503 Service Unavailable: "),
+        "{}",
+        error.what
+    );
+    assert!(error.what.contains("/problems/iam_stale"), "{}", error.what);
+    assert!(!error.what.contains(TOKEN), "{}", error.what);
+    assert_eq!(
+        crate::attribution::of_refusal(&error.what, false),
+        Some("kafka")
+    );
+}
+
 #[tokio::test]
 async fn a_websocket_connect_failure_names_the_gateway() {
     let (listener, address) = listen().await;

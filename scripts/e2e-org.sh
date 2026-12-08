@@ -21,7 +21,8 @@
 #           fails before `up`, in its plan, removes and unpauses nothing: no container is its own yet); the logs of
 #           every service are saved, redacted, in <run dir>/logs on every run, and the output of the runner is
 #           stamped with the time of each line.
-#   down    unpauses a paused service, removes the project and its volumes; a second call succeeds.
+#   down    unpauses a paused service, removes the project and its volumes, then deletes the run's `kafka-password` and
+#           `jwt-private.pem` (the logs and the report stay); a second call succeeds.
 #   check   the harness unit tests and `docker compose config --quiet` of the compose files; the compose step is
 #           skipped with a notice when the docker CLI or its compose plugin is absent (no daemon is needed).
 #   guard   decides `run` or `skip` for the workflow and resolves the gateway commit once. Prints
@@ -54,6 +55,10 @@ git_cmd="${GIT:-git}"
 cargo_cmd="${CARGO:-cargo}"
 compose_files=(compose.base.yml compose.kafka.yml compose.service.yml compose.iam.yml)
 keep_runs=3
+# Internal state of one invocation: set here, so that an exported variable of the same name cannot change what `finish_run`
+# does (a typo plan would otherwise remove a kept stack, B30).
+stack_touched=0
+run_dir_ready=0
 # The file that `run` writes into a run directory whose scenarios ran to their end, green or red.
 completed_marker=completed
 
@@ -311,6 +316,9 @@ down() {
   export ORG_E2E_SERVICE_IMAGE ORG_E2E_GATEWAY_IMAGE
   unpause_all
   compose down --volumes --remove-orphans
+  # The stack is gone: so are the secrets of the run (the key that signs the tokens and the SCRAM password). The
+  # logs and the report of the run stay, already redacted.
+  rm -f -- "${ORG_E2E_RUN_DIR}/kafka-password" "${ORG_E2E_RUN_DIR}/jwt-private.pem"
 }
 
 # collect_logs: the logs of every service, redacted, in <run dir>/logs.

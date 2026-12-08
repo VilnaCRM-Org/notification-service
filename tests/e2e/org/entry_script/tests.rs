@@ -1008,16 +1008,23 @@ fn run_saves_redacted_logs_after_a_failure_and_removes_the_project() {
     assert_eq!(output.status.code(), Some(3));
     let dir = fixture.base().join("run").join(&fixture.runs()[0]);
     let saved = fs::read_to_string(dir.join("logs/svc-a.log")).expect("a saved log");
-    let password = fs::read_to_string(dir.join("kafka-password")).expect("a password");
+    // The password of the run is deleted with its stack; the fake docker logged it as it saw it.
+    let log = fixture.log();
+    let password = log
+        .split("PW=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the password in the log");
+    assert!(!dir.join("kafka-password").exists());
     assert!(
         saved.contains("[redacted-token]") && saved.contains("[redacted-password]"),
         "{saved}"
     );
     assert!(
-        !saved.contains("eyJ") && !saved.contains(password.trim()),
+        !saved.contains("eyJ") && !saved.contains(password),
         "{saved}"
     );
-    assert!(fixture.log().contains("down --volumes --remove-orphans"));
+    assert!(log.contains("down --volumes --remove-orphans"));
 }
 
 #[test]
@@ -1447,6 +1454,64 @@ fn a_failed_plan_never_removes_or_unpauses_a_kept_stack() {
         }
         let current = fs::read_to_string(fixture.base().join("current")).expect("current");
         assert!(Path::new(current.trim()).join("logs").is_dir(), "{current}");
+    }
+}
+
+/// B30: the internal flags of the script are its own: an exported `stack_touched` or `run_dir_ready` does not make a
+/// failed plan remove a kept stack (nor `up` reuse a run directory that was not made).
+#[test]
+fn an_exported_internal_flag_cannot_make_a_failed_plan_remove_a_kept_stack() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_PLAN", "1")
+        .env("stack_touched", "1")
+        .env("run_dir_ready", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let log = fixture.log();
+    for forbidden in ["down", "unpause", " ps ", " logs "] {
+        assert!(!log.contains(forbidden), "{forbidden}: {log}");
+    }
+}
+
+/// QA5 O10: once the stack is removed the run directory keeps its logs and report but not the key and the password.
+#[test]
+fn the_secrets_of_a_run_are_deleted_when_its_stack_is_removed_and_kept_with_a_kept_stack() {
+    for (keep, secrets_stay) in [(None, false), (Some("1"), true)] {
+        let fixture = Fixture::new();
+        let mut command = fixture.command(&["run"]);
+        if let Some(keep) = keep {
+            command.env("ORG_E2E_KEEP", keep);
+        }
+        let output = command.output().expect("runs");
+        assert!(output.status.success(), "{}", stderr(&output));
+        let dir = fixture.base().join("run").join(&fixture.runs()[0]);
+        assert_eq!(
+            dir.join("kafka-password").exists(),
+            secrets_stay,
+            "{keep:?}"
+        );
+        assert_eq!(
+            dir.join("jwt-private.pem").exists(),
+            secrets_stay,
+            "{keep:?}"
+        );
+        // What a reader of the run needs stays.
+        assert!(
+            dir.join("logs/svc-a.log").exists() || keep.is_some(),
+            "{keep:?}"
+        );
+        assert!(dir.join("completed").exists(), "{keep:?}");
+        assert!(dir.join("jwt-public-keys.pem").exists(), "{keep:?}");
+        if keep.is_some() {
+            // `down` of the kept stack then deletes them.
+            let output = fixture.run(&["down"]);
+            assert!(output.status.success(), "{}", stderr(&output));
+            assert!(!dir.join("kafka-password").exists());
+            assert!(!dir.join("jwt-private.pem").exists());
+        }
     }
 }
 
