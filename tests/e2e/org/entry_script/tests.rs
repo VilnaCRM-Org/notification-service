@@ -1427,3 +1427,104 @@ fn redact_replaces_the_password_of_the_run_everywhere_in_a_line() {
     );
     assert_eq!(redact("unchanged\n", &none()), "unchanged\n");
 }
+
+/// O6: a plan that fails runs before `up`, so no container is its own: it must not remove (or unpause) the stack
+/// that `ORG_E2E_KEEP=1` kept from an earlier run of the same project, with or without KEEP itself.
+#[test]
+fn a_failed_plan_never_removes_or_unpauses_a_kept_stack() {
+    for keep in [None, Some("1")] {
+        let fixture = Fixture::new();
+        let mut command = fixture.command(&["run"]);
+        command.env("FAKE_PLAN", "1");
+        if let Some(keep) = keep {
+            command.env("ORG_E2E_KEEP", keep);
+        }
+        let output = command.output().expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let log = fixture.log();
+        for forbidden in ["down", "unpause", " ps ", " logs "] {
+            assert!(!log.contains(forbidden), "{keep:?}: {forbidden}: {log}");
+        }
+        let current = fs::read_to_string(fixture.base().join("current")).expect("current");
+        assert!(Path::new(current.trim()).join("logs").is_dir(), "{current}");
+    }
+}
+
+/// A start that fails still removes the project: only the plan is before `up`.
+#[test]
+fn a_run_that_got_as_far_as_up_still_removes_the_project_when_the_runner_fails() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&["run"])
+        .env("FAKE_CARGO", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(fixture.log().contains("down --volumes --remove-orphans"));
+}
+
+fn completed_runs(fixture: &Fixture, names: &[&str]) {
+    for name in names {
+        fs::create_dir_all(fixture.base().join("run").join(name)).expect("a run");
+    }
+}
+
+/// QA4 O7: plan-only failures take slots; the newest run whose scenarios ran to their end is never pruned.
+#[test]
+fn failed_plans_never_delete_the_newest_run_that_ran_its_scenarios() {
+    let fixture = Fixture::new();
+    completed_runs(
+        &fixture,
+        &[
+            "20200101T000000Z-1",
+            "20200102T000000Z-1",
+            "20200103T000000Z-1",
+            "20200104T000000Z-1",
+        ],
+    );
+    let green = fixture.base().join("run/20200101T000000Z-1");
+    fs::write(green.join("completed"), "").expect("a marker");
+    let older = fixture.base().join("run/20200102T000000Z-1");
+    fs::write(older.join("completed"), "").expect("a marker");
+    // Four typos in a row: each makes a directory, none may take the newest completed run (the 2nd).
+    for _typo in 0..4 {
+        let output = fixture
+            .command(&["run"])
+            .env("FAKE_PLAN", "1")
+            .output()
+            .expect("runs");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    let runs = fixture.runs();
+    assert!(runs.contains(&"20200102T000000Z-1".to_owned()), "{runs:?}");
+    assert!(!runs.contains(&"20200101T000000Z-1".to_owned()), "{runs:?}");
+    // The three newest plus the protected one.
+    assert_eq!(runs.len(), 4, "{runs:?}");
+}
+
+/// A green run writes the marker; a run that stops in its plan does not.
+#[test]
+fn a_run_that_finished_its_scenarios_leaves_the_marker_and_a_failed_plan_does_not() {
+    let fixture = Fixture::new();
+    assert!(fixture.run(&["run"]).status.success());
+    let current = fs::read_to_string(fixture.base().join("current")).expect("current");
+    assert!(Path::new(current.trim()).join("completed").is_file());
+    let red = fixture
+        .command(&["run"])
+        .env("FAKE_CARGO", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(red.status.code(), Some(1));
+    let current = fs::read_to_string(fixture.base().join("current")).expect("current");
+    assert!(Path::new(current.trim()).join("completed").is_file());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let plan = fixture
+        .command(&["run"])
+        .env("FAKE_PLAN", "1")
+        .output()
+        .expect("runs");
+    assert_eq!(plan.status.code(), Some(1));
+    let current = fs::read_to_string(fixture.base().join("current")).expect("current");
+    assert!(!Path::new(current.trim()).join("completed").exists());
+}

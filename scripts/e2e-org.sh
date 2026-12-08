@@ -7,7 +7,9 @@
 #        scripts/e2e-org.sh redact < log
 #
 #   up      makes a fresh run directory below target/e2e-org/run/ (named <UTC timestamp>-<pid>, recorded in
-#           target/e2e-org/current; the last three are kept, one that cannot be removed is a warning), the two
+#           target/e2e-org/current; the last three are kept, and besides them the newest one whose scenarios ran to
+#           their end (the file `completed`); one that cannot be removed is a warning; `run` makes its directory
+#           before the plan pass, so a failed plan has a report of its own, and `up` then reuses it), the two
 #           directories that containers write into (kafka-tls, endpoints), the credentials of the run, builds the
 #           service and gateway images with scripts/e2e-org-build.sh (nothing under ORG_E2E_PREBUILT=1, which fails
 #           with the component `harness` when an image is not loaded), starts the project (`compose up --detach`) and waits for every
@@ -15,7 +17,8 @@
 #           does not come up is named by its component: kafka, notification-service, gateway, iam or valkey.
 #   run     compiles the runner, runs its plan alone before any container (`ORG_E2E_PLAN_ONLY=1`: pins, tags, options, contract),
 #           then up, then the runner (`cargo test --test e2e_org`), then down in a trap on every exit path (also on SIGINT and
-#           SIGTERM, with the status 130 and 143) unless ORG_E2E_KEEP=1, which only unpauses a paused service; the logs of
+#           SIGTERM, with the status 130 and 143) unless ORG_E2E_KEEP=1, which only unpauses a paused service (a run that
+#           fails before `up`, in its plan, removes and unpauses nothing: no container is its own yet); the logs of
 #           every service are saved, redacted, in <run dir>/logs on every run, and the output of the runner is
 #           stamped with the time of each line.
 #   down    unpauses a paused service, removes the project and its volumes; a second call succeeds.
@@ -51,6 +54,8 @@ git_cmd="${GIT:-git}"
 cargo_cmd="${CARGO:-cargo}"
 compose_files=(compose.base.yml compose.kafka.yml compose.service.yml compose.iam.yml)
 keep_runs=3
+# The file that `run` writes into a run directory whose scenarios ran to their end, green or red.
+completed_marker=completed
 
 usage() {
   echo "usage: scripts/e2e-org.sh up | run | down | check | guard <event> <leg> <head_sha> <last_success_sha> | scope | redact" >&2
@@ -119,17 +124,24 @@ new_run_dir() {
   prune_runs
 }
 
-# prune_runs: keeps the last three run directories; a failed removal is a warning (a container may own a file).
+# prune_runs: keeps the last three run directories and, besides them, the newest one whose scenarios ran to their
+# end (`completed`): a typo in ORG_E2E_TAGS or an interrupted plan pass takes a slot, and must not delete the last
+# green or red run. A failed removal is a warning (a container may own a file).
 prune_runs() {
-  local names=() name old path
+  local names=() name old path protected=""
   # Plain glob and loop: the bash of macOS is 3.2 and its find is BSD.
   for path in "${base}"/run/*/; do
     [[ -d "${path}" ]] || continue
     name="${path%/}"
-    names+=("${name##*/}")
+    name="${name##*/}"
+    names+=("${name}")
+    if [[ -e "${path}${completed_marker}" ]]; then
+      protected="${name}"
+    fi
   done
   ((${#names[@]} > keep_runs)) || return 0
   for old in "${names[@]:0:${#names[@]}-keep_runs}"; do
+    [[ "${old}" != "${protected}" ]] || continue
     rm -rf "${base}/run/${old}" 2>/dev/null || echo "e2e-org: warning: could not remove ${base}/run/${old}" >&2
   done
 }
@@ -347,9 +359,16 @@ run() {
   # runner stops after its plan under ORG_E2E_PLAN_ONLY=1 (it also builds the registry tool, so that the full run
   # does not compile it while the stack idles).
   ORG_E2E_PLAN_ONLY=1 "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org 2>&1 | stamp
+  # From here a container may exist: `finish_run` removes the project only after this point, so that a failed plan
+  # never removes a stack that ORG_E2E_KEEP=1 kept from an earlier run of the same project.
+  stack_touched=1
   # Plain call: a function on the left of `||` runs without errexit, so a failed step would not stop it.
   up
   "${cargo_cmd}" test --locked -p e2e-tests --features org --test e2e_org 2>&1 | stamp || status=$?
+  # The scenarios ran to their end (green: 0, red: 1): `prune_runs` never removes the newest such run directory.
+  if [[ "${status}" -eq 0 || "${status}" -eq 1 ]]; then
+    : >"${ORG_E2E_RUN_DIR}/${completed_marker}"
+  fi
   exit "${status}"
 }
 
@@ -358,6 +377,12 @@ run() {
 finish_run() {
   local status="$1"
   trap - EXIT INT TERM
+  if [[ "${stack_touched:-}" != "1" ]]; then
+    # The plan pass or the compile failed (or was interrupted) before `up`: this run started no container, so it
+    # collects no log of the project and removes or unpauses nothing (a kept stack of the project stays as it is, O6).
+    [[ -n "${ORG_E2E_RUN_DIR:-}" && -d "${ORG_E2E_RUN_DIR}" ]] && mkdir -p "${ORG_E2E_RUN_DIR}/logs"
+    exit "${status}"
+  fi
   if [[ -n "${ORG_E2E_RUN_DIR:-}" && -d "${ORG_E2E_RUN_DIR}" ]]; then
     collect_logs
   fi
