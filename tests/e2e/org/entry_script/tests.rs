@@ -1506,7 +1506,13 @@ fn the_secrets_of_a_run_are_deleted_when_its_stack_is_removed_and_kept_with_a_ke
         assert!(dir.join("completed").exists(), "{keep:?}");
         assert!(dir.join("jwt-public-keys.pem").exists(), "{keep:?}");
         if keep.is_some() {
-            // `down` of the kept stack then deletes them.
+            // A later run that fails its plan moves `current`; `down` of the kept stack still deletes them.
+            let typo = fixture
+                .command(&["run"])
+                .env("FAKE_PLAN", "1")
+                .output()
+                .expect("runs");
+            assert_eq!(typo.status.code(), Some(1), "{}", stderr(&typo));
             let output = fixture.run(&["down"]);
             assert!(output.status.success(), "{}", stderr(&output));
             assert!(!dir.join("kafka-password").exists());

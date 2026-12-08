@@ -21,8 +21,8 @@
 #           fails before `up`, in its plan, removes and unpauses nothing: no container is its own yet); the logs of
 #           every service are saved, redacted, in <run dir>/logs on every run, and the output of the runner is
 #           stamped with the time of each line.
-#   down    unpauses a paused service, removes the project and its volumes, then deletes the run's `kafka-password` and
-#           `jwt-private.pem` (the logs and the report stay); a second call succeeds.
+#   down    unpauses a paused service, removes the project and its volumes, then deletes the `kafka-password` and
+#           `jwt-private.pem` of the runs (the logs and the report stay); a second call succeeds.
 #   check   the harness unit tests and `docker compose config --quiet` of the compose files; the compose step is
 #           skipped with a notice when the docker CLI or its compose plugin is absent (no daemon is needed).
 #   guard   decides `run` or `skip` for the workflow and resolves the gateway commit once. Prints
@@ -318,7 +318,12 @@ down() {
   compose down --volumes --remove-orphans
   # The stack is gone: so are the secrets of the run (the key that signs the tokens and the SCRAM password). The
   # logs and the report of the run stay, already redacted.
-  rm -f -- "${ORG_E2E_RUN_DIR}/kafka-password" "${ORG_E2E_RUN_DIR}/jwt-private.pem"
+  # Every run directory of the base, not only the current one: a later failed plan moves `current`, and the stack that
+  # it left alone (ORG_E2E_KEEP=1) belongs to an older directory.
+  local dir
+  for dir in "${ORG_E2E_RUN_DIR}" "${base}"/run/*/; do
+    rm -f -- "${dir%/}/kafka-password" "${dir%/}/jwt-private.pem"
+  done
 }
 
 # collect_logs: the logs of every service, redacted, in <run dir>/logs.
