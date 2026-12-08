@@ -356,11 +356,10 @@ fn started_report(found: &Found, started: &Started, inputs: &Inputs<'_>) -> Scen
             .as_ref()
             .and_then(|from| inputs.logs.get(from))
         {
-            excerpt.push_str(&format!(
-                "\n--- {} ---\n{}",
-                started.renamed_from.as_deref().unwrap_or_default(),
-                inputs.redactor.excerpt(&tail(log))
-            ));
+            excerpt.push_str("\n--- ");
+            excerpt.push_str(started.renamed_from.as_deref().unwrap_or_default());
+            excerpt.push_str(" ---\n");
+            excerpt.push_str(&inputs.redactor.excerpt(&tail(log)));
         }
         failure.log_excerpt = excerpt;
         failure.step = inputs.redactor.text(&failure.step);
