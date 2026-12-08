@@ -108,7 +108,9 @@ jobs:
           fi
           echo "gateway_commit=${commit}" >> "$GITHUB_OUTPUT"
           # The lock is the one place that names the repository of the gateway.
-          echo "gateway_repository=$(scripts/e2e-org-pins.sh --repository gateway)" >> "$GITHUB_OUTPUT"
+          # On its own line: a failure inside a command substitution that is an argument of `echo` would not stop the step.
+          repository="$(scripts/e2e-org-pins.sh --repository gateway)"
+          echo "gateway_repository=${repository}" >> "$GITHUB_OUTPUT"
 
   build-gateway:
     name: Org e2e gateway image

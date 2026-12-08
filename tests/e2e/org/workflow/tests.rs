@@ -195,6 +195,19 @@ fn the_gateway_repository_of_the_build_comes_from_the_lock_through_the_guard() {
         text(&decide["run"]).contains("scripts/e2e-org-pins.sh --repository gateway"),
         "the repository is read from the lock"
     );
+    // The lookup is its own assignment: inside the argument of `echo` its failure would not stop the step (B29).
+    let script = text(&decide["run"]);
+    assert!(
+        script.contains("repository=\"$(scripts/e2e-org-pins.sh --repository gateway)\"\n"),
+        "the lookup is assigned on its own line"
+    );
+    assert!(
+        script
+            .lines()
+            .filter(|line| line.contains("e2e-org-pins.sh --repository"))
+            .all(|line| !line.contains("echo")),
+        "the lookup is not an argument of echo"
+    );
     assert!(
         !WORKFLOW.contains("https://github.com/"),
         "no literal repository URL in the workflow"
