@@ -9,7 +9,7 @@
 services:
   user-service-database:
     profiles: [real-producers]
-    image: mongo:8.0@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
+    image: mongo:9.0@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b
     environment:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: ${ORG_E2E_KAFKA_PASSWORD:?run scripts/e2e-org-credentials.sh init}
@@ -27,7 +27,7 @@ services:
 
   user-service-redis:
     profiles: [real-producers]
-    image: redis:8.0.0-alpine@sha256:0779069b3c24a47a2f681855c1c01d046793e7c5f7d2b079c2aa0652c42eaf0e
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     security_opt: ['no-new-privileges:true']
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
