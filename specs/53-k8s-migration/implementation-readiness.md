@@ -15,7 +15,7 @@ author: bmad-autonomous-planning (implementation-readiness stage, plan iteration
 Verdict: ready to implement, conditional on the handshake of story 17.1 and on the platform stories named in `Depends on`.
 The render, unit and document layers (17.2, 17.3, 17.4a, 17.4d, 17.5a to 17.5c, 17.10b, 17.10c as far as unit tests go) are ready and each of their criteria is checkable on GitHub CI without a cluster.
 The criteria marked `[cluster]` wait for the platform stories of bootstrap-infrastructure and for the gateway; they stay pending and are never faked.
-The plan contradicts no requirement of the org plan; where the issue text or the repository differs from it, the org plan wins and the finding says so. Where the org plan conflicts with itself (F16), the bundle follows FR-94 and S37.6 and says so.
+The plan follows the org architecture decision (migration strategy line 271) of a replica-ratio canary behind the gateway; where the issue text or the repository differs from the org plan, the org plan wins and the finding says so. F16, the inconsistency between that decision and FR-94 and S37.6, is open for the plan owner.
 
 ## Cross-check findings
 
@@ -25,7 +25,8 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 2. **F2, Major. Missing Kafka grants.** `deploy/strimzi/kafkauser.yaml` has no Write on `notifications` and no Read on the group `notification-history`, but ADR 0030 needs both. Resolved in 17.3 with the exact list of S17.3.
 3. **F3, Major. The service cannot trust a private Valkey CA.** `rediss://` verifies against the public roots only, while the platform issues Valkey certificates from its own CA and S36.42 requires TLS and AUTH. Not in the org story list. Resolved: D5 and story 17.4d add `VALKEY_TLS_CA_FILE`; a crate admission, if needed, goes to a maintainer under the label.
 4. **F4, Major. One-shard Valkey against the documents.** `docs/operations.md` asks for three masters or more; the platform runs one shard with a replica and a scripted promotion. Resolved: D7, 17.4c, 17.4d (client tested against one shard) and the promotion drill in 17.9.
-5. **F5, Major. Canary pod count.** With two prod replicas the weights 5, 25 and 50 percent each run one canary pod and 100 runs two. Under `trafficRouting` the traffic share follows the weight, not the pod count (only a basic canary would give 1/3 and then 1/2 of the pods). Resolved by record (D8); the shadow step gives the real pre-user test.
+5. **F5, Major. The first canary step carries user traffic.** On two prod replicas the replica-ratio canary runs one canary pod next to two stable pods at step 25 (about 1/3 of the pods) and one next to one at step 50 (1/2), behind the one Service the gateway uses, so the canary pod receives its share of new connections as soon as it is ready.
+   No valid replica-ratio configuration keeps a ready pod off that Service. The shadow analysis therefore holds step 50, not step 25; the pre-user guarantee rests on the same digest having passed the shadow run in test (D8, D9, 17.5b).
 6. **F6, Major. The shadow path for a service behind the gateway depends on platform work.** The header route and token validation for services behind the gateway are S37.5 to S37.8 and gateway stories. Pending on XR-4 and XR-5; the schema test forces the plugin feature or the fallback, so the step cannot be lost silently (17.5b).
 7. **F7, Major. The estimate grows from 22 to 30 engineer-days.** The additions are 17.4c (1), 17.4d (1.5), 17.5b (1.5), 17.5c (3, including the per-connection keep-alive code) and 17.10c (1.5), less 0.5 saved in 17.4a and 17.4b. Each follows an org requirement (FR-34, FR-92, FR-94, FR-43, FR-102). To be reflected in the org schedule by its owner.
 8. **F8, Major. Workflow and protected-test edits.** The chart move touches `publish.yml`, `helm.yml` and `tests/CLI/bats/make_helm_chart.bats`, and the thin caller of `deployed-verify.yml` is a workflow. No agent edits these. Resolved: story 17.4b is human-only, 17.10a gives the caller text in `docs/`.
@@ -37,7 +38,10 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 14. **F14, Minor. S17.9 lives in bootstrap-infrastructure.** It is kept as a pointer story with this repository's evidence (the seeded bad revision) and is human-only.
 15. **F15, Minor. An ADR is needed.** The move supersedes parts of ADR 0028 (chart path and template names). Story 17.4a writes ADR 0034 and the row of the ADR list.
 
-16. **F16, Major. The org plan conflicts with itself on the canary.** FR-56 and S17.5 say 25, 50, 100 by replica ratio; FR-94 and S37.6 say a `trafficRouting` block with `setCanaryScale`, a managed header route, `matchTrafficWeight` and the weights 5, 25, 50, 100, which need `trafficRouting`. The bundle follows FR-94 (D8, 17.5a, 17.5b).
+16. **F16, Major.
+    The org plan is inconsistent on the canary.** FR-94 and S37.6 prescribe a `trafficRouting` block with `setCanaryScale`, a managed header route, `matchTrafficWeight` and steps 5, 25, 50, 100; the migration strategy decides a replica-ratio canary for services behind the gateway and the Gateway API plugin only for edge-routed sites (line 271, repeated at lines 779 and 1246;
+org research line 192), and S17.5 and FR-56 say 25, 50, 100 by replica ratio. notification-service has no HTTPRoute on its hop, so the plugin cannot shift user traffic to it.
+    The bundle follows the strategy (D8, 17.5a, 17.5b). Open for the org plan owner, who must amend FR-94 and S37.6 or the strategy.
     The text of S17.5 should be corrected in the org plan by its owner.
 17. **F17, Minor. Story 17.8b is human-only.** This changes the scope of org S17.8 (which has no human-only mark), following the owner's decision that prod promotion and sign-offs are human-only. The ref itself is still moved only by the org GitHub App.
 18. **F18, Minor. The experiment is bound by the shutdown budget.** `STREAM_KEEP_ALIVE` is also the stalled-send bound and must stay below `SHUTDOWN_GRACE_PERIOD`, so every variant is at or below the control (D10, 17.5c); a per-connection keep-alive is new code, which F7 counts.
@@ -58,4 +62,4 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 
 - The shadow path (F6) and the Valkey TLS stories of the platform (S36.42) are the longest external chains; the `[cluster]` criteria of 17.4c, 17.5b and 17.7a wait on them.
 - The measurement of 17.6b may show that 100 MB of `maxmemory` is too small; the lever is a platform values change, recorded in the story.
-- On two replicas the canary pod count rounds up (one pod at 5, 25 and 50 percent); the traffic share still follows the weight, and the plan accepts the coarse capacity of one canary pod.
+- On two replicas the canary is 1/3 and then 1/2 of the pods, and the first step reaches users before the shadow run ends in prod; the plan accepts this and relies on the test shadow run of the same digest.

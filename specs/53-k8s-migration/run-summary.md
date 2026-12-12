@@ -26,7 +26,7 @@ author: bmad-autonomous-planning
 ## Assumptions
 
 1. The org plan wins wherever the issue text, the task text or the repository differ from it.
-2. The canary uses a Gateway API `trafficRouting` block and traffic weights 5, 25, 50, 100 (FR-94), not replica ratios (F16).
+2. The canary is a basic replica-ratio canary at 25, 50 and 100 with a canary Service, as the org strategy decides for services behind the gateway (F16); the first step carries user traffic and the shadow run holds step 50 (F5).
 3. The history store is the platform `valkey-history`; this repository deploys no Valkey.
 4. The first experiment is the stream keep-alive interval: control 15 s, variant at or below it (10 s), because the send bound and the termination budget depend on it.
 5. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1.
@@ -38,7 +38,7 @@ author: bmad-autonomous-planning
 2. Eviction policy for `valkey-history`? `noeviction` with an alert at 80 percent of `maxmemory` (D6, F10).
 3. First experiment? The keep-alive interval (D10).
 4. How does a service behind the gateway get a shadow run on its canary? The org shadow path of S37.8, or the fallback of S37.7 (D9).
-5. Accept the pod count rounding on two replicas and follow FR-94 where the org plan conflicts with itself? Yes (D8, F16).
+5. Follow the strategy's replica-ratio canary where FR-94 and S37.6 differ, and accept that the first step carries about 1/3 of the new connections in prod? Yes (D8, F5, F16).
 6. Where is the thin caller of `deployed-verify.yml` written? Its text in `docs/`, the file by a maintainer (17.10a).
 7. Which ids are synthetic recipients? A reserved range agreed with the gateway, one constant (XR-5, 17.10c).
 8. Keep `deploy/strimzi/`? Keep, labelled optional (17.3).

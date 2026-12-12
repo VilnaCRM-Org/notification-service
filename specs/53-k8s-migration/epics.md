@@ -180,15 +180,15 @@ As a service developer, I want `VALKEY_TLS_CA_FILE` and a tested one-shard topol
 
 **Org story:** S17.5 (split) · **Repository:** notification-service · **Estimate:** 3 days · **Human-only:** no
 
-As an SRE, I want the Deployment converted to a Rollout with a Gateway API `trafficRouting` block, stable and canary Services, traffic weights 5, 25 and 50 each with analysis and then 100, slow scale-down and a 60 second preStop and grace budget, so that releases are safe and reversible.
+As an SRE, I want the Deployment converted to a Rollout with a replica-ratio canary at 25, 50 and 100, analysis between steps, slow scale-down and a 60 second preStop and grace budget, so that releases are safe and reversible.
 
-Org S17.5 and FR-56 say "25, 50, 100 by replica ratio"; FR-94 and S37.6 say `trafficRouting` with 5, 25, 50 and 100, and the managed header route and `matchTrafficWeight` need it. This story follows FR-94 (finding F16).
+Org S17.5, FR-56 and the strategy (line 271) decide a replica-ratio canary behind the gateway; FR-94 and S37.6 prescribe `trafficRouting` with 5, 25, 50 and 100, which cannot reach a service behind the gateway. This story follows the strategy (D8, finding F16).
 
 **Acceptance Criteria:**
 
-- **Given** the prod values, **When** rendered, **Then** the Rollout has a `trafficRouting` block through the Gateway API plugin, a stable and a canary Service, the weights 5, 25 and 50 each with an analysis, then 100, `maxSurge` 1, `maxUnavailable` 0 and `scaleDownDelaySeconds` of 90
+- **Given** the prod values, **When** rendered, **Then** the Rollout has `setWeight` 25, 50 and 100 with an `analysis` step after the first two, a `pause` of 90 s after each, `maxSurge` 1, `maxUnavailable` 0, `minReadySeconds` 30, a `stableService` and a `canaryService`, and no `trafficRouting`, `setCanaryScale`, `matchTrafficWeight` or `scaleDownDelaySeconds`
 - **Given** the termination values, **When** rendered, **Then** the grace period is preStop plus shutdown grace plus keep-alive plus margin (60 s) and the schema fails if it is not larger than the first three
-- **Given** two replicas, **When** the weights 5, 25 and 50 run, **Then** each runs one canary pod and the traffic share follows the weight, not the pod count, and `docs/deployment.md` records that the pod count rounds up
+- **Given** two replicas, **When** the steps 25, 50 and 100 run, **Then** the canary has 1, 1 and 2 pods next to 2, 1 and 0 stable pods (about 1/3 and then 1/2 of the pods at steps 25 and 50), and `docs/deployment.md` records these shares and that the pod count rounds up
 - **Given** a good revision, **When** promoted in test, **Then** all steps pass [cluster]
 - **Given** a bad revision (error ratio above the rollback trigger), **When** analysed, **Then** the run fails and the Rollout aborts to the stable ReplicaSet [cluster]
 - **Given** no data or too little traffic, **When** analysed, **Then** the run is inconclusive, pauses and never promotes [cluster]
@@ -196,7 +196,7 @@ Org S17.5 and FR-56 say "25, 50, 100 by replica ratio"; FR-94 and S37.6 say `tra
 
 **Verification:** `make validate-helm-chart`, `make docs-check`; kind run with a good and a bad revision.
 
-**Depends on:** 17.4a, S8.9, S37.1
+**Depends on:** 17.4a, S8.9
 
 **Traces:** NS-FR-9, NS-NFR-1 (FR-56, FR-43, FR-48, NFR-5)
 
@@ -204,14 +204,15 @@ Org S17.5 and FR-56 say "25, 50, 100 by replica ratio"; FR-94 and S37.6 say `tra
 
 **Org story:** S17.5 (split) · **Repository:** notification-service · **Estimate:** 1.5 days · **Human-only:** no
 
-As a release manager, I want every canary of this service to run the shadow end-to-end suite on one canary pod before any user weight, so that a bad revision never reaches a user and rolls back by itself.
+As a release manager, I want every revision to run the shadow end-to-end suite on its canary pod through the canary Service, with the first step held until it passes, so that a bad revision is stopped in seconds and rolls back by itself.
 
 **Acceptance Criteria:**
 
-- **Given** the values, **When** rendered, **Then** the steps are `setCanaryScale` of one replica, the managed header route on `x-vilna-shadow`
-  (declared in `trafficRouting.managedRoutes`, on the stable and canary Services that the gateway guard of S37.8 targets), the shadow analysis, `matchTrafficWeight`, then `setWeight` 5, 25 and 50 each with analysis, then 100, and the schema fails if the shadow step or the `matchTrafficWeight` step is missing
-- **Given** the capability check of S37.1, **When** the plugin lacks a feature, **Then** the values select the fallback of S37.7 and the schema fails if neither is selected
-- **Given** a shadow run that fails, **When** the analysis ends, **Then** the Rollout aborts in seconds, the stable ReplicaSet keeps serving, no user weight was set, `deploy/test` is failure and an issue is opened [cluster]
+- **Given** the values, **When** rendered, **Then** step one is `setWeight` 25 followed by an `analysis` step that holds the Rollout until the shadow analysis (the suites of `deployed-verify.yml` through the public edge with the shadow token, reaching the canary pod through the `canaryService` that the gateway guard of S37.8 targets) and the metric analyses pass,
+  and the schema fails if that analysis step is missing
+- **Given** the first replica-ratio step, **When** it is documented, **Then** `docs/deployment.md` states that the canary pod already receives about 1/3 of the new connections in prod during the shadow run, and that promotion to prod needs `deploy/test`, `deploy/verify` and the e2e status of the same digest
+- **Given** the capability check of S37.1, **When** the guard of S37.8 lacks a feature, **Then** the values select the fallback of S37.7 and the schema fails if neither is selected
+- **Given** a shadow run that fails, **When** the analysis ends, **Then** the Rollout aborts in seconds, the stable ReplicaSet keeps serving, step 50 never starts, `deploy/test` is failure and an issue is opened [cluster]
 - **Given** the same failure in prod, **When** it happens, **Then** the FR-47 path runs: abort, reset of `deploy/prod` in under 3 minutes, `deploy/prod` failure on the source SHA and a `hold-prod` issue [cluster]
 - **Given** the shadow suite in prod, **When** it runs, **Then** it uses profile `prod`: only specs tagged `@prod-safe` and synthetic recipients [cluster]
 - **Given** the service logs, metrics and traces, **When** searched after a shadow run, **Then** no shadow token appears
@@ -219,7 +220,7 @@ As a release manager, I want every canary of this service to run the shadow end-
 
 **Verification:** `make validate-helm-chart`, `make unit-tests`, `make docs-check`; kind run with a seeded failing shadow suite.
 
-**Depends on:** 17.5a, 17.10a, S37.1, S37.5, S37.6, S37.7, S37.8
+**Depends on:** 17.5a, 17.10a, S37.1, S37.5, S37.7, S37.8
 
 **Traces:** NS-FR-10, NS-NFR-6, NS-NFR-7 (FR-93, FR-94, FR-47, FR-81)
 

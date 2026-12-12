@@ -58,4 +58,4 @@ Until it moves onto the shared library chart and Rollouts, the platform has no p
 
 ## Risks
 
-See `research.md`: the two-session overlap, Strimzi against the platform Kafka, the one-shard Valkey promotion, the conflict in the org plan about the canary (replica ratio against traffic routing), streams that outlive a canary step, the size of `valkey-history`, and an estimate that grows from 22 to 30 engineer-days.
+See `research.md`: the two-session overlap, Strimzi against the platform Kafka, the one-shard Valkey promotion, the inconsistency in the org plan about the canary (finding F16), the first canary step that already carries user traffic, streams that outlive a canary step, the size of `valkey-history`, and an estimate that grows from 22 to 30 engineer-days.

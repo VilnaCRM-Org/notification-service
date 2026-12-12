@@ -73,7 +73,7 @@ The org plan also binds this service through FR-25 (heartbeat below the Cloudfla
 | G2 | The org platform runs Apache Kafka as a plain StatefulSet and provisions topics, users and ACLs with the `kafka-provision` Job; there is no Strimzi operator. The repository declares Strimzi objects. | 17.3 |
 | G3 | The Kafka user lacks Write on `notifications` and Read on the group `notification-history`. | 17.3 |
 | G4 | Valkey history on the platform is `valkey-history`, one shard with a replica and a scripted promotion; the docs ask for three masters. TLS with AUTH is planned by the platform (S36.42) but the service trusts only public roots. | 17.4c, 17.4d, 17.6b |
-| G5 | The Deployment is a rolling update; the org plan wants a canary Rollout with analysis and, from the owner principles, a shadow step on one canary pod. | 17.5a, 17.5b |
+| G5 | The Deployment is a rolling update; the org plan wants a replica-ratio canary Rollout with analysis and, from the owner principles, a shadow run on the canary pod through the canary Service. | 17.5a, 17.5b |
 | G6 | The service has no OpenFeature client, no flag definitions and no kill switch. | 17.5c |
 | G7 | The capacity figures are lower bounds from a hosted runner; no measurement on the target namespace; no absolute p95 alert. | 17.6a, 17.6b |
 | G8 | No test proves that a stream survives the tunnel and the edge idle timeouts, or the drain of a canary step. | 17.7a, 17.7b |
@@ -86,7 +86,7 @@ The org plan also binds this service through FR-25 (heartbeat below the Cloudfla
 - **R1.** Two sessions touch the repository. Mitigation: S17.1 first; no story starts without the recorded acknowledgement.
 - **R2.** Strimzi against the platform Kafka. The issue text says Strimzi; the org plan (ADR-6) says no operator. Resolution in `architecture.md` D3; the connection settings of #19 stay valid.
 - **R3.** A one-shard Valkey cluster has no election: a lost primary needs the scripted promotion. History operations answer 503 meanwhile; delivery is not affected (ADR 0030, D2).
-- **R4.** The org plan conflicts with itself on the canary: S17.5 says 25, 50, 100 by replica ratio, FR-94 and S37.6 say `trafficRouting` with 5, 25, 50, 100. Resolution in D8 and finding F16.
+- **R4.** The org plan conflicts with itself on the canary: S17.5 and the strategy say a replica-ratio canary behind the gateway, FR-94 and S37.6 say `trafficRouting` with 5, 25, 50, 100. The plan follows the strategy; see D8 and finding F16.
 - **R5.** Long-lived streams outlive a canary step. Resolution in D11 and 17.7b.
 - **R6.** The 100 MB `maxmemory` of `valkey-history` holds a few thousand active owners at most. Measured in 17.6b; the lever is a values change inside the memory budget.
 - **R7.** The estimate grows from 22 to 30 engineer-days because the owner decisions add Valkey TLS trust, flags, the shadow step and synthetic recipients. Recorded as a finding in `implementation-readiness.md`.
