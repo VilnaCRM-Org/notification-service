@@ -186,7 +186,8 @@ Org S17.5, FR-56 and the strategy (line 271) decide a replica-ratio canary behin
 
 **Acceptance Criteria:**
 
-- **Given** the prod values, **When** rendered, **Then** the Rollout has `setWeight` 25, 50 and 100 with an `analysis` step after the first two, a `pause` of 90 s after each, `maxSurge` 1, `maxUnavailable` 0, `minReadySeconds` 30, a `stableService` and a `canaryService`, and no `trafficRouting`, `setCanaryScale`, `matchTrafficWeight` or `scaleDownDelaySeconds`
+- **Given** the prod values, **When** rendered, **Then** the Rollout has `setWeight` 25, 50 and 100 with an `analysis` step after the first two, a `pause` of 90 s after steps 25 and 50, `maxSurge` 1, `maxUnavailable` 0, `minReadySeconds` 30, a `canaryService` and no `stableService`, and no `trafficRouting`, `setCanaryScale`, `matchTrafficWeight` or `scaleDownDelaySeconds`
+- **Given** the rendered Services, **When** checked, **Then** the Service that the route file targets is neither the canary Service nor a stable Service, is not managed by Argo, and selects the pods of both ReplicaSets
 - **Given** the termination values, **When** rendered, **Then** the grace period is preStop plus shutdown grace plus keep-alive plus margin (60 s) and the schema fails if it is not larger than the first three
 - **Given** two replicas, **When** the steps 25, 50 and 100 run, **Then** the canary has 1, 1 and 2 pods next to 2, 1 and 0 stable pods (about 1/3 and then 1/2 of the pods at steps 25 and 50), and `docs/deployment.md` records these shares and that the pod count rounds up
 - **Given** a good revision, **When** promoted in test, **Then** all steps pass [cluster]
@@ -211,7 +212,7 @@ As a release manager, I want every revision to run the shadow end-to-end suite o
 - **Given** the values, **When** rendered, **Then** step one is `setWeight` 25 followed by an `analysis` step that holds the Rollout until the shadow analysis (the suites of `deployed-verify.yml` through the public edge with the shadow token, reaching the canary pod through the `canaryService` that the gateway guard of S37.8 targets) and the metric analyses pass,
   and the schema fails if that analysis step is missing
 - **Given** the first replica-ratio step, **When** it is documented, **Then** `docs/deployment.md` states that the canary pod already receives about 1/3 of the new connections in prod during the shadow run, and that promotion to prod needs `deploy/test`, `deploy/verify` and the e2e status of the same digest
-- **Given** the capability check of S37.1, **When** the guard of S37.8 lacks a feature, **Then** the values select the fallback of S37.7 and the schema fails if neither is selected
+- **Given** the capability check of S37.1, **When** the guard of S37.8 lacks a feature, **Then** the values select the gateway-side fallback rule of XR-9 (never an edge route to the pod) and the schema fails if neither is selected
 - **Given** a shadow run that fails, **When** the analysis ends, **Then** the Rollout aborts in seconds, the stable ReplicaSet keeps serving, step 50 never starts, `deploy/test` is failure and an issue is opened [cluster]
 - **Given** the same failure in prod, **When** it happens, **Then** the FR-47 path runs: abort, reset of `deploy/prod` in under 3 minutes, `deploy/prod` failure on the source SHA and a `hold-prod` issue [cluster]
 - **Given** the shadow suite in prod, **When** it runs, **Then** it uses profile `prod`: only specs tagged `@prod-safe` and synthetic recipients [cluster]
@@ -220,7 +221,7 @@ As a release manager, I want every revision to run the shadow end-to-end suite o
 
 **Verification:** `make validate-helm-chart`, `make unit-tests`, `make docs-check`; kind run with a seeded failing shadow suite.
 
-**Depends on:** 17.5a, 17.10a, S37.1, S37.5, S37.7, S37.8
+**Depends on:** 17.5a, 17.10a, S37.1, S37.5, S37.8, XR-9
 
 **Traces:** NS-FR-10, NS-NFR-6, NS-NFR-7 (FR-93, FR-94, FR-47, FR-81)
 

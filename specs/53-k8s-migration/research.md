@@ -98,4 +98,4 @@ Each question was answered with the recommended option; the full list is in `run
 1. Strimzi objects or the provision Job? The Job, as the org plan says; `deploy/strimzi/` stays only as an optional example for adopters who run Strimzi (D3).
 2. Which eviction policy for `valkey-history`? `noeviction` with an alert at 80 percent of `maxmemory`, because an evicted tombstone would bring a deleted notification back (D6).
 3. Which first experiment? The stream keep-alive interval, guarded by a hard upper bound (D10).
-4. How does a service behind the gateway get a shadow run on its canary pod? By the org shadow path of S37.8, or the fallback of S37.7 when the capability check says the plugin lacks a feature (D9).
+4. How does a service behind the gateway get a shadow run on its canary pod? By the org shadow path of S37.8, or a gateway-side fallback rule (XR-9) when the capability check says the plugin lacks a feature (D9).

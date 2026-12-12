@@ -17,7 +17,7 @@ author: bmad-autonomous-planning
 
 - 1 epic (Epic 17), 20 stories: 4 org stories kept whole (17.1, 17.2, 17.3, 17.9) and 16 splits of the other six (S17.4 into 17.4a to 17.4d, S17.5 into 17.5a to 17.5c, S17.6 into 17.6a and 17.6b, S17.7 into 17.7a and 17.7b, S17.8 into 17.8a and 17.8b, S17.10 into 17.10a to 17.10c). Every split names its parent S17.x.
 - 23 functional requirements (NS-FR-1 to NS-FR-23) and 13 non-functional (NS-NFR-1 to NS-NFR-13), each traced to org ids.
-- 16 decisions (D1 to D16) and 8 cross-repository dependencies (XR-1 to XR-8).
+- 16 decisions (D1 to D16) and 9 cross-repository dependencies (XR-1 to XR-9).
 - 5 human-only stories: 17.1, 17.2, 17.4b, 17.8b, 17.9.
 - 19 readiness findings: 0 blockers, 9 major, 10 minor; all resolved in the documents or pending on a named external story.
 - Estimate: 30 engineer-days against 22 in the org plan.
@@ -37,7 +37,7 @@ author: bmad-autonomous-planning
 1. Strimzi objects or the provision Job? The Job (D3); `deploy/strimzi/` stays as an optional example.
 2. Eviction policy for `valkey-history`? `noeviction` with an alert at 80 percent of `maxmemory` (D6, F10).
 3. First experiment? The keep-alive interval (D10).
-4. How does a service behind the gateway get a shadow run on its canary? The org shadow path of S37.8, or the fallback of S37.7 (D9).
+4. How does a service behind the gateway get a shadow run on its canary? The org shadow path of S37.8, or a gateway-side fallback rule (XR-9), never an edge route (D9).
 5. Follow the strategy's replica-ratio canary where FR-94 and S37.6 differ, and accept that the first step carries about 1/3 of the new connections in prod? Yes (D8, F5, F16).
 6. Where is the thin caller of `deployed-verify.yml` written? Its text in `docs/`, the file by a maintainer (17.10a).
 7. Which ids are synthetic recipients? A reserved range agreed with the gateway, one constant (XR-5, 17.10c).
