@@ -235,7 +235,7 @@ The ACL command set was not verified here; it is recorded as an assumption (A5).
 - A4. The unread-count publisher is not idempotent (best effort, latest value wins).
 - A5. The Valkey ACL needs the scripting commands and the cluster-slot discovery; to be verified by the kind test.
 - A6. The first experiment is the stream keep-alive interval.
-- A7. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1.
+- A7. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1. The hub rejects only at the limit, so the first stream of a pod is admitted and the second is refused: every check that must see the fault opens two concurrent streams on one pod.
 - A8. The ADR for the move is number 0034.
 - A9. Cloudflare Free allows at most 100 s between bytes on a proxied response; the official page says 125 s, and the plan keeps the lower figure.
 

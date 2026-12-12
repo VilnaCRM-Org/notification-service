@@ -24,7 +24,7 @@ author: bmad-autonomous-planning (implementation-readiness stage, plan iteration
 # Implementation Readiness Assessment Report: the Kubernetes migration of notification-service (issue #53, epic E17)
 
 Verdict: ready to implement, conditional on the handshake of story 17.1 and on the platform stories named in `Depends on`.
-There are 0 blockers, 11 majors (all resolved in the documents or recorded as pending on a named external story) and 15 minors.
+There are 0 blockers, 11 majors (all resolved in the documents or recorded as pending on a named external story) and 20 minors.
 The render, unit and document layers are ready, and each of their criteria is checkable on GitHub CI without a cluster.
 The criteria marked `[cluster]` wait for the platform stories of bootstrap-infrastructure and for the gateway; the criteria marked `[pending XR-10]` or `[pending XR-11]` wait for two org amendments that are asks, not facts (F20, F21). Neither kind is ever faked.
 The plan follows the org architecture decision (migration strategy line 271) of a replica-ratio canary behind the gateway; where the issue text or the repository differs from the org plan, the org plan wins and the finding says so. F16 and F20 are open for the plan owner.
@@ -68,8 +68,8 @@ Method: a script parses `epics.md` (requirement inventory, the `Covers` line of 
 | ----- | ---- | ---------- | -------- | ------- | ---------- | --------------------------------- |
 | 17.1  | 1    | yes        | 4        | 0       | 0          | none                              |
 | 17.2  | 1    | yes        | 3        | 0       | 0          | 17.1                              |
-| 17.3  | 2    | no         | 8        | 1       | 2          | 17.1                              |
-| 17.4  | 2    | no         | 9        | 0       | 1          | 17.2                              |
+| 17.3  | 2    | no         | 9        | 1       | 2          | 17.2                              |
+| 17.4  | 2    | no         | 9        | 0       | 1          | 17.3                              |
 | 17.5  | 0.5  | yes        | 5        | 1       | 0          | 17.1, 17.4                        |
 | 17.6  | 1    | no         | 7        | 3       | 0          | 17.4                              |
 | 17.7  | 1.5  | no         | 7        | 0       | 0          | 17.1                              |
@@ -80,14 +80,14 @@ Method: a script parses `epics.md` (requirement inventory, the `Covers` line of 
 | 17.12 | 1.5  | no         | 6        | 5       | 0          | 17.8                              |
 | 17.13 | 1.5  | no         | 7        | 0       | 0          | 17.6, 17.7, 17.12                 |
 | 17.14 | 1    | no         | 6        | 4       | 0          | 17.8                              |
-| 17.15 | 1    | no         | 6        | 4       | 0          | 17.12, 17.14                      |
+| 17.15 | 1    | no         | 7        | 5       | 0          | 17.12, 17.14                      |
 | 17.16 | 1    | no         | 5        | 2       | 0          | 17.13                             |
 | 17.17 | 0.5  | no         | 4        | 0       | 0          | 17.4                              |
-| 17.18 | 1.5  | no         | 7        | 1       | 0          | 17.9                              |
+| 17.18 | 1.5  | no         | 8        | 2       | 0          | 17.9                              |
 | 17.19 | 1    | yes        | 5        | 4       | 0          | 17.9, 17.16, 17.17, 17.18         |
 | 17.20 | 3    | yes        | 5        | 5       | 0          | 17.10, 17.11, 17.13               |
 
-Totals: 20 stories, 30.0 engineer-days, 127 criteria (maximum 9 per story), 39 `[cluster]` markers, 5 `[pending XR-n]` markers (XR-10 in 17.4, 17.8 and 17.10; XR-11 in 17.3).
+Totals: 20 stories, 30.0 engineer-days, 130 criteria (maximum 9 per story), 41 `[cluster]` markers, 5 `[pending XR-n]` markers (XR-10 in 17.4, 17.8 and 17.10; XR-11 in 17.3).
 
 ## UX Alignment
 
@@ -100,9 +100,9 @@ No user interface is built or changed; the PRD and `epics.md` record "UX Design 
 - **Forward dependencies.** Script: for each of the 20 stories every dependency inside this file points to a lower id; 0 forward, 0 self dependencies, so the graph has no cycle (F24). The "Order" paragraph of `epics.md` is a valid topological order.
 - **Story sizing.** 15 stories are 0.5 to 1.5 days. Five are 2 to 3 days (17.3, 17.4, 17.8, 17.11, 17.20); 17.8 and 17.11 are the largest repository stories and each carries an estimate note. 17.20 is rehearsal work in bootstrap-infrastructure and is human-only.
 - **Human-only stories:** the script finds 17.1, 17.2, 17.5, 17.19 and 17.20, and no others, which matches the plan.
-- **Acceptance criteria.** All 127 criteria are Given, When, Then lines (every `Given` has one `When` and one `Then`); the largest story has 9, the limit. Error branches are asserted: rejection by the schema, denial by the ACL, abort, refusal by the guard, drain and outage. Story 17.17 holds only positive rule checks (F25).
+- **Acceptance criteria.** All 130 criteria are Given, When, Then lines (every `Given` has one `When` and one `Then`); the largest story has 9, the limit. Error branches are asserted: rejection by the schema, denial by the ACL, abort, refusal by the guard, drain and outage. Story 17.17 holds only positive rule checks (F25).
 - **Database and entity timing.** No story creates storage ahead of need; Valkey is the platform store, and the history stays unchanged (ADR 0030).
-- **Starter and brownfield checks.** The library chart is the starter (D2); 17.4 adds the dependency, `Chart.lock` and the validation target. This is a brownfield move: 17.4 keeps the old chart and the maintainer step 17.5 removes it.
+- **Starter and brownfield checks.** The library chart is the starter (D2); 17.3 adds the dependency, `Chart.lock` and the validation target. This is a brownfield move: 17.3 starts the chart skeleton, 17.4 completes it and keeps the old chart, and the maintainer step 17.5 removes it (F30).
 - **Parse contract.** `epics.md` has `## Epic 17` and 20 `### Story 17.n:` headings with plain ids (F23); a story has no other second or third level heading. `architecture.md` `## Tech Stack` names the Rust toolchain and crates only.
 
 ## Cross-check findings
@@ -111,7 +111,8 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 
 1. **F1, Major. Strimzi against the platform Kafka.** The task text and the repository speak of Strimzi; the org plan (ADR-6) runs plain Kafka and provisions with the `kafka-provision` Job. Resolved: D3 and story 17.3 declare topic, user and ACLs in values; `deploy/strimzi/` becomes an optional example; the #19 connection settings are unchanged.
 2. **F2, Major. Missing Kafka grants.** `deploy/strimzi/kafkauser.yaml` has no Write on `notifications` and no Read on the group `notification-history`, but ADR 0030 needs both. Resolved in 17.3 with the exact list of S17.3.
-3. **F3, Major. The service cannot trust a private Valkey CA.** `rediss://` verifies against the public roots only, while the platform issues Valkey certificates from its own CA and S36.42 requires TLS and AUTH. Not in the org story list. Resolved: D5 and story 17.7 add `VALKEY_TLS_CA_FILE`; a crate admission, if needed, goes to a maintainer under the label.
+3. **F3, Major. The service cannot trust a private Valkey CA.** `rediss://` verifies against the public roots only, while the platform issues Valkey certificates from its own CA and S36.42 requires TLS and AUTH. Not in the org story list.
+   Resolved: D5 and story 17.7 add `VALKEY_TLS_CA_FILE`; a crate admission, if needed, goes to a maintainer under the label. If neither a re-read nor a rebuild is sound, the fallback is an automatic restart by a Secret-change reloader of the platform (asked with XR-2), because a values annotation changes only on a Helm render and cert-manager rotates the Secret without one.
 4. **F4, Major. One-shard Valkey against the documents.** `docs/operations.md` asks for three masters or more; the platform runs one shard with a replica and a scripted promotion. Resolved: D7, 17.6, 17.7 (client tested against one shard) and the promotion drill in 17.20.
 5. **F5, Major. The first canary step carries user traffic.** On two prod replicas the replica-ratio canary runs one canary pod next to two stable pods at step 25 (about 1/3 of the pods) and one next to one at step 50 (1/2), behind the one Service the gateway uses, so the canary pod receives its share of new connections as soon as it is ready.
    No valid replica-ratio configuration keeps a ready pod off that Service. The shadow analysis therefore holds step 50, not step 25; the pre-user guarantee rests on the same digest having passed the shadow run in test (D8, D9, 17.10).
@@ -144,6 +145,14 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 24. **F24, Minor. Ids are topological.** Script: every dependency inside the file points to a lower id (0 violations, 0 cycles), so implementation in id order is always valid and the "Order" paragraph, which runs 17.7 before 17.4, is a permitted parallel preparation order only.
 25. **F25, Minor. Story 17.17 has no negative criterion.** All four criteria are positive. Add at implementation a rule test that an alert without a runbook link fails `make validate-alerts`; this is a test inside the story, not a scope change.
 26. **F26, Minor. The epic is platform-shaped.** The BMAD review treats "infrastructure setup" epics as a red flag. Here the epic is one slice of an org epic (E17) fixed by the org plan, so a split into user-value epics would break the S17.n mapping. Accepted; the user value is stated per story as a service owner, SRE, release manager or end user.
+27. **F27, Minor. The first revision of a new Rollout skips every step.** Argo Rollouts runs no step, analysis included, when there is no stable ReplicaSet, so the first digest in a namespace has no in-Rollout shadow analysis and the last-step route Job does not run.
+    Resolved without runtime work: the dispatched `deploy/verify` run sends the shadow suite through the gateway guard to the `canaryService`, which then selects the only ReplicaSet, and promotion needs that status (D9, 17.10);
+    the route Job is also a post-sync hook, idempotent, so the first install registers the routes (D12, 17.16).
+28. **F28, Minor. A client-supplied QA marker must not pass the gateway.** The NetworkPolicy admits only the gateway, but a client can send the marker through it. The gateway strips the header and then adds its own for a valid QA token: an ask inside XR-5, sent in 17.1, with a `[cluster]` criterion through the gateway in 17.18 (D14).
+29. **F29, Minor. The seeded fault needs two concurrent streams.** The hub admits a stream until the cap is reached, so `MAX_SUBSCRIBERS` of 1 admits the first stream and rejects the second (`hub.rs`, `Registry::admit`). The smoke Job (17.9), the shadow suite and the rehearsal (17.20) hold two concurrent streams on one pod (A7, D13).
+30. **F30, Minor. Story 17.3 needed the chart that 17.4 creates.** The Kafka values and Helm tests render through `deploy/chart/`. The skeleton tasks moved from 17.4 to 17.3, which now depends on 17.2 and S7.11 (XR-1, D2); 17.4 depends on 17.3. The story ids and the estimates are unchanged: the skeleton is a few files, and 17.3 stays at 2 days and 17.4 at 2 days.
+31. **F31, Minor. The no-loss promise of a notification cursor covers the stored types only.** The history never stores `notification.unread-count`, so NS-FR-16 is scoped to the types of `HISTORY_EVENT_TYPES`; a client that needs every unread-count update reconnects with `Last-Event-ID`.
+    The gap case of 17.15 is split into the `behind` retry and the `reset` list-from-scratch, both existing behaviour of #18, with no service code added.
 
 ## Facts checked by script
 
@@ -156,7 +165,7 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 | Dependency order                         | every dependency points to a lower id; 0 forward, 0 cycles                |
 | Estimate total                           | 30.0 days over 20 stories; 22 in the org plan; per-org sums in F7         |
 | Human-only stories                       | 17.1, 17.2, 17.5, 17.19, 17.20 and no others                              |
-| Criteria                                 | 127, all Given, When, Then; maximum 9 per story                           |
+| Criteria                                 | 130, all Given, When, Then; maximum 9 per story                           |
 | Pending markers                          | 5: XR-10 in 17.4, 17.8, 17.10; XR-11 in 17.3                              |
 | Line length and prose rules              | no line over 400 characters; no banned word; no forbidden verdict wording |
 | Base commit                              | `origin/main` is still 0ca95f5                                            |
@@ -186,7 +195,7 @@ None blocks the start. Two org amendments need an owner decision early because f
 
 ### Final Note
 
-26 findings in 4 categories (governance, canary, Valkey, org plan); none blocks; address F16, F20 and F21 with the org plan owner first.
+31 findings in 4 categories (governance, canary, Valkey, org plan); none blocks; address F16, F20 and F21 with the org plan owner first.
 
 ## Risks after this review
 

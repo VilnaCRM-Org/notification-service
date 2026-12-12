@@ -27,9 +27,9 @@ The bundle in draft pull request #62 was the starting point; the flow reworked i
   Each split title carries "(org S17.n, part x)", and the mapping table in `epics.md` lists the old id, the new id, the org story and the title.
 - 26 functional requirements (NS-FR-1 to NS-FR-26) and 15 non-functional (NS-NFR-1 to NS-NFR-15), each traced to org ids; coverage by stories is 26 of 26 and 15 of 15, checked by script.
 - 24 decisions (D1 to D24) and 11 cross-repository dependencies (XR-1 to XR-11); XR-10 and XR-11 are amendments asked of the org plan (C2, C3), and the criteria marked `[pending XR-n]` wait for them.
-- 127 acceptance criteria, at most 9 per story; 39 are marked `[cluster]` and 5 `[pending XR-n]`.
+- 130 acceptance criteria, at most 9 per story; 41 are marked `[cluster]` and 5 `[pending XR-n]`.
 - 5 human-only stories: 17.1, 17.2, 17.5, 17.19, 17.20.
-- 26 readiness findings: 0 blockers, 11 major, 15 minor; all resolved in the documents or pending on a named external story.
+- 31 readiness findings: 0 blockers, 11 major, 20 minor; all resolved in the documents or pending on a named external story.
 - Estimate: 30 engineer-days against 22 in the org plan, verified by script per org story (F7).
 - 18 open questions, all answered with the recommended option (below).
 
@@ -39,7 +39,7 @@ The bundle in draft pull request #62 was the starting point; the flow reworked i
 2. The canary is a basic replica-ratio canary at 25, 50 and 100 with a canary Service, as the org strategy decides for services behind the gateway (F16); the first step carries user traffic and the shadow run holds step 50 (F5).
 3. The history store is the platform `valkey-history`; this repository deploys no Valkey.
 4. The first experiment is the stream keep-alive interval: control 15 s, variant at or below it (10 s), because the send bound and the termination budget depend on it.
-5. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1.
+5. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1; it admits the first stream of a pod and rejects the second, so each check holds two concurrent streams (F29).
 6. The ADR for the move is number 0034.
 7. The website-first amendment of bootstrap-infrastructure #777 is pending; no story relies on it (F22).
 8. The org amendments XR-10 (third shadow mode) and XR-11 (exemption of the topic `notifications`) are asks; until they land the marked criteria stay pending (F20, F21).
@@ -64,6 +64,19 @@ The bundle in draft pull request #62 was the starting point; the flow reworked i
 16. Does the service rate-limit or authorize subscriptions? No; the gateway with IAM does both (D12).
 17. Do ids with a letter parse as `N.M`? No; they are renumbered to 17.1 to 17.20 in dependency order, with the mapping table in `epics.md` (F23).
 18. Ask the org plan owner for the third shadow mode and the topic exemption? Yes, as XR-10 and XR-11, with no fork of the library chart (F20, F21).
+
+## Review round on the draft pull request
+
+An automated review of the pushed bundle raised ten findings; each was checked against the bundle and the code, and the valid ones were fixed in the documents only:
+
+- CA rotation: the fallback is an automatic restart by a Secret-change reloader of the platform, not a values annotation (D5, 17.7; F3).
+- First revision of a new Rollout: Argo Rollouts skips the steps, so the shadow gate of that digest is the dispatched `deploy/verify` run through the `canaryService`, and the route Job is also a post-sync hook (D9, D12, 17.10, 17.16; F27).
+- Client-supplied QA marker: the gateway strips it before adding its own, an ask inside XR-5, with a criterion in 17.18 (D14; F28).
+- Old-path search in 17.5 is limited to active build, deployment and current-document files.
+- Seeded fault: two concurrent streams on one pod, in the smoke Job and the rehearsal (A7, 17.9, 17.20; F29).
+- Gap beyond the replay window: split into the `behind` retry with the kept cursor until `live` and the `reset` list-from-scratch, both existing behaviour of #18 (17.15; F31).
+- Story order: the chart skeleton moved from 17.4 to 17.3, which depends on 17.2; 17.4 depends on 17.3 (F30).
+- NS-FR-16 is scoped to stored types; unread-count clients use `Last-Event-ID` (F31).
 
 ## Protected and approval-gated items
 

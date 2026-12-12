@@ -63,7 +63,7 @@ each derived from an org requirement (FR-34, FR-92, FR-94, FR-43, FR-102), less 
 
 **Order.** The stories run in this order, and each `Depends on` line points to a story earlier in it (or to an org story or an XR dependency outside this file):
 17.1, 17.2, 17.3, 17.7, 17.4, 17.6, 17.5, 17.8, 17.9, 17.10, 17.11, 17.12, 17.13, 17.14, 17.15, 17.16, 17.17, 17.18, 17.19, 17.20.
-The Valkey CA story 17.7 and the Kafka story 17.3 are prepared in parallel with 17.2 and merged one pull request at a time; 17.4 adds the new chart and keeps the old one; the maintainer step 17.5 updates the workflow and Bats references and removes the old chart.
+The Valkey CA story 17.7 is prepared in parallel with 17.2 and merged one pull request at a time; 17.3 starts the new chart (the skeleton that its Kafka values and Helm tests render through) after the maintainer rule of 17.2; 17.4 completes the thin chart and keeps the old one; the maintainer step 17.5 updates the workflow and Bats references and removes the old chart.
 Story ids follow the dependency order: every `Depends on` line points to a lower id (17.9, the verification suite, comes before the shadow, promotion and guard stories that need it).
 
 ## Requirements Inventory
@@ -81,12 +81,12 @@ NS-FR-8: Every reference to the old chart path moves to the new chart; the publi
 NS-FR-9: A canary Rollout with the frozen settings: steps 25, 50 and 100 by replica ratio, `canaryService` only, `maxSurge` 1, `maxUnavailable` 0, `minReadySeconds` 30, analysis and a 90 s pause after steps 25 and 50, a 60 s termination budget, 2 prod replicas and 1 in test.
 NS-FR-10: A shadow end-to-end step on every revision's canary pod holds step 50 through an analysis step; a failure aborts the Rollout, sets `deploy/*` to failure and opens an issue.
 NS-FR-11: OpenFeature flags with a safe code default: a kill switch for the history surface and the keep-alive experiment (control 15 s, variant 10 s); a kill takes effect within 2 minutes.
-NS-FR-12: QA hooks: suites and smoke declared for `deployed-verify.yml`, synthetic recipients, and a write guard that refuses a QA-marked write to a real recipient.
+NS-FR-12: QA hooks: suites and smoke declared for `deployed-verify.yml`, synthetic recipients, and a write guard that refuses a QA-marked write to a real recipient, with a client-supplied marker stripped by the gateway.
 NS-FR-13: A rolling restart under steady load loses no event and no accepted request.
 NS-FR-14: Capacity is measured on the test namespace; sizing, the HPA and an absolute p95 budget derive from it; issue #23 is absorbed.
 NS-FR-15: An SSE stream stays open through the tunnel, the edge and the gateway across 2 heartbeats; the heartbeat is below 100 s.
-NS-FR-16: An SSE client resumes without loss after a drain, with `Last-Event-ID` or `notificationCursor`.
-NS-FR-17: The route Job registers `deploy/routes/notification-service.json` as the last canary step; the gateway authorizes subscriptions with IAM.
+NS-FR-16: An SSE client resumes without loss of a stored notification after a drain, with `Last-Event-ID` or `notificationCursor` (the cursor covers the stored types; unread-count updates need `Last-Event-ID`).
+NS-FR-17: The route Job registers `deploy/routes/notification-service.json` as the last canary step and, on the first install, as a post-sync hook; the gateway authorizes subscriptions with IAM.
 NS-FR-18: Prod is reached only by git: org e2e green on the source SHA, `release.yaml` and `deploy/prod` written only by the org GitHub App, a maintainer signs off. Human-only.
 NS-FR-19: The P2 rehearsal on real prod exercises abort, reset, block and hold with a deliberately bad revision. Human-only.
 NS-FR-20: A post-deploy verification Job, a dashboard, alert rules and runbook links exist; a fault seeded in test turns `deploy/verify` into a failure.
@@ -119,7 +119,7 @@ NS-NFR-15: Drain budget: preStop 10 s + shutdown grace 30 s + keep-alive 15 s + 
 
 These come from `architecture.md` and bind the stories beyond the PRD.
 
-- **Starter foundation (D2).** The thin chart is built on the org library chart `vilna-service`, pinned by `Chart.lock`. Initialization is part of 17.4: add the dependency, commit `Chart.lock` and extend `make validate-helm-chart` to `deploy/chart/`. No library template is copied; a missing values hook is a request under XR-1, or one named `templates/<kind>.yaml` extra.
+- **Starter foundation (D2).** The thin chart is built on the org library chart `vilna-service`, pinned by `Chart.lock`. Initialization is part of 17.3: add the dependency, commit `Chart.lock` and extend `make validate-helm-chart` to `deploy/chart/`. No library template is copied; a missing values hook is a request under XR-1, or one named `templates/<kind>.yaml` extra.
 - **Constraints (a) to (f) of the architecture.** Commit and PR titles are `type(#53): subject` and hooks are never bypassed; no story starts before 17.1; stack-free checks run on GitHub CI first; no story edits a protected file; a story that adds a make target adds its row, a story that changes a contract regenerates the snapshots; the owner decisions hold everywhere.
 - **Website first (WF-1, PA9).** Pending in bootstrap-infrastructure #777; no story assumes the website proved a platform part; each dependency is an XR line.
 - **Owner decisions.** No AWS (D16). No service-side rate limiting and no subscription authorization in the service (D12). History in Valkey Cluster with Kafka as the source of truth: 1-day TTL, 10 to 100 entries per owner, `{owner}` hash tags, cluster-async client, no locks (D4 to D7). Budget cap $125 a month including VAT, no new node (D15).
@@ -196,7 +196,7 @@ Every functional requirement is covered by at least one story. The map is genera
 | Decision | Stories                          |
 | -------- | -------------------------------- |
 | D1       | 17.1                             |
-| D2       | 17.2, 17.4, 17.5                 |
+| D2       | 17.2, 17.3, 17.4, 17.5           |
 | D3       | 17.3                             |
 | D4       | 17.6                             |
 | D5       | 17.7                             |
@@ -222,19 +222,19 @@ Every functional requirement is covered by at least one story. The map is genera
 
 **Cross-repository dependencies.**
 
-| Dependency | Needed from                                                                                                       | Stories                                             |
-| ---------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| XR-1       | bootstrap-infrastructure S7.1 to S7.12, S8.9                                                                      | 17.4, 17.5, 17.8, 17.12, 17.13, 17.15, 17.16, 17.20 |
-| XR-2       | bootstrap-infrastructure S5.1, S5.5, S36.42                                                                       | 17.6, 17.7, 17.13, 17.20                            |
-| XR-3       | bootstrap-infrastructure S7.6, S27.4                                                                              | 17.3                                                |
-| XR-4       | bootstrap-infrastructure S37.1, S37.3, S37.5, S37.8                                                               | 17.9, 17.10                                         |
-| XR-5       | api-gateway-service S16.7, S16.14, S37.17                                                                         | 17.16, 17.18, 17.20                                 |
-| XR-6       | bootstrap-infrastructure S36.2, S36.19, S37.3                                                                     | 17.9, 17.17                                         |
-| XR-7       | bootstrap-infrastructure S3.1, S26.2                                                                              | 17.14                                               |
-| XR-8       | this repository, issue #25                                                                                        | 17.19                                               |
-| XR-9       | api-gateway-service (a story to open with its session)                                                            | 17.1, 17.10                                         |
-| XR-10      | bootstrap-infrastructure S7.2, S37.6, S37.7 (an amendment: the third chart mode, C2)                              | 17.1, 17.4, 17.8, 17.10                             |
-| XR-11      | bootstrap-infrastructure S7.6, S27.4 and the grants file (an amendment: the `notifications` prefix exemption, C3) | 17.1, 17.3                                          |
+| Dependency | Needed from                                                                                                       | Stories                                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| XR-1       | bootstrap-infrastructure S7.1 to S7.12, S8.9                                                                      | 17.3, 17.4, 17.5, 17.8, 17.12, 17.13, 17.15, 17.16, 17.20 |
+| XR-2       | bootstrap-infrastructure S5.1, S5.5, S36.42                                                                       | 17.6, 17.7, 17.13, 17.20                                  |
+| XR-3       | bootstrap-infrastructure S7.6, S27.4                                                                              | 17.3                                                      |
+| XR-4       | bootstrap-infrastructure S37.1, S37.3, S37.5, S37.8                                                               | 17.9, 17.10                                               |
+| XR-5       | api-gateway-service S16.7, S16.14, S37.17 (and the marker strip rule)                                             | 17.1, 17.16, 17.18, 17.20                                 |
+| XR-6       | bootstrap-infrastructure S36.2, S36.19, S37.3                                                                     | 17.9, 17.17                                               |
+| XR-7       | bootstrap-infrastructure S3.1, S26.2                                                                              | 17.14                                                     |
+| XR-8       | this repository, issue #25                                                                                        | 17.19                                                     |
+| XR-9       | api-gateway-service (a story to open with its session)                                                            | 17.1, 17.10                                               |
+| XR-10      | bootstrap-infrastructure S7.2, S37.6, S37.7 (an amendment: the third chart mode, C2)                              | 17.1, 17.4, 17.8, 17.10                                   |
+| XR-11      | bootstrap-infrastructure S7.6, S27.4 and the grants file (an amendment: the `notifications` prefix exemption, C3) | 17.1, 17.3                                                |
 
 ## Epic List
 
@@ -256,7 +256,7 @@ As a product owner, I want a recorded handshake with the session that owns notif
 - **Given** this bundle, **When** it is shared with the owning session, **Then** the session acknowledges in writing which pull requests it keeps (#35 and #36) and which work it hands over (the stories 17.2 to 17.20)
 - **Given** no acknowledgement, **When** a pull request for a story of this bundle is about to open, **Then** it is not opened
 - **Given** issue #53, **When** the handshake is recorded, **Then** the issue body is corrected by its owner to the org text (S17.10 added, the prod replication factor 3 and min ISR 2, the dependency on E36) and #23 and #26 are linked as absorbed
-- **Given** the conflicts C1 (F16), C2 and C3 of the bundle, **When** the handshake is recorded, **Then** the amendments (FR-94 and S37.6 for a service behind the gateway, the third chart mode of XR-10, the topic exemption of XR-11) and the gateway rule XR-9 are sent to their owners as written requests
+- **Given** the conflicts C1 (F16), C2 and C3 of the bundle, **When** the handshake is recorded, **Then** the amendments (FR-94 and S37.6 for a service behind the gateway, the third chart mode of XR-10, the topic exemption of XR-11) the gateway rule XR-9 and the marker rule of XR-5 (strip a client-supplied marker, then add it for a valid QA token) are sent to their owners as written requests
 
 **Tasks:**
 
@@ -269,7 +269,7 @@ As a product owner, I want a recorded handshake with the session that owns notif
 
 **Depends on:** none
 
-**XR links:** XR-9, XR-10, XR-11 (opened here as requests)
+**XR links:** XR-5, XR-9, XR-10, XR-11 (opened here as requests)
 
 **Covers:** NS-FR-1, NS-FR-26, NS-NFR-5
 
@@ -315,6 +315,7 @@ As a service developer, I want the topic `notifications` and the SCRAM user decl
 
 **Acceptance Criteria:**
 
+- **Given** the chart skeleton under `deploy/chart/` (the pinned dependency on `vilna-service`, `Chart.lock`, `templates/all.yaml` with the one include, `values.yaml`, `values.schema.json` and the three values files), **When** `helm template` and `helm unittest` run for test and prod, **Then** they render and `make validate-helm-chart` covers the new directory
 - **Given** the values for prod, **When** rendered, **Then** the topic has 1 partition, replication factor 3, min ISR 2 and 7 days of retention, and the test values have replication factor 1
 - **Given** the declared user, **When** rendered, **Then** its ACLs are exactly Read and Describe on `iam.events.v1`, Read on the group `notification-history` and Read, Write and Describe on `notifications` with the literal pattern, and no wildcard or prefixed pattern
 - **Given** the grants fixture, **When** the ACL on `iam.events.v1` is rendered, **Then** it passes only because the entry for consumer `notification-service` exists in `platform/kafka-grants.yaml`
@@ -327,20 +328,21 @@ As a service developer, I want the topic `notifications` and the SCRAM user decl
 
 **Tasks:**
 
-- T17.3.1 Declare `kafka.topics`, `kafka.users` and `kafka.acls` in `deploy/chart/values.yaml`, with the prod and test values.
-- T17.3.2 Add the grants fixture and the helm-unittest cases for the ACL list, the foreign write and the exemption.
-- T17.3.3 Run the provision Job twice in kind and test the four exemption and prefix cases.
-- T17.3.4 Record the idempotence of the publisher; add the README line to `deploy/strimzi/` and the paragraph to `docs/deployment.md`.
+- T17.3.1 Add the chart skeleton `deploy/chart/` (`Chart.yaml`, the pinned dependency on `vilna-service`, `Chart.lock`, `templates/all.yaml` with the one include, `values.yaml`, `values.schema.json`, the three values files) and extend `make validate-helm-chart` to the new directory.
+- T17.3.2 Declare `kafka.topics`, `kafka.users` and `kafka.acls` in `deploy/chart/values.yaml`, with the prod and test values.
+- T17.3.3 Add the grants fixture and the helm-unittest cases for the ACL list, the foreign write and the exemption.
+- T17.3.4 Run the provision Job twice in kind and test the four exemption and prefix cases.
+- T17.3.5 Record the idempotence of the publisher; add the README line to `deploy/strimzi/` and the paragraph to `docs/deployment.md`.
 
 **Verification:** `make validate-helm-chart`, `make docs-check`, `make lint-repo`; kind run of the provision Job twice.
 
-**Depends on:** 17.1, S7.6, S27.4, XR-11
+**Depends on:** 17.2, S7.11, S7.6, S27.4, XR-11
 
-**XR links:** XR-3, XR-11
+**XR links:** XR-1, XR-3, XR-11
 
 **Covers:** NS-FR-3, NS-FR-26, NS-NFR-4
 
-**Decisions:** D3, D18
+**Decisions:** D2, D3, D18
 
 **Traces:** FR-56, FR-31, NFR-15 (org); goals M1
 
@@ -364,15 +366,14 @@ As a service developer, I want the chart moved to `deploy/chart/` as a thin char
 
 **Tasks:**
 
-- T17.4.1 Add `deploy/chart/` with `Chart.yaml`, the pinned dependency on `vilna-service`, `Chart.lock`, `values.yaml`, `values.schema.json` and the three values files.
-- T17.4.2 Add `templates/all.yaml` with the one include and the declared extras; extend `make validate-helm-chart` to the new directory.
-- T17.4.3 Port the invariants of the old chart tests to helm-unittest in `deploy/chart/tests/`, including the no-`AWS_` and no-thick-template assertions.
-- T17.4.4 Add `release.yaml`, `deploy/Tiltfile`, `values-local.yaml` and the SealedSecret layout under `sealed/{test,prod}/`.
-- T17.4.5 Write ADR 0034 and its row in `docs/adr/README.md`; update `docs/deployment.md`, `docs/make-targets-service.md` and `workspace.dsl`.
+- T17.4.1 Complete the thin chart on the skeleton of 17.3: the declared extras in `templates/all.yaml`, the schema rules and the three values files.
+- T17.4.2 Port the invariants of the old chart tests to helm-unittest in `deploy/chart/tests/`, including the no-`AWS_` and no-thick-template assertions.
+- T17.4.3 Add `release.yaml`, `deploy/Tiltfile`, `values-local.yaml` and the SealedSecret layout under `sealed/{test,prod}/`.
+- T17.4.4 Write ADR 0034 and its row in `docs/adr/README.md`; update `docs/deployment.md`, `docs/make-targets-service.md` and `workspace.dsl`.
 
 **Verification:** `make validate-helm-chart`, `make lint-repo`, `make docs-check`, `make validate-architecture-model`.
 
-**Depends on:** 17.2, S7.11, S12.4, XR-10 (for the criterion marked pending only)
+**Depends on:** 17.3, S7.11, S12.4, XR-10 (for the criterion marked pending only)
 
 **XR links:** XR-1, XR-10
 
@@ -391,7 +392,7 @@ As a maintainer, I want the workflows and protected Bats files to name the new c
 **Acceptance Criteria:**
 
 - **Given** `.github/workflows/helm.yml` (line 45), `.github/workflows/publish.yml` (line 147) and `tests/CLI/bats/make_helm_chart.bats` (line 19), **When** the maintainer's pull request merges, **Then** none of them names `deploy/helm/notification-service` and `make validate-helm-chart` passes in CI
-- **Given** the same pull request, **When** it merges, **Then** `deploy/helm/notification-service` no longer exists, only `deploy/chart/` remains, and no file of the repository still cites the old path
+- **Given** the same pull request, **When** it merges, **Then** `deploy/helm/notification-service` no longer exists, only `deploy/chart/` remains, and no active build, deployment or current-document reference cites the old path (a search of the workflows, `Makefile`, `tests/`, `deploy/` and `docs/*.md` finds none; this bundle, `docs/adr/0028-*` and other historical ADRs are excluded)
 - **Given** the publish job, **When** it runs on a release, **Then** it calls the org reusable workflow and the image and chart verify by digest with the approved identity [cluster]
 - **Given** an agent session, **When** it finds a workflow line that needs a change, **Then** it escalates the line to the maintainer and does not edit it
 - **Given** the label rule, **When** the pull request touches protected files, **Then** it carries `approved-config-change`
@@ -400,7 +401,7 @@ As a maintainer, I want the workflows and protected Bats files to name the new c
 
 - T17.5.1 Prepare the escalation block with the three files, the three lines and the reason.
 - T17.5.2 A maintainer updates the two workflows and the Bats file and removes the old chart directory.
-- T17.5.3 Search the repository for the old path and fix the remaining document references.
+- T17.5.3 Search the build, deployment and current-document files (not the bundle or the historical ADRs) for the old path and fix the remaining references.
 - T17.5.4 Check the publish run on a release for the digest and signature evidence.
 
 **Verification:** `make validate-helm-chart`, `make bats`, `make validate-invariants` on the maintainer's pull request.
@@ -460,7 +461,7 @@ As a service developer, I want `VALKEY_TLS_CA_FILE` and a tested one-shard topol
 
 - **Given** `rediss://` seeds and `VALKEY_TLS_CA_FILE` naming a PEM file, **When** the service connects, **Then** it verifies the server against that file and not against the public roots
 - **Given** the variable with `redis://` seeds or an unreadable or empty file, **When** the service starts, **Then** it exits with status 2 and an `invalid configuration` line that never prints the path content or a URL
-- **Given** the file is replaced, **When** the next connection opens or the client is rebuilt after the change is detected, **Then** the new CA is used without a restart; the spike decides which of the two, because the redis cluster client takes its certificates when it is built, and the fallback is a pod restart on rotation by a values annotation
+- **Given** the file is replaced, **When** the next connection opens or the client is rebuilt after the change is detected, **Then** the new CA is used without a restart (the spike decides which of the two, as the cluster client takes its certificates at `build()`), else a platform reloader restarts the pods on a CA Secret change, never a values annotation or a manual step
 - **Given** a test cluster with one primary and one replica, **When** the history scripts and the consumer run, **Then** every owner key lands on the one shard and no `CROSSSLOT` or `MOVED` error occurs
 - **Given** the primary is stopped, **When** a history operation runs, **Then** it answers the 503 problem within `VALKEY_COMMAND_TIMEOUT`, delivery continues and `GET /api/health` stays 200
 - **Given** the redis crate, **When** a feature or dependency is needed, **Then** the story stops with an escalation for `architecture.toml` or `deny.toml` under the label and builds on the maintainer's change
@@ -468,7 +469,7 @@ As a service developer, I want `VALKEY_TLS_CA_FILE` and a tested one-shard topol
 
 **Tasks:**
 
-- T17.7.1 Spike: re-read at every new connection or rebuild on change, against `ClusterClientBuilder::certs`; record the decision and the fallback.
+- T17.7.1 Spike: re-read at every new connection or rebuild on change, against `ClusterClientBuilder::certs`; record the decision and, if neither is sound, ask the platform owner (XR-2) for a Secret-change reloader on the Rollout; a story that finds neither stops with an escalation.
 - T17.7.2 Add `VALKEY_TLS_CA_FILE` to `crates/service/src/config/valkey.rs` and the custom root to `link.rs`, with the validation and the exit status 2.
 - T17.7.3 Add unit tests with paused time for both sides of each bound and the error branches; add the one-shard integration test with a replica.
 - T17.7.4 Escalate the crate feature, if needed; update `docs/environment.md`, `docs/operations.md` (the one-shard topology) and `workspace.dsl`.
@@ -537,7 +538,7 @@ As a release manager, I want the smoke suite declared for `deployed-verify.yml` 
 - **Given** the handshake of 17.1, **When** the story starts, **Then** the owning session has accepted the change
 - **Given** the repository's e2e scenarios, **When** tagged, **Then** the read-only ones carry `@prod-safe` and profile `prod` runs only those
 - **Given** the suite declaration, **When** read, **Then** it lists the API e2e, Schemathesis and k6 smoke suites and the thin caller text (pinned by SHA, correlation id in `run-name`, environment `deployed-verify`) is given in `docs/` for the maintainer to add under `.github/workflows/`
-- **Given** the smoke Job, **When** it runs in test, **Then** it checks `/ping`, `GET /api/health` and one stream with a keep-alive, and a seeded fault (`MAX_SUBSCRIBERS` of 1) makes it fail [cluster]
+- **Given** the smoke Job, **When** it runs in test, **Then** it checks `/ping`, `GET /api/health` and two concurrent streams to the same pod with a keep-alive each, and a seeded fault (`MAX_SUBSCRIBERS` of 1, which rejects the second stream of a pod and never the first) makes it fail [cluster]
 - **Given** a seeded fault in test, **When** the dispatched verification runs, **Then** `deploy/verify` is failure [cluster]
 - **Given** the suite, **When** it runs, **Then** it sends the shadow header only to the hosts of the service under test and no token appears in its output
 
@@ -545,7 +546,7 @@ As a release manager, I want the smoke suite declared for `deployed-verify.yml` 
 
 - T17.9.1 Tag the read-only e2e scenarios `@prod-safe` and add the `prod` profile.
 - T17.9.2 Declare the suites (API e2e, Schemathesis, k6 smoke) and write the thin caller text in `docs/deployment.md`; escalate the workflow file to a maintainer.
-- T17.9.3 Add the smoke Job values and the seeded-fault case.
+- T17.9.3 Add the smoke Job values and the seeded-fault case; the Job opens two concurrent streams on one pod (test runs one replica), because the first stream is always admitted.
 - T17.9.4 Add the host guard for the shadow header and the secret scan of the output.
 
 **Verification:** `make schemathesis-validate`, `make smoke-load-tests`, `make docs-check`, `make e2e-org-check`; dispatched verification run.
@@ -570,7 +571,7 @@ As a release manager, I want every revision to run the shadow end-to-end suite o
 
 - **Given** the values, **When** rendered, **Then** step one is `setWeight` 25 followed by an `analysis` step that holds the Rollout until the shadow analysis (the suites of `deployed-verify.yml` through the public edge with the shadow token, reaching the canary pod through the `canaryService` that the gateway guard of S37.8 targets) and the metric analyses pass,
   and the schema fails if that analysis step is missing [pending XR-10]
-- **Given** the first replica-ratio step, **When** it is documented, **Then** `docs/deployment.md` states that the canary pod already receives about 1/3 of the new connections in prod during the shadow run, and that promotion to prod needs `deploy/test`, `deploy/verify` and the e2e status of the same digest
+- **Given** the first step and the first revision of a new Rollout (Argo skips all steps without a stable ReplicaSet), **When** documented, **Then** `docs/deployment.md` states the 1/3 share, that the first revision is covered by the dispatched `deploy/verify` run through the guard to the `canaryService`, and that promotion needs the `deploy/test`, `deploy/verify` and e2e statuses of the digest
 - **Given** the capability check of S37.1, **When** the guard of S37.8 lacks a feature, **Then** the values select the gateway-side fallback rule of XR-9 (never an edge route to the pod) and the schema fails if neither is selected
 - **Given** a shadow run that fails, **When** the analysis run reaches `Failed`, **Then** the Rollout is aborted with the canary pods out of the Service endpoints within 30 s, the stable ReplicaSet keeps serving, step 50 never starts, `deploy/test` is failure and an issue is opened [cluster]
 - **Given** the same failure in prod, **When** it happens, **Then** the FR-47 path runs: abort, reset of `deploy/prod` in under 3 minutes, `deploy/prod` failure on the source SHA and a `hold-prod` issue [cluster]
@@ -584,7 +585,7 @@ As a release manager, I want every revision to run the shadow end-to-end suite o
 - T17.10.1 Set the shadow values (`rollout.shadow.mode`, the capability record and gateway rule references, the `github-verify` analysis after step 25).
 - T17.10.2 Add the schema and helm-unittest cases: analysis step missing, neither guard nor fallback selected, edge route present.
 - T17.10.3 Run the shadow analysis with a seeded failing suite in kind and record the abort time; add the secret scan of the suite output.
-- T17.10.4 Document the 1/3 exposure, the promotion gate and the amendments in `docs/deployment.md`.
+- T17.10.4 Document the 1/3 exposure, the first-revision shadow run, the promotion gate and the amendments in `docs/deployment.md`.
 
 **Verification:** `make validate-helm-chart`, `make unit-tests`, `make docs-check`; kind run with a seeded failing shadow suite.
 
@@ -751,7 +752,8 @@ As a service developer, I want streams to resume without loss after a drain or a
 - **Given** a canary step that removes a pod, **When** its streams end, **Then** the client reconnects to another pod with `Last-Event-ID` and receives the missed events once and in order [cluster]
 - **Given** a GraphQL or WebSocket client, **When** the same happens, **Then** it resumes with `notificationCursor` [cluster]
 - **Given** a pod in drain, **When** it is dropped from the endpoints during the preStop sleep, **Then** the gateway sends no new stream to it, and after SIGTERM the listener refuses new connections within about 10 milliseconds and its streams end within 2 seconds [cluster]
-- **Given** a gap longer than the replay window, **When** the client reconnects, **Then** it gets the documented reset or `behind` status and the catch-up of #18 fills it from the history [cluster]
+- **Given** a `notificationCursor` client away for longer than the replay window, **When** it reconnects, **Then** every stored notification after the cursor is replayed whatever the `Last-Event-ID`, and on `behind` it keeps the cursor of the signal and reconnects with that cursor after a growing delay until a `live` signal arrives (`docs/streaming-protocol.md`, catch-up rule 4) [cluster]
+- **Given** a cursor that the history no longer knows (the signal `reset` or the 409 `/problems/cursor-unknown`), **When** the client reconnects, **Then** it lists from scratch and opens a new stream with the new cursor; the test claims no more than stored types, because events the history does not keep are not replayed beyond the window [cluster]
 - **Given** the spaced scale-down (`maxUnavailable` 0, `minReadySeconds` 30, 90 s pauses), **When** the old ReplicaSet is scaled down, **Then** no pod stops before its endpoint is gone
 - **Given** the harness, **When** it runs, **Then** it uses only the registered event types and no real user id
 
@@ -760,7 +762,7 @@ As a service developer, I want streams to resume without loss after a drain or a
 - T17.15.1 Add the drain scenario: a canary step removes a pod while SSE, WebSocket and GraphQL clients are connected.
 - T17.15.2 Assert the resume with `Last-Event-ID` and `notificationCursor`, order and exactly-once receipt.
 - T17.15.3 Assert that a connection attempt after SIGTERM is refused and that the streams end within 2 s.
-- T17.15.4 Add the replay-window gap case and the check that scale-down follows the endpoint removal.
+- T17.15.4 Add the replay-window gap cases (`behind` then a retry with the kept cursor until `live`, `reset` then a list from scratch; the fill is the existing catch-up of #18, no service code is added) and the check that scale-down follows the endpoint removal.
 
 **Verification:** `make e2e-org-check`, `make lint-load-tests`; Playwright or k6 SSE test on test.
 
@@ -783,7 +785,7 @@ As a release manager, I want the route file registered by the route Job, so that
 **Acceptance Criteria:**
 
 - **Given** `deploy/routes/notification-service.json`, **When** validated, **Then** it lists the stream, WebSocket, GraphQL and history routes with the rights IAM requires, and schema validation passes
-- **Given** a promoted revision, **When** the route Job runs as the last canary step, **Then** the routes register, a repeat is a no-op and a ServiceAccount not on the allowed list is denied [cluster]
+- **Given** a promoted revision, **When** the route Job runs (as the last canary step, and as a post-sync hook that covers the first revision of a new Rollout, where Argo Rollouts runs no step), **Then** the routes register on the first install and on every later revision, a repeat is a no-op and a ServiceAccount not on the allowed list is denied [cluster]
 - **Given** the registered routes, **When** the CRM subscribes through `api.<domain>`, **Then** a user with the right gets events for their own user id and a user without it is refused by the gateway [cluster]
 - **Given** the service code and chart, **When** searched, **Then** no authorization or rate-limit logic exists for subscriptions; the service filters by event type, `userId` and `projectId`, replay included
 - **Given** the NetworkPolicy, **When** rendered, **Then** only the gateway namespace and the scraper can reach the pod
@@ -791,9 +793,9 @@ As a release manager, I want the route file registered by the route Job, so that
 **Tasks:**
 
 - T17.16.1 Write the route file for `GET /api/events/stream`, `GET /api/events/ws`, `POST /api/graphql` and the history routes, with the IAM rights.
-- T17.16.2 Add the schema validation and the values that make the route Job the last canary step.
+- T17.16.2 Add the schema validation and the values that make the route Job the last canary step and a post-sync hook for the first revision.
 - T17.16.3 Add the search check for authorization and rate-limit code and the NetworkPolicy ingress test.
-- T17.16.4 Run the route Job twice in kind and a denied ServiceAccount; update `docs/deployment.md`.
+- T17.16.4 Run the route Job twice in kind, on a first install and on a second revision, and with a denied ServiceAccount; update `docs/deployment.md`.
 
 **Verification:** `make validate-helm-chart`, `make docs-check`, `make e2e-org-check`; kind run of the route Job.
 
@@ -852,6 +854,7 @@ As a security owner, I want synthetic recipients marked and a guard that refuses
 - **Given** the marker header from a client that did not pass the gateway, **When** the pod is reached only by the gateway, **Then** the NetworkPolicy makes that impossible and the trust rule of ADR 0025 holds
 - **Given** the OpenAPI and GraphQL snapshots, **When** regenerated, **Then** the 403 problem is documented and `make validate-contract-snapshots` passes
 - **Given** the prod run of the refusal test, **When** it runs, **Then** it sends only a delete of a non-existent id on a non-synthetic owner and any result other than 403 fails it [cluster]
+- **Given** a client request that carries its own marker header, **When** it passes the gateway without a valid QA token, **Then** the gateway has removed the header before the pod, and with a valid QA token it has replaced it by its own, so a client-supplied marker never reaches the guard [cluster]
 - **Given** the synthetic range, **When** agreed with the gateway (XR-5), **Then** the constant lives in one place and is documented, and no token or real user id appears in logs or metric labels
 
 **Tasks:**
@@ -859,7 +862,7 @@ As a security owner, I want synthetic recipients marked and a guard that refuses
 - T17.18.1 Add the marker header name and the synthetic range constant in one place; agree the range with the gateway (XR-5).
 - T17.18.2 Add the guard in the history application layer for mark-read, mark-all and delete, with unit tests for both sides of each rule.
 - T17.18.3 Regenerate the OpenAPI and GraphQL snapshots with the 403 problem; update `docs/environment.md` and the API documents.
-- T17.18.4 Add the prod-safe refusal test that deletes a non-existent id on a non-synthetic owner.
+- T17.18.4 Add the prod-safe refusal test that deletes a non-existent id on a non-synthetic owner, and the test through the gateway that a client-supplied marker does not pass (the strip rule is the gateway's, XR-5).
 
 **Verification:** `make unit-tests`, `make integration-tests`, `make tests-with-coverage`, `make mutation-tests-diff`, `make validate-contract-snapshots`, `make openapi-diff`, `make graphql-diff`, `make docs-check`.
 
@@ -914,7 +917,7 @@ As an SRE, I want abort, reset, block and hold exercised on real prod with this 
 
 **Acceptance Criteria:**
 
-- **Given** a deliberately bad revision made by a values-only seeded fault (`MAX_SUBSCRIBERS` of 1), **When** promoted to prod, **Then** the shadow or canary analysis fails, prod aborts within 30 s of the analysis run reaching `Failed`, the ref resets in under 3 minutes and the next scheduled run does not re-promote it [cluster]
+- **Given** a deliberately bad revision made by a values-only seeded fault (`MAX_SUBSCRIBERS` of 1), **When** promoted to prod, **Then** the shadow or canary analysis (whose suite holds two concurrent streams on the canary pod) fails, prod aborts within 30 s of the analysis run reaching `Failed`, the ref resets in under 3 minutes and the next scheduled run does not re-promote it [cluster]
 - **Given** the previous tag missing, **When** a manual rollback is dispatched, **Then** it fails clearly and `deploy/prod` is unchanged [cluster]
 - **Given** the failed commit, **When** the hold issue is closed by a human, **Then** that commit and every earlier one stay excluded and a newer release promotes [cluster]
 - **Given** `valkey-history` in prod, **When** its primary is stopped and promoted by script, **Then** delivery continues, history routes recover and the loss of read and delete marks is recorded as accepted [cluster]

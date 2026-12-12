@@ -123,8 +123,8 @@ A Kubernetes deployment package for an existing Rust service. The service code i
 | Admission fixtures (S7.11), k6 harness (S7.12)                                                | Values files that pass them; the scenario parameters                                               |
 | Shadow modes `plugin` and `fallback` (S37.6, S37.7)                                           | The third mode `gateway-guard` is requested (D17, XR-10)                                           |
 
-**Initialization.** Story 17.4 adds the dependency on `vilna-service` to `deploy/chart/Chart.yaml`, commits `Chart.lock` and runs the dependency build through the existing target `make validate-helm-chart`, which 17.4 extends to the new directory.
-The version of the library chart is not fixed by this plan: 17.4 pins the newest published release and records it in `Chart.lock`.
+**Initialization.** Story 17.3 adds the dependency on `vilna-service` to `deploy/chart/Chart.yaml`, commits `Chart.lock` and runs the dependency build through the existing target `make validate-helm-chart`, which 17.3 extends to the new directory.
+The version of the library chart is not fixed by this plan: 17.3 pins the newest published release and records it in `Chart.lock`.
 
 > Assumption: the library chart exposes a values hook for extra egress rules, extra alert rules and extra environment variables. Where it does not, 17.4 adds one named `templates/<kind>.yaml` extra and records the missing hook as a request in XR-1; it never copies the library templates.
 
@@ -138,7 +138,7 @@ The version of the library chart is not fixed by this plan: 17.4 pins the newest
 | redis crate              | 1.8.3 with `cluster-async`, `tokio-comp`, `tokio-rustls-comp`, `script` | `Cargo.toml`                                    |
 | krafka                   | =0.32.1                                                                 | `Cargo.toml`                                    |
 | Argo Rollouts            | the version pinned by the platform; fields confirmed by 17.8            | S7.2                                            |
-| `vilna-service`          | pinned by `Chart.lock` in 17.4                                          | D2                                              |
+| `vilna-service`          | pinned by `Chart.lock` in 17.3                                          | D2                                              |
 | OpenFeature client crate | exact version chosen by the spike of 17.11 and pinned                   | D10                                             |
 
 ## Core Architectural Decisions
@@ -177,7 +177,7 @@ Rejected: planning from the issue text alone (it names Strimzi-era files, C8); a
 
 **D2. Thin chart on the library chart.** `deploy/chart/` holds `Chart.yaml` with the dependency on `vilna-service` (pinned, `Chart.lock`), `values.yaml`, `values.schema.json`, `values-local.yaml`, `values-test.yaml`, `values-prod.yaml`, `release.yaml`, `templates/` with one `{{ include "vilna-service.all" . }}` file plus extras, `sealed/{test,prod}/`, and `tests/` for helm-unittest.
 The route file is `deploy/routes/notification-service.json`, the flags are in `deploy/flags/`, and the Tilt fragment is `deploy/Tiltfile`.
-Story 17.4 adds `deploy/chart/` and keeps the old `deploy/helm/notification-service`, because the workflows and a protected Bats file still name it and CI must stay green; story 17.5, done by a maintainer under the label, updates those references and removes the old chart, so that one chart remains.
+Story 17.3 starts `deploy/chart/` (the skeleton that its Kafka values and Helm tests render through) and story 17.4 completes it and keeps the old `deploy/helm/notification-service`, because the workflows and a protected Bats file still name it and CI must stay green; story 17.5, done by a maintainer under the label, updates those references and removes the old chart, so that one chart remains.
 `release.yaml` is a placeholder written only by the org GitHub App after the first release. Template files end in `.yaml`; a CI check fails when a `*.yaml.txt` file returns, and the ignore rule for `deploy/chart/templates/**` is the maintainer step 17.2.
 Rejected: keeping both charts after 17.5 (two sources of truth); templates that copy the library (a fork); a values file per cluster (test and prod are namespaces of one cluster).
 
@@ -203,7 +203,9 @@ Rejected: a Valkey StatefulSet in this chart (the platform owns it, S5.1); openi
 
 **D5. The service learns the Valkey CA.** `rediss://` today verifies against the public roots only, but the platform issues Valkey certificates from its own CA (cert-manager). Story 17.7 adds `VALKEY_TLS_CA_FILE`, valid only with `rediss://`, never printed.
 A changed file takes effect without a restart: the spike of 17.7 decides between re-reading the file at every new connection, like `KAFKA_TLS_CA_FILE`, and rebuilding the client when the file changes, because the redis cluster client takes its certificates when it is built (`ClusterClientBuilder::certs`, applied at `build()`).
-The spike also decides whether the redis crate needs a feature; if it does, a maintainer admits it under the label. If neither a rebuild nor a re-read is sound, the fallback is a pod restart on rotation (a values annotation that hashes the CA Secret), which NS-FR-5 allows.
+The spike also decides whether the redis crate needs a feature; if it does, a maintainer admits it under the label.
+If neither a rebuild nor a re-read is sound, the fallback is an automatic rolling restart when the CA Secret changes, which NS-FR-5 allows: a Secret-change reloader controller that the platform runs restarts the Rollout (the ask goes to the platform owner with XR-2), and the CA Secret is mounted as a directory, never a `subPath`, so the file follows the Secret.
+A values annotation that hashes the CA Secret is not a trigger, because it changes only on a Helm render and cert-manager rotates the Secret without one. If the platform runs no reloader and neither in-process path is sound, story 17.7 stops with an escalation; a manual restart is never the answer.
 Rejected: accepting invalid certificates or hostnames (`danger_accept_invalid_hostnames` is never used); adding the platform CA to the image (a rotation would need a new image); plaintext `redis://` between pods (S36.42 requires TLS and AUTH).
 
 **D6. Valkey sizing and eviction.** `maxmemory` stays at 100 MB at launch. An owner holds at most 100 notifications of at most 4 KiB, with 7 keys.
@@ -264,6 +266,8 @@ weighted upstreams in the gateway (new gateway code, out of scope); `scaleDownDe
 **D9. Shadow end-to-end on the canary pod.** The shadow suite of S37.3 runs against the canary pod through `canaryService`: the gateway guard of S37.8 (gateway-side token validation and the `shadow-api` host) routes a request with a valid shadow token to the canary Service, with the `github-verify` analysis through the public edge.
 There is no header route and no `setCanaryScale`; those belong to the plugin.
 If the capability check S37.1 finds that the guard lacks a feature (the S37.8 guard feature is missing), the fallback is a gateway-side rule, not an edge route: an edge HTTPRoute to the canary Service would bypass the gateway and IAM and contradict the gateway-only NetworkPolicy (D19) and the marker-trust rule (D14). The rule is XR-9; no edge ingress to the pod exists.
+Argo Rollouts skips every step, analysis included, on the first revision of a new Rollout (no stable ReplicaSet exists), so the first digest in a namespace never runs the in-Rollout shadow analysis. The shadow gate of that revision is the dispatched `deploy/verify` run of `deployed-verify.yml` after the first sync:
+the same shadow suite goes through the gateway guard to the `canaryService`, which on a first install selects the only ReplicaSet, and promotion to prod still needs that status for the digest (17.10). The first prod install is therefore never a first sight of the digest.
 The first step is `setWeight: 25` followed at once by an `analysis` step (the shadow analysis plus `error-rate`, `latency-p95` and `restarts`) that holds the Rollout until it passes; only then does the pause and step 50 start.
 Honest record: no valid replica-ratio configuration keeps a ready canary pod off the shared Service, so in prod the first step carries about 1/3 of the new connections for the whole shadow run and analysis of step 25.
 The pre-user guarantee therefore rests on test: promotion to prod is by ref and needs `deploy/test`, `deploy/verify` and the e2e status of the same digest, which ran the full shadow suite in test (F5).
@@ -293,18 +297,20 @@ then the grace of the 60 s budget.
 Rejected: a heartbeat near the edge bound (no margin); a shell `preStop` exec (the image has no shell); a smaller termination budget (a stalled stream would end with status 1).
 
 **D12. Route registration and authorization.** `deploy/routes/notification-service.json` lists the stream routes (`GET /api/events/stream`, `GET /api/events/ws`, `POST /api/graphql`) and the history routes with the rights IAM requires; it is applied by the route Job as the last canary step with a projected ServiceAccount token (S7.7, S16.7).
+Argo Rollouts runs no step on the first revision of a new Rollout, so the same idempotent Job is also rendered as a post-sync hook, which registers the routes on the first install; a repeat is a no-op (17.16).
 The gateway with IAM authorizes who may subscribe for which user and project and applies rate and connection limits; the service filters by type, `userId` and `projectId`, replay included, and trusts the principal headers only from the gateway (ADR 0025). The NetworkPolicy admits the gateway namespace and the metrics scraper only.
 Rejected: authorization or rate limiting in the service or the chart (owner decisions); an edge ingress to the pods.
 
 **D13. Promotion by git only.** The pipeline is the org one: merge, publish (image and chart signed by digest), release pull request by the org GitHub App writing `release.yaml`, Argo CD sync in test with canary and analysis, `deploy/test` and `deploy/verify` statuses, the org e2e suite (#25) on the source SHA (`deploy/test-e2e`), soak, then `promote.yml` fast-forwards `deploy/prod`.
 No agent writes `release.yaml` or `deploy/prod`. The maintainer sign-off of 17.19 is a recorded review of the promotion, not a ref move.
-The P2 rehearsal (17.20) is human-only and runs in bootstrap-infrastructure with a deliberately bad revision of this service (the values-only fault `MAX_SUBSCRIBERS` of 1, A7): abort, reset in under 3 minutes, block and hold, and no re-promotion.
+The P2 rehearsal (17.20) is human-only and runs in bootstrap-infrastructure with a deliberately bad revision of this service (the values-only fault `MAX_SUBSCRIBERS` of 1, A7; the hub admits the first stream and rejects the second, so every check that must see the fault holds two concurrent streams on one pod): abort, reset in under 3 minutes, block and hold, and no re-promotion.
 Rejected: a manual `kubectl` or Argo CD click to prod; an agent that moves the ref; a promotion that skips the e2e of the same digest.
 
 **D14. Synthetic recipients and QA hooks.** A synthetic recipient is a user id in a reserved range agreed with the gateway (S37.17): recorded as XR-5.
 The gateway adds the marker header for traffic with a valid QA token; the service refuses (403 problem) a mark-read, mark-all or delete for a non-synthetic owner when the marker is present, and excludes synthetic owners from the unread-count publish metrics label set by the platform series `synthetic="qa-agent"`.
 Findings are opened by `qa-finding.yml`; the service has no GitHub code. The thin caller of `deployed-verify.yml` lives in `.github/workflows/` and is written by a maintainer (workflows are never edited by an agent); this plan supplies its content in `docs/deployment.md`.
-The marker is trusted only from the gateway (D12, D19); a client-sent marker never reaches the pod because the NetworkPolicy admits the gateway only.
+The marker is trusted only from the gateway (D12, D19): the NetworkPolicy admits the gateway only, and the gateway must remove any client-supplied marker header before it adds its own for traffic with a valid QA token, otherwise an ordinary client could send the marker through the gateway.
+The strip rule is gateway work, part of the request of XR-5 (sent in 17.1); a test through the gateway that a client-supplied marker does not pass is a criterion of 17.18.
 Rejected: the service validating QA tokens (it would hold a secret and trust logic); a GitHub client in the service; a synthetic range chosen here alone (the gateway must agree).
 
 **D15. Cost and memory.** Prod: 2 replicas, requests 100m and 64 Mi, limits 1 CPU and 256 Mi (`values.yaml:167-173` of the current chart; to be tightened by 17.13), about 0.20 GB in the org table; a canary surge pod adds one replica for minutes. Test: 1 replica. `valkey-history` costs about 0.15 GB per instance (primary and replica in prod, one in test).
@@ -391,7 +397,7 @@ Rejected: validating a change only after it reaches the test namespace (slow fee
 
 **Implementation sequence.**
 
-1. 17.1 (D22); then 17.2 (maintainer) and 17.3 (D3, D18) in parallel; then 17.4 (D2, D19, D23, D24).
+1. 17.1 (D22); then 17.2 (maintainer); then 17.3 (D2, D3, D18: the chart skeleton and the Kafka declaration); then 17.4 (D2, D19, D23, D24).
 2. 17.5 (maintainer), then 17.6 and 17.7 (D4 to D7). The Valkey TLS and ACL spike of 17.7 runs before the values are frozen.
 3. 17.8 (D8) and 17.9 (D14, D20, D24), then 17.10 (D9, D17) and 17.11 (D10).
 4. 17.17 (D20); then 17.12 and 17.13 (D21), 17.14 and 17.15 (D11, D21).
@@ -565,7 +571,7 @@ notification-service/
 | Story group                                            | Directories and files                                                                                  |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | 17.1, 17.2 (coordination, lint rule)                   | the recorded handshake; `.yamllint.yml`, `.prettierignore` (maintainer)                                |
-| 17.3 (Kafka)                                           | `deploy/chart/values.yaml` `kafka.*`, `deploy/chart/tests/`, `deploy/strimzi/`                         |
+| 17.3 (chart skeleton, Kafka)                           | `deploy/chart/` skeleton, `values.yaml` `kafka.*`, `deploy/chart/tests/`, `deploy/strimzi/`            |
 | 17.4 to 17.7 (chart, Valkey)                           | `deploy/chart/`, `crates/service/src/config/valkey.rs`, `link.rs`, `docs/adr/0034-...`                 |
 | 17.8, 17.10 and 17.11 (Rollout, shadow, flags)         | `deploy/chart/values*.yaml`, `deploy/flags/`, `crates/.../application`, `crates/shared/infrastructure` |
 | 17.12, 17.13 (restart, capacity)                       | `tests/Load/k8s/`, `deploy/observability/`, `docs/load-testing.md`                                     |
@@ -635,10 +641,10 @@ No REST or GraphQL contract changes. The synthetic guard adds a 403 problem to t
 | Id    | Needed from                                                             | For                                                                                                                              |
 | ----- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | XR-1  | bootstrap-infrastructure S7.1 to S7.12 and S8.9                         | the library chart, provision Job, route Job, restart harness, the analysis dry run                                               |
-| XR-2  | bootstrap-infrastructure S5.1, S5.5, S36.42                             | `valkey-history`, its ACL user, TLS and AUTH, the loss drill                                                                     |
+| XR-2  | bootstrap-infrastructure S5.1, S5.5, S36.42                             | `valkey-history`, its ACL user, TLS and AUTH, the loss drill, a Secret-change reloader for the CA if 17.7 needs it               |
 | XR-3  | bootstrap-infrastructure S7.6, S27.4                                    | the grants entry and the ACL and prefix tests                                                                                    |
 | XR-4  | bootstrap-infrastructure S37.1, S37.3, S37.5, S37.8                     | capability check, shadow suite workflow, tokens, the gateway guard path                                                          |
-| XR-5  | api-gateway-service S16.7, S16.14, S37.17                               | route registration, shadow and synthetic validation, the synthetic range                                                         |
+| XR-5  | api-gateway-service S16.7, S16.14, S37.17                               | route registration, shadow and synthetic validation, the synthetic range, the strip of a client-supplied marker header           |
 | XR-6  | bootstrap-infrastructure S36.2, S36.19, S37.3                           | verification status, dashboards, `deployed-verify.yml`                                                                           |
 | XR-7  | bootstrap-infrastructure S3.1, S26.2                                    | edge install and the tunnel idle timeouts                                                                                        |
 | XR-8  | this repository, issue #25                                              | the org e2e suite green on test before promotion                                                                                 |
@@ -688,7 +694,8 @@ The termination budget (D11) uses the keep-alive control (D10) and the schema ke
 
 ### Requirements Coverage Validation
 
-**Epic coverage.** Epic E17 and its 20 stories are mapped in "Requirements to Structure Mapping"; each org story S17.1 to S17.10 has its split stories in the decisions (D22 for 17.1 and 17.2, D3 and D18 for 17.3, D2 and D4 to D7 for 17.4 to 17.7, D8 to D10 for 17.8, 17.10 and 17.11, D21 for 17.12 to 17.15, D12 and D13 for 17.16 and 17.19, D13 for 17.20, D14 and D20 for 17.9, 17.17 and 17.18).
+**Epic coverage.** Epic E17 and its 20 stories are mapped in "Requirements to Structure Mapping"; each org story S17.1 to S17.10 has its split stories in the decisions (D22 for 17.1 and 17.2, D3 and D18 for 17.3, D2 for 17.3 to 17.5, D4 to D7 for 17.4 to 17.7, D8 to D10 for 17.8, 17.10 and 17.11,
+D21 for 17.12 to 17.15, D12 and D13 for 17.16 and 17.19, D13 for 17.20, D14 and D20 for 17.9, 17.17 and 17.18).
 
 **Functional requirements coverage.**
 
@@ -813,7 +820,7 @@ The termination budget (D11) uses the keep-alive control (D10) and the schema ke
 
 **AI agent guidelines.** Follow every decision as written, use the patterns across all components, respect the structure and the protected list, and refer to this file for any architectural question.
 
-**First implementation priority.** The handshake of story 17.1; then 17.2 by a maintainer, and 17.3 and 17.4, which need no cluster.
+**First implementation priority.** The handshake of story 17.1; then 17.2 by a maintainer, and 17.3 and then 17.4, which need no cluster.
 
 ## Validation summary
 

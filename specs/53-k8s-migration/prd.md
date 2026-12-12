@@ -78,7 +78,7 @@ The MVP is done when M1 to M8 are met on the test namespace and in the prod rehe
 - **J2, the release manager ships a revision.** A release starts a canary; the shadow end-to-end run and the analysis decide each step and a failure aborts by itself (NS-FR-9, NS-FR-10, NS-FR-24). After the test run is green the manager promotes by ref and a maintainer signs off prod (NS-FR-17, NS-FR-18).
 - **J3, the SRE proves the service under load.** The SRE runs the rolling restart, the capacity run and the prod rehearsal, and sizes the service against the cost cap (M8) and reads the dashboard (NS-FR-13, NS-FR-14, NS-FR-19, NS-FR-20).
 - **J4, the SRE or QA agent kills a bad experiment.** A flag kill puts the stream keep-alive back to the control within 2 minutes; a failed shadow run opens an issue (NS-FR-11, NS-FR-12, NS-FR-25).
-- **J5, an end user keeps a stream.** A subscriber of `api.<domain>` keeps the stream across a release or resumes from `Last-Event-ID` or `notificationCursor` without loss (NS-FR-15, NS-FR-16, NS-FR-22).
+- **J5, an end user keeps a stream.** A subscriber of `api.<domain>` keeps the stream across a release or resumes from `Last-Event-ID` or `notificationCursor` without loss of a stored notification (NS-FR-15, NS-FR-16, NS-FR-22).
 - **J6, the platform team and the maintainers read the conflicts.** The team receives the amendments that the pilot asks for (NS-FR-26) and the maintainers receive the short list of protected edits (NS-FR-2, NS-FR-8).
 
 ## Domain and Project-Type Requirements
@@ -112,7 +112,7 @@ Each requirement names its actor, is testable by the check that closes it, and e
 - **NS-FR-4.** The service can use the platform `valkey-history` store (1-shard cluster mode, key prefix `nh:`, one ACL user, TLS and AUTH, a replica in prod, `maxmemory` 100 MB), owned by the platform add-on `valkey` (S5.1, S36.42).
   The chart wires the URLs Secret, an egress rule to port 6379 only and the CA mount; this repository deploys no Valkey. Traces: M6; C7, R3; org FR-34, FR-92, NFR-15.
 - **NS-FR-5.** The service can trust a private CA for Valkey TLS through the file named by `VALKEY_TLS_CA_FILE`.
-  A rotated CA takes effect without a manual restart: the client rebuilds when the file changes, or the pod restarts on rotation, as the spike 17.7 decides.
+  A rotated CA takes effect without a manual restart: the client re-reads or rebuilds when the file changes, or, as the spike 17.7 decides, a Secret-change reloader of the platform restarts the pods on rotation.
   The service works against a one-shard cluster with a replica and keeps delivering events while Valkey is down or being promoted. Traces: M6; Q3, R8, R11; org FR-92, FR-34.
 - **NS-FR-6.** The Valkey ACL user `notification-service` can run only on the keys `nh:*`, with scripting, cluster topology discovery and `PING`; `FLUSH*`, `KEYS` and `SCAN` are denied and a touch of another prefix is denied.
   Memory is sized from a measurement: `maxmemory`, the eviction policy `noeviction` and an alert at 80 percent of `maxmemory`. Traces: M6; R6, R11; org FR-34, NFR-15, NFR-19.
@@ -135,7 +135,7 @@ Each requirement names its actor, is testable by the check that closes it, and e
   Two flags exist: a kill switch for the history surface, and the first experiment, the stream keep-alive interval, with the control 15 s, the variant 10 s and an `experiment` block.
   A kill puts the flag into the control shape within 2 minutes. Traces: M7; Q5, R9; org FR-43, FR-97, FR-98, NFR-36.
 - **NS-FR-12.** A QA agent can use the hooks of the service: it declares its suites and smoke for `deployed-verify.yml` through the thin caller (correlation id in `run-name`, pinned by SHA) and marks synthetic recipients.
-  The service refuses a write that carries the synthetic marker for a non-synthetic recipient. Findings open through `qa-finding.yml`, not through service code. Traces: M2, M7; Q6; org FR-99, FR-101, FR-102, FR-81.
+  The service refuses a write that carries the synthetic marker for a non-synthetic recipient, and the gateway removes a client-supplied marker before it adds its own (XR-5). Findings open through `qa-finding.yml`, not through service code. Traces: M2, M7; Q6; org FR-99, FR-101, FR-102, FR-81.
 
 **Restart, capacity and streams:**
 
@@ -144,12 +144,13 @@ Each requirement names its actor, is testable by the check that closes it, and e
   `MAX_SUBSCRIBERS`, requests, limits and the HPA derive from it, and an absolute p95 budget is stored in the `PrometheusRule` with a rule test. Issue #23 is absorbed and closed by this story. Traces: M5, M8; G7, R6; org NFR-21, FR-56, NFR-19.
 - **NS-FR-15.** An SSE client can keep a stream open through the Cloudflare Tunnel, the edge and the gateway across 2 heartbeats.
   The heartbeat (15 s) is below the Cloudflare read timeout (100 s) and below every idle timeout on the path, and the chart test fails for a heartbeat of 100 s or more. Traces: M4; Q2, C5; org FR-25.
-- **NS-FR-16.** An SSE client can resume without loss when its pod drains (preStop, SIGTERM or a canary step): the streams end with the documented close and the client reconnects to another pod with `Last-Event-ID` or its `notificationCursor` inside the replay window (issue #18).
+- **NS-FR-16.** An SSE client can resume without loss of a stored notification when its pod drains (preStop, SIGTERM or a canary step): the streams end with the documented close and the client reconnects to another pod with `Last-Event-ID` or its `notificationCursor` inside the replay window (issue #18).
+  The `notificationCursor` guarantee covers the types in `HISTORY_EVENT_TYPES`; the type `notification.unread-count` is never stored, so a client that needs every unread-count update reconnects with `Last-Event-ID` (best effort, latest value wins). No runtime work is added.
   The gateway sends no new stream to a pod after it drops the pod from its endpoints during the preStop sleep, and after SIGTERM the listener refuses new connections (within about 10 milliseconds, `docs/operations.md:157`); the 17.15 test asserts that a connection attempt made after SIGTERM is refused. Traces: M4; Q2, R5, R10; org FR-25, FR-43, NFR-5.
 
 **Route, promotion and rehearsal:**
 
-- **NS-FR-17.** The platform route Job can register the route set `deploy/routes/notification-service.json` as the last canary step; the gateway authorizes subscriptions with IAM and the service does not. The CRM can subscribe through `api.<domain>`. Traces: M1, M4; route and promotion contract; org FR-56, FR-49.
+- **NS-FR-17.** The platform route Job can register the route set `deploy/routes/notification-service.json` as the last canary step, and on the first install of the Rollout, where no step runs, as a post-sync hook; the gateway authorizes subscriptions with IAM and the service does not. The CRM can subscribe through `api.<domain>`. Traces: M1, M4; route and promotion contract; org FR-56, FR-49.
 - **NS-FR-18.** The release manager can reach prod only by git: the org e2e suite (#25) is green on test for the source SHA, `release.yaml` is written only by the org GitHub App, `deploy/prod` moves only by the App, and a maintainer signs off the promotion record.
   Human-only for the sign-off. Traces: M1; route and promotion contract; org FR-56, FR-45, FR-47, NFR-17.
 - **NS-FR-19.** The SRE can rehearse on real prod abort, reset, block and hold with a deliberately bad revision of this service, and the record shows an abort within the NS-NFR-6 bound, a reset in under 3 minutes and no re-promotion. Human-only, in bootstrap-infrastructure. Traces: M2; R10; org FR-47, NFR-1, NFR-20, NFR-17.
