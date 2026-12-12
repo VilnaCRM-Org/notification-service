@@ -19,16 +19,16 @@ author: bmad-autonomous-planning
 - 23 functional requirements (NS-FR-1 to NS-FR-23) and 13 non-functional (NS-NFR-1 to NS-NFR-13), each traced to org ids.
 - 16 decisions (D1 to D16) and 8 cross-repository dependencies (XR-1 to XR-8).
 - 5 human-only stories: 17.1, 17.2, 17.4b, 17.8b, 17.9.
-- 15 readiness findings: 0 blockers, 8 major, 7 minor; all resolved in the documents or pending on a named external story.
-- Estimate: 29 engineer-days against 22 in the org plan.
+- 19 readiness findings: 0 blockers, 9 major, 10 minor; all resolved in the documents or pending on a named external story.
+- Estimate: 30 engineer-days against 22 in the org plan.
 - 12 open questions, all answered with the recommended option (below).
 
 ## Assumptions
 
 1. The org plan wins wherever the issue text, the task text or the repository differ from it.
-2. Canary weights are replica ratios because no router stands between the gateway and the pod.
+2. The canary uses a Gateway API `trafficRouting` block and traffic weights 5, 25, 50, 100 (FR-94), not replica ratios (F16).
 3. The history store is the platform `valkey-history`; this repository deploys no Valkey.
-4. The first experiment is the stream keep-alive interval, capped below 60 s.
+4. The first experiment is the stream keep-alive interval: control 15 s, variant at or below it (10 s), because the send bound and the termination budget depend on it.
 5. The seeded fault for rehearsal and verification is the values-only `MAX_SUBSCRIBERS` of 1.
 6. The ADR for the move is number 0034.
 
@@ -38,7 +38,7 @@ author: bmad-autonomous-planning
 2. Eviction policy for `valkey-history`? `noeviction` with an alert at 80 percent of `maxmemory` (D6, F10).
 3. First experiment? The keep-alive interval (D10).
 4. How does a service behind the gateway get a shadow run on its canary? The org shadow path of S37.8, or the fallback of S37.7 (D9).
-5. Accept the rounding of 25 and 50 percent on two replicas? Yes (D8).
+5. Accept the pod count rounding on two replicas and follow FR-94 where the org plan conflicts with itself? Yes (D8, F16).
 6. Where is the thin caller of `deployed-verify.yml` written? Its text in `docs/`, the file by a maintainer (17.10a).
 7. Which ids are synthetic recipients? A reserved range agreed with the gateway, one constant (XR-5, 17.10c).
 8. Keep `deploy/strimzi/`? Keep, labelled optional (17.3).

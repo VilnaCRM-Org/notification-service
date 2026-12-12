@@ -15,19 +15,19 @@ author: bmad-autonomous-planning (implementation-readiness stage, plan iteration
 Verdict: ready to implement, conditional on the handshake of story 17.1 and on the platform stories named in `Depends on`.
 The render, unit and document layers (17.2, 17.3, 17.4a, 17.4d, 17.5a to 17.5c, 17.10b, 17.10c as far as unit tests go) are ready and each of their criteria is checkable on GitHub CI without a cluster.
 The criteria marked `[cluster]` wait for the platform stories of bootstrap-infrastructure and for the gateway; they stay pending and are never faked.
-The plan contradicts nothing in the org plan; where the issue text or the repository differs from it, the org plan wins and the finding says so.
+The plan contradicts no requirement of the org plan; where the issue text or the repository differs from it, the org plan wins and the finding says so. Where the org plan conflicts with itself (F16), the bundle follows FR-94 and S37.6 and says so.
 
 ## Cross-check findings
 
-Severity: Blocker (cannot start), Major (changes scope, order or ownership), Minor (wording, record or hygiene). There are no blockers; all eight majors are resolved in the documents or recorded as pending on a named external story.
+Severity: Blocker (cannot start), Major (changes scope, order or ownership), Minor (wording, record or hygiene). There are no blockers; all nine majors are resolved in the documents or recorded as pending on a named external story.
 
 1. **F1, Major. Strimzi against the platform Kafka.** The task text and the repository speak of Strimzi; the org plan (ADR-6) runs plain Kafka and provisions with the `kafka-provision` Job. Resolved: D3 and story 17.3 declare topic, user and ACLs in values; `deploy/strimzi/` becomes an optional example; the #19 connection settings are unchanged.
 2. **F2, Major. Missing Kafka grants.** `deploy/strimzi/kafkauser.yaml` has no Write on `notifications` and no Read on the group `notification-history`, but ADR 0030 needs both. Resolved in 17.3 with the exact list of S17.3.
 3. **F3, Major. The service cannot trust a private Valkey CA.** `rediss://` verifies against the public roots only, while the platform issues Valkey certificates from its own CA and S36.42 requires TLS and AUTH. Not in the org story list. Resolved: D5 and story 17.4d add `VALKEY_TLS_CA_FILE`; a crate admission, if needed, goes to a maintainer under the label.
 4. **F4, Major. One-shard Valkey against the documents.** `docs/operations.md` asks for three masters or more; the platform runs one shard with a replica and a scripted promotion. Resolved: D7, 17.4c, 17.4d (client tested against one shard) and the promotion drill in 17.9.
-5. **F5, Major. Canary rounding.** With two prod replicas the steps 25 and 50 percent are both one pod, and there is no router for user weights behind the gateway. Resolved by acceptance and record (D8); the shadow step gives the real pre-user test.
+5. **F5, Major. Canary pod count.** With two prod replicas the weights 5, 25 and 50 percent each run one canary pod and 100 runs two. Under `trafficRouting` the traffic share follows the weight, not the pod count (only a basic canary would give 1/3 and then 1/2 of the pods). Resolved by record (D8); the shadow step gives the real pre-user test.
 6. **F6, Major. The shadow path for a service behind the gateway depends on platform work.** The header route and token validation for services behind the gateway are S37.5 to S37.8 and gateway stories. Pending on XR-4 and XR-5; the schema test forces the plugin feature or the fallback, so the step cannot be lost silently (17.5b).
-7. **F7, Major. The estimate grows from 22 to 29 engineer-days.** The additions are 17.4c (1), 17.4d (1.5), 17.5b (1.5), 17.5c (2) and 17.10c (1.5), less 0.5 saved in 17.4a and 17.4b. Each follows an org requirement (FR-34, FR-92, FR-94, FR-43, FR-102). To be reflected in the org schedule by its owner.
+7. **F7, Major. The estimate grows from 22 to 30 engineer-days.** The additions are 17.4c (1), 17.4d (1.5), 17.5b (1.5), 17.5c (3, including the per-connection keep-alive code) and 17.10c (1.5), less 0.5 saved in 17.4a and 17.4b. Each follows an org requirement (FR-34, FR-92, FR-94, FR-43, FR-102). To be reflected in the org schedule by its owner.
 8. **F8, Major. Workflow and protected-test edits.** The chart move touches `publish.yml`, `helm.yml` and `tests/CLI/bats/make_helm_chart.bats`, and the thin caller of `deployed-verify.yml` is a workflow. No agent edits these. Resolved: story 17.4b is human-only, 17.10a gives the caller text in `docs/`.
 9. **F9, Minor. Issue #53 is stale.** It omits S17.10, states replication factor 1 only and lacks E36 in the dependencies. Corrected by its owner in 17.1 (third criterion).
 10. **F10, Minor. Eviction policy is unspecified in the org plan.** D6 recommends `noeviction` with an alert at 80 percent; the platform owner (XR-2) confirms.
@@ -36,6 +36,12 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 13. **F13, Minor. The synthetic range.** The org plan names synthetic tenants but no id range for a notification recipient. 17.10c and XR-5 fix one constant with the gateway.
 14. **F14, Minor. S17.9 lives in bootstrap-infrastructure.** It is kept as a pointer story with this repository's evidence (the seeded bad revision) and is human-only.
 15. **F15, Minor. An ADR is needed.** The move supersedes parts of ADR 0028 (chart path and template names). Story 17.4a writes ADR 0034 and the row of the ADR list.
+
+16. **F16, Major. The org plan conflicts with itself on the canary.** FR-56 and S17.5 say 25, 50, 100 by replica ratio; FR-94 and S37.6 say a `trafficRouting` block with `setCanaryScale`, a managed header route, `matchTrafficWeight` and the weights 5, 25, 50, 100, which need `trafficRouting`. The bundle follows FR-94 (D8, 17.5a, 17.5b).
+    The text of S17.5 should be corrected in the org plan by its owner.
+17. **F17, Minor. Story 17.8b is human-only.** This changes the scope of org S17.8 (which has no human-only mark), following the owner's decision that prod promotion and sign-offs are human-only. The ref itself is still moved only by the org GitHub App.
+18. **F18, Minor. The experiment is bound by the shutdown budget.** `STREAM_KEEP_ALIVE` is also the stalled-send bound and must stay below `SHUTDOWN_GRACE_PERIOD`, so every variant is at or below the control (D10, 17.5c); a per-connection keep-alive is new code, which F7 counts.
+19. **F19, Minor. The Valkey port.** The org network rules list 16379 beside 6379 for `valkey-history`; 16379 is the cluster bus. The service opens only 6379 (D4, 17.4c), which is tighter and contradicts nothing.
 
 ## Checks made on the bundle
 
@@ -52,4 +58,4 @@ Severity: Blocker (cannot start), Major (changes scope, order or ownership), Min
 
 - The shadow path (F6) and the Valkey TLS stories of the platform (S36.42) are the longest external chains; the `[cluster]` criteria of 17.4c, 17.5b and 17.7a wait on them.
 - The measurement of 17.6b may show that 100 MB of `maxmemory` is too small; the lever is a platform values change, recorded in the story.
-- A canary on two replicas cannot give a finer step; the plan accepts this.
+- On two replicas the canary pod count rounds up (one pod at 5, 25 and 50 percent); the traffic share still follows the weight, and the plan accepts the coarse capacity of one canary pod.

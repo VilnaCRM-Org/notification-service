@@ -51,11 +51,11 @@ Until it moves onto the shared library chart and Rollouts, the platform has no p
 
 ## Constraints
 
-- The org plan is authoritative; this bundle plans the gap and contradicts nothing in it.
+- The org plan is authoritative; this bundle plans the gap and contradicts no requirement of it; where the org plan conflicts with itself (finding F16) the bundle follows FR-94.
 - Another session owns the repository's feature pull requests (#35, #36); no story starts before the handshake of 17.1.
 - Pull requests are finished one at a time so that CI is not flooded.
 - Repository gates are tighten-only; a protected file changes only under the label `approved-config-change`.
 
 ## Risks
 
-See `research.md`: the two-session overlap, Strimzi against the platform Kafka, the one-shard Valkey promotion, the rounding of a canary on two replicas, streams that outlive a canary step, the size of `valkey-history`, and an estimate that grows from 22 to 29 engineer-days.
+See `research.md`: the two-session overlap, Strimzi against the platform Kafka, the one-shard Valkey promotion, the conflict in the org plan about the canary (replica ratio against traffic routing), streams that outlive a canary step, the size of `valkey-history`, and an estimate that grows from 22 to 30 engineer-days.

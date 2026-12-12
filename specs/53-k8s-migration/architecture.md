@@ -31,10 +31,12 @@ This file places every component and fixes every limit. `prd.md` holds the requi
 
 ## Decisions
 
-**D1. The org plan is authoritative; this bundle plans the gap.** Story ids S17.1 to S17.10 and their scope are kept. A split is named `17.<n><letter>` and states which S17.x it splits. The org estimate of 22 engineer-days becomes 29 (see `implementation-readiness.md`, finding F7).
+**D1. The org plan is authoritative; this bundle plans the gap.** Story ids S17.1 to S17.10 and their scope are kept. A split is named `17.<n><letter>` and states which S17.x it splits. The org estimate of 22 engineer-days becomes 30 (see `implementation-readiness.md`, finding F7).
 
 **D2. Thin chart on the library chart.** `deploy/chart/` holds `Chart.yaml` with the dependency on `vilna-service` (pinned, `Chart.lock`), `values.yaml`, `values.schema.json`, `values-local.yaml`, `values-test.yaml`, `values-prod.yaml`, `release.yaml`, `templates/` with one `{{ include "vilna-service.all" . }}` file plus extras, `sealed/{test,prod}/`, and `tests/` for helm-unittest.
-The route file is `deploy/routes/notification-service.json`, the flags are in `deploy/flags/`, and the Tilt fragment is `deploy/Tiltfile`. The old `deploy/helm/notification-service` is removed in the same change (17.4a), so only one chart exists. `release.yaml` is a placeholder written only by the org GitHub App after the first release.
+The route file is `deploy/routes/notification-service.json`, the flags are in `deploy/flags/`, and the Tilt fragment is `deploy/Tiltfile`.
+Story 17.4a adds `deploy/chart/` and keeps the old `deploy/helm/notification-service`, because the workflows and a protected Bats file still name it and CI must stay green; story 17.4b, done by a maintainer under the label, updates those references and removes the old chart, so that one chart remains.
+`release.yaml` is a placeholder written only by the org GitHub App after the first release.
 
 **D3. Kafka is provisioned by the platform Job, not by Strimzi.** The org plan runs Apache Kafka as a plain StatefulSet without an operator (ADR-6) and provisions topics, SCRAM users and ACLs with the `kafka-provision` Job from `kafka.topics`, `kafka.users` and `kafka.acls`. The chart declares, in values: topic `notifications` (1 partition; RF 3, min ISR 2 in prod;
 RF 1 in test), the user `notification-service`, and the ACLs below. The connection settings of issue #19 (SCRAM-SHA-512 over TLS, CA file re-read at every connection) stay valid; only the source of the CA Secret changes (cert-manager CA `kafka-ca`).
@@ -42,16 +44,18 @@ RF 1 in test), the user `notification-service`, and the ACLs below. The connecti
 
 | Resource | Operations | Origin |
 | --- | --- | --- |
-| Topic `notifications` | Read, Write, Describe | own topic, service prefix rule exempt (grandfathered name) |
+| Topic `notifications` | Read, Write, Describe | own topic, prefix rule exempt: the org migration strategy (line 412) says `notifications` is grandfathered |
 | Group `notification-history` | Read | own group |
 | Topic `iam.events.v1` | Read, Describe | foreign, listed in `platform/kafka-grants.yaml` (S7.6) |
 
 > Assumption: the unread-count publisher is not idempotent (best effort, latest value wins, ADR 0030). If story 17.3 finds otherwise, `IdempotentWrite` is added to the declaration; no other ACL is added. Retention of `notifications` is 7 days as today.
 
 **D4. `valkey-history` is a platform add-on.** The org plan puts it in the add-on `valkey` of bootstrap-infrastructure: `valkey-history` in 1-shard cluster mode, prefix `nh:`, one ACL user per service, `maxmemory` about 100 MB, a replica in prod, a single instance in test, scripted promotion (S5.1, S5.5, S36.42, decision of 2026-12-12). This repository deploys no Valkey.
-The chart takes the seed URLs (with the ACL user and password) from a SealedSecret and mounts the CA. The egress NetworkPolicy opens the Valkey namespace on the history port of the platform (16379) for the primary and the replica pods.
+The chart takes the seed URLs (with the ACL user and password) from a SealedSecret and mounts the CA. The egress NetworkPolicy opens the Valkey namespace on the client port 6379 for the primary and the replica pods only.
+Port 16379 is the cluster bus between Valkey nodes; a client never uses it, so it is not opened to the service (the org lists 16379 for `valkey-history` as a platform port; the narrower rule is tighter and contradicts nothing).
 
-**D5. The service learns the Valkey CA.** `rediss://` today verifies against the public roots only, but the platform issues Valkey certificates from its own CA (cert-manager). Story 17.4d adds `VALKEY_TLS_CA_FILE`, read at every new connection like `KAFKA_TLS_CA_FILE`, valid only with `rediss://`, never printed.
+**D5. The service learns the Valkey CA.** `rediss://` today verifies against the public roots only, but the platform issues Valkey certificates from its own CA (cert-manager). Story 17.4d adds `VALKEY_TLS_CA_FILE`, valid only with `rediss://`, never printed.
+A changed file takes effect without a restart: the spike of 17.4d decides between re-reading the file at every new connection, like `KAFKA_TLS_CA_FILE`, and rebuilding the client when the file changes, because the redis cluster client takes its certificates when it is built.
 A spike in that story decides whether the redis crate needs a feature; if it does, a maintainer admits it under the label.
 
 **D6. Valkey sizing and eviction.** `maxmemory` stays at 100 MB at launch. An owner holds at most 100 notifications of at most 4 KiB, with 7 keys.
@@ -62,8 +66,10 @@ The policy is `noeviction`: an evicted tombstone would bring a deleted notificat
 **D7. One-shard cluster behaviour.** With one shard a lost primary needs the scripted promotion (a runbook step of the platform). History operations answer 503 and the history consumer pauses without committing, as ADR 0030 says; delivery and readiness are unaffected.
 The docs say "three masters or more" for a self-run cluster; story 17.4d adds the one-shard topology with a replica as a supported platform topology and tests the client against it. The P2 rehearsal repeats the Valkey loss drill of S5.5 with the real service.
 
-**D8. Canary by replica ratio, and the rounding.** The service sits behind the gateway on a ClusterIP, so there is no traffic router for user weights between the gateway and the pod: the weights are replica ratios. Prod has 2 replicas: 25 and 50 percent both round to one canary pod, so prod has effectively three states (stable only, one canary pod, all).
-Test has 1 replica and surges one canary pod. This is accepted and recorded; the shadow step (D9) is what gives the canary a real test before any user reaches it. `maxSurge` 1 and `maxUnavailable` 0.
+**D8. Canary with traffic routing and the pod count.** The Rollout has a `trafficRouting` block through the Gateway API plugin, as FR-94 and S37.6 require: `setCanaryScale`, the managed header route, `matchTrafficWeight` and `scaleDownDelaySeconds` all need it. It uses a stable and a canary Service, the ones that the gateway guard of S37.8 targets for the shadow route.
+The weights are traffic weights, 5, 25 and 50 percent each with analysis, then 100 after the shadow step; they are not replica ratios.
+Prod has 2 replicas and test 1, so the pod count rounds up: weights 5, 25 and 50 each run one canary pod next to one stable pod, and 100 runs two. Traffic follows the weight, not the pod count, so one canary pod gets 5, 25 or 50 percent of the new requests and streams.
+A basic canary without `trafficRouting` would give 1/3 and then 1/2 of the pods, which is why org S17.5 text ("25, 50, 100 by replica ratio") is not followed (finding F16). The shadow step (D9) gives the canary a real test before any user weight. `maxSurge` is 1 and `maxUnavailable` 0.
 
 **D9. Shadow end-to-end on the canary pod.** The org sequence (S37.6) is `setCanaryScale` to one replica, a header route on the presence of `x-vilna-shadow`, the `github-verify` analysis through the public edge with the shadow token, then `matchTrafficWeight` and the weights.
 For a service behind the gateway the shadow request reaches the canary pod through the org shadow path of S37.8 (gateway-side token validation and the `shadow-api` host). If the capability check S37.1 finds that the Gateway API plugin lacks a feature, the fallback route of S37.7 applies.
@@ -71,10 +77,12 @@ Either way the service itself adds no routing logic and never reads the shadow t
 A failed shadow run aborts the Rollout (seconds), the stable ReplicaSet keeps serving, `deploy/*` is failure and an issue opens; in prod the FR-47 path follows (reset under 3 minutes, `hold-prod`).
 
 **D10. Flags and experiments.** The service evaluates flags through OpenFeature with the OFREP provider against the GO Feature Flag relay (egress to the `flags` namespace, port 1031). The code default is the safe state; the definitions are `deploy/flags/test.yaml` and `deploy/flags/prod.yaml`, changed by pull request and checked by `flags-lint`. Two flags:
-`notification-history-enabled` (kill switch: when it serves off, the history routes answer the existing 503 problem and the history consumer pauses; delivery is untouched) and `notification-stream-keepalive` (the first experiment: control 15 s, variant 25 s, evaluated once per connection with a hashed targeting key).
-The experiment block names the primary metric (reconnects per hour per 1000 streams) and the guardrails (slow-client disconnects, 5xx ratio); the schema caps every variant below 60 s so a heartbeat can never reach the 100 s Cloudflare timeout (FR-25). A kill sets the control shape through `flag-kill.yml` and takes effect within 2 minutes (NFR-36).
+`notification-history-enabled` (kill switch: when it serves off, the history routes answer the existing 503 problem and the history consumer pauses; delivery is untouched) and `notification-stream-keepalive` (the first experiment: control 15 s, variant 10 s, evaluated once per connection with a hashed targeting key).
+The experiment block names the primary metric (reconnects per hour per 1000 streams) and the guardrails (slow-client disconnects, 5xx ratio). `STREAM_KEEP_ALIVE` is also the stalled-send bound (`TCP_USER_TIMEOUT` and the write deadline) and must stay below `SHUTDOWN_GRACE_PERIOD` (30 s), and the termination budget is 10 + 30 + keep-alive + 5 = 60 s (`docs/operations.md`).
+So every variant is at or below the control value (15 s): the flag schema rejects a variant above the control or not below `SHUTDOWN_GRACE_PERIOD`, and a chart schema test proves that the grace period covers the largest allowed variant. A kill sets the control shape through `flag-kill.yml` and takes effect within 2 minutes (NFR-36).
 The service does not map the forced-variant header itself; the gateway validates the token and the relay maps the header into the context (FR-100).
-> Assumption: the keep-alive interval is the first experiment because it is the only service parameter whose edge interaction (FR-25) is worth measuring and it needs no new behaviour.
+> Assumption: the keep-alive interval is the first experiment because it is the only service parameter whose edge interaction (FR-25) is worth measuring.
+Today `STREAM_KEEP_ALIVE` is one process-wide value, so a keep-alive chosen per connection is new code (17.5c): the comment or ping interval varies per connection, the send bound stays at the process value, and the variant is never longer than it.
 
 **D11. SSE through the tunnel and the drain.** Path: browser, Cloudflare Free, Tunnel (`cloudflared`, 2 replicas), edge, gateway, pod.
 Rules: the heartbeat (15 s) is below 100 s and below the idle timeout of `cloudflared`, the edge and the gateway; the chart schema rejects a keep-alive of 100 s or more and the termination budget rule stays (grace above preStop plus shutdown plus keep-alive). The response keeps `content-type: text/event-stream`, `cache-control: no-cache` and `x-accel-buffering: no`.

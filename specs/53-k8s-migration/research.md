@@ -86,10 +86,10 @@ The org plan also binds this service through FR-25 (heartbeat below the Cloudfla
 - **R1.** Two sessions touch the repository. Mitigation: S17.1 first; no story starts without the recorded acknowledgement.
 - **R2.** Strimzi against the platform Kafka. The issue text says Strimzi; the org plan (ADR-6) says no operator. Resolution in `architecture.md` D3; the connection settings of #19 stay valid.
 - **R3.** A one-shard Valkey cluster has no election: a lost primary needs the scripted promotion. History operations answer 503 meanwhile; delivery is not affected (ADR 0030, D2).
-- **R4.** Canary by replica ratio rounds on two replicas: 25 and 50 percent are both one pod. Resolution in D8.
+- **R4.** The org plan conflicts with itself on the canary: S17.5 says 25, 50, 100 by replica ratio, FR-94 and S37.6 say `trafficRouting` with 5, 25, 50, 100. Resolution in D8 and finding F16.
 - **R5.** Long-lived streams outlive a canary step. Resolution in D11 and 17.7b.
 - **R6.** The 100 MB `maxmemory` of `valkey-history` holds a few thousand active owners at most. Measured in 17.6b; the lever is a values change inside the memory budget.
-- **R7.** The estimate grows from 22 to 29 engineer-days because the owner decisions add Valkey TLS trust, flags, the shadow step and synthetic recipients. Recorded as a finding in `implementation-readiness.md`.
+- **R7.** The estimate grows from 22 to 30 engineer-days because the owner decisions add Valkey TLS trust, flags, the shadow step and synthetic recipients. Recorded as a finding in `implementation-readiness.md`.
 
 ## Open questions and their resolutions
 

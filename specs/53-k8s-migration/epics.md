@@ -12,7 +12,7 @@ author: bmad-autonomous-planning (create-epics-stories stage, plan iteration 1)
 
 This file cuts `architecture.md` into stories and adds no component. `NS-FR-<n>` and `NS-NFR-<n>` are the requirements of `prd.md`; `D<n>` and `XR-<n>` are the decisions and cross-repository dependencies of `architecture.md`; `S<n>.<m>` is a story of the org plan in bootstrap-infrastructure.
 The org epic E17 has the stories S17.1 to S17.10. Here the story `17.n` is the org story `S17.n` with its scope unchanged. A story `17.<n><letter>` is a split of `S17.<n>` and says so on its first line.
-The estimate is 29 engineer-days against 22 in the org plan; the added 7 days are the Valkey TLS trust (17.4d), the Valkey wiring (17.4c), the shadow step (17.5b), the flags (17.5c) and the synthetic recipients (17.10c), each derived from an org requirement (FR-92, FR-34, FR-94, FR-43, FR-102).
+The estimate is 30 engineer-days against 22 in the org plan; the added 8 days are the Valkey TLS trust (17.4d), the Valkey wiring (17.4c), the shadow step (17.5b), the flags (17.5c) and the synthetic recipients (17.10c), each derived from an org requirement (FR-92, FR-34, FR-94, FR-43, FR-102).
 
 **How the stories run.** A story is ready when the stories of its `Depends on` line are done and the handshake of 17.1 is recorded. Pull requests are finished one at a time. Each story is committed on its own through the hooks as `type(#53): story 17.n title`.
 
@@ -24,7 +24,7 @@ The estimate is 29 engineer-days against 22 in the org plan; the added 7 days ar
 - A story never logs, reports or uploads a token, a key, a SCRAM password, a Valkey URL, a user id outside its scenario or message data (NS-NFR-7).
 - A criterion that needs the cluster ends with `[cluster]`; every other criterion is proved by render, unit tests, a linter or a document check on GitHub CI. A dependency that is not done leaves its `[cluster]` criterion pending, never faked.
 
-**Order.** 17.1 first. Then 17.2, 17.3 and 17.4d (prepared in parallel, merged one pull request at a time), 17.4a, 17.4c, 17.4b, 17.5a, 17.10a, 17.5b, 17.5c, 17.6a, 17.6b, 17.7a, 17.7b, 17.8a, 17.10b, 17.10c, 17.8b, and 17.9 last.
+**Order.** 17.1 first. Then 17.2, 17.3 and 17.4d (prepared in parallel, merged one pull request at a time), 17.4a (adds the new chart and keeps the old one), 17.4c, 17.4b (a maintainer updates the workflow and Bats references and removes the old chart), 17.5a, 17.10a, 17.5b, 17.5c, 17.6a, 17.6b, 17.7a, 17.7b, 17.8a, 17.10b, 17.10c, 17.8b, and 17.9 last.
 
 ## Epic 17: Move notification-service onto the library chart and Rollouts
 
@@ -99,7 +99,7 @@ As a service developer, I want the chart moved to `deploy/chart/` as a thin char
 
 - **Given** the chart, **When** `helm template` runs for test and prod, **Then** it renders and passes the admission fixtures (digest-pinned image, non-root, read-only root filesystem, resource requests)
 - **Given** `deploy/chart/templates/`, **When** CI runs, **Then** it fails if a `*.yaml.txt` file remains or a template is thick (more than the include and declared extras)
-- **Given** the old `deploy/helm/notification-service`, **When** the story ends, **Then** it no longer exists and every invariant of the old tests (probes, preStop, grace budget, PDB, NetworkPolicy to the gateway only) is a test of the new chart
+- **Given** the old `deploy/helm/notification-service`, **When** the story ends, **Then** it is still there and unchanged, so the workflows and the protected Bats file that name it stay green, and every invariant of its tests (probes, preStop, grace budget, PDB, NetworkPolicy to the gateway only) is a test of the new chart
 - **Given** the rendered manifests, **When** searched, **Then** no name starts with `AWS_` and no rate-limit setting exists
 - **Given** `values-prod.yaml`, **When** rendered, **Then** it has 2 replicas, a PDB, hostname spread and the 60 s termination budget, and `values-test.yaml` has 1 replica
 - **Given** a `lifecycle.streamKeepAliveSeconds` of 100 or more, **When** the schema runs, **Then** it fails
@@ -117,11 +117,12 @@ As a service developer, I want the chart moved to `deploy/chart/` as a thin char
 
 **Org story:** S17.4 (split) · **Repository:** notification-service · **Estimate:** 0.5 day · **Human-only:** yes (workflows and `tests/CLI/bats/` are never edited by an agent)
 
-As a maintainer, I want the workflows and protected Bats files to name the new chart path and call the org reusable publish workflow, so that the image and the chart are signed and pinned by digest from the new layout.
+As a maintainer, I want the workflows and protected Bats files to name the new chart path, the old chart removed and the publish workflow to call the org reusable one, so that the image and the chart are signed and pinned by digest from the new layout.
 
 **Acceptance Criteria:**
 
-- **Given** `publish.yml`, `helm.yml` and `tests/CLI/bats/make_helm_chart.bats`, **When** the maintainer's pull request merges, **Then** none of them names `deploy/helm/notification-service` and `make validate-helm-chart` passes in CI
+- **Given** `.github/workflows/helm.yml` (line 45), `.github/workflows/publish.yml` (line 147) and `tests/CLI/bats/make_helm_chart.bats` (line 19), **When** the maintainer's pull request merges, **Then** none of them names `deploy/helm/notification-service` and `make validate-helm-chart` passes in CI
+- **Given** the same pull request, **When** it merges, **Then** `deploy/helm/notification-service` no longer exists, only `deploy/chart/` remains, and no file of the repository still cites the old path
 - **Given** the publish job, **When** it runs on a release, **Then** it calls the org reusable workflow and the image and chart verify by digest with the approved identity [cluster]
 - **Given** an agent session, **When** it finds a workflow line that needs a change, **Then** it escalates the line to the maintainer and does not edit it
 - **Given** the label rule, **When** the pull request touches protected files, **Then** it carries `approved-config-change`
@@ -141,7 +142,7 @@ As a service developer, I want the chart to connect the service to the platform 
 **Acceptance Criteria:**
 
 - **Given** `history.enabled`, **When** rendered, **Then** `VALKEY_URLS` comes from a sealed Secret by `secretKeyRef`, never from a value or the ConfigMap, and the CA is mounted as a directory
-- **Given** the NetworkPolicy, **When** rendered, **Then** egress to the Valkey namespace is open on the history port (16379) for the primary and the replica pods and on no other port
+- **Given** the NetworkPolicy, **When** rendered, **Then** egress to the Valkey namespace is open on the client port 6379 for the primary and the replica pods only, and port 16379 (the cluster bus between Valkey nodes) is not opened
 - **Given** the platform ACL test (S27.4 style), **When** the service user touches a key outside `nh:*`, runs `FLUSHALL`, `KEYS` or `SCAN`, **Then** each command is denied [cluster]
 - **Given** the service user, **When** it runs the ingest, read, mark, delete and prune scripts, discovers the cluster topology and pings, **Then** each succeeds [cluster]
 - **Given** `valkey-history` in prod, **When** the primary pod is stopped, **Then** delivery and readiness continue, history routes answer 503, and after the scripted promotion the history consumer resumes without loss [cluster]
@@ -163,7 +164,7 @@ As a service developer, I want `VALKEY_TLS_CA_FILE` and a tested one-shard topol
 
 - **Given** `rediss://` seeds and `VALKEY_TLS_CA_FILE` naming a PEM file, **When** the service connects, **Then** it verifies the server against that file and not against the public roots
 - **Given** the variable with `redis://` seeds or an unreadable or empty file, **When** the service starts, **Then** it exits with status 2 and an `invalid configuration` line that never prints the path content or a URL
-- **Given** the file is replaced, **When** the next connection opens, **Then** the new CA is used without a restart
+- **Given** the file is replaced, **When** the next connection opens or the client is rebuilt after the change is detected, **Then** the new CA is used without a restart; the spike decides which of the two, because the redis cluster client takes its certificates when it is built
 - **Given** a test cluster with one primary and one replica, **When** the history scripts and the consumer run, **Then** every owner key lands on the one shard and no `CROSSSLOT` or `MOVED` error occurs
 - **Given** the primary is stopped, **When** a history operation runs, **Then** it answers the 503 problem within `VALKEY_COMMAND_TIMEOUT`, delivery continues and `GET /api/health` stays 200
 - **Given** the redis crate, **When** a feature or dependency is needed, **Then** the story stops with an escalation for `architecture.toml` or `deny.toml` under the label and builds on the maintainer's change
@@ -177,15 +178,17 @@ As a service developer, I want `VALKEY_TLS_CA_FILE` and a tested one-shard topol
 
 ### Story 17.5a: Canary Rollout (split of S17.5)
 
-**Org story:** S17.5 · **Repository:** notification-service · **Estimate:** 3 days · **Human-only:** no
+**Org story:** S17.5 (split) · **Repository:** notification-service · **Estimate:** 3 days · **Human-only:** no
 
-As an SRE, I want the Deployment converted to a Rollout with canary 25, 50, 100 by replica ratio, analysis between steps, slow scale-down and a 60 second preStop and grace budget, so that releases are safe and reversible.
+As an SRE, I want the Deployment converted to a Rollout with a Gateway API `trafficRouting` block, stable and canary Services, traffic weights 5, 25 and 50 each with analysis and then 100, slow scale-down and a 60 second preStop and grace budget, so that releases are safe and reversible.
+
+Org S17.5 and FR-56 say "25, 50, 100 by replica ratio"; FR-94 and S37.6 say `trafficRouting` with 5, 25, 50 and 100, and the managed header route and `matchTrafficWeight` need it. This story follows FR-94 (finding F16).
 
 **Acceptance Criteria:**
 
-- **Given** the prod values, **When** rendered, **Then** the Rollout has steps 25, 50, 100 with an analysis after each, `maxSurge` 1, `maxUnavailable` 0 and `scaleDownDelaySeconds` of 90
+- **Given** the prod values, **When** rendered, **Then** the Rollout has a `trafficRouting` block through the Gateway API plugin, a stable and a canary Service, the weights 5, 25 and 50 each with an analysis, then 100, `maxSurge` 1, `maxUnavailable` 0 and `scaleDownDelaySeconds` of 90
 - **Given** the termination values, **When** rendered, **Then** the grace period is preStop plus shutdown grace plus keep-alive plus margin (60 s) and the schema fails if it is not larger than the first three
-- **Given** two replicas, **When** the steps run, **Then** 25 and 50 percent both give one canary pod and the record in `docs/deployment.md` says so
+- **Given** two replicas, **When** the weights 5, 25 and 50 run, **Then** each runs one canary pod and the traffic share follows the weight, not the pod count, and `docs/deployment.md` records that the pod count rounds up
 - **Given** a good revision, **When** promoted in test, **Then** all steps pass [cluster]
 - **Given** a bad revision (error ratio above the rollback trigger), **When** analysed, **Then** the run fails and the Rollout aborts to the stable ReplicaSet [cluster]
 - **Given** no data or too little traffic, **When** analysed, **Then** the run is inconclusive, pauses and never promotes [cluster]
@@ -193,7 +196,7 @@ As an SRE, I want the Deployment converted to a Rollout with canary 25, 50, 100 
 
 **Verification:** `make validate-helm-chart`, `make docs-check`; kind run with a good and a bad revision.
 
-**Depends on:** 17.4a, S8.9
+**Depends on:** 17.4a, S8.9, S37.1
 
 **Traces:** NS-FR-9, NS-NFR-1 (FR-56, FR-43, FR-48, NFR-5)
 
@@ -205,7 +208,9 @@ As a release manager, I want every canary of this service to run the shadow end-
 
 **Acceptance Criteria:**
 
-- **Given** the values, **When** rendered, **Then** the steps are `setCanaryScale` of one replica, the header route on `x-vilna-shadow`, the shadow analysis, `matchTrafficWeight`, then 25, 50, 100, and the schema fails if the shadow step or the `matchTrafficWeight` step is missing
+-
+  **Given** the values, **When** rendered, **Then** the steps are `setCanaryScale` of one replica, the managed header route on `x-vilna-shadow`
+  (declared in `trafficRouting.managedRoutes`, on the stable and canary Services that the gateway guard of S37.8 targets), the shadow analysis, `matchTrafficWeight`, then `setWeight` 5, 25 and 50 each with analysis, then 100, and the schema fails if the shadow step or the `matchTrafficWeight` step is missing
 - **Given** the capability check of S37.1, **When** the plugin lacks a feature, **Then** the values select the fallback of S37.7 and the schema fails if neither is selected
 - **Given** a shadow run that fails, **When** the analysis ends, **Then** the Rollout aborts in seconds, the stable ReplicaSet keeps serving, no user weight was set, `deploy/test` is failure and an issue is opened [cluster]
 - **Given** the same failure in prod, **When** it happens, **Then** the FR-47 path runs: abort, reset of `deploy/prod` in under 3 minutes, `deploy/prod` failure on the source SHA and a `hold-prod` issue [cluster]
@@ -221,24 +226,27 @@ As a release manager, I want every canary of this service to run the shadow end-
 
 ### Story 17.5c: Flags, kill switch and the first experiment (split of S17.5)
 
-**Org story:** S17.5 (split) · **Repository:** notification-service · **Estimate:** 2 days · **Human-only:** no (a new crate is escalated under the label)
+**Org story:** S17.5 (split) · **Repository:** notification-service · **Estimate:** 3 days · **Human-only:** no (a new crate in `architecture.toml` or `deny.toml` is escalated to a maintainer under the label)
 
 As a release manager, I want new behaviour behind an OpenFeature flag with a kill switch and one experiment, so that a bad change or experiment is switched off in two minutes without a rollout.
 
 **Acceptance Criteria:**
 
 - **Given** the flag client, **When** the relay is down or slow, **Then** the code default (the safe state) is served within the call bound and delivery is unaffected
-- **Given** `notification-history-enabled` off, **When** a history route is called, **Then** it answers the existing 503 problem and the history consumer pauses without committing; **When** it is on again, **Then** the consumer resumes
-- **Given** `deploy/flags/test.yaml` and `prod.yaml`, **When** `flags-lint` runs, **Then** both pass, the experiment flag carries an `experiment` block with a maximum duration, and a variant of 60 s or more is rejected
-- **Given** `notification-stream-keepalive`, **When** a connection opens, **Then** the interval is the control (15 s) or the variant (25 s) by the hashed targeting key, and every stream sends its keep-alive at that interval
+- **Given** `notification-history-enabled` off, **When** a history route is called, **Then** it answers the existing 503 problem and the history consumer pauses without committing
+- **Given** the flag is on again, **When** the relay serves it, **Then** the history routes answer and the consumer resumes from its committed offset
+- **Given** `deploy/flags/test.yaml` and `prod.yaml`, **When** `flags-lint` runs, **Then** both pass, the experiment flag carries an `experiment` block with a maximum duration, and a variant above the control or not below `SHUTDOWN_GRACE_PERIOD` is rejected
+- **Given** the chart schema, **When** the termination budget is rendered, **Then** a test proves that the grace period covers preStop plus shutdown grace plus the largest allowed variant plus the margin
+- **Given** `notification-stream-keepalive`, **When** a connection opens, **Then** the comment or ping interval is the control (15 s) or the variant (10 s) by the hashed targeting key, and the send bound and the write deadline stay at the process value of `STREAM_KEEP_ALIVE`
 - **Given** a kill dispatched for the experiment, **When** the relay polls, **Then** the flag serves the control within 2 minutes [cluster]
 - **Given** the flag evaluation, **When** logs and metrics are read, **Then** the targeting key appears only hashed
-- **Given** the crate, **When** `architecture.toml` or `deny.toml` need an admission, **Then** the story stops with an escalation under the label
 - **Given** the NetworkPolicy, **When** rendered, **Then** egress to the `flags` namespace is open on port 1031 only
 
 **Verification:** `make unit-tests`, `make architecture`, `make tests-with-coverage`, `make mutation-tests-diff`, `make validate-helm-chart`, `make docs-check`, `make validate-architecture-model`.
 
 **Depends on:** 17.4a, S37.10, S37.13
+
+The estimate is 3 days, one more than the first plan, because a keep-alive chosen per connection is new code in the stream handlers with paused-time tests of both bounds; today `STREAM_KEEP_ALIVE` is one process-wide value.
 
 **Traces:** NS-FR-11, NS-NFR-6, NS-NFR-12 (FR-43, FR-97, FR-98, NFR-36)
 
@@ -296,7 +304,7 @@ As a service developer, I want proof that an SSE stream survives the idle timeou
 - **Given** a client behind the tunnel, **When** two heartbeats pass with no event, **Then** it stays connected [cluster]
 - **Given** a quiet stream, **When** it runs for 5 minutes through `api.<domain>` in test, **Then** it receives its keep-alives on time and is not closed [cluster]
 - **Given** the response headers at the client, **When** read, **Then** the content type, `cache-control: no-cache` and no buffering hold [cluster]
-- **Given** the experiment variant of 25 s, **When** it runs through the same path, **Then** the stream stays open [cluster]
+- **Given** the experiment variant of 10 s, **When** it runs through the same path, **Then** the stream stays open [cluster]
 - **Given** a chart value of 100 s or more, **When** the schema runs, **Then** it fails
 
 **Verification:** `make validate-helm-chart`, `make docs-check`; Playwright or k6 SSE test on test.
@@ -315,7 +323,7 @@ As a service developer, I want streams to resume without loss after a drain or a
 
 - **Given** a canary step that removes a pod, **When** its streams end, **Then** the client reconnects to another pod with `Last-Event-ID` and receives the missed events once and in order [cluster]
 - **Given** a GraphQL or WebSocket client, **When** the same happens, **Then** it resumes with `notificationCursor` [cluster]
-- **Given** a pod in drain, **When** its preStop starts, **Then** it receives no new stream, and SIGTERM ends its streams within 2 seconds [cluster]
+- **Given** a pod in drain, **When** it is dropped from the endpoints during the preStop sleep, **Then** the gateway sends no new stream to it, and after SIGTERM the listener refuses new connections within about 10 milliseconds and its streams end within 2 seconds [cluster]
 - **Given** a gap longer than the replay window, **When** the client reconnects, **Then** it gets the documented reset or `behind` status and the catch-up of #18 fills it from the history [cluster]
 - **Given** the slow scale-down, **When** the old ReplicaSet is scaled down, **Then** no pod stops before its endpoint is gone
 - **Given** the harness, **When** it runs, **Then** it uses only the registered event types and no real user id
@@ -362,7 +370,7 @@ As a release manager, I want the pilot to reach prod through git after the org e
 
 **Verification:** the promotion record; `make e2e-org-check`; a maintainer's review.
 
-**Depends on:** 17.8a, 17.10a, S8.5, S16.9
+**Depends on:** 17.8a, 17.10a, 17.10b, 17.10c, S8.5, S16.9
 
 **Traces:** NS-FR-18, NS-NFR-5 (FR-56, FR-45, FR-47, NFR-17)
 
@@ -388,7 +396,7 @@ As an SRE, I want abort, reset, block and hold exercised on real prod with this 
 
 ### Story 17.10a: Verification suite, thin caller and smoke Job (split of S17.10)
 
-**Org story:** S17.10 · **Repository:** notification-service · **Estimate:** 1.5 days · **Human-only:** no (the workflow file itself is written by a maintainer)
+**Org story:** S17.10 (split) · **Repository:** notification-service · **Estimate:** 1.5 days · **Human-only:** no (the workflow file itself is written by a maintainer)
 
 As a release manager, I want the smoke suite declared for `deployed-verify.yml` with a minimal in-cluster smoke Job, so that the service meets the CD test gates.
 
@@ -409,7 +417,7 @@ As a release manager, I want the smoke suite declared for `deployed-verify.yml` 
 
 ### Story 17.10b: Dashboard and alert rules with runbook links (split of S17.10)
 
-**Org story:** S17.10 · **Repository:** notification-service · **Estimate:** 0.5 day · **Human-only:** no
+**Org story:** S17.10 (split) · **Repository:** notification-service · **Estimate:** 0.5 day · **Human-only:** no
 
 As an SRE, I want a dashboard and alert rules with runbook links, so that an operator sees the pilot's health at a glance.
 
@@ -428,7 +436,7 @@ As an SRE, I want a dashboard and alert rules with runbook links, so that an ope
 
 ### Story 17.10c: Synthetic recipients and the write guard (split of S17.10)
 
-**Org story:** S17.10 · **Repository:** notification-service · **Estimate:** 1.5 days · **Human-only:** no
+**Org story:** S17.10 (split) · **Repository:** notification-service · **Estimate:** 1.5 days · **Human-only:** no
 
 As a security owner, I want synthetic recipients marked and a guard that refuses QA-marked writes to real recipients, so that QA agents cannot change real data.
 
