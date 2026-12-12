@@ -208,8 +208,7 @@ As a release manager, I want every canary of this service to run the shadow end-
 
 **Acceptance Criteria:**
 
--
-  **Given** the values, **When** rendered, **Then** the steps are `setCanaryScale` of one replica, the managed header route on `x-vilna-shadow`
+- **Given** the values, **When** rendered, **Then** the steps are `setCanaryScale` of one replica, the managed header route on `x-vilna-shadow`
   (declared in `trafficRouting.managedRoutes`, on the stable and canary Services that the gateway guard of S37.8 targets), the shadow analysis, `matchTrafficWeight`, then `setWeight` 5, 25 and 50 each with analysis, then 100, and the schema fails if the shadow step or the `matchTrafficWeight` step is missing
 - **Given** the capability check of S37.1, **When** the plugin lacks a feature, **Then** the values select the fallback of S37.7 and the schema fails if neither is selected
 - **Given** a shadow run that fails, **When** the analysis ends, **Then** the Rollout aborts in seconds, the stable ReplicaSet keeps serving, no user weight was set, `deploy/test` is failure and an issue is opened [cluster]

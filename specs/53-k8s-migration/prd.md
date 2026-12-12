@@ -53,8 +53,7 @@ Requirement keys are `NS-FR-<n>` and `NS-NFR-<n>`; each traces to the org ids (`
 - **NS-FR-13.** A rolling restart under steady load loses no event and no accepted request: the k6 harness of the platform (S7.12) runs publisher, REST and SSE clients through the gateway; clients reconnect with their cursor and receive each event once. Org: NFR-5, FR-43, FR-56.
 - **NS-FR-14.** Capacity is measured on the test namespace under its quota: subscribers per pod, memory per connection, event-rate ceiling, Valkey memory per owner; `MAX_SUBSCRIBERS`, requests and limits and the HPA derive from it; an absolute p95 budget is stored in the `PrometheusRule` with a rule test. Issue #23 is absorbed and closed by this story. Org: NFR-21, FR-56, NFR-19.
 - **NS-FR-15.** An SSE stream stays open through the Cloudflare Tunnel, the edge and the gateway: the heartbeat (15 s) is below the Cloudflare read timeout (100 s) and below every idle timeout on the path, and the chart test fails for a heartbeat of 100 s or more. A client stays connected across two heartbeats. Org: FR-25.
--
-  **NS-FR-16.** When a pod drains (preStop, SIGTERM, a canary step), its streams end with the documented close; the client reconnects to another pod with `Last-Event-ID` or its `notificationCursor` and resumes without loss inside the replay window (issue #18);
+- **NS-FR-16.** When a pod drains (preStop, SIGTERM, a canary step), its streams end with the documented close; the client reconnects to another pod with `Last-Event-ID` or its `notificationCursor` and resumes without loss inside the replay window (issue #18);
   the gateway sends no new stream to a pod once it has dropped the pod from its endpoints during the preStop sleep, and after SIGTERM the listener refuses new connections within about 10 milliseconds.
   Org: FR-25, FR-43, NFR-5.
 
