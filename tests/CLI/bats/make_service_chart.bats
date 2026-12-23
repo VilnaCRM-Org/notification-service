@@ -48,6 +48,7 @@ plant_sed() { # <file> <expression>
 }
 
 @test "validate-service-chart: a Kafka right that the service does not need is refused" {
+  require_command python3
   plant_sed deploy/platform/kafka.yaml 's/operations: \[Read, Write, Describe\]/operations: [Read, Write, Describe, Alter]/'
   run python3 scripts/check-platform-requests.py
   assert_failure 1
