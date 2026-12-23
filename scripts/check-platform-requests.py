@@ -27,6 +27,9 @@ ACCESS = {
     ("topic", "iam.events.v1"): {"Read", "Describe"},
     ("group", "notification-history"): {"Read"},
 }
+# Another key could widen a grant, for example to every name with a prefix.
+ACL_KEYS = {"user", "resource", "name", "operations"}
+GRANT_KEYS = {"consumer", "topic", "operations", "group"}
 
 
 def load(path):
@@ -70,6 +73,8 @@ def check_kafka(config):
         yield "kafka.yaml: the one user must be KAFKA_SASL_USERNAME of the chart"
     access = {}
     for acl in kafka["acls"]:
+        if acl.keys() != ACL_KEYS:
+            yield f"kafka.yaml: an ACL has the keys {sorted(acl)}, only {sorted(ACL_KEYS)} are allowed"
         if acl["user"] != config["KAFKA_SASL_USERNAME"]:
             yield f"kafka.yaml: an ACL names the user {acl['user']}"
         access.setdefault((acl["resource"], acl["name"]), set()).update(acl["operations"])
@@ -80,7 +85,10 @@ def check_kafka(config):
         yield "kafka.yaml: the names differ from KAFKA_TOPIC, IAM_EVENTS_TOPIC and HISTORY_CONSUMER_GROUP of the chart"
     if [(topic["name"], topic["partitions"]) for topic in kafka["topics"]] != [(config["KAFKA_TOPIC"], 1)]:
         yield "kafka.yaml: the service has one topic with one partition (ADR 0015)"
-    consumed = {(grant["topic"], frozenset(grant["operations"]), grant["group"]) for grant in load("deploy/platform/kafka-grants.yaml")["grants"]}
+    grants = load("deploy/platform/kafka-grants.yaml")["grants"]
+    if any(grant.keys() != GRANT_KEYS for grant in grants):
+        yield f"kafka-grants.yaml: a grant has other keys than {sorted(GRANT_KEYS)}"
+    consumed = {(grant["topic"], frozenset(grant["operations"]), grant["group"]) for grant in grants}
     if consumed != {(config["IAM_EVENTS_TOPIC"], frozenset(ACCESS["topic", "iam.events.v1"]), config["HISTORY_CONSUMER_GROUP"])}:
         yield "kafka-grants.yaml: the grant differs from the ACL on the IAM topic"
 

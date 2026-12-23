@@ -175,7 +175,7 @@ tests:
   - it: judges both tails, and takes a missing series for no answer
     documentSelector: { path: metadata.name, value: canary-health }
     asserts:
-      - lengthEqual: { path: spec.metrics, count: 4 }
+      - lengthEqual: { path: spec.metrics, count: 5 }
       - equal: { path: 'spec.metrics[2].name', value: iam-tail-up }
       - equal:
           { path: 'spec.metrics[2].successCondition', value: 'len(result) == 1 && result[0] >= 1' }
@@ -185,6 +185,12 @@ tests:
       - equal:
           path: 'spec.metrics[2].provider.prometheus.query'
           value: 'min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
+      - equal: { path: 'spec.metrics[4].name', value: history-store-up }
+      - equal:
+          { path: 'spec.metrics[4].failureCondition', value: 'len(result) == 1 && result[0] < 1' }
+      - equal:
+          path: 'spec.metrics[4].provider.prometheus.query'
+          value: 'min(notification_history_database_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
 
   - it: runs the smoke Job hardened, with no secret and no token
     documentSelector: { path: metadata.name, value: smoke }
@@ -224,6 +230,11 @@ tests:
     set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 30s }
     asserts:
       - failedTemplate: { errorPattern: STREAM_KEEP_ALIVE }
+  - it: refuses a drain that is not longer than one keep-alive, as the service does
+    set: { vilna-service.image.digest: *digest, vilna-service.config.SHUTDOWN_GRACE_PERIOD: 15s }
+    asserts:
+      - failedTemplate:
+          { errorPattern: SHUTDOWN_GRACE_PERIOD must be longer than STREAM_KEEP_ALIVE }
   - it: refuses a drain that the kubelet would cut
     set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 20s }
     asserts:

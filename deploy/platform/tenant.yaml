@@ -5,7 +5,8 @@ tenant:
   ingress:
     from: api-gateway
     ports: [8080]
-  scrapePorts: [8080]
+  # Becomes [8080] together with monitoring.serviceMonitor of the chart, not before: that port also serves the API.
+  scrapePorts: []
   egress: [kafka, valkey-history]
   # Refused by the tenancy chart (TN001) until the Kafka stories S5.3 and S6.5 are done.
   kafka: true

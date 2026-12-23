@@ -26,7 +26,12 @@ file; nothing here may loosen what the library sets.
 {{- fail "notification-service: canaryAnalysis.enabled needs monitoring.serviceMonitor; nothing scrapes the pods without it" -}}
 {{- end -}}
 {{- $v := index .Values "vilna-service" -}}
-{{- $budget := add (int $v.lifecycle.preStop.seconds) (trimSuffix "s" $v.config.SHUTDOWN_GRACE_PERIOD | int) (trimSuffix "s" $v.config.STREAM_KEEP_ALIVE | int) -}}
+{{- $grace := trimSuffix "s" $v.config.SHUTDOWN_GRACE_PERIOD | int -}}
+{{- $keepAlive := trimSuffix "s" $v.config.STREAM_KEEP_ALIVE | int -}}
+{{- if le $grace $keepAlive -}}
+{{- fail "notification-service: SHUTDOWN_GRACE_PERIOD must be longer than STREAM_KEEP_ALIVE; the service refuses to start otherwise" -}}
+{{- end -}}
+{{- $budget := add (int $v.lifecycle.preStop.seconds) $grace $keepAlive -}}
 {{- if ge (int $budget) (int $v.terminationGracePeriodSeconds) -}}
 {{- fail (printf "notification-service: preStop, SHUTDOWN_GRACE_PERIOD and STREAM_KEEP_ALIVE take %d s, and terminationGracePeriodSeconds must be longer" (int $budget)) -}}
 {{- end -}}
@@ -122,8 +127,9 @@ spec:
 {{- end -}}
 
 {{/*
-Whether the pods of the new revision read both topics and keep up. Readiness does not cover the IAM tail, and a node
-without it keeps the streams of a revoked session open. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted.
+Whether the pods of the new revision read both topics, keep up and reach the history store. Readiness does not cover the
+IAM tail, and a node without it keeps the streams of a revoked session open; nor does it cover the store, which every
+node pings itself. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted.
 */}}
 {{- define "notification.canaryhealth" -}}
 {{- $pods := printf "{namespace=%q,job=%q,rollouts_pod_template_hash=%q}" .Release.Namespace (index .Values "vilna-service").name "{{args.canary-hash}}" -}}
@@ -142,6 +148,7 @@ spec:
     {{- include "notification.canarymetric" (dict "root" . "name" "broker-reachable" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_broker_reachable%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "iam-tail-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_iam_events_tail_up%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "tail-lag-seconds" "ok" "result[0] <= 30" "bad" "result[0] > 30" "query" (printf "max(notification_tail_lag_seconds%s)" $pods)) | nindent 4 }}
+    {{- include "notification.canarymetric" (dict "root" . "name" "history-store-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_history_database_up%s)" $pods)) | nindent 4 }}
 {{- end -}}
 
 {{- define "notification.smokescript" -}}

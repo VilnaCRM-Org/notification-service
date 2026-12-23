@@ -7,7 +7,7 @@ docker_build(image, '..', dockerfile='../Dockerfile', target='prod')
 # The chart accepts an image by digest only. Tilt replaces the whole reference of an image that it built, so the digest
 # here is a placeholder.
 k8s_kind('Rollout', api_version='argoproj.io/v1alpha1', image_json_path='{.spec.template.spec.containers[*].image}')
-local('helm dependency build chart')
+local('../scripts/pull-service-library.sh chart')
 k8s_yaml(helm(
     'chart',
     name='notification-service',

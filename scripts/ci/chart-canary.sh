@@ -15,15 +15,15 @@
 #   4. a rolling restart replaces every pod;
 #   5. a revision that is ready but cannot read the IAM topic is aborted by its analysis, and the stable pods stay;
 #   6. a revision whose pods accept one stream only is aborted by the smoke Job, so that Job can fail;
-#   7. through 3 to 6, under the K6 load `subscriptions`, a client that reconnects with Last-Event-ID misses no event,
+#   7. through 3 to 6, with the K6 load `subscriptions` on at the start of 3, 4 and 5, a client that reconnects with Last-Event-ID misses no event,
 #      and every pod that stopped exited with status 0.
 # Needs kubectl, helm, jq, curl, openssl, docker and python3 with PyYAML on PATH, and a kind cluster as the current
-# context with the image notification-service:smoke loaded. It changes the cluster and removes nothing: run it on a
+# context with the image notification-service:smoke loaded; it refuses every other context. It changes the cluster and removes nothing: run it on a
 # cluster that is thrown away afterwards.
 # Environment: KIND_NODE (default notification-canary-control-plane) is the container of the node, where the script gives
 # the image the digest reference that the chart demands; VILNA_SERVICE_CHART_DIR takes an unpacked library chart instead
 # of GHCR; ROLLOUTS_IMAGE replaces the image of the controller, which must then be on the node; CANARY_RESULTS (default
-# target/chart-canary) receives the logs; CANARY_LOAD=skip leaves out the K6 load.
+# target/chart-canary, which every run empties; another directory must be empty) receives the logs; CANARY_LOAD=skip leaves out the K6 load.
 # Exit status: 0 every check passed; 1 a check failed; 2 usage error or a missing tool.
 set -euo pipefail
 
@@ -58,7 +58,20 @@ broker=(kubectl --namespace kafka-test exec --stdin kafka-0 -- env KAFKA_HEAP_OP
 bootstrap=(--bootstrap-server localhost:9094)
 bin=/opt/kafka/bin
 
-rm -rf -- "${results:?}"
+# The names below exist on the real clusters too, so only the kind cluster that owns the node is accepted. The run keeps
+# its own copy of the context: a switch in another terminal does not move it.
+context="$(kubectl config current-context 2> /dev/null || true)"
+owner="$(docker inspect --format '{{ index .Config.Labels "io.x-k8s.kind.cluster" }}' "${node}" 2> /dev/null || true)"
+if [[ -z "${owner}" || "${context}" != "kind-${owner}" ]]; then
+  echo "chart-canary: the current context '${context}' is not the kind cluster of the node ${node}" >&2
+  exit 2
+fi
+if [[ -z "${CANARY_RESULTS:-}" ]]; then
+  rm -rf -- "${results:?}"
+elif [[ -n "$(ls -A -- "${results}" 2> /dev/null)" ]]; then
+  echo "chart-canary: CANARY_RESULTS is not empty: ${results}" >&2
+  exit 2
+fi
 mkdir -p "${results}"
 work="$(mktemp -d)"
 pids=()
@@ -67,7 +80,7 @@ cleanup() {
   local status=$? pid
   touch "${work}/stop"
   for pid in "${pids[@]+"${pids[@]}"}"; do
-    kill "${pid}" 2> /dev/null || true
+    kill -- "-${pid}" 2> /dev/null || true
   done
   if [[ "${status}" -ne 0 ]]; then
     {
@@ -82,10 +95,23 @@ cleanup() {
   exit "${status}"
 }
 trap cleanup EXIT
+kubectl config view --minify --flatten > "${work}/kubeconfig"
+export KUBECONFIG="${work}/kubeconfig"
+if ! kubectl get node "${node}" > /dev/null; then
+  echo "chart-canary: the cluster of the context has no node ${node}" >&2
+  exit 2
+fi
 
 fail() {
   echo "chart-canary: $*" >&2
   exit 1
+}
+# Runs a function in the background in a process group of its own, so that the cleanup also stops its children.
+background() {
+  set -m
+  "$@" &
+  pids+=("$!")
+  set +m
 }
 step() {
   echo "chart-canary: $(date -u +%H:%M:%S) $*"
@@ -236,7 +262,7 @@ if [[ -n "${VILNA_SERVICE_CHART_DIR:-}" ]]; then
   mkdir -p "${chart}/charts"
   cp -R "${VILNA_SERVICE_CHART_DIR}" "${chart}/charts/vilna-service"
 else
-  helm dependency build "${chart}" > /dev/null
+  scripts/pull-service-library.sh "${chart}"
 fi
 # The chart accepts an image by digest only; a loaded image has a tag, so the node gets the second name.
 digest="$(docker exec "${node}" ctr --namespace k8s.io images list 'name==docker.io/library/notification-service:smoke' | awk 'NR == 2 { print $3 }')"
@@ -281,10 +307,8 @@ forward() { # <local port> <port of the proxy>
     sleep 1
   done
 }
-forward 18080 8080 &
-pids+=("$!")
-forward 18081 8081 &
-pids+=("$!")
+background forward 18080 8080
+background forward 18081 8081
 answers() {
   curl --silent --fail --max-time 2 http://127.0.0.1:18080/ping
 }
@@ -354,11 +378,12 @@ client() {
 receives() {
   [[ -n "$(events)" ]]
 }
-client &
-pids+=("$!")
+background client
 retry 60 receives || fail "the client receives no event"
-"${kube[@]}" get pods --selector "app.kubernetes.io/name=${name}" --watch --output-watch-events --output json > "${work}/pods.json" 2> /dev/null &
-pids+=("$!")
+watch_pods() {
+  "${kube[@]}" get pods --selector "app.kubernetes.io/name=${name}" --watch --output-watch-events --output json > "${work}/pods.json" 2> /dev/null
+}
+background watch_pods
 k6_load() {
   local run=0
   while [[ ! -e "${work}/stop-load" ]]; do
@@ -378,12 +403,14 @@ subscribers() {
 loaded() {
   [[ "$(subscribers)" -ge 10 ]]
 }
-if [[ "${load}" != skip ]]; then
-  k6_load &
-  pids+=("$!")
-  retry 180 loaded || fail "the K6 load never connected"
+# One run of K6 follows another, so the load has gaps; this waits for the next run.
+wait_for_load() {
+  [[ "${load}" != skip ]] || return 0
+  retry 180 loaded || fail "the K6 load is not connected"
   step "the load is on: $(subscribers) subscribers"
-fi
+}
+[[ "${load}" == skip ]] || background k6_load
+wait_for_load
 
 # ----------------------------------------------------------------------------------------------------------------------
 # 3. A good revision
@@ -410,6 +437,7 @@ step "3. passed: two analyses and the smoke Job succeeded"
 # 4. A rolling restart
 # ----------------------------------------------------------------------------------------------------------------------
 step "4. a rolling restart"
+wait_for_load
 before="$(pod_names)"
 "${kube[@]}" patch rollout "${name}" --type merge --patch "{\"spec\":{\"restartAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" > /dev/null
 restarted() {
@@ -422,6 +450,7 @@ step "4. passed: every pod was replaced"
 # 5. A bad revision
 # ----------------------------------------------------------------------------------------------------------------------
 step "5. a revision that is ready but may not read its IAM topic"
+wait_for_load
 stable="$(pod_names)"
 deploy --set vilna-service.config.LOG_LEVEL=warn --set vilna-service.config.IAM_EVENTS_TOPIC=foreign.events
 aborted() {
@@ -463,12 +492,21 @@ no_pod_terminating() {
   [[ -z "$("${kube[@]}" get pods --selector "app.kubernetes.io/name=${name}" --output 'jsonpath={range .items[*]}{.metadata.deletionTimestamp}{end}')" ]]
 }
 retry 120 no_pod_terminating || fail "a pod is still terminating"
-sleep 5
+seqs() {
+  events | cut -f2 | jq --raw-output '.data.seq' | sort -n -u
+}
+# A gap shows only between two events, so the client must receive new ones after the last disturbance.
+newest="$(seqs | tail -n 1)"
+goes_on() {
+  [[ "$(seqs | tail -n 1)" -ge $((newest + 20)) ]]
+}
+retry 120 goes_on || fail "the client receives nothing after the last step: the newest event is still $(seqs | tail -n 1)"
 touch "${work}/stop-client" "${work}/stop-load"
-seqs="$(events | cut -f2 | jq --raw-output '.data.seq' | sort -n -u)"
+seqs="$(seqs)"
 received="$(grep -c . <<< "${seqs}")"
 lost=$(($(tail -n 1 <<< "${seqs}") - $(head -n 1 <<< "${seqs}") + 1 - received))
-opened="$(grep -c . "${connections}")"
+# Connections that delivered an event; a refused attempt proves no reconnect.
+opened="$(awk '/^data: / { data = 1 } /^:cut$/ { n += data; data = 0 } END { print n + data }' "${client_log}")"
 [[ "${opened}" -ge 3 ]] || fail "the client connected ${opened} times, so nothing proves a reconnect"
 [[ "${lost}" -eq 0 ]] || fail "the client missed ${lost} of $((received + lost)) events over ${opened} connections"
 exits="$(jq --raw-output '.object as $pod | ($pod.status.containerStatuses // [])[]

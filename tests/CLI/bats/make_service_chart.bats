@@ -54,3 +54,11 @@ plant_sed() { # <file> <expression>
   assert_failure 1
   assert_output --partial 'kafka.yaml: the ACLs grant'
 }
+
+@test "validate-service-chart: an ACL that covers more than its literal name is refused" {
+  require_command python3
+  plant_sed deploy/platform/kafka.yaml 's/^      name: iam.events.v1$/&\n      patternType: prefixed/'
+  run python3 scripts/check-platform-requests.py
+  assert_failure 1
+  assert_output --partial 'kafka.yaml: an ACL has the keys'
+}

@@ -12,7 +12,7 @@ The service differs from the website in three ways: it sits behind the gateway a
 
 - **A thin chart.** `deploy/chart` takes every object from the library. What the library cannot express yet is added to its rendered Rollout in one helper, not in a copied template, so that hardening and fixes of the library still arrive. A render with anything but one Rollout fails.
 - **A canary by pods.** Steps of 25, 50 and 100 percent of the pods, one surge pod, none unavailable. A weighted route would need a route at the edge, past the authorization of the gateway; the schema of the chart refuses one.
-- **The analysis judges the service, not its traffic.** It reads readiness, the broker, the IAM tail and the lag of the new pods. An error rate at the edge does not exist for this service, and a revision without the IAM tail is ready while it ignores revoked sessions.
+- **The analysis judges the service, not its traffic.** It reads readiness, the broker, the IAM tail, the lag and the history store of the new pods. An error rate at the edge does not exist for this service, and a revision without the IAM tail is ready while it ignores revoked sessions.
 - **What the platform refuses today is off by default.** The metrics object, the analysis and the smoke Job are written and tested, and each has a switch.
 - **Requests are files.** The Kafka declaration, the tenant, the grants and the workflow callers are in `deploy/platform`, and a check compares them with the chart, the routes and the event registry.
 - **Kafka access is literal and minimal.** Read, Write and Describe on `notifications`, Read and Describe on `iam.events.v1`, Read on the group `notification-history`. The service publishes without an idempotent producer, so it needs no `IdempotentWrite`.
