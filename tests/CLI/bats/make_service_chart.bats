@@ -62,3 +62,33 @@ plant_sed() { # <file> <expression>
   assert_failure 1
   assert_output --partial 'kafka.yaml: an ACL has the keys'
 }
+
+@test "pull-service-library.sh: a package with another digest than the recorded one is refused" {
+  local chart="${BATS_TEST_TMPDIR}/chart" stub="${BATS_TEST_TMPDIR}/bin"
+  cp -R deploy/chart "${chart}"
+  rm -rf -- "${chart}/charts"
+  mkdir -p "${stub}"
+  # A helm that writes the package and reports the digest in SERVED, as `helm pull` does.
+  cat >"${stub}/helm" <<'STUB'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) version="$2" ;;
+    --destination) directory="$2" ;;
+  esac
+  shift
+done
+touch "${directory}/vilna-service-${version}.tgz"
+echo "Digest: ${SERVED}"
+STUB
+  chmod +x "${stub}/helm"
+
+  SERVED="sha256:$(printf '0%.0s' {1..64})" PATH="${stub}:${PATH}" run scripts/pull-service-library.sh "${chart}"
+  assert_failure 1
+  assert_output --partial 'the registry serves another digest'
+  assert_not_exists "${chart}/charts"
+
+  SERVED="$(cat deploy/chart/vilna-service.digest)" PATH="${stub}:${PATH}" run scripts/pull-service-library.sh "${chart}"
+  assert_success
+  assert_exists "${chart}"/charts/vilna-service-*.tgz
+}

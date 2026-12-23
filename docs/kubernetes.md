@@ -112,6 +112,8 @@ Agents do not edit protected files or workflows here, so these changes wait for 
 6. **Time of the arm64 build.** The called workflow builds both platforms in 60 minutes, arm64 under emulation, and the `Dockerfile` does not cross-compile. Nobody measured it. Run it once before relying on it; if it is too slow, the builder stage has to cross-compile or the platform has to offer a native runner.
 7. **Settings.** The environment `publish` with the signing secrets of the platform, and both packages (image and chart) public in GHCR: the release pull request leaves out a service that it cannot read.
 
+Not protected, but left out because the open pull requests 35 and 36 change the same files: the row of ADR 0034 and the mark "amended by 0034" at ADR 0028 in `docs/adr/README.md`, and the row of this page in `docs/README.md`. Add them once those two are merged or closed.
+
 ## Removing the Strimzi examples
 
 The platform runs Kafka as a plain StatefulSet without an operator, so `deploy/strimzi` describes a cluster that VilnaCRM will not have. Decision D3 of the plan keeps it as an optional example; the proposal is to change that and remove it together with the older chart once the new chart runs in test. One change has to touch all of these:
