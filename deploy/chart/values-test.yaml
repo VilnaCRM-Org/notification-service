@@ -1,0 +1,9 @@
+# The namespace notification-service-test of the test cluster (one node).
+vilna-service:
+  # One: a canary pod runs beside it from the first step on.
+  replicas: 1
+  priorityClassName: vilna-test
+  config:
+    # The pages that may open a WebSocket; without this a browser gets 403. An assumption: the address of the old CRM.
+    CORS_ALLOWED_ORIGINS: https://app.vilnacrmtest.com
+    KAFKA_BOOTSTRAP_SERVERS: kafka.kafka-test.svc.cluster.local:9093

@@ -1,0 +1,43 @@
+# Publishes the image and the chart for the platform. A maintainer moves this file to .github/workflows/
+# (docs/kubernetes.md, "Requests to the maintainers"); here GitHub does not run it.
+#
+# The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
+# repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
+# skipped. release-pr.yml of bootstrap-infrastructure writes deploy/chart/release.yaml from what this publishes.
+name: service-publish
+
+on:
+  push:
+    branches: [main]
+    # The release pull request changes only this file; building again from it would publish a new digest.
+    paths-ignore:
+      - deploy/chart/release.yaml
+
+permissions:
+  contents: read
+
+# Never cancel a publish on main: a cancelled run can leave a digest without a signature.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # scripts/check-invariants.sh allows the write permissions only in a job of this name.
+  release:
+    name: Build, sign and push
+    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
+    # A called workflow cannot exceed the permissions of its caller.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@39155cc08fe2907624a978597ceff3ed65ebf4a8 # v0.53.0
+    with:
+      context: .
+      dockerfile: Dockerfile
+      chart: deploy/chart
+    # Both exist only in the environment `publish`, which admits only `main`; never as repository secrets. GitHub gives a
+    # called workflow an environment secret only if the caller names it.
+    secrets:
+      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}

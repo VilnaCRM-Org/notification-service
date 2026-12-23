@@ -1,0 +1,11 @@
+# Entries for platform/kafka-grants.yaml of bootstrap-infrastructure (S7.6). A request, not a manifest.
+grants:
+  - consumer: notification-service
+    topic: iam.events.v1
+    operations: [Read, Describe]
+    group: notification-history
+# Proposed key: the topic keeps the name that its producers already use.
+ownedTopicExemptions:
+  - service: notification-service
+    topic: notifications
+    reason: grandfathered, the name is part of the producer contract

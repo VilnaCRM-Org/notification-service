@@ -1,0 +1,41 @@
+# What the service needs from the Kafka of the platform, for both environments. A request, not a manifest: the keys
+# below `kafka` are those of the kafka-provision Job (S7.6 of bootstrap-infrastructure), which does not exist yet.
+# Once the library chart has them, this file moves into the values of deploy/chart.
+kafka:
+  topics:
+    # One partition: the order of the events is the order of this partition (ADR 0015).
+    # The name lacks the prefix of the service, so the platform must list the pair (service, topic) as an exemption.
+    - name: notifications
+      exempt: true
+      partitions: 1
+      config:
+        cleanup.policy: delete
+        retention.ms: 604800000
+        max.message.bytes: 131072
+        unclean.leader.election.enable: false
+  users:
+    - name: notification-service
+      mechanism: SCRAM-SHA-512
+  # Every name is literal; a prefix or a wildcard would cover topics of other services.
+  acls:
+    - user: notification-service
+      resource: topic
+      name: notifications
+      # Write: the service publishes notification.unread-count.
+      operations: [Read, Write, Describe]
+    # A topic of the gateway: the grant is an entry of platform/kafka-grants.yaml.
+    - user: notification-service
+      resource: topic
+      name: iam.events.v1
+      operations: [Read, Describe]
+    - user: notification-service
+      resource: group
+      name: notification-history
+      operations: [Read]
+environments:
+  test:
+    replicationFactor: 1
+    minInsyncReplicas: 1
+  prod:
+    replicationFactor: 3
+    minInsyncReplicas: 2

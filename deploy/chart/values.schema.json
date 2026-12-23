@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "notification-service chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "secretEnv",
+    "kafkaCa",
+    "minReadySeconds",
+    "monitoring",
+    "canaryAnalysis",
+    "smoke",
+    "vilna-service"
+  ],
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "secretEnv": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "secret", "key"],
+        "properties": {
+          "name": {
+            "enum": ["KAFKA_SASL_PASSWORD", "VALKEY_URLS"]
+          },
+          "secret": {
+            "$ref": "#/$defs/name"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,253}$"
+          }
+        }
+      },
+      "maxItems": 2,
+      "description": "Both, each once: without VALKEY_URLS the service starts with the history switched off.",
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "name": {
+                "const": "KAFKA_SASL_PASSWORD"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "name": {
+                "const": "VALKEY_URLS"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "kafkaCa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configMap", "key"],
+      "properties": {
+        "configMap": {
+          "$ref": "#/$defs/name"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,253}$"
+        }
+      }
+    },
+    "minReadySeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 300
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceMonitor"],
+      "properties": {
+        "serviceMonitor": {
+          "type": "boolean"
+        }
+      }
+    },
+    "canaryAnalysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "prometheusAddress", "interval", "count"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "prometheusAddress": {
+          "type": "string",
+          "pattern": "^http://[a-z0-9.-]+(:[0-9]{1,5})?$"
+        },
+        "interval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,2}s$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 20
+        }
+      }
+    },
+    "smoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9./-]+@sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "vilna-service": {
+      "description": "Rules of this service on top of the schema of the library.",
+      "type": "object",
+      "required": ["metrics", "config"],
+      "properties": {
+        "name": {
+          "const": "notification-service"
+        },
+        "metrics": {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "const": false
+            }
+          }
+        },
+        "httpRoute": {
+          "description": "Clients come through the gateway, which authorizes them; the edge must never reach the service.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "const": false
+            }
+          }
+        },
+        "config": {
+          "type": "object",
+          "required": [
+            "APP_PORT",
+            "KAFKA_BOOTSTRAP_SERVERS",
+            "KAFKA_SECURITY_PROTOCOL",
+            "STREAM_KEEP_ALIVE",
+            "IAM_EVENTS_ENABLED",
+            "SHUTDOWN_GRACE_PERIOD",
+            "CORS_ALLOWED_ORIGINS"
+          ],
+          "properties": {
+            "APP_PORT": {
+              "const": "8080"
+            },
+            "KAFKA_SECURITY_PROTOCOL": {
+              "const": "sasl_ssl"
+            },
+            "IAM_EVENTS_ENABLED": {
+              "const": "true"
+            },
+            "STREAM_KEEP_ALIVE": {
+              "description": "At most 29 s: two keep-alives must fit into the idle timeout of the route file, 60 s.",
+              "type": "string",
+              "pattern": "^([1-9]|1[0-9]|2[0-9])s$"
+            },
+            "KAFKA_SASL_PASSWORD": false,
+            "VALKEY_URLS": false,
+            "SHUTDOWN_GRACE_PERIOD": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]?s$"
+            },
+            "CORS_ALLOWED_ORIGINS": {
+              "description": "The pages of the CRM, never every page.",
+              "type": "string",
+              "pattern": "^https://[a-z0-9.-]+(:[0-9]{1,5})?(,https://[a-z0-9.-]+(:[0-9]{1,5})?)*$"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    }
+  }
+}

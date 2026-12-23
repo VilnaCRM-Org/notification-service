@@ -1,0 +1,253 @@
+suite: the chart in prod
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: notification-service
+values:
+  - ../values-prod.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: renders exactly the objects that the platform admits today
+    asserts:
+      - hasDocuments:
+          count: 5
+      - equal: { path: kind, value: ServiceAccount }
+        documentIndex: 0
+      - equal: { path: kind, value: ConfigMap }
+        documentIndex: 1
+      - equal: { path: kind, value: Service }
+        documentIndex: 2
+      - equal: { path: kind, value: Rollout }
+        documentIndex: 3
+      - equal: { path: kind, value: PodDisruptionBudget }
+        documentIndex: 4
+
+  - it: takes the canary in thirds and halves of the pods, without a weighted route
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal: { path: spec.replicas, value: 2 }
+      - equal: { path: spec.minReadySeconds, value: 30 }
+      - equal: { path: spec.strategy.canary.maxSurge, value: 1 }
+      - equal: { path: spec.strategy.canary.maxUnavailable, value: 0 }
+      - notExists: { path: spec.strategy.canary.trafficRouting }
+      - equal:
+          path: spec.strategy.canary.steps
+          value:
+            - setWeight: 25
+            - pause: { duration: 90s }
+            - setWeight: 50
+            - pause: { duration: 90s }
+            - setWeight: 100
+
+  - it: leaves time for the endpoints, the drain and one keep-alive
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal:
+          { path: 'spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds', value: 10 }
+      - equal: { path: spec.template.spec.terminationGracePeriodSeconds, value: 60 }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].readinessProbe.httpGet.path',
+            value: /api/health,
+          }
+      - equal: { path: 'spec.template.spec.containers[0].livenessProbe.httpGet.path', value: /ping }
+
+  - it: reads the credentials from Secrets and the CA from a directory that follows a renewal
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-user-notification-service, key: password } }
+            - name: VALKEY_URLS
+              valueFrom: { secretKeyRef: { name: valkey-notification-service, key: urls } }
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: kafka-ca, mountPath: /etc/kafka-ca, readOnly: true }
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: kafka-ca
+            configMap: { name: kafka-ca, defaultMode: 292, items: [{ key: ca.crt, path: ca.crt }] }
+
+  - it: keeps the hardening of the library after the own additions
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 1 }
+      - equal: { path: spec.template.spec.automountServiceAccountToken, value: false }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem',
+            value: true,
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].securityContext.capabilities.drop',
+            value: [ALL],
+          }
+
+  - it: asks for the egress classes of Kafka and Valkey only
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-kafka"]', value: 'true' }
+      - equal:
+          { path: 'spec.template.metadata.labels["vilna.io/egress-valkey-history"]', value: 'true' }
+
+  - it: encrypts and authenticates the Kafka connection and holds no credential
+    documentSelector: { path: kind, value: ConfigMap }
+    asserts:
+      - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: sasl_ssl }
+      - equal: { path: data.KAFKA_TLS_CA_FILE, value: /etc/kafka-ca/ca.crt }
+      - equal: { path: data.APP_PORT, value: '8080' }
+      - equal: { path: data.CORS_ALLOWED_ORIGINS, value: 'https://app.vilnacrm.com' }
+      - notExists: { path: data.KAFKA_SASL_PASSWORD }
+      - notExists: { path: data.VALKEY_URLS }
+
+  - it: has no name of AWS in any object
+    asserts:
+      - notMatchRegexRaw: { pattern: 'AWS_|SQS|amazonaws' }
+---
+suite: the chart in test
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: notification-service-test
+values:
+  - ../values-test.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: runs one pod of the test priority against the Kafka of test
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal: { path: spec.replicas, value: 1 }
+      - equal: { path: spec.template.spec.priorityClassName, value: vilna-test }
+
+  - it: reads the Kafka of the test namespace
+    documentSelector: { path: kind, value: ConfigMap }
+    asserts:
+      - equal:
+          { path: data.KAFKA_BOOTSTRAP_SERVERS, value: 'kafka.kafka-test.svc.cluster.local:9093' }
+---
+suite: the objects that wait for the platform
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: notification-service
+values:
+  - ../values-prod.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+  monitoring.serviceMonitor: true
+  canaryAnalysis.enabled: true
+  smoke.enabled: true
+tests:
+  - it: measures the new revision after each pause and runs the smoke Job last
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal:
+          path: spec.strategy.canary.steps
+          value:
+            - setWeight: 25
+            - pause: { duration: 90s }
+            - &measured
+              analysis:
+                templates: [{ templateName: canary-health }]
+                args: [{ name: canary-hash, valueFrom: { podTemplateHashValue: Latest } }]
+            - setWeight: 50
+            - pause: { duration: 90s }
+            - *measured
+            - setWeight: 100
+            - analysis:
+                templates: [{ templateName: smoke }]
+
+  - it: tells the revisions apart by the pod template hash
+    documentSelector: { path: kind, value: ServiceMonitor }
+    asserts:
+      - equal: { path: spec.podTargetLabels, value: [rollouts-pod-template-hash] }
+      - equal: { path: spec.endpoints, value: [{ port: http, path: /metrics }] }
+
+  - it: judges both tails, and takes a missing series for no answer
+    documentSelector: { path: metadata.name, value: canary-health }
+    asserts:
+      - lengthEqual: { path: spec.metrics, count: 4 }
+      - equal: { path: 'spec.metrics[2].name', value: iam-tail-up }
+      - equal:
+          { path: 'spec.metrics[2].successCondition', value: 'len(result) == 1 && result[0] >= 1' }
+      - equal:
+          { path: 'spec.metrics[2].failureCondition', value: 'len(result) == 1 && result[0] < 1' }
+      - equal: { path: 'spec.metrics[2].inconclusiveLimit', value: 0 }
+      - equal:
+          path: 'spec.metrics[2].provider.prometheus.query'
+          value: 'min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
+
+  - it: runs the smoke Job hardened, with no secret and no token
+    documentSelector: { path: metadata.name, value: smoke }
+    asserts:
+      - equal: { path: 'spec.metrics[0].provider.job.spec.backoffLimit', value: 0 }
+      - equal:
+          {
+            path: 'spec.metrics[0].provider.job.spec.template.spec.automountServiceAccountToken',
+            value: false,
+          }
+      - equal:
+          {
+            path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem',
+            value: true,
+          }
+      - notExists: { path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].envFrom' }
+---
+suite: the values that the chart refuses
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: notification-service
+values:
+  - ../values-prod.yaml
+tests:
+  - it: refuses a render without the digest of a release
+    asserts:
+      - failedTemplate: { errorPattern: digest }
+  - it: refuses an analysis that nothing scrapes
+    set:
+      vilna-service.image.digest: &digest sha256:abababababababababababababababababababababababababababababababab
+      canaryAnalysis.enabled: true
+    asserts:
+      - failedTemplate: { errorPattern: canaryAnalysis.enabled needs monitoring.serviceMonitor }
+  - it: refuses a keep-alive of which two do not fit into the idle timeout of the route
+    set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 30s }
+    asserts:
+      - failedTemplate: { errorPattern: STREAM_KEEP_ALIVE }
+  - it: refuses a drain that the kubelet would cut
+    set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 20s }
+    asserts:
+      - failedTemplate: { errorPattern: terminationGracePeriodSeconds must be longer }
+  - it: refuses every origin at once
+    set: { vilna-service.image.digest: *digest, vilna-service.config.CORS_ALLOWED_ORIGINS: '*' }
+    asserts:
+      - failedTemplate: { errorPattern: CORS_ALLOWED_ORIGINS }
+  - it: refuses to run without the history store
+    set:
+      vilna-service.image.digest: *digest
+      secretEnv:
+        - { name: KAFKA_SASL_PASSWORD, secret: kafka-user-notification-service, key: password }
+    asserts:
+      - failedTemplate: { errorPattern: secretEnv }
+  - it: refuses a credential in the ConfigMap
+    set:
+      {
+        vilna-service.image.digest: *digest,
+        vilna-service.config.VALKEY_URLS: 'redis://example.test',
+      }
+    asserts:
+      - failedTemplate: { errorPattern: VALKEY_URLS }
+  - it: refuses a route from the edge past the gateway
+    set: { vilna-service.image.digest: *digest, vilna-service.httpRoute.enabled: true }
+    asserts:
+      - failedTemplate: { errorPattern: httpRoute }

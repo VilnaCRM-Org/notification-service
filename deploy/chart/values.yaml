@@ -1,0 +1,122 @@
+# Values shared by every environment. The keys below `vilna-service` are documented in bootstrap-infrastructure
+# docs/vilna-service-chart.md, the keys above it and the reasons in docs/kubernetes.md.
+
+# Environment variables that come from a Secret of the namespace. The library chart has no key for them yet, so
+# templates/_helpers.tpl adds them to the pod. A missing Secret stops the pod before it starts.
+secretEnv:
+  - name: KAFKA_SASL_PASSWORD
+    secret: kafka-user-notification-service
+    key: password
+  - name: VALKEY_URLS
+    secret: valkey-notification-service
+    key: urls
+
+# The certificate of the Kafka CA, which the platform copies into the namespace as a ConfigMap.
+kafkaCa:
+  configMap: kafka-ca
+  key: ca.crt
+
+# How long a new pod must stay ready before the next old one stops, so that reconnecting clients arrive in portions.
+minReadySeconds: 30
+
+# Off until the platform admits the objects (docs/kubernetes.md, "What the platform must provide").
+monitoring:
+  # A ServiceMonitor on the HTTP port, which also serves /metrics, with a label for the revision of each pod.
+  serviceMonitor: false
+canaryAnalysis:
+  # Judges the pods of the new revision by their own metrics after every pause. Needs monitoring.serviceMonitor.
+  enabled: false
+  prometheusAddress: http://vmsingle-metrics.observability.svc:8428
+  # How often the pods are measured, and how many measurements make one analysis.
+  interval: 30s
+  count: 4
+smoke:
+  # A Job as the last step of a canary: the probes, the status and two streams that each get a keep-alive.
+  enabled: false
+  image: docker.io/grafana/k6@sha256:2cd9cd09e4119340a122aaf06f30cf3009c19db23b87954909fba0d3eda58e08
+
+vilna-service:
+  name: notification-service
+  image:
+    # No digest here on purpose: a render without one fails, so an unreleased chart cannot run.
+    repository: ghcr.io/vilnacrm-org/notification-service
+  # 8081, the default of the image, is the control port of the gateway on the platform.
+  ports:
+    - name: http
+      port: 8080
+      containerPort: 8080
+      protocol: TCP
+  # The service serves /metrics on the HTTP port, and the library asks for a port of its own.
+  metrics:
+    enabled: false
+  probes:
+    # Up to five minutes: a new pod reads the retained events before it is ready.
+    startup:
+      path: /api/health
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+    readiness:
+      path: /api/health
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      path: /ping
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+  # 10 s for the endpoints to forget the pod, at most 30 s of draining and one keep-alive of 15 s to notice a slow
+  # client, 5 s to spare.
+  lifecycle:
+    preStop:
+      seconds: 10
+  drainSeconds: 45
+  terminationGracePeriodSeconds: 60
+  canary:
+    # A share of the pods, not of the requests: the clients come through the gateway, which has no weighted route.
+    maxSurge: 1
+    steps:
+      - setWeight: 25
+      - pause:
+          duration: 90s
+      - setWeight: 50
+      - pause:
+          duration: 90s
+      - setWeight: 100
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  egress:
+    classes:
+      - kafka
+      - valkey-history
+  config:
+    APP_ENV: prod
+    APP_PORT: '8080'
+    LOG_LEVEL: info
+    # The registry event-types.yaml without load.test; scripts/validate-service-chart.sh compares them.
+    EVENT_TYPES: crm.broadcast,notification.unread-count,user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
+    HISTORY_EVENT_TYPES: user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
+    KAFKA_TOPIC: notifications
+    KAFKA_SECURITY_PROTOCOL: sasl_ssl
+    KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+    KAFKA_SASL_USERNAME: notification-service
+    KAFKA_TLS_CA_FILE: /etc/kafka-ca/ca.crt
+    HISTORY_CONSUMER_GROUP: notification-history
+    IAM_EVENTS_ENABLED: 'true'
+    IAM_EVENTS_TOPIC: iam.events.v1
+    IAM_EVENTS_LOOKBACK: 15m
+    IAM_CLOSE_GRACE: 30s
+    # Two keep-alives fit into the 60 s that the route file sets as idle timeout. The chart refuses a value that does not
+    # fit into terminationGracePeriodSeconds together with the preStop sleep and the drain.
+    STREAM_KEEP_ALIVE: 15s
+    SHUTDOWN_GRACE_PERIOD: 30s
+    # The memory limit covers these numbers (docs/deployment.md, "Sizing").
+    MAX_SUBSCRIBERS: '5000'
+    EVENT_WINDOW_MAX_BYTES: '16777216'
+    EVENT_WINDOW_MAX_EVENTS: '20000'
+    EVENT_WINDOW_START_EVENTS: '20000'

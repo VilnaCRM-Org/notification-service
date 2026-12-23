@@ -1,0 +1,10 @@
+apiVersion: v2
+name: notification-service
+description: The VilnaCRM notification service, a fan-out of Kafka events to SSE, WebSocket and GraphQL subscribers.
+type: application
+version: 0.1.0
+appVersion: '0.1.0'
+dependencies:
+  - name: vilna-service
+    version: 0.8.0
+    repository: oci://ghcr.io/vilnacrm-org/charts
