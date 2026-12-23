@@ -17,7 +17,7 @@ Nothing here is deployed yet. The platform add-ons for Kafka and Valkey do not r
 
 ## The chart
 
-`deploy/chart` renders nothing of its own by default: every object comes from the library chart `vilna-service`, whose keys are documented in bootstrap-infrastructure, `docs/vilna-service-chart.md`. `deploy/chart/templates/_helpers.tpl` adds to the Rollout what the library has no key for: two variables from Secrets, the volume with the Kafka CA, `minReadySeconds` and the own canary steps.
+`deploy/chart` renders nothing of its own by default: every object comes from the library chart `vilna-service`, whose keys are documented in bootstrap-infrastructure, in its document "vilna-service chart". `deploy/chart/templates/_helpers.tpl` adds to the Rollout what the library has no key for: two variables from Secrets, the volume with the Kafka CA, `minReadySeconds` and the own canary steps.
 
 | File | Content |
 | --- | --- |
@@ -34,7 +34,7 @@ The templates end in `.yaml.txt` until the lint rule of [Requests to the maintai
 
 ## Release and canary
 
-A push to `main` builds, signs and publishes the image and the chart. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch `deploy/prod`.
+A push to `main` builds, signs and publishes the image and the chart. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch that prod is deployed from.
 
 The first revision in a namespace has no old pods to compare with, so Argo Rollouts skips every step: no analysis and no smoke Job judge it. A person checks it.
 
@@ -88,7 +88,7 @@ These are requests to bootstrap-infrastructure. The files below `deploy/platform
 | Write for the producers | user-service and core-service write to `notifications`, and the grants of S7.6 allow only Read and Describe on the topic of another service | every event |
 | Grant on the IAM topic, and the exemption for the topic name | `deploy/platform/kafka-grants.yaml` | the first start |
 | Kafka CA | ConfigMap `kafka-ca` with the key `ca.crt` in the namespaces of the service (assumption) | the first start |
-| Secrets | `kafka-user-notification-service` (key `password`) and `valkey-notification-service` (key `urls`), sealed by a maintainer (assumption). The plan of this repository (D19) names them otherwise and puts them in `deploy/chart/sealed/<env>/`; the admission rules refuse a SealedSecret in the chart, so the platform has to say where they go | the first start |
+| Secrets | `kafka-user-notification-service` (key `password`) and `valkey-notification-service` (key `urls`), sealed by a maintainer (assumption). The plan of this repository (D19) names them otherwise and puts them in a folder `sealed` of the chart; the admission rules refuse a SealedSecret in the chart, so the platform has to say where they go | the first start |
 | Kafka address | `kafka.kafka.svc.cluster.local:9093`, in test `kafka.kafka-test.svc.cluster.local:9093`, SCRAM over TLS (assumption) | the first start |
 | Metrics | the namespaces in `watch` and `targets` of the observability add-on; then set `monitoring.serviceMonitor` and `canaryAnalysis.enabled` in the chart | the analysis |
 | Smoke Job | the policy `vilna-tenancy-load-jobs` refuses every Job of Argo Rollouts but the synthetic load; then set `smoke.enabled` | the smoke Job |
