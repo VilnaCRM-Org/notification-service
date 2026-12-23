@@ -45,7 +45,7 @@ validate-helm-chart: ## Lint, unit-test and schema-check the Helm chart and the 
 	$(REQUIRE_DOCKER)
 	scripts/validate-helm-chart.sh "$(HELM_CHART_DIR)" "$(HELM_EXAMPLES_DIR)"
 
-# Not a gate either, for the same reason. No workflow runs it yet (docs/kubernetes.md, "Requests to the maintainers").
+# Not a gate either, for the same reason. CI runs it in the Bats tests of the group `repository`.
 validate-service-chart: ## Check deploy/chart, the route file and the requests to the platform
 	$(REQUIRE_DOCKER)
 	scripts/validate-service-chart.sh

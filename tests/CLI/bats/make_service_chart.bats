@@ -1,0 +1,55 @@
+#!/usr/bin/env bats
+# Tests of the check of the chart for the VilnaCRM clusters (`make validate-service-chart`): the passing run, which no
+# workflow job repeats, and one negative test for each kind of step: the library, the chart, the requests.
+
+bats_require_minimum_version 1.8.0
+load test_helper
+
+# bats file_tags=repository
+
+setup() {
+  _common_setup
+}
+
+teardown() {
+  restore_planted
+}
+
+# Plants a copy of a tracked file, changed by a sed expression that must change something.
+plant_sed() { # <file> <expression>
+  local changed="${BATS_TEST_TMPDIR}/changed"
+  sed "$2" "$1" >"${changed}"
+  run ! cmp --silent "$1" "${changed}"
+  plant_replace "$1" "${changed}"
+}
+
+@test "validate-service-chart: the chart, the route file and the requests of the tree are valid" {
+  require_docker
+  run make --no-print-directory validate-service-chart
+  assert_success
+  assert_output --partial 'everything is valid'
+}
+
+@test "validate-service-chart: a library with another digest than the signed one is refused" {
+  require_docker
+  plant_sed deploy/chart/vilna-service.digest 's/^sha256:.*/sha256:0000000000000000000000000000000000000000000000000000000000000000/'
+  run make --no-print-directory validate-service-chart
+  assert_failure
+  assert_output --partial 'no signatures found'
+  assert_output --partial 'the signature of the library does not verify'
+}
+
+@test "validate-service-chart: a weaker rollout fails the unit tests of the chart" {
+  require_docker
+  plant_sed deploy/chart/values.yaml 's/^minReadySeconds: 30$/minReadySeconds: 0/'
+  run make --no-print-directory validate-service-chart
+  assert_failure
+  assert_output --partial 'helm unittest failed'
+}
+
+@test "validate-service-chart: a Kafka right that the service does not need is refused" {
+  plant_sed deploy/platform/kafka.yaml 's/operations: \[Read, Write, Describe\]/operations: [Read, Write, Describe, Alter]/'
+  run python3 scripts/check-platform-requests.py
+  assert_failure 1
+  assert_output --partial 'kafka.yaml: the ACLs grant'
+}

@@ -72,7 +72,7 @@ With `smoke.enabled` the last step of a canary is a Job that runs `deploy/chart/
 
 ## Checks
 
-`make validate-service-chart` runs `scripts/validate-service-chart.sh`: the signature and digest of the library, the unit tests in `deploy/chart/tests`, lint and render for every environment with the optional objects off and on, the schemas, the admission rules of the platform, and `scripts/check-platform-requests.py`, which compares the route file, the Kafka declaration and the event types with the rest of the repository.
+`make validate-service-chart` runs `scripts/validate-service-chart.sh`: the signature and digest of the library, the unit tests in `deploy/chart/tests`, lint and render for every environment with the optional objects off and on, the schemas, the admission rules of the platform, and `scripts/check-platform-requests.py`, which compares the route file, the Kafka declaration and the event types with the rest of the repository. In CI the Bats tests of the group `repository` run it.
 
 `scripts/ci/chart-canary.sh` tests the chart on a disposable kind cluster with Argo Rollouts. Its header lists what it checks. It takes about ten minutes.
 
@@ -107,7 +107,7 @@ Agents do not edit protected files or workflows here, so these changes wait for 
 1. **Lint rule for chart templates (S17.2).** Go templates are not YAML. In `.yamllint.yml` add the line `deploy/chart/templates/` to `ignore`, and in `.prettierignore` add the same line. Nothing else changes: the values and the tests stay linted. Then rename `deploy/chart/templates/all.yaml.txt` to `all.yaml`; from then on `scripts/validate-service-chart.sh` fails on a remaining `.yaml.txt`.
 2. **Invariants rule for reusable workflows.** `scripts/check-invariants.sh`, rule (a), asks every job for `timeout-minutes`. GitHub refuses that key in a job that calls a reusable workflow, so the two callers below cannot pass. Exempt a job whose own `uses:` names a reusable workflow of `VilnaCRM-Org/bootstrap-infrastructure` at a full commit SHA; every other job keeps the rule.
 3. **Callers.** After that, move `deploy/platform/workflows/service-publish.yml` and `deploy/platform/workflows/service-ci.yml` to `.github/workflows/`.
-4. **Chart check in CI.** Add the step `run: scripts/validate-service-chart.sh` to the job `chart` of `.github/workflows/helm.yml`. For the canary test add a job like `smoke` there, with the cluster name `notification-canary` and `scripts/ci/chart-canary.sh`.
+4. **Canary test in CI.** The Bats tests already run the chart check. For the canary test, which no workflow runs yet, add a job like `smoke` to `.github/workflows/helm.yml`, with the cluster name `notification-canary` and `scripts/ci/chart-canary.sh`.
 5. **One chart under the name.** `.github/workflows/publish.yml` pushes the older chart to the same package on every release. Take out its packaging step (from line 147) before the variable that switches `service-publish` on is set.
 6. **Time of the arm64 build.** The called workflow builds both platforms in 60 minutes, arm64 under emulation, and the `Dockerfile` does not cross-compile. Nobody measured it. Run it once before relying on it; if it is too slow, the builder stage has to cross-compile or the platform has to offer a native runner.
 7. **Settings.** The environment `publish` with the signing secrets of the platform, and both packages (image and chart) public in GHCR: the release pull request leaves out a service that it cannot read.
