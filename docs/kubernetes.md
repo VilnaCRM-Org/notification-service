@@ -83,19 +83,23 @@ This is the whole list. "Ready" means that a pull request of bootstrap-infrastru
 
 | # | Need | State | Exactly what is missing |
 | --- | --- | --- | --- |
-| 1 | Tenant, namespaces, quota, network policies, own Argo Rollouts controller | ready in 910 | the merge. `deploy/platform/tenant.yaml` is the final state |
-| 2 | `kafka: true` in the tenant | open | lift the refusal TN001, and create the second Application, `notification-service-kafka` and in test `notification-service-test-kafka`, which installs our chart in the namespace `kafka` or `kafka-test` |
-| 3 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | the rules are ready in 902 | nothing in the grants: `Read` and `Describe` on `notifications` and `iam.events.v1` are there, and the prefix `notification.` is ours. The declaration is `deploy/platform/kafka.yaml`. Their test fixture for this service says that we have no topic; add this one |
-| 4 | Writers of `notifications` | open, not ours | 902 gives the topic to user-service. core-service writes to it as well, which no grant can allow. This service no longer does. Until user-service has declared the topic, the pods of this service do not get ready |
-| 5 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | open | the replicator is off, and its targets do not name our namespaces. Without them no pod starts |
-| 6 | Secret `kafka-user-notification-service`, key `notification-service` | open | the owner seals one password twice, for the namespace of Kafka and for ours, into `kafka.sealedUsers` |
-| 7 | Secret `valkey-notification-service`, key `urls` | open | the owner seals `rediss://notification-service:<password>@valkey-history.valkey-test.svc.cluster.local:6379` for test, and the same with `valkey` for prod, into `sealedValkeyUrls` of `values-test.yaml` and `values-prod.yaml`. The hash of the password goes into the Secret `valkey-acl` of Valkey |
-| 8 | Metrics | the tools are ready in 910 | at the switch-on: `scrapePorts: [8080]` in the tenant, and our namespace in `targets`, `watch` and `workloads` of the observability add-on. The port also serves the API, so it stays closed to the monitoring until then. Then set `monitoring.serviceMonitor` and `canaryAnalysis.enabled` in the chart |
-| 9 | Library chart | open, in no pull request | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port. They block nothing; each one removes a part of `_helpers.tpl` |
-| 10 | Release | open | `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release, and in the choices of the release workflows |
-| 11 | Route | open | the `route-register` Job of S7.7, with `deploy/routes/notification-service.json`. Without it no client reaches the service |
-| 12 | Promotion to prod and rollback | open | `promote.yml` and `service-rollback.yml` know `website` and `crm` only, and ask for `/version.json` at the edge, which a service behind the gateway does not have. The proposal: compare the image digest of the Rollout with `release.yaml`, and take the result of the smoke Job |
-| 13 | Verification of a deployed revision | open | `deployed-verify.yml` of S37.3, with `deploy/platform/verification.yaml` |
+| 1 | Tenant, namespaces, quota, network policies | ready in 910 | the merge. `deploy/platform/tenant.yaml` is the final state |
+| 2 | Own Argo Rollouts controller | ready in 910, off | the namespace `argo-rollouts-notification-service` enabled in the add-on `namespaces`, then `enabled: true` in the add-on of that name. Without it nothing reconciles the Rollout |
+| 3 | Sealed Secrets | ready, off | switched on in both clusters, and allowed to work in `kafka` and `kafka-test`: the list `additionalNamespaces` has our namespaces but not these two. Rows 8 and 9 depend on it |
+| 4 | Kafka and Valkey running | ready in 902, off | the source of the certificates, which 902 leaves to the owner; the namespaces; the Secrets `kafka-admin`, `kafka-tls`, `valkey-tls` and `valkey-acl`; then `enabled: true` in both add-ons |
+| 5 | `kafka: true` in the tenant | open | lift the refusal TN001, and create the second Application, `notification-service-kafka` and in test `notification-service-test-kafka`, which installs our chart in the namespace `kafka` or `kafka-test`. It needs the sync option `FailOnSharedResource=true` |
+| 6 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | the rules are ready in 902 | nothing in the grants: `Read` and `Describe` on `notifications` and `iam.events.v1` are there, and the prefix `notification.` is ours. The declaration is `deploy/platform/kafka.yaml`. Their test fixture for this service says that we have no topic; add this one |
+| 7 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | ready in 902, empty | the tenancy chart writes both for every tenant that may reach the stores. Put the public certificate of each authority, for each environment, into `authorities.kafka` and `authorities.valkey` of the values of the tenancy chart. Without them no pod starts |
+| 8 | Secret `kafka-user-notification-service`, key `notification-service` | open | the owner makes a password of 24 to 128 letters and digits and seals it twice, for the namespace of Kafka and for ours, into `kafka.sealedUsers` |
+| 9 | Secret `valkey-notification-service`, key `urls` | open | the owner seals `rediss://notification-service:<password>@valkey-history.valkey-test.svc.cluster.local:6379` for test, and the same with `valkey` for prod, into `sealedValkeyUrls` of `values-test.yaml` and `values-prod.yaml`. The hash of the password goes into the Secret `valkey-acl` of Valkey |
+| 10 | Writers of `notifications` | open, not ours | 902 gives the topic to user-service. core-service writes to it as well, which no grant can allow. This service no longer does. Until user-service has declared the topic, the pods of this service do not get ready |
+| 11 | Metrics | the tools are ready in 910 | one pull request at the switch-on, as the chapter "Switch on the metrics" of 910 describes it for user-service. In the tenant: `scrapePorts: [8080]`; the port also serves the API, so it stays closed to the monitoring until then. In the observability add-on: `targets` with our namespace on 8080 and `argo-rollouts-notification-service` on 8090, `watch`, `workloads`, `watchNamespaces`, and **`metrics.clients` with `argo-rollouts-notification-service`**, without which the analysis cannot ask for a metric. This list replaces the one of the base values, so keep `argo-rollouts` in it. Both namespaces also go into the extra namespaces of the platform tree, the project and the RBAC file of that add-on. Then set `monitoring.serviceMonitor` and `canaryAnalysis.enabled` in our chart |
+| 12 | Alerts and dashboard | open | nothing brings `deploy/observability` to the cluster. The alerts need a place in our chart once the metrics are on, which is a change of this repository. The dashboard is one for Grafana; the plan makes dashboards with Perses (S36.19), so it has to be translated |
+| 13 | Library chart | open, in no pull request | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port. They block nothing; each one removes a part of `_helpers.tpl` |
+| 14 | Release | partly ready in 910 | 910 lets a manual run of `release-pr.yml` name this service. Open: `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release, a schedule, the release App on this repository, its rulesets, and the label `hold-prod` |
+| 15 | Route | open | the `route-register` Job of S7.7, with `deploy/routes/notification-service.json`. Without it no client reaches the service |
+| 16 | Promotion to prod and rollback | open | `promote.yml` and `service-rollback.yml` know `website` and `crm` only, in their choices and in the schedule, and ask for `/version.json` at the edge, which a service behind the gateway does not have. The proposal: compare the image digest of the Rollout with `release.yaml`, and take the result of the smoke Job |
+| 17 | Verification of a deployed revision | open | `deployed-verify.yml` of S37.3, with `deploy/platform/verification.yaml` |
 
 Settled since the first version of this page: the addresses of Kafka and Valkey, the CA of Valkey, which the service now reads from a file, the address of the CRM (`app.vilnacrm.com`, `app.vilnacrmtest.com`), and the smoke Job, which needs no change of a policy any more.
 
@@ -112,7 +116,7 @@ Agents do not edit protected files or workflows here, so these changes wait for 
 2. **`deploy/platform/patches/canary-in-ci.patch`**. A job of `.github/workflows/helm.yml` runs `scripts/ci/chart-canary.sh` on a kind cluster.
 3. **One chart under the name.** `.github/workflows/publish.yml` pushes the older chart to the same package on every release. Take out its last step, "Publish the Helm chart", before the variable of `service-publish` is set.
 4. **Time of the arm64 build.** The called workflow builds both platforms in 60 minutes, arm64 under emulation, and the `Dockerfile` does not cross-compile. Nobody measured it. Run it once before relying on it; if it is too slow, the builder stage has to cross-compile or the platform has to offer a native runner.
-5. **Settings.** The environment `publish` with the signing secrets of the platform, and both packages (image and chart) public in GHCR: the release pull request leaves out a service that it cannot read.
+5. **Settings.** The environment `publish` with the signing secrets of the platform, the release App with the rulesets that let only it change `deploy/chart/release.yaml`, the label `hold-prod`, and both packages (image and chart) public in GHCR: the release pull request leaves out a service that it cannot read.
 
 ## Removing the Strimzi examples
 
@@ -135,14 +139,14 @@ For a maintainer only: `AGENTS.md` line 63 and `.claude/skills/verification-work
 2. The two patches and the other requests to the maintainers.
 3. bootstrap-infrastructure: 906, 905, 902, 904, then 910, as its document "backend launch" says. A library chart version is published with each.
 4. This repository again: the library chart that has the key `kafka`, `deploy/platform/kafka.yaml` in `values.yaml`, and the sealed values for test.
-5. bootstrap-infrastructure: rows 2, 5 and 10 of the list above, then `kafka: true` and `deploy.test: true`, then the first release pull request.
-6. In test: metrics, then `canaryAnalysis.enabled`; then the route.
+5. bootstrap-infrastructure: rows 2 to 10 and 14 of the list above, then `kafka: true` and `deploy.test: true`, then the first release pull request.
+6. In test: metrics (rows 11 and 12), then `canaryAnalysis.enabled`; then the route.
 7. The removal of the Strimzi examples.
-8. Prod, after row 12 is settled and the rehearsal below is done.
+8. Prod, after row 16 is settled and the rehearsal below is done.
 
 ## Rehearsal on prod
 
-S17.9 proves on the real prod that a bad release goes away by itself. It is the work of a person with access to prod, and nothing of it has been run. Do it before the first client uses the service. It needs rows 1 to 12, the analysis switched on, and two good releases that prod has served, because a rollback needs an older one.
+S17.9 proves on the real prod that a bad release goes away by itself. It is the work of a person with access to prod, and nothing of it has been run. Do it before the first client uses the service. It needs rows 1 to 16, the analysis switched on, and two good releases that prod has served, because a rollback needs an older one.
 
 Watch in a second terminal, from start to end:
 
@@ -174,7 +178,8 @@ S17.1 asks for an agreement with the owner of this service. The technical questi
 | May the service write to it? | No. The unread counts have a topic of their own |
 | Where does the smoke test run? | After the sync, not as a step of the canary |
 
-Two decisions are the owner's:
+Three decisions are the owner's:
 
 1. **Who writes to `notifications`?** user-service and core-service both do, and the platform allows one owner. Recommended: user-service keeps the topic, core-service gets a topic of its own, and this service reads both, which is a change of its own here.
-2. **How is a service behind the gateway promoted to prod?** Recommended: by the image digest and the smoke Job (row 12), not by a public `/version.json`.
+2. **How is a service behind the gateway promoted to prod?** Recommended: by the image digest and the smoke Job (row 16), not by a public `/version.json`.
+3. **Where do the certificates of Kafka and Valkey come from?** 902 asks this, and nothing of row 4 starts without the answer. Recommended, as in 902: a private authority of cert-manager in the cluster.

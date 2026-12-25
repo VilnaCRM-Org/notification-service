@@ -324,7 +324,8 @@ fn event_stream(
     ));
     let hub = hub(streams, &recorder, &ports);
     let iam = wire_iam(iam, &hub, &iam_metrics, &ports, streams);
-    let unread = unread.map(|adapters| unread::wire(adapters, streams, &hub, &ports.clock));
+    let unread =
+        unread.map(|adapters| unread::wire(adapters, streams, &hub, &ports.clock, &recorder));
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
     let tail = tail
         .with_metrics(Arc::clone(&recorder))

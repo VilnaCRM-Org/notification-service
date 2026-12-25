@@ -666,11 +666,6 @@ impl Hub {
         drop(count.wait_for(|subscribers| *subscribers == 0).await);
     }
 
-    /// Counts an event that reached the node through another topic.
-    pub(crate) fn note_event_in(&self, event_type: &EventType) {
-        self.metrics.event_in(event_type);
-    }
-
     fn buffer(&self) -> usize {
         self.settings.buffer.max(1)
     }

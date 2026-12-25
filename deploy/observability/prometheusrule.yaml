@@ -58,6 +58,19 @@ spec:
               {{ $labels.pod }} fails to read the topic; the tail retries after KAFKA_RETRY_DELAY and
               readiness follows its freshness.
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationkafkareaderrors
+        # The budget is provisional until a capacity run on the nodes of the platform sets it.
+        - alert: NotificationFanOutSlow
+          expr: >-
+            histogram_quantile(0.95, sum by (namespace, pod, le)
+            (rate(notification_fan_out_duration_seconds_bucket[5m]))) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Events take long to reach the subscribers of a node.
+            description: >-
+              The p95 of the fan-out in {{ $labels.pod }} has been above 50 ms for 10 minutes.
+            runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationfanoutslow
     - name: notification-service.availability
       rules:
         - alert: NotificationNotReady

@@ -360,7 +360,7 @@ paths:
         example: '42'
       responses:
         '200':
-          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down, when a replay below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.'
+          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps (a `notification.unread-count` event may repeat an id, see `id`), and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down, when a replay below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.'
           headers:
             cache-control:
               schema:
@@ -574,7 +574,7 @@ paths:
           description: |-
             Switching Protocols: the connection is a WebSocket.
 
-            **Server frames.** One text frame per event of the connection's types, in strictly increasing id order: `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
+            **Server frames.** One text frame per event of the connection's types, in strictly increasing id order (a `notification.unread-count` event may repeat the id before it or carry `0`: apply it, never drop it by its id): `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
 
             `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 
@@ -2303,7 +2303,7 @@ components:
           pattern: ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$
         id:
           type: string
-          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one connection strictly increase and have gaps. On a catch-up connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or `lastEventId` the client sent, because the replay ignores it; when that id is above the replay boundary the live part writes again the events between the boundary and the id, which repeats and never loses. The `id` line is absent from a frame of a catch-up stream written after a `behind` signal, a skip of events or a change of the view, so that the id a client holds never claims a frame that was not written in order; a client keeps the last id it received and resumes with it.'
+          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one connection strictly increase and have gaps, except that a `notification.unread-count` event may repeat the id before it, or carry `0`: it holds the latest value and is no position, so a client applies it and never drops it by its id. On a catch-up connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or `lastEventId` the client sent, because the replay ignores it; when that id is above the replay boundary the live part writes again the events between the boundary and the id, which repeats and never loses. The `id` line is absent from a frame of a catch-up stream written after a `behind` signal, a skip of events or a change of the view, so that the id a client holds never claims a frame that was not written in order; a client keeps the last id it received and resumes with it.'
           examples:
           - '1043'
           maxLength: 20

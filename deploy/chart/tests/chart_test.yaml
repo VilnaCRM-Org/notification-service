@@ -296,6 +296,14 @@ tests:
       }
     asserts:
       - failedTemplate: { errorPattern: UNREAD_COUNT_TOPIC }
+  - it: refuses a login that sends the password of Kafka
+    set: { vilna-service.image.digest: *digest, vilna-service.config.KAFKA_SASL_MECHANISM: PLAIN }
+    asserts:
+      - failedTemplate: { errorPattern: KAFKA_SASL_MECHANISM }
+  - it: refuses to trust the public authorities for Kafka
+    set: { vilna-service.image.digest: *digest, vilna-service.config.KAFKA_TLS_CA_FILE: null }
+    asserts:
+      - failedTemplate: { errorPattern: KAFKA_TLS_CA_FILE }
   - it: refuses the URLs of Valkey in clear text where the sealed ones belong
     set:
       {

@@ -12,11 +12,11 @@ The service differs from the website in three ways: it sits behind the gateway a
 
 - **A thin chart.** `deploy/chart` takes every object from the library. What the library cannot express yet is added to its rendered Rollout in one helper, not in a copied template, so that hardening and fixes of the library still arrive. A render with anything but one Rollout fails.
 - **A canary by pods.** Steps of 25, 50 and 100 percent of the pods, one surge pod, none unavailable. A weighted route would need a route at the edge, past the authorization of the gateway; the schema of the chart refuses one.
-- **The analysis judges the service, not its traffic.** It reads readiness, the broker, the IAM tail, the lag and the history store of the new pods. An error rate at the edge does not exist for this service, and a revision without the IAM tail is ready while it ignores revoked sessions.
-- **What the platform refuses today is off by default.** The metrics object, the analysis and the smoke Job are written and tested, and each has a switch.
+- **The analysis judges the service, not its traffic.** It reads readiness, the broker, the IAM tail, the lag, the history store and the tail of the unread counts of the new pods. An error rate at the edge does not exist for this service, and a revision without the IAM tail is ready while it ignores revoked sessions.
+- **What the platform refuses today is off by default.** The metrics object and the analysis are written and tested, and each has a switch.
 - **Requests are files.** The Kafka declaration, the tenant and the workflow callers are in `deploy/platform`, and a check compares them with the chart, the routes and the event registry.
 - **The smoke Job runs after the sync.** The platform lets Argo Rollouts create one kind of Job, the synthetic load, so the smoke test is a PostSync hook of Argo CD. It judges the released revision and can no longer abort the canary; the analysis does that.
-- **Kafka access is literal and minimal.** Read, Write and Describe on the own topic `notification.unread-counts.v1` ([ADR 0035](0035-the-unread-counts-have-a-topic-of-their-own.md)), Read and Describe on `notifications` and `iam.events.v1`, Read on the group `notification-history`. The service publishes without an idempotent producer, so it needs no `IdempotentWrite`.
+- **Kafka access is literal and minimal.** Read, Write and Describe on the own topic `notification.unread-counts.v1` ([ADR 0035](0035-the-unread-counts-have-a-topic-of-their-own.md)), Read and Describe on `notifications` and `iam.events.v1`, Read on the group `notification-history`. The producer is idempotent, which needs no `IdempotentWrite` since Kafka 3.0: `Write` on the topic is enough.
 
 ## Differences from the plan
 

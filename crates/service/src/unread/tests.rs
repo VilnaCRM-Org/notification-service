@@ -6,20 +6,23 @@ use std::time::{Duration, SystemTime};
 
 use event_stream_application::{Hub, HubSettings, Window};
 use event_stream_domain::{
-    Batch, Cursor, EventType, Offset, TopicError, TopicRecord, TopicTail, Watermarks,
+    Batch, Cursor, EventType, NoMetrics, Offset, StreamMetrics, TopicError, TopicRecord, TopicTail,
+    Watermarks,
 };
 use test_support::clock::SettableClock;
 use test_support::fixture::scope;
+use test_support::metrics::{MetricCall, RecordingMetrics};
 use test_support::topic::{ScriptedTopicProbe, ScriptedTopicTail, TailCall};
 use tokio::sync::watch;
 use tokio::time::advance;
 
 use super::{Unread, UnreadAdapters, wire};
-use crate::cli::{KafkaArgs, ServeArgs};
+use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
 use crate::config::Config;
 use crate::iam::TailSource;
 
 const RETRY: Duration = Duration::from_secs(5);
+const STALE_AFTER: Duration = Duration::from_secs(20);
 
 /// Hands out the readers it was given; the call without one panics, as a bug in the task would.
 #[derive(Debug)]
@@ -68,8 +71,23 @@ async fn settle() {
 }
 
 fn wired(probe: &ScriptedTopicProbe, tails: Arc<dyn TailSource>) -> Unread {
+    let clock: Arc<dyn shared_domain::Clock> = Arc::new(SettableClock::at(SystemTime::UNIX_EPOCH));
+    let metrics: Arc<dyn StreamMetrics> = Arc::new(NoMetrics);
+    wired_with(probe, tails, &clock, &metrics)
+}
+
+fn wired_with(
+    probe: &ScriptedTopicProbe,
+    tails: Arc<dyn TailSource>,
+    clock: &Arc<dyn shared_domain::Clock>,
+    metrics: &Arc<dyn StreamMetrics>,
+) -> Unread {
     let args = ServeArgs {
         app_env: Some("test".to_owned()),
+        streams: StreamArgs {
+            tail_stale_after: Some("20s".to_owned()),
+            ..StreamArgs::default()
+        },
         kafka: KafkaArgs {
             bootstrap_servers: Some("localhost:9092".to_owned()),
             retry_delay: Some("5s".to_owned()),
@@ -78,18 +96,17 @@ fn wired(probe: &ScriptedTopicProbe, tails: Arc<dyn TailSource>) -> Unread {
         ..ServeArgs::default()
     };
     let config = Config::from_args(args).unwrap();
-    let clock: Arc<dyn shared_domain::Clock> = Arc::new(SettableClock::at(SystemTime::UNIX_EPOCH));
     let settings = HubSettings {
         max_subscribers: 1,
         buffer: 1,
     };
-    let hub = Hub::new(settings, Arc::clone(&clock));
+    let hub = Hub::new(settings, Arc::clone(clock));
     let adapters = UnreadAdapters {
         topic: Arc::from("counts"),
         probe: Arc::new(probe.clone()),
         tails,
     };
-    wire(adapters, &config.streams, &hub, &clock)
+    wire(adapters, &config.streams, &hub, clock, metrics)
 }
 
 /// The topic answers a start with 20 001 records.
@@ -140,6 +157,31 @@ async fn the_tail_starts_ten_thousand_counts_below_the_end_and_fills_the_window(
     assert_eq!(tail.calls()[0], TailCall::Seek(Cursor::new(10_001)));
     assert_eq!(latest(&unread.window), Some(20_001));
     assert!(unread.health.is_ready());
+}
+
+/// A user without the right to read gets empty batches while the end of the topic can be read.
+#[tokio::test(start_paused = true)]
+async fn the_gauge_falls_when_the_tail_was_not_at_the_end_for_too_long() {
+    let probe = ScriptedTopicProbe::new();
+    answers_a_start(&probe);
+    let clock = Arc::new(SettableClock::at(SystemTime::UNIX_EPOCH));
+    let metrics = Arc::new(RecordingMetrics::new());
+    let readers = Arc::new(Readers(Mutex::new([reader()].into())));
+    let recorder: Arc<dyn StreamMetrics> = Arc::<RecordingMetrics>::clone(&metrics);
+    let time: Arc<dyn shared_domain::Clock> = Arc::<SettableClock>::clone(&clock);
+    let unread = wired_with(&probe, readers, &time, &recorder);
+    let (_stop, stopping) = watch::channel(false);
+    let _tasks = unread.background.spawn(&stopping);
+    settle().await;
+
+    clock.set(SystemTime::UNIX_EPOCH + STALE_AFTER);
+    let at_the_bound = unread.health.is_ready();
+    clock.set(SystemTime::UNIX_EPOCH + STALE_AFTER + Duration::from_millis(1));
+
+    assert!(at_the_bound);
+    assert!(!unread.health.is_ready());
+    let read = MetricCall::EventIn("notification.unread-count".to_owned());
+    assert_eq!(metrics.calls(), [read]);
 }
 
 #[tokio::test(start_paused = true)]

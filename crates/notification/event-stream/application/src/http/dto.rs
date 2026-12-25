@@ -483,7 +483,9 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one connection strictly increase and have gaps. On a catch-up \
+    every node. The ids of one connection strictly increase and have gaps, except that a \
+    `notification.unread-count` event may repeat the id before it, or carry `0`: it holds the \
+    latest value and is no position, so a client applies it and never drops it by its id. On a catch-up \
     connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or \
     `lastEventId` the client sent, because the replay ignores it; when that id is above the \
     replay boundary the live part writes again the events between the boundary and the id, which \

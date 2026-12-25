@@ -13,11 +13,11 @@ The Valkey of the platform speaks TLS only, with a certificate of a private auth
 ## Decision
 
 - **An own topic.** `UNREAD_COUNT_TOPIC` names the topic of the counts, `notification.unread-counts.v1` on the platform. The history writes there, with the same envelope, key and acknowledgement as before. Unset, the counts go to `KAFKA_TOPIC` as before, so an existing installation changes nothing. The name must differ from `KAFKA_TOPIC` and `IAM_EVENTS_TOPIC`.
-- **A tail of its own.** Every node reads the topic with a second tail into a window of 10 000 counts and 8 MiB. The tail joins no group and commits nothing. A supervisor restarts it after a panic. Readiness does not depend on it: a node without it still delivers every event, and a client can read the count over REST. The gauge `notification_unread_counts_ready` reports it.
+- **A tail of its own.** Every node reads the topic with a second tail into a window of 10 000 counts and 8 MiB. The tail joins no group and commits nothing. A supervisor restarts it after a panic. Readiness does not depend on it: a node without it still delivers every event, and a client can read the count over REST. The gauge `notification_unread_counts_ready` reports it with the readiness rule of the event tail. When the tail has loaded its window, it sends the latest count of each user to the open streams.
 - **Only counts of a user.** Any other type, and a count without a user, is dropped, so a record in this topic never reaches a stream that did not ask for the count of its user.
 - **A count is no position.** Its frame repeats the id of the position the stream has reached, which is a safe cursor. A client removes duplicates by the `id` of the envelope, as before.
 - **The latest count, not every count.** Counts are not replayed. A stream that resumes, or that fell behind and caught up, gets the latest count of its user once, after the replay and before live events.
-- **A private authority of Valkey.** `VALKEY_TLS_CA_FILE` names a PEM file that replaces the public roots, for `rediss://` seeds only. The file is read again whenever the client connects, so a renewed certificate needs no restart.
+- **A private authority of Valkey.** `VALKEY_TLS_CA_FILE` names a PEM file that replaces the public roots, for `rediss://` seeds only. The file is read again at every connect and after every failed call. When its content changed, the link gives its connection up, because the client keeps the old authority for its own reconnects; so a renewed authority needs no restart.
 
 ## Consequences
 

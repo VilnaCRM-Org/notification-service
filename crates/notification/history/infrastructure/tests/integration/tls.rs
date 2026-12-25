@@ -56,11 +56,25 @@ struct TlsValkey {
 }
 
 impl TlsValkey {
+    /// The node with the certificate of the test broker.
     fn start(port: u16) -> Self {
+        let valkey = Self::prepare(port);
+        valkey.take_certificate_of_the_broker();
+        valkey.serve();
+        valkey
+    }
+
+    /// The directory with the users, before the node has a certificate.
+    fn prepare(port: u16) -> Self {
         let name = format!("history-it-tls-{port}");
         let files = std::env::temp_dir().join(fresh(&name));
         fs::create_dir_all(&files).unwrap();
-        let valkey = Self { name, port, files };
+        fs::write(files.join("users.acl"), USERS).unwrap();
+        Self { name, port, files }
+    }
+
+    /// Writes the certificate of the test broker and its key for the node.
+    fn take_certificate_of_the_broker(&self) {
         let keystore = certificate("server.p12");
         for (part, file) in [("-nokeys", "cert.pem"), ("-nocerts", "key.pem")] {
             let password = "pass:changeit";
@@ -73,11 +87,40 @@ impl TlsValkey {
                 "-nodes",
                 part,
             ];
-            fs::write(valkey.files.join(file), run("openssl", &export)).unwrap();
+            fs::write(self.files.join(file), run("openssl", &export)).unwrap();
         }
-        fs::write(valkey.files.join("users.acl"), USERS).unwrap();
-        valkey.serve();
-        valkey
+    }
+
+    /// Makes an authority `old-ca.pem` and a certificate of it for the node.
+    fn take_certificate_of_an_old_authority(&self) {
+        let path = |file: &str| self.files.join(file).to_str().unwrap().to_owned();
+        let (ca, ca_key) = (path("old-ca.pem"), path("old-ca.key"));
+        let request = [
+            "req", "-x509", "-nodes", "-days", "2", "-newkey", "rsa:2048",
+        ];
+        let mut authority = request.to_vec();
+        authority.extend(["-subj", "/CN=old", "-out", &ca, "-keyout", &ca_key]);
+        run("openssl", &authority);
+        let (cert, key) = (path("cert.pem"), path("key.pem"));
+        let mut leaf = request.to_vec();
+        leaf.extend(["-subj", "/CN=localhost", "-out", &cert, "-keyout", &key]);
+        leaf.extend(["-CA", &ca, "-CAkey", &ca_key]);
+        leaf.extend(["-addext", "basicConstraints=critical,CA:FALSE"]);
+        leaf.extend(["-addext", "subjectAltName=DNS:localhost"]);
+        run("openssl", &leaf);
+    }
+
+    /// Hands the container the files that the directory holds now.
+    fn copy_files(&self) {
+        let source = format!("{}/.", self.files.to_str().unwrap());
+        run("docker", &["cp", &source, &format!("{}:/tls", self.name)]);
+    }
+
+    /// Restarts the node with the files that the directory holds now; it keeps its slots.
+    fn restart(&self) {
+        self.copy_files();
+        run("docker", &["restart", "--timeout", "2", &self.name]);
+        self.until("cluster_state:ok", &["cluster", "info"]);
     }
 
     /// Creates the container, hands it the files and gives the node every slot.
@@ -92,7 +135,7 @@ impl TlsValkey {
         let image = String::from_utf8(image).unwrap();
         let port = self.port.to_string();
         // The default derives from the plain port, which is off, so both nodes would take 10 000.
-        let bus = (self.port + 10_000).to_string();
+        let bus = self.port.saturating_add(10_000).to_string();
         let mut create = vec!["create", "--network", "host", "--name", &self.name];
         create.extend(["--entrypoint", "valkey-server", image.trim()]);
         create.extend(["--port", "0", "--tls-port", &port, "--bind", "127.0.0.1"]);
@@ -105,8 +148,7 @@ impl TlsValkey {
         create.extend(["--cluster-announce-hostname", "localhost"]);
         create.extend(["--cluster-preferred-endpoint-type", "hostname"]);
         run("docker", &create);
-        let target = format!("{}:/tls", self.name);
-        run("docker", &["cp", self.files.to_str().unwrap(), &target]);
+        self.copy_files();
         run("docker", &["start", &self.name]);
         self.until("PONG", &["ping"]);
         self.cli(&["cluster", "addslotsrange", "0", "16383"]);
@@ -186,6 +228,36 @@ async fn the_store_trusts_the_private_authority_of_its_file_and_reads_the_file_a
     assert!(matches!(missing, Err(HistoryError::Unavailable)));
     assert!(matches!(unrelated, Err(HistoryError::Unavailable)));
     assert_eq!(trusted.unwrap(), UnreadCount::new(0));
+}
+
+/// The runbook of a new authority: the file gets both, then the node restarts with a certificate of
+/// the new one. The store that is connected must follow without a restart of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connected_store_follows_a_renewed_authority_without_a_restart() {
+    let valkey = TlsValkey::prepare(7_843);
+    valkey.take_certificate_of_an_old_authority();
+    valkey.serve();
+    let ca = valkey.files.join("ca.pem");
+    let old = fs::read_to_string(valkey.files.join("old-ca.pem")).unwrap();
+    fs::write(&ca, &old).unwrap();
+    let store = valkey.store(Some(&ca));
+    let owner = owner(&fresh("renewed"));
+    assert_eq!(
+        bounded(store.unread_count(&owner)).await.unwrap(),
+        UnreadCount::new(0)
+    );
+
+    let new = fs::read_to_string(certificate("ca.pem")).unwrap();
+    fs::write(&ca, format!("{old}\n{new}")).unwrap();
+    valkey.take_certificate_of_the_broker();
+    valkey.restart();
+
+    // The calls until the client gives the old connection up may fail; the store must come back.
+    let mut answers = Vec::new();
+    for _ in 0..5 {
+        answers.push(bounded(store.unread_count(&owner)).await.is_ok());
+    }
+    assert!(answers.ends_with(&[true, true]), "{answers:?}");
 }
 
 /// Every call of the store and of the progress mark, as the user of the platform: a command that its

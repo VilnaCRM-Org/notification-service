@@ -1,6 +1,6 @@
 //! The memory window of the most recent valid events of this node (FR-13).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use event_stream_domain::{Cursor, EventType, PageLimit, Scope, Sequence, StoredEvent};
@@ -130,6 +130,27 @@ impl Window {
             };
         }
         collect(&inner.events, after, up_to, interest, limit)
+    }
+
+    /// The newest event of `event_type` of every user that has one, newest first.
+    #[must_use]
+    pub fn latest_of_each_user(&self, event_type: &str) -> Vec<Arc<StoredEvent>> {
+        let inner = self.shared();
+        let mut seen = BTreeSet::new();
+        inner
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.event_type.as_str() == event_type)
+            .filter(|event| {
+                event
+                    .scope
+                    .user
+                    .as_ref()
+                    .is_some_and(|user| seen.insert(user))
+            })
+            .map(Arc::clone)
+            .collect()
     }
 
     /// The newest event of `event_type` for a user whose scope reaches `scope`; `None` when none is

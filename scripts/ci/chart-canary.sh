@@ -7,7 +7,7 @@
 # Installs the Rollouts controller and scripts/ci/chart-canary/stack.yaml (Kafka with TLS, SCRAM and an authorizer, a
 # one-shard Valkey with TLS and ACLs, a metrics store, a proxy that cuts idle streams), then the chart with values-local.yaml and every
 # optional object on, and checks that
-#   1. the topic, the user and the ACLs of deploy/platform/kafka.yaml are made, a second run changes nothing, and the
+#   1. the topic, the user and the ACLs of deploy/platform/kafka.yaml are made by a stand-in of the provision Job, a second run changes nothing, and the
 #      user is refused on a foreign topic, as a writer and as a reader, and as a writer of the event and the IAM topic;
 #   2. a stream with no event outlives two keep-alives behind a proxy with an idle timeout of 20 s, and the control
 #      behind one of 10 s is cut;
@@ -275,7 +275,9 @@ step "1. passed: the second run changed nothing; a foreign topic is refused, and
 chart="${work}/notification-service"
 cp -R deploy/chart "${chart}"
 rm -rf -- "${chart}/charts"
-if [[ -n "${VILNA_SERVICE_CHART_DIR:-}" ]]; then
+if [[ -n "${VILNA_SERVICE_CHART_DIR:-}" && "${CI:-}" == true ]]; then
+  fail "CI tests the published library only: unset VILNA_SERVICE_CHART_DIR"
+elif [[ -n "${VILNA_SERVICE_CHART_DIR:-}" ]]; then
   mkdir -p "${chart}/charts"
   cp -R "${VILNA_SERVICE_CHART_DIR}" "${chart}/charts/vilna-service"
 else
@@ -508,6 +510,9 @@ aborted() {
 }
 retry 300 aborted || fail "the bad revision was not aborted: phase $(rollout .status.phase), step $(rollout .status.currentStepIndex)"
 [[ "$(runs stream-ready Failed)" == 1 ]] || fail "the abort does not come from the analysis"
+failed_metrics="$("${kube[@]}" get analysisruns --output json \
+  | jq -r '[.items[] | select(.status.phase == "Failed") | .status.metricResults[] | select(.phase == "Failed") | .name] | unique | join(" ")')"
+[[ "${failed_metrics}" == iam-tail-up ]] || fail "the analysis failed for another reason than the IAM tail: ${failed_metrics:-none}"
 only_stable() {
   [[ "$(pod_names)" == "${stable}" ]]
 }

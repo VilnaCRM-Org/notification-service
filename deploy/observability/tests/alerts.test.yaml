@@ -57,6 +57,36 @@ tests:
                 records that break the envelope.
               runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationrecordsrejected
 
+  - name: a slow fan-out fires when its p95 stays above 50 ms for 10 minutes and not at 25 ms
+    interval: 1m
+    input_series:
+      - series: notification_fan_out_duration_seconds_bucket{namespace="notifications",pod="notification-0",le="0.05"}
+        values: '0+90x30'
+      - series: notification_fan_out_duration_seconds_bucket{namespace="notifications",pod="notification-0",le="0.1"}
+        values: '0+100x30'
+      - series: notification_fan_out_duration_seconds_bucket{namespace="notifications",pod="notification-0",le="+Inf"}
+        values: '0+100x30'
+      - series: notification_fan_out_duration_seconds_bucket{namespace="notifications",pod="notification-1",le="0.025"}
+        values: '0+100x30'
+      - series: notification_fan_out_duration_seconds_bucket{namespace="notifications",pod="notification-1",le="+Inf"}
+        values: '0+100x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: NotificationFanOutSlow
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: NotificationFanOutSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: notifications
+              pod: notification-0
+            exp_annotations:
+              summary: Events take long to reach the subscribers of a node.
+              description: >-
+                The p95 of the fan-out in notification-0 has been above 50 ms for 10 minutes.
+              runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationfanoutslow
+
   - name: tail lag fires above 10 seconds for a minute and not at 10
     interval: 1m
     input_series:
