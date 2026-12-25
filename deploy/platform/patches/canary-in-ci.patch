@@ -2,7 +2,7 @@ diff --git a/.github/workflows/helm.yml b/.github/workflows/helm.yml
 index 078483e..95f120e 100644
 --- a/.github/workflows/helm.yml
 +++ b/.github/workflows/helm.yml
-@@ -71,3 +71,31 @@ jobs:
+@@ -71,3 +71,31 @@
            cluster_name: notification-smoke
        - run: kind load docker-image notification-service:smoke --name notification-smoke
        - run: scripts/ci/helm-smoke.sh
@@ -38,7 +38,7 @@ diff --git a/docs/repository-settings-service.md b/docs/repository-settings-serv
 index 802d54b..b38bc08 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -9,8 +9,9 @@ The jobs of the workflows that this service adds to those of the template. [`rep
+@@ -9,8 +9,9 @@
  | `changes` | Changes (Helm) | none (decides which jobs run) | yes |
  | `chart` | Helm chart | none (`scripts/validate-helm-chart.sh`, the script of `make validate-helm-chart`) | yes |
  | `smoke` | Helm chart on kind | none (installs the chart on a kind cluster with Strimzi, `scripts/ci/helm-smoke.sh`) | yes |

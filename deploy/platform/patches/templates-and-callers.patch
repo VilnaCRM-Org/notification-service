@@ -30,7 +30,7 @@ diff --git a/.prettierignore b/.prettierignore
 index 6880768..2632915 100644
 --- a/.prettierignore
 +++ b/.prettierignore
-@@ -7,4 +7,5 @@ _bmad-output/
+@@ -7,4 +7,5 @@
  .ralph/
  tests/CLI/bats/fixtures/
  tests/Load/
@@ -40,7 +40,7 @@ diff --git a/.yamllint.yml b/.yamllint.yml
 index 20df7ed..37baba1 100644
 --- a/.yamllint.yml
 +++ b/.yamllint.yml
-@@ -11,6 +11,7 @@ ignore: |
+@@ -11,6 +11,7 @@
    _bmad-output/
    .ralph/
    bmalph/state/
@@ -56,7 +56,7 @@ diff --git a/docs/kubernetes.md b/docs/kubernetes.md
 index 0088546..25836d7 100644
 --- a/docs/kubernetes.md
 +++ b/docs/kubernetes.md
-@@ -31,8 +31,6 @@ Most objects of `deploy/chart` come from the library chart `vilna-service`, whos
+@@ -31,8 +31,6 @@
  
  The service listens on port 8080 there, because 8081, the default of the image, is the control port of the gateway. `CORS_ALLOWED_ORIGINS` names the pages of the CRM: without it the service answers 403 to the WebSocket of a browser. It asks for the egress classes `kafka` and `valkey-history` and for nothing else, and it has no route at the edge: clients reach it through the gateway, which decides who may subscribe.
  
@@ -69,7 +69,7 @@ diff --git a/docs/repository-settings-service.md b/docs/repository-settings-serv
 index 802d54b..2f32bc5 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -31,3 +31,7 @@ The jobs have no gate target and no place in `make ci`: `make e2e-org` needs Doc
+@@ -31,3 +31,7 @@
  | `alerts` | Alert rules | none | yes |
  
  `alerts` runs `scripts/validate-alerts.sh`: `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. Mark it as a required status check of the branch protection of `main`; it depends on the change detection and is skipped for a documentation-only change.
@@ -81,7 +81,7 @@ diff --git a/scripts/check-invariants.sh b/scripts/check-invariants.sh
 index 275f71a..0151d67 100755
 --- a/scripts/check-invariants.sh
 +++ b/scripts/check-invariants.sh
-@@ -217,7 +217,7 @@ check_workflow_hygiene() {
+@@ -217,7 +217,7 @@
      }
      function flush_job() {
        if (job != "") {
@@ -90,7 +90,7 @@ index 275f71a..0151d67 100755
          if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
        }
        job = ""
-@@ -353,7 +353,7 @@ check_workflow_hygiene() {
+@@ -353,7 +353,7 @@
        flush_job()
        job = $1
        sub(/:$/, "", job)
@@ -99,7 +99,7 @@ index 275f71a..0151d67 100755
        next
      }
      in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
-@@ -367,6 +367,8 @@ check_workflow_hygiene() {
+@@ -367,6 +367,8 @@
      in_jobs && job != "" {
        if ($0 ~ /[^[:space:]]/) body = 1
        if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
@@ -112,7 +112,7 @@ diff --git a/tests/CLI/bats/check_invariants.bats b/tests/CLI/bats/check_invaria
 index 8523c08..c2c8623 100644
 --- a/tests/CLI/bats/check_invariants.bats
 +++ b/tests/CLI/bats/check_invariants.bats
-@@ -386,6 +386,17 @@ EOF
+@@ -386,6 +386,17 @@
    assert_violation a 'job fmt has no timeout-minutes'
  }
  
