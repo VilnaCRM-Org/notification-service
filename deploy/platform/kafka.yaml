@@ -1,6 +1,10 @@
 # The topic, the user and the ACLs of the service in the Kafka of the platform, as values of the library chart. The key
 # `kafka` exists from vilna-service 0.9.0 on; when deploy/chart takes that version, this block moves into its
 # values.yaml, and the Job that the platform installs from the chart in the namespaces kafka and kafka-test applies it.
+#
+# Still missing, and the chart refuses these values without it: `sealedUsers.platform` and `sealedUsers.service`, the
+# output of kubeseal for the user, once for the namespace of Kafka and once for that of the service. Only a maintainer can
+# write it.
 vilna-service:
   kafka:
     enabled: true
@@ -44,8 +48,3 @@ vilna-service:
         name: notification-history
         pattern: literal
         operations: [Read]
-    # The output of kubeseal, one key for each user, which only a maintainer can write: once for the namespace of Kafka,
-    # once for that of the service.
-    sealedUsers:
-      platform: {}
-      service: {}

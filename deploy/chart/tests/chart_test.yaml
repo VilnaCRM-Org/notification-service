@@ -74,7 +74,11 @@ tests:
           path: spec.template.spec.containers[0].env
           value:
             - name: KAFKA_SASL_PASSWORD
-              valueFrom: { secretKeyRef: { name: kafka-user-notification-service, key: notification-service } }
+              valueFrom:
+                {
+                  secretKeyRef:
+                    { name: kafka-user-notification-service, key: notification-service },
+                }
             - name: VALKEY_URLS
               valueFrom: { secretKeyRef: { name: valkey-notification-service, key: urls } }
       - contains:
@@ -271,7 +275,9 @@ tests:
     set:
       vilna-service.image.digest: *digest
       secretEnv:
-        - { name: KAFKA_SASL_PASSWORD, secret: kafka-user-notification-service, key: notification-service }
+        - name: KAFKA_SASL_PASSWORD
+          secret: kafka-user-notification-service
+          key: notification-service
     asserts:
       - failedTemplate: { errorPattern: secretEnv }
   - it: refuses a credential in the ConfigMap
@@ -283,11 +289,19 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: VALKEY_URLS }
   - it: refuses to write the unread counts to the topic of another service
-    set: { vilna-service.image.digest: *digest, vilna-service.config.UNREAD_COUNT_TOPIC: notifications }
+    set:
+      {
+        vilna-service.image.digest: *digest,
+        vilna-service.config.UNREAD_COUNT_TOPIC: notifications,
+      }
     asserts:
       - failedTemplate: { errorPattern: UNREAD_COUNT_TOPIC }
   - it: refuses the URLs of Valkey in clear text where the sealed ones belong
-    set: { vilna-service.image.digest: *digest, sealedValkeyUrls: 'rediss://user:password@example.test' }
+    set:
+      {
+        vilna-service.image.digest: *digest,
+        sealedValkeyUrls: 'rediss://user:password@example.test',
+      }
     asserts:
       - failedTemplate: { errorPattern: sealedValkeyUrls }
   - it: refuses the namespace of Kafka with a library that would start the service there
