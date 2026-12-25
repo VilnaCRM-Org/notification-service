@@ -132,6 +132,22 @@ impl Window {
         collect(&inner.events, after, up_to, interest, limit)
     }
 
+    /// The newest event of `event_type` for a user whose scope reaches `scope`; `None` when none is
+    /// held.
+    #[must_use]
+    pub fn latest(&self, event_type: &EventType, scope: &Scope) -> Option<Arc<StoredEvent>> {
+        self.shared()
+            .events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.event_type == *event_type
+                    && event.scope.user.is_some()
+                    && event.scope.reaches(scope)
+            })
+            .map(Arc::clone)
+    }
+
     fn exceeded(&self, inner: &Inner) -> bool {
         inner.events.len() > self.max_events || inner.bytes > self.max_bytes
     }

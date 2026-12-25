@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use axum::body::Bytes;
 use axum::extract::ws::Utf8Bytes;
 use event_stream_domain::{
-    CatchUpCursor, EventType, ReplayedEvent, Scope, ScopeId, Sequence, StoredEvent,
+    CatchUpCursor, Cursor, EventType, ReplayedEvent, Scope, ScopeId, Sequence, StoredEvent,
 };
 use serde::Deserialize;
 
@@ -42,6 +42,7 @@ const SSE_END: &str = "\n\n";
 #[derive(Debug)]
 pub struct Frame {
     sequence: Sequence,
+    beside: Option<Sequence>,
     event_type: EventType,
     user: Option<ScopeId>,
     sse: Bytes,
@@ -57,12 +58,35 @@ impl Frame {
     pub fn encode(event: &StoredEvent) -> Self {
         Self {
             sequence: event.sequence,
+            beside: None,
             event_type: event.event_type.clone(),
             user: event.scope.user.clone(),
             sse: Bytes::from(sse_block(event)),
             json: Utf8Bytes::from(ws_json(event)),
             graphql: OnceLock::new(),
         }
+    }
+
+    /// The frame of an event of another topic than the event topic (ADR 0035). Its wire id repeats
+    /// `position`, the position of the stream it is written to, because its own sequence counts the
+    /// offsets of the other topic and would be a wrong cursor.
+    #[must_use]
+    pub fn beside(event: &StoredEvent, position: Cursor) -> Self {
+        let placed = StoredEvent {
+            sequence: Sequence::from(position),
+            ..event.clone()
+        };
+        Self {
+            beside: Some(event.sequence),
+            ..Self::encode(&placed)
+        }
+    }
+
+    /// The sequence in its own topic of a frame made by [`Frame::beside`]; `None` for every other
+    /// frame.
+    #[must_use]
+    pub const fn sequence_beside(&self) -> Option<Sequence> {
+        self.beside
     }
 
     /// The frame of a stored notification that a replay returned, written for the stream of
@@ -99,6 +123,7 @@ impl Frame {
     pub fn signal(signal: &Signal) -> Self {
         Self {
             sequence: Sequence::SIGNAL,
+            beside: None,
             event_type: EventType::signal(),
             user: None,
             sse: Bytes::from(signal.sse_block()),
@@ -137,6 +162,7 @@ impl Frame {
             .unwrap_or_else(|| self.json.as_str().to_owned());
         Self {
             sequence: self.sequence,
+            beside: self.beside,
             event_type: self.event_type.clone(),
             user: self.user.clone(),
             sse: Bytes::from(sse),
@@ -164,6 +190,7 @@ impl Frame {
             );
         Self {
             sequence: self.sequence,
+            beside: self.beside,
             event_type: self.event_type.clone(),
             user: self.user.clone(),
             sse,

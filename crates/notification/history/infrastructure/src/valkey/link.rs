@@ -12,12 +12,13 @@
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use redis::cluster::{ClusterClient, ClusterClientBuilder};
 use redis::cluster_async::ClusterConnection;
-use redis::{Cmd, RedisError, Value};
+use redis::{Cmd, RedisError, TlsCertificates, Value};
 
 use super::script::Eval;
 
@@ -257,6 +258,8 @@ fn settled<T: Clone, V>(
 /// The client and its cached connection.
 pub struct ValkeyLink {
     client: ClusterClient,
+    urls: Vec<String>,
+    ca_file: Option<PathBuf>,
     connection: Cache<ClusterConnection>,
     gate: tokio::sync::Mutex<()>,
     connect_timeout: Duration,
@@ -268,7 +271,10 @@ pub struct ValkeyLink {
 
 impl fmt::Debug for ValkeyLink {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("ValkeyLink").finish_non_exhaustive()
+        formatter
+            .debug_struct("ValkeyLink")
+            .field("ca_file", &self.ca_file)
+            .finish_non_exhaustive()
     }
 }
 
@@ -299,6 +305,18 @@ fn node_connect_limit(connect_timeout: Duration, command_timeout: Duration) -> D
     connect_timeout.min(command_timeout.div_f64(2.0))
 }
 
+/// The client of the seeds `urls` with the limits of the link.
+fn builder(
+    urls: &[String],
+    connect_timeout: Duration,
+    command_timeout: Duration,
+) -> ClusterClientBuilder {
+    ClusterClientBuilder::new(urls.iter().map(String::as_str))
+        .connection_timeout(node_connect_limit(connect_timeout, command_timeout))
+        .response_timeout(command_timeout)
+        .overall_response_timeout(Some(command_timeout))
+}
+
 impl ValkeyLink {
     /// The link over the seeds `urls`. It performs no I/O.
     ///
@@ -311,14 +329,13 @@ impl ValkeyLink {
         command_timeout: Duration,
     ) -> Result<Self, LinkError> {
         check_schemes(urls)?;
-        let client = ClusterClientBuilder::new(urls.iter().map(String::as_str))
-            .connection_timeout(node_connect_limit(connect_timeout, command_timeout))
-            .response_timeout(command_timeout)
-            .overall_response_timeout(Some(command_timeout))
+        let client = builder(urls, connect_timeout, command_timeout)
             .build()
             .map_err(|_invalid| LinkError::Url)?;
         Ok(Self {
             client,
+            urls: urls.to_vec(),
+            ca_file: None,
             connection: Cache::new(),
             gate: tokio::sync::Mutex::new(()),
             connect_timeout,
@@ -349,8 +366,33 @@ impl ValkeyLink {
             .pop_front()
     }
 
+    /// The link whose nodes must present a certificate that an authority of the PEM file `path`
+    /// signed, instead of a public one; only for `rediss://` seeds. The file is read at every
+    /// connect, so a renewed authority is trusted by the next one without a restart.
+    #[must_use]
+    pub fn with_ca_file(mut self, path: &Path) -> Self {
+        self.ca_file = Some(path.to_path_buf());
+        self
+    }
+
+    /// The client of the next connect: with a CA file, one that trusts the content of the file now.
+    /// An unusable file is a connection that cannot be made.
+    fn trusting_client(&self) -> Result<ClusterClient, Failure> {
+        let Some(path) = &self.ca_file else {
+            return Ok(self.client.clone());
+        };
+        let root_cert = std::fs::read(path).map_err(|_unreadable| Failure::Connection)?;
+        builder(&self.urls, self.connect_timeout, self.command_timeout)
+            .certs(TlsCertificates {
+                client_tls: None,
+                root_cert: Some(root_cert),
+            })
+            .build()
+            .map_err(|_unusable| Failure::Connection)
+    }
+
     async fn open(&self) -> Result<ClusterConnection, Failure> {
-        self.client
+        self.trusting_client()?
             .get_async_connection()
             .await
             .map_err(|error| Failure::of(&error))

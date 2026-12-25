@@ -43,6 +43,15 @@ pub struct ValkeyArgs {
     /// disables the notification history).
     #[arg(long = "valkey-urls", env = "VALKEY_URLS", hide_env_values = true)]
     pub urls: Option<String>,
+    /// PEM file of the certificate authorities the nodes' certificates must chain to, instead of
+    /// the public roots; only with `rediss://` URLs. Read again at every new connection.
+    #[arg(
+        id = "valkey_tls_ca_file",
+        long = "valkey-tls-ca-file",
+        env = "VALKEY_TLS_CA_FILE",
+        hide_env_values = true
+    )]
+    pub tls_ca_file: Option<String>,
     /// How long a connection to the cluster may take, 100ms to 30s (default 2s).
     #[arg(
         id = "valkey_connect_timeout",
@@ -68,6 +77,7 @@ impl fmt::Debug for ValkeyArgs {
         formatter
             .debug_struct("ValkeyArgs")
             .field("urls", &Redacted(self.urls.as_deref()))
+            .field("tls_ca_file", &self.tls_ca_file)
             .field("connect_timeout", &self.connect_timeout)
             .field("command_timeout", &self.command_timeout)
             .finish()
@@ -175,6 +185,14 @@ pub struct KafkaArgs {
     /// Topic of the events (default `notifications`).
     #[arg(long = "kafka-topic", env = "KAFKA_TOPIC", hide_env_values = true)]
     pub topic: Option<String>,
+    /// Topic that the unread counts are written to and read from: a Kafka topic name other than
+    /// `KAFKA_TOPIC` and `IAM_EVENTS_TOPIC` (default: unset, they go to `KAFKA_TOPIC`).
+    #[arg(
+        long = "unread-count-topic",
+        env = "UNREAD_COUNT_TOPIC",
+        hide_env_values = true
+    )]
+    pub unread_count_topic: Option<String>,
     /// `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` (default `plaintext`).
     #[arg(
         long = "kafka-security-protocol",
@@ -260,6 +278,7 @@ impl fmt::Debug for KafkaArgs {
             .debug_struct("KafkaArgs")
             .field("bootstrap_servers", &self.bootstrap_servers)
             .field("topic", &self.topic)
+            .field("unread_count_topic", &self.unread_count_topic)
             .field("security_protocol", &self.security_protocol)
             .field("sasl_mechanism", &self.sasl_mechanism)
             .field("sasl_username", &self.sasl_username)

@@ -473,6 +473,7 @@ fn no_problem_line_prints_a_value() {
         kafka: KafkaArgs {
             bootstrap_servers: some("host-value"),
             topic: some("topic/value"),
+            unread_count_topic: some("unread/value"),
             security_protocol: some("protocol-value"),
             sasl_mechanism: some("mechanism-value"),
             sasl_username: some("username-value"),
@@ -489,7 +490,7 @@ fn no_problem_line_prints_a_value() {
 
     let reported = problems(args);
 
-    assert_eq!(reported.len(), 9, "{reported:?}");
+    assert_eq!(reported.len(), 10, "{reported:?}");
     for (variable, reason) in reported {
         assert!(!reason.contains("value"), "{variable}: {reason}");
     }
@@ -594,4 +595,41 @@ fn an_invalid_protocol_hides_the_ca_file_problems() {
     };
 
     assert_eq!(variables(args), ["KAFKA_SECURITY_PROTOCOL"]);
+}
+
+#[test]
+fn the_topic_of_the_unread_counts_is_unset_by_default_and_taken_as_given() {
+    assert_eq!(Config::from_args(valid()).unwrap().unread_count_topic, None);
+
+    let args = with_kafka(|a| a.unread_count_topic = some("notification.unread-counts.v1"));
+
+    assert_eq!(
+        Config::from_args(args)
+            .unwrap()
+            .unread_count_topic
+            .as_deref(),
+        Some("notification.unread-counts.v1")
+    );
+}
+
+#[rstest]
+#[case::the_event_topic("notifications")]
+#[case::the_iam_topic("iam.events.v1")]
+fn the_topic_of_the_unread_counts_differs_from_the_other_two(#[case] raw: &str) {
+    let args = with_kafka(|a| a.unread_count_topic = some(raw));
+
+    assert_eq!(
+        problems(args),
+        [(
+            "UNREAD_COUNT_TOPIC",
+            "must differ from KAFKA_TOPIC and IAM_EVENTS_TOPIC".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn an_unset_topic_of_the_unread_counts_is_not_compared_with_an_invalid_one() {
+    let args = with_kafka(|a| a.topic = some(".."));
+
+    assert_eq!(variables(args), ["KAFKA_TOPIC"]);
 }

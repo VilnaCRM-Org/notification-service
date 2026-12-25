@@ -1711,3 +1711,32 @@ async fn a_subscriber_races_an_await_against_its_revocation() {
     assert_eq!(doomed.race(async { 7 }).await, Err(Revoked));
     assert_eq!(live.race(async { 8 }).await, Ok(8));
 }
+
+// ----- deliver_beside --------------------------------------------------------------------------
+
+#[test]
+fn an_event_beside_the_topic_reaches_its_scope_and_leaves_the_position() {
+    let hub = started(SETTINGS, 41);
+    let mut subscriber = register(&hub, &["a"]);
+
+    let delivery = hub.deliver_beside(&event(900, "a"));
+
+    assert_eq!(
+        delivery,
+        Some(Delivery {
+            delivered: 1,
+            behind: 0
+        })
+    );
+    assert_eq!(subscriber.try_recv().unwrap().id(), "41");
+    assert_eq!(position_of(&hub), Ok(Cursor::new(41)));
+    assert_eq!(hub.deliver_beside(&event(901, "b")), None);
+}
+
+#[test]
+fn an_event_beside_the_topic_before_the_start_is_delivered_to_nobody() {
+    let hub = Hub::new(SETTINGS, Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)));
+
+    assert_eq!(hub.deliver_beside(&event(1, "a")), None);
+    assert_eq!(position_of(&hub), Err(HubError::NotReady));
+}

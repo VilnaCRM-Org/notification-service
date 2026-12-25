@@ -630,3 +630,20 @@ fn a_node_connect_never_takes_longer_than_the_connect_limit() {
     let short = Duration::from_millis(100);
     assert_eq!(node_connect_limit(short, Duration::from_secs(1)), short);
 }
+
+#[tokio::test]
+async fn a_ca_file_that_cannot_be_used_is_a_failed_connection() {
+    let urls = seeds(&["rediss://127.0.0.1:1"]);
+    let ping = Request::Command(redis::cmd("PING"));
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let missing = ValkeyLink::new(&urls, LIMIT, LIMIT)
+        .unwrap()
+        .with_ca_file(std::path::Path::new("/nonexistent/valkey-ca.pem"));
+
+    assert_eq!(missing.trusting_client().err(), Some(Failure::Connection));
+    assert_eq!(missing.call(&ping).await, Err(Failure::Connection));
+    let without_a_certificate = ValkeyLink::new(&urls, LIMIT, LIMIT)
+        .unwrap()
+        .with_ca_file(std::path::Path::new(manifest));
+    assert!(without_a_certificate.call(&ping).await.is_err());
+}
