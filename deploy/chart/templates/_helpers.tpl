@@ -19,9 +19,22 @@ file; nothing here may loosen what the library sets.
 {{- $docs = append $docs $doc -}}
 {{- end -}}
 {{- end -}}
-{{- if ne (int $rollouts) 1 -}}
-{{- fail (printf "notification-service: vilna-service rendered %d Rollouts, one was expected" (int $rollouts)) -}}
+{{- /* The platform installs the chart a second time in the namespace of Kafka, where the library renders the
+declaration of the topics and users only and this chart adds nothing. */ -}}
+{{- $inKafka := has .Release.Namespace (list "kafka" "kafka-test") -}}
+{{- $expected := ternary 0 1 $inKafka -}}
+{{- if ne (int $rollouts) $expected -}}
+{{- fail (printf "notification-service: vilna-service rendered %d Rollouts in %s, %d expected" (int $rollouts) .Release.Namespace $expected) -}}
 {{- end -}}
+{{- if not $inKafka -}}
+{{- $docs = concat $docs (include "notification.own" . | fromJsonArray) -}}
+{{- end -}}
+{{- printf "---\n%s\n" (join "\n---\n" $docs) -}}
+{{- end -}}
+
+{{/* The own objects as a JSON list of documents, after the rules that the schema cannot express. */}}
+{{- define "notification.own" -}}
+{{- $docs := list -}}
 {{- if and .Values.canaryAnalysis.enabled (not .Values.monitoring.serviceMonitor) -}}
 {{- fail "notification-service: canaryAnalysis.enabled needs monitoring.serviceMonitor; nothing scrapes the pods without it" -}}
 {{- end -}}
@@ -41,10 +54,13 @@ file; nothing here may loosen what the library sets.
 {{- if .Values.canaryAnalysis.enabled -}}
 {{- $docs = append $docs (include "notification.canaryhealth" .) -}}
 {{- end -}}
-{{- if .Values.smoke.enabled -}}
-{{- $docs = concat $docs (list (include "notification.smokescript" .) (include "notification.smoketemplate" .)) -}}
+{{- if .Values.sealedValkeyUrls -}}
+{{- $docs = append $docs (include "notification.sealedvalkey" .) -}}
 {{- end -}}
-{{- printf "---\n%s\n" (join "\n---\n" $docs) -}}
+{{- if .Values.smoke.enabled -}}
+{{- $docs = concat $docs (list (include "notification.smokescript" .) (include "notification.smokejob" .)) -}}
+{{- end -}}
+{{- toJson $docs -}}
 {{- end -}}
 
 {{/* The labels of the library. */}}
@@ -53,8 +69,8 @@ file; nothing here may loosen what the library sets.
 {{- end -}}
 
 {{/*
-The Rollout with the environment from Secrets, the CA of Kafka and the own steps. Receives a dict with "root" and
-"rollout". The CA is mounted as a directory: a file mounted by subPath would not follow a renewal (ADR 0026).
+The Rollout with the environment from Secrets, the CAs of Kafka and Valkey and the own steps. Receives a dict with
+"root" and "rollout". A CA is mounted as a directory: a file mounted by subPath would not follow a renewal (ADR 0026).
 */}}
 {{- define "notification.rollout" -}}
 {{- $values := .root.Values -}}
@@ -65,10 +81,12 @@ The Rollout with the environment from Secrets, the CA of Kafka and the own steps
 {{- $env = append $env (dict "name" .name "valueFrom" (dict "secretKeyRef" (dict "name" .secret "key" .key))) -}}
 {{- end -}}
 {{- $_ := set $container "env" $env -}}
-{{- $_ := set $container "volumeMounts" (append $container.volumeMounts (dict "name" "kafka-ca" "mountPath" "/etc/kafka-ca" "readOnly" true)) -}}
+{{- range $name, $ca := dict "kafka-ca" $values.kafkaCa "valkey-ca" $values.valkeyCa -}}
+{{- $_ := set $container "volumeMounts" (append $container.volumeMounts (dict "name" $name "mountPath" (printf "/etc/%s" $name) "readOnly" true)) -}}
+{{- $source := dict "name" $ca.configMap "defaultMode" 292 "items" (list (dict "key" $ca.key "path" "ca.crt")) -}}
+{{- $_ := set $pod "volumes" (append $pod.volumes (dict "name" $name "configMap" $source)) -}}
+{{- end -}}
 {{- $_ := set $pod "containers" (concat (list $container) (rest $pod.containers)) -}}
-{{- $ca := dict "name" $values.kafkaCa.configMap "defaultMode" 292 "items" (list (dict "key" $values.kafkaCa.key "path" "ca.crt")) -}}
-{{- $_ := set $pod "volumes" (append $pod.volumes (dict "name" "kafka-ca" "configMap" $ca)) -}}
 {{- $_ := set .rollout.spec "minReadySeconds" (int $values.minReadySeconds) -}}
 {{- $canary := .rollout.spec.strategy.canary -}}
 {{- $steps := list -}}
@@ -78,9 +96,6 @@ The Rollout with the environment from Secrets, the CA of Kafka and the own steps
 {{- $hash := dict "name" "canary-hash" "valueFrom" (dict "podTemplateHashValue" "Latest") -}}
 {{- $steps = append $steps (dict "analysis" (dict "templates" (list (dict "templateName" "canary-health")) "args" (list $hash))) -}}
 {{- end -}}
-{{- end -}}
-{{- if $values.smoke.enabled -}}
-{{- $steps = append $steps (dict "analysis" (dict "templates" (list (dict "templateName" "smoke")))) -}}
 {{- end -}}
 {{- $_ := set $canary "steps" $steps -}}
 {{- toYaml .rollout -}}
@@ -127,9 +142,9 @@ spec:
 {{- end -}}
 
 {{/*
-Whether the pods of the new revision read both topics, keep up and reach the history store. Readiness does not cover the
-IAM tail, and a node without it keeps the streams of a revoked session open; nor does it cover the store, which every
-node pings itself. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted.
+Whether the pods of the new revision read their topics, keep up and reach the history store. Readiness does not cover the
+IAM tail, and a node without it keeps the streams of a revoked session open; nor does it cover the unread counts and the
+store, which every node pings itself. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted.
 */}}
 {{- define "notification.canaryhealth" -}}
 {{- $pods := printf "{namespace=%q,job=%q,rollouts_pod_template_hash=%q}" .Release.Namespace (index .Values "vilna-service").name "{{args.canary-hash}}" -}}
@@ -147,8 +162,28 @@ spec:
     {{- include "notification.canarymetric" (dict "root" . "name" "stream-ready" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_event_stream_ready%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "broker-reachable" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_broker_reachable%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "iam-tail-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_iam_events_tail_up%s)" $pods)) | nindent 4 }}
+    {{- include "notification.canarymetric" (dict "root" . "name" "unread-counts-ready" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_unread_counts_ready%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "tail-lag-seconds" "ok" "result[0] <= 30" "bad" "result[0] > 30" "query" (printf "max(notification_tail_lag_seconds%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "history-store-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_history_database_up%s)" $pods)) | nindent 4 }}
+{{- end -}}
+
+{{/* The credentials of the history store. Sealing is strict: the name and the namespace are part of it. */}}
+{{- define "notification.sealedvalkey" -}}
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: valkey-notification-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification.labels" . | nindent 4 }}
+spec:
+  encryptedData:
+    urls: {{ .Values.sealedValkeyUrls | quote }}
+  template:
+    metadata:
+      name: valkey-notification-service
+      namespace: {{ .Release.Namespace }}
+    type: Opaque
 {{- end -}}
 
 {{- define "notification.smokescript" -}}
@@ -165,92 +200,86 @@ data:
 {{- end -}}
 
 {{/*
-The verification Job (S17.10), the last step of a canary. The name label differs from that of the service, so its
-Service never selects the pod. It runs after the last weight because the one Service also selects the old pods before.
+The verification Job (S17.10). Argo CD runs it after a sync, when the Rollout is healthy: the platform lets Argo
+Rollouts create the Job of the synthetic load only. A failure marks the sync as failed and rolls nothing back. The name
+label differs from that of the service, so its Service never selects the pod.
 */}}
-{{- define "notification.smoketemplate" -}}
+{{- define "notification.smokejob" -}}
 {{- $v := index .Values "vilna-service" -}}
-apiVersion: argoproj.io/v1alpha1
-kind: AnalysisTemplate
+apiVersion: batch/v1
+kind: Job
 metadata:
-  name: smoke
+  name: notification-service-smoke
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "notification.labels" . | nindent 4 }}
+    app.kubernetes.io/name: notification-service-smoke
+    app.kubernetes.io/part-of: vilnacrm
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
-  metrics:
-    - name: smoke
-      count: 1
-      failureLimit: 0
-      provider:
-        job:
-          metadata:
-            labels:
-              app.kubernetes.io/name: notification-service-smoke
-              app.kubernetes.io/part-of: vilnacrm
-          spec:
-            backoffLimit: 0
-            activeDeadlineSeconds: 120
-            template:
-              metadata:
-                labels:
-                  app.kubernetes.io/name: notification-service-smoke
-                  app.kubernetes.io/part-of: vilnacrm
-              spec:
-                automountServiceAccountToken: false
-                enableServiceLinks: false
-                restartPolicy: Never
-                {{- with $v.priorityClassName }}
-                priorityClassName: {{ . }}
-                {{- end }}
-                securityContext:
-                  runAsNonRoot: true
-                  runAsUser: 65532
-                  seccompProfile:
-                    type: RuntimeDefault
-                containers:
-                  - name: k6
-                    image: {{ .Values.smoke.image }}
-                    args:
-                      - run
-                      - --quiet
-                      - --no-usage-report
-                      - /smoke/smoke.js
-                    env:
-                      - name: TARGET
-                        value: {{ printf "http://%s.%s.svc.cluster.local:8080" $v.name .Release.Namespace }}
-                      - name: ORIGIN
-                        value: {{ first (splitList "," $v.config.CORS_ALLOWED_ORIGINS) }}
-                      - name: KEEP_ALIVE_SECONDS
-                        value: {{ trimSuffix "s" $v.config.STREAM_KEEP_ALIVE | quote }}
-                      - name: K6_AUTO_EXTENSION_RESOLUTION
-                        value: "false"
-                      - name: HOME
-                        value: /tmp
-                    resources:
-                      requests:
-                        cpu: 50m
-                        memory: 64Mi
-                      limits:
-                        memory: 128Mi
-                    securityContext:
-                      allowPrivilegeEscalation: false
-                      readOnlyRootFilesystem: true
-                      runAsNonRoot: true
-                      capabilities:
-                        drop:
-                          - ALL
-                    volumeMounts:
-                      - name: smoke
-                        mountPath: /smoke
-                        readOnly: true
-                      - name: tmp
-                        mountPath: /tmp
-                volumes:
-                  - name: smoke
-                    configMap:
-                      name: notification-service-smoke
-                  - name: tmp
-                    emptyDir:
-                      sizeLimit: 16Mi
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: notification-service-smoke
+        app.kubernetes.io/part-of: vilnacrm
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      {{- with $v.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: k6
+          image: {{ .Values.smoke.image }}
+          args:
+            - run
+            - --quiet
+            - --no-usage-report
+            - /smoke/smoke.js
+          env:
+            - name: TARGET
+              value: {{ printf "http://%s.%s.svc.cluster.local:8080" $v.name .Release.Namespace }}
+            - name: ORIGIN
+              value: {{ first (splitList "," $v.config.CORS_ALLOWED_ORIGINS) }}
+            - name: KEEP_ALIVE_SECONDS
+              value: {{ trimSuffix "s" $v.config.STREAM_KEEP_ALIVE | quote }}
+            - name: K6_AUTO_EXTENSION_RESOLUTION
+              value: "false"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: smoke
+              mountPath: /smoke
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: smoke
+          configMap:
+            name: notification-service-smoke
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
 {{- end -}}

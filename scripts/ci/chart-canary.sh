@@ -5,16 +5,17 @@
 # Usage: scripts/ci/chart-canary.sh
 #
 # Installs the Rollouts controller and scripts/ci/chart-canary/stack.yaml (Kafka with TLS, SCRAM and an authorizer, a
-# one-shard Valkey, a metrics store, a proxy that cuts idle streams), then the chart with values-local.yaml and every
+# one-shard Valkey with TLS and ACLs, a metrics store, a proxy that cuts idle streams), then the chart with values-local.yaml and every
 # optional object on, and checks that
 #   1. the topic, the user and the ACLs of deploy/platform/kafka.yaml are made, a second run changes nothing, and the
-#      user is refused on a foreign topic, as a writer and as a reader, and as a writer of the IAM topic;
+#      user is refused on a foreign topic, as a writer and as a reader, and as a writer of the event and the IAM topic;
 #   2. a stream with no event outlives two keep-alives behind a proxy with an idle timeout of 20 s, and the control
 #      behind one of 10 s is cut;
-#   3. a good revision passes every step: both analyses and the smoke Job succeed;
+#   3. a good revision passes both analyses and then the smoke Job, and a notification of a user makes the service store
+#      it in Valkey and send the unread count to the stream of that user through its own topic;
 #   4. a rolling restart replaces every pod;
 #   5. a revision that is ready but cannot read the IAM topic is aborted by its analysis, and the stable pods stay;
-#   6. a revision whose pods accept one stream only is aborted by the smoke Job, so that Job can fail;
+#   6. the smoke Job rejects a revision whose pods accept one stream only, so that Job can fail;
 #   7. through 3 to 6, with the K6 load `subscriptions` on at the start of 3, 4 and 5, a client that reconnects with Last-Event-ID misses no event,
 #      and every pod that stopped exited with status 0.
 # Needs kubectl, helm, jq, curl, openssl, docker and python3 with PyYAML on PATH, and a kind cluster as the current
@@ -130,7 +131,7 @@ retry() {
 # The cluster and its stand-ins
 # ----------------------------------------------------------------------------------------------------------------------
 step "installing Argo Rollouts ${rollouts_version} and the stand-ins of the platform"
-for wanted in argo-rollouts "${namespace}" kafka-test valkey observability api-gateway; do
+for wanted in argo-rollouts "${namespace}" kafka-test valkey-test observability api-gateway; do
   kubectl create namespace "${wanted}" --dry-run=client --output yaml | kubectl apply --filename - > /dev/null
 done
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --output "${work}/rollouts.yaml" \
@@ -159,16 +160,26 @@ CRD
 # An authority for this run. Its key never leaves the temporary directory.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=chart-canary CA' -keyout "${work}/ca.key" -out "${work}/ca.crt" \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' 2> /dev/null
-openssl req -new -newkey rsa:2048 -nodes -subj '/CN=kafka' -keyout "${work}/server.key" -out "${work}/server.csr" 2> /dev/null
-printf 'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:kafka.kafka-test.svc.cluster.local\n' > "${work}/server.ext"
-openssl x509 -req -days 2 -in "${work}/server.csr" -CA "${work}/ca.crt" -CAkey "${work}/ca.key" -CAcreateserial \
-  -extfile "${work}/server.ext" -out "${work}/server.crt" 2> /dev/null
+certificate() { # <name of the files> <names of the server, as openssl writes them>
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$1" -keyout "${work}/$1.key" -out "${work}/$1.csr" 2> /dev/null
+  printf 'extendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$2" > "${work}/$1.ext"
+  openssl x509 -req -days 2 -in "${work}/$1.csr" -CA "${work}/ca.crt" -CAkey "${work}/ca.key" -CAcreateserial \
+    -extfile "${work}/$1.ext" -out "${work}/$1.crt" 2> /dev/null
+}
+certificate server DNS:kafka.kafka-test.svc.cluster.local
+certificate valkey DNS:valkey-history.valkey-test.svc.cluster.local,DNS:localhost,IP:127.0.0.1
 openssl pkcs12 -export -name kafka -in "${work}/server.crt" -inkey "${work}/server.key" -certfile "${work}/ca.crt" \
   -passout pass:changeit -out "${work}/server.p12"
 
 # The Secrets hold passwords that this run made up.
 service_password="$(openssl rand -hex 24)"
 publisher_password="$(openssl rand -hex 24)"
+valkey_password="$(openssl rand -hex 24)"
+# The rights of platform/addons/valkey in bootstrap-infrastructure. The user `default` serves this script only.
+cat > "${work}/users.acl" << ACL
+user default on nopass ~* &* +@all
+user notification-service on >${valkey_password} resetchannels ~nh:* -@all +@read +@write +hello +auth +ping +echo +quit +reset +select +command +client|id +client|getname +client|setname +client|setinfo +client|reply +client|no-touch +@transaction +@scripting -@admin -@dangerous -scan -randomkey -dbsize -function -script|flush -script|kill +info +cluster|slots +cluster|shards +cluster|nodes +cluster|info +cluster|myid +cluster|keyslot +readonly +readwrite
+ACL
 client_properties() { # <user> <password> <file of the CA>
   printf '%s\n' security.protocol=SASL_SSL sasl.mechanism=SCRAM-SHA-512 ssl.truststore.type=PEM "ssl.truststore.location=$3" \
     "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$1\" password=\"$2\";"
@@ -181,37 +192,41 @@ apply_object kafka-test secret generic kafka-tls --from-file=server.p12="${work}
 apply_object kafka-test secret generic canary-publisher --from-file=client.properties="${work}/publisher.properties"
 apply_object kafka-test configmap kafka-ca --from-file=ca.crt="${work}/ca.crt"
 apply_object "${namespace}" configmap kafka-ca --from-file=ca.crt="${work}/ca.crt"
-apply_object "${namespace}" secret generic kafka-user-notification-service --from-literal=password="${service_password}"
+apply_object "${namespace}" configmap valkey-ca --from-file=ca.crt="${work}/ca.crt"
+apply_object valkey-test secret generic valkey-tls --from-file=tls.crt="${work}/valkey.crt" \
+  --from-file=tls.key="${work}/valkey.key" --from-file=ca.crt="${work}/ca.crt" --from-file=users.acl="${work}/users.acl"
+apply_object "${namespace}" secret generic kafka-user-notification-service \
+  --from-literal=notification-service="${service_password}"
 apply_object "${namespace}" secret generic valkey-notification-service \
-  --from-literal=urls=redis://valkey-history.valkey.svc.cluster.local:6379
+  --from-literal=urls="rediss://notification-service:${valkey_password}@valkey-history.valkey-test.svc.cluster.local:6379"
 kubectl apply --filename scripts/ci/chart-canary/stack.yaml > /dev/null
-kubectl --namespace valkey rollout status statefulset/valkey-history --timeout=180s > /dev/null
-kubectl --namespace valkey exec valkey-history-0 -- valkey-cli cluster addslotsrange 0 16383 > /dev/null
+kubectl --namespace valkey-test rollout status statefulset/valkey-history --timeout=180s > /dev/null
+kubectl --namespace valkey-test exec valkey-history-0 -- valkey-cli --tls --cacert /tls/ca.crt cluster addslotsrange 0 16383 > /dev/null
 kubectl --namespace kafka-test rollout status statefulset/kafka --timeout=240s > /dev/null
 
 # ----------------------------------------------------------------------------------------------------------------------
 # 1. The topic, the user and the ACLs
 # ----------------------------------------------------------------------------------------------------------------------
-# Stands in for the kafka-provision Job of the platform: the commands that the declaration asks for. The IAM topic belongs
-# to the gateway; the publisher and the foreign topic belong to this test.
+# Stands in for the provision Job of the platform: the commands that the declaration asks for. The topics `notifications`
+# and `iam.events.v1` belong to other services; the publisher and the topic foreign.events belong to this test.
 provision() {
   python3 - << 'PY'
 import shlex
 import yaml
 
 declared = yaml.safe_load(open("deploy/platform/kafka.yaml", encoding="utf-8"))
-kafka, size = declared["kafka"], declared["environments"]["test"]
+kafka = declared["vilna-service"]["kafka"]
 run = lambda *words: print(shlex.join(str(word) for word in words))
 for topic in kafka["topics"]:
-    config = {**topic["config"], "min.insync.replicas": size["minInsyncReplicas"]}
-    options = [part for key, value in config.items() for part in ("--config", f"{key}={str(value).lower()}")]
+    options = [part for key, value in topic["config"].items() for part in ("--config", f"{key}={value}")]
     run("kafka-topics.sh", "--create", "--if-not-exists", "--topic", topic["name"], "--partitions", topic["partitions"],
-        "--replication-factor", size["replicationFactor"], *options)
-for foreign in ("iam.events.v1", "foreign.events"):
+        "--replication-factor", 1, *options)
+for foreign in ("notifications", "iam.events.v1", "foreign.events"):
     run("kafka-topics.sh", "--create", "--if-not-exists", "--topic", foreign, "--partitions", 1, "--replication-factor", 1)
 for acl in kafka["acls"]:
     operations = [part for operation in acl["operations"] for part in ("--operation", operation)]
-    run("kafka-acls.sh", "--add", "--allow-principal", f"User:{acl['user']}", *operations, f"--{acl['resource']}", acl["name"])
+    run("kafka-acls.sh", "--add", "--allow-principal", f"User:{acl['user']}", *operations, f"--{acl['type']}", acl["name"],
+        "--resource-pattern-type", acl["pattern"])
 run("kafka-acls.sh", "--add", "--allow-principal", "User:canary-publisher", "--operation", "Write", "--operation", "Describe",
     "--topic", "notifications")
 PY
@@ -234,7 +249,8 @@ add_user canary-publisher "${publisher_password}"
 first="$(kafka_state)"
 run_provision
 [[ -n "${first}" && "$(kafka_state)" == "${first}" ]] || fail "the second run changed the topics or the ACLs"
-grep -q 'Topic: notifications.*PartitionCount: 1' <<< "${first}" || fail "the topic notifications does not have one partition"
+grep -q 'Topic: notification.unread-counts.v1.*PartitionCount: 1' <<< "${first}" \
+  || fail "the topic of the unread counts does not have one partition"
 
 kubectl --namespace kafka-test scale deployment/publisher --replicas=1 > /dev/null
 
@@ -247,10 +263,11 @@ write_as_service() {
   echo '{}' | as_service kafka-console-producer.sh --topic "$1" --producer.config /tmp/service.properties
 }
 grep -q 'AuthorizationException' <<< "$(write_as_service foreign.events || true)" || fail "the user may write to a foreign topic"
+grep -q 'AuthorizationException' <<< "$(write_as_service notifications || true)" || fail "the user may write to the event topic"
 grep -q 'AuthorizationException' <<< "$(write_as_service iam.events.v1 || true)" || fail "the user may write to the IAM topic"
 grep -q 'AuthorizationException' <<< "$(as_service kafka-console-consumer.sh --topic foreign.events --group notification-history \
   --timeout-ms 8000 --consumer.config /tmp/service.properties || true)" || fail "the user may read a foreign topic"
-step "1. passed: the second run changed nothing; a foreign topic is refused, and so is a write to the IAM topic"
+step "1. passed: the second run changed nothing; a foreign topic is refused, and so is a write to the event and the IAM topic"
 
 # ----------------------------------------------------------------------------------------------------------------------
 # The chart
@@ -270,13 +287,28 @@ digest="$(docker exec "${node}" ctr --namespace k8s.io images list 'name==docker
 docker exec "${node}" ctr --namespace k8s.io images tag --force docker.io/library/notification-service:smoke \
   "localhost/notification-service@${digest}" > /dev/null
 
-deploy() { # <values of --set>
+chart_objects() { # <values of --set>
   helm template "${name}" "${chart}" --namespace "${namespace}" --values "${chart}/values-local.yaml" \
     --set "vilna-service.image.digest=${digest}" \
-    --set monitoring.serviceMonitor=true,canaryAnalysis.enabled=true,smoke.enabled=true \
+    --set monitoring.serviceMonitor=true,canaryAnalysis.enabled=true \
     --set canaryAnalysis.prometheusAddress=http://metrics.observability.svc.cluster.local:9090 \
-    --set canaryAnalysis.interval=5s,canaryAnalysis.count=3 "$@" \
-    | "${kube[@]}" apply --filename - > /dev/null
+    --set canaryAnalysis.interval=5s,canaryAnalysis.count=3 "$@"
+}
+deploy() { # <values of --set>
+  chart_objects --set smoke.enabled=false "$@" | "${kube[@]}" apply --filename - > /dev/null
+}
+# Stands in for Argo CD, which runs the hook of the chart when the Rollout is healthy.
+smoke() {
+  "${kube[@]}" delete job "${name}-smoke" --ignore-not-found > /dev/null
+  chart_objects | python3 -c '
+import sys, yaml
+objects = [item for item in yaml.safe_load_all(sys.stdin) if item and item["metadata"]["name"].endswith("-smoke")]
+hooks = [item["metadata"]["annotations"]["argocd.argoproj.io/hook"] for item in objects if item["kind"] == "Job"]
+assert hooks == ["PostSync"], hooks
+print(yaml.safe_dump_all(objects))' | "${kube[@]}" apply --filename - > /dev/null
+}
+smoke_is() { # <type of the condition of the Job>
+  [[ "$("${kube[@]}" get job "${name}-smoke" --output json | jq --arg type "$1" '[.status.conditions[]? | select(.type == $type and .status == "True")] | length')" == 1 ]]
 }
 rollout() { # <jq filter>
   "${kube[@]}" get rollout "${name}" --output json | jq --raw-output "$1"
@@ -429,9 +461,27 @@ for _ in $(seq 1 420); do
 done
 in_phase Healthy || fail "the good revision did not pass: $(rollout '.status.message')"
 [[ "$(runs stream-ready Successful)" == 2 ]] || fail "$(runs stream-ready Successful) analyses of the good revision succeeded, two were expected"
-[[ "$(runs smoke Successful)" == 1 ]] || fail "the smoke Job of the good revision did not succeed"
 [[ -z "$(comm -12 <(echo "${before}") <(pod_names))" ]] || fail "a pod of the first revision still runs"
-step "3. passed: two analyses and the smoke Job succeeded"
+smoke
+retry 120 smoke_is Complete || fail "the smoke Job rejected the good revision: $("${kube[@]}" logs "job/${name}-smoke" --tail=40)"
+# The stream of one user, and a notification of a type that the history stores.
+count_stream() {
+  curl --silent --no-buffer --max-time 90 \
+    'http://127.0.0.1:18080/api/events/stream?types=notification.unread-count&userId=canary-user' > "${results}/unread-count.txt"
+}
+background count_stream
+count_stream_open() {
+  [[ -s "${results}/unread-count.txt" ]]
+}
+retry 30 count_stream_open || fail "the stream of the unread count does not open"
+printf '{"id":"%s","type":"user.account.password_changed","occurredAt":"%s","userId":"canary-user","data":{}}\n' \
+  "$(cat /proc/sys/kernel/random/uuid)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  | "${broker[@]}" "${bin}/kafka-console-producer.sh" "${bootstrap[@]}" --topic notifications > /dev/null 2>&1
+counted() {
+  grep -q '^data:.*"unread":1' "${results}/unread-count.txt"
+}
+retry 60 counted || fail "the unread count did not reach the stream of its user"
+step "3. passed: two analyses and the smoke Job succeeded, and an unread count went through its own topic"
 
 # ----------------------------------------------------------------------------------------------------------------------
 # 4. A rolling restart
@@ -461,29 +511,31 @@ retry 300 aborted || fail "the bad revision was not aborted: phase $(rollout .st
 only_stable() {
   [[ "$(pod_names)" == "${stable}" ]]
 }
-only_stable_revision() {
-  local hash
-  hash="$(rollout .status.stableRS)"
-  [[ "$("${kube[@]}" get pods --selector "app.kubernetes.io/name=${name}" --output json \
-    | jq --raw-output '[.items[] | select(.metadata.deletionTimestamp == null) | .metadata.labels["rollouts-pod-template-hash"]] | sort | join(" ")')" == "${hash} ${hash}" ]] \
-    && [[ "$(rollout '.status.readyReplicas // 0')" == 2 ]]
-}
 since=${SECONDS}
 retry 30 only_stable || fail "the pods after the abort are not the stable ones"
 step "5. passed: aborted by the analysis; $((SECONDS - since)) s later only the stable pods were left"
 
 # ----------------------------------------------------------------------------------------------------------------------
-# 6. A revision that only the smoke Job rejects
+# 6. A revision that only the smoke Job rejects, and the one that repairs it
 # ----------------------------------------------------------------------------------------------------------------------
 step "6. a revision whose pods accept one stream only"
-deploy --set vilna-service.config.LOG_LEVEL=warn --set-string vilna-service.config.MAX_SUBSCRIBERS=1 \
-  --set-json 'vilna-service.canary.steps=[{"setWeight":100}]'
-smoke_failed() {
-  [[ "$(runs smoke Failed)" == 1 ]] && aborted
+every_step=(--set-json 'vilna-service.canary.steps=[{"setWeight":100}]')
+new_revision() { # <values of --set>: replaces every pod, without the pauses
+  local old
+  old="$(rollout .status.stableRS)"
+  deploy --set vilna-service.config.LOG_LEVEL=warn "${every_step[@]}" "$@"
+  retry 240 replaced "${old}" || fail "the revision did not become the stable one: $(rollout '.status.message')"
 }
-retry 240 smoke_failed || fail "the smoke Job did not abort the revision: phase $(rollout .status.phase), step $(rollout .status.currentStepIndex)"
-retry 180 only_stable_revision || fail "the pods after the abort are not of the stable revision"
-step "6. passed: aborted by the smoke Job"
+replaced() { # <hash of the old revision>
+  in_phase Healthy && [[ "$(rollout .status.stableRS)" != "$1" ]]
+}
+new_revision --set-string vilna-service.config.MAX_SUBSCRIBERS=1
+smoke
+retry 150 smoke_is Failed || fail "the smoke Job did not reject the revision"
+new_revision --set vilna-service.config.SHUTDOWN_GRACE_PERIOD=29s
+smoke
+retry 150 smoke_is Complete || fail "the smoke Job rejected the revision after the bad one"
+step "6. passed: the smoke Job rejected it, and accepted the next revision"
 
 # ----------------------------------------------------------------------------------------------------------------------
 # 7. What the client and the pods saw

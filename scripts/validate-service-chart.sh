@@ -126,7 +126,7 @@ for environment in test prod local; do
     name="${environment}, optional objects ${optional}"
     render="${work}/${environment}-${optional}.yaml"
     values=(--namespace "${namespace}" --values "/work/notification-service/values-${environment}.yaml" --set "${image}"
-      --set "monitoring.serviceMonitor=${optional},canaryAnalysis.enabled=${optional},smoke.enabled=${optional}")
+      --set "monitoring.serviceMonitor=${optional},canaryAnalysis.enabled=${optional}")
     step "${name}: lint, render, schemas and admission rules"
     "${helm[@]}" lint --strict /work/notification-service "${values[@]}" > "${work}/lint.log" 2>&1 || { cat "${work}/lint.log" >&2; fail "${name}: helm lint failed"; }
     "${helm[@]}" template notification-service /work/notification-service "${values[@]}" > "${render}" || fail "${name}: helm template failed"

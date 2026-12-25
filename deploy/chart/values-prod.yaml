@@ -3,6 +3,6 @@ vilna-service:
   replicas: 2
   priorityClassName: vilna-prod
   config:
-    # The pages that may open a WebSocket; without this a browser gets 403. An assumption: the address of the old CRM.
+    # The pages that may open a WebSocket; without this a browser gets 403.
     CORS_ALLOWED_ORIGINS: https://app.vilnacrm.com
     KAFKA_BOOTSTRAP_SERVERS: kafka.kafka.svc.cluster.local:9093

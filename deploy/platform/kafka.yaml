@@ -1,41 +1,51 @@
-# What the service needs from the Kafka of the platform, for both environments. A request, not a manifest: the keys
-# below `kafka` are those of the kafka-provision Job (S7.6 of bootstrap-infrastructure), which does not exist yet.
-# Once the library chart has them, this file moves into the values of deploy/chart.
-kafka:
-  topics:
-    # One partition: the order of the events is the order of this partition (ADR 0015).
-    # The name lacks the prefix of the service, so the platform must list the pair (service, topic) as an exemption.
-    - name: notifications
-      exempt: true
-      partitions: 1
-      config:
-        cleanup.policy: delete
-        retention.ms: 604800000
-        max.message.bytes: 131072
-        unclean.leader.election.enable: false
-  users:
-    - name: notification-service
-      mechanism: SCRAM-SHA-512
-  # Every name is literal; a prefix or a wildcard would cover topics of other services.
-  acls:
-    - user: notification-service
-      resource: topic
-      name: notifications
-      # Write: the service publishes notification.unread-count.
-      operations: [Read, Write, Describe]
-    # A topic of the gateway: the grant is an entry of platform/kafka-grants.yaml.
-    - user: notification-service
-      resource: topic
-      name: iam.events.v1
-      operations: [Read, Describe]
-    - user: notification-service
-      resource: group
-      name: notification-history
-      operations: [Read]
-environments:
-  test:
-    replicationFactor: 1
-    minInsyncReplicas: 1
-  prod:
-    replicationFactor: 3
-    minInsyncReplicas: 2
+# The topic, the user and the ACLs of the service in the Kafka of the platform, as values of the library chart. The key
+# `kafka` exists from vilna-service 0.9.0 on; when deploy/chart takes that version, this block moves into its
+# values.yaml, and the Job that the platform installs from the chart in the namespaces kafka and kafka-test applies it.
+vilna-service:
+  kafka:
+    enabled: true
+    topics:
+      # The unread counts that the service sends to its own nodes. The prefix `notification.` makes the topic its own; the
+      # platform lets nobody write to the topic of another service (ADR 0035). One partition, because one tail reads it.
+      # A count is worth nothing once a newer one exists, so a day is enough.
+      - name: notification.unread-counts.v1
+        partitions: 1
+        config:
+          cleanup.policy: delete
+          retention.ms: '86400000'
+          # Without it a segment in use for seven days would keep its records that long.
+          segment.ms: '21600000'
+          max.message.bytes: '16384'
+    users:
+      # Bytes per second for each broker: 1 MiB to write, 10 MiB to read.
+      - name: notification-service
+        producerByteRate: 1048576
+        consumerByteRate: 10485760
+    # Every name is literal; a prefix would cover topics that do not exist yet.
+    acls:
+      - user: notification-service
+        type: topic
+        name: notification.unread-counts.v1
+        pattern: literal
+        operations: [Read, Write, Describe]
+      # Two topics of other services, granted in platform/addons/kafka/files/grants.yaml of the platform.
+      - user: notification-service
+        type: topic
+        name: notifications
+        pattern: literal
+        operations: [Read, Describe]
+      - user: notification-service
+        type: topic
+        name: iam.events.v1
+        pattern: literal
+        operations: [Read, Describe]
+      - user: notification-service
+        type: group
+        name: notification-history
+        pattern: literal
+        operations: [Read]
+    # The output of kubeseal, one key for each user, which only a maintainer can write: once for the namespace of Kafka,
+    # once for that of the service.
+    sealedUsers:
+      platform: {}
+      service: {}

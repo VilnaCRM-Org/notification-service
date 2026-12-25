@@ -12,7 +12,7 @@ tests:
   - it: renders exactly the objects that the platform admits today
     asserts:
       - hasDocuments:
-          count: 5
+          count: 7
       - equal: { path: kind, value: ServiceAccount }
         documentIndex: 0
       - equal: { path: kind, value: ConfigMap }
@@ -23,6 +23,19 @@ tests:
         documentIndex: 3
       - equal: { path: kind, value: PodDisruptionBudget }
         documentIndex: 4
+      - equal: { path: metadata.name, value: notification-service-smoke }
+        documentIndex: 5
+      - equal: { path: kind, value: Job }
+        documentIndex: 6
+
+  - it: carries the sealed URLs of Valkey once a maintainer has sealed them
+    set:
+      sealedValkeyUrls: &sealed AgABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB
+    documentSelector: { path: kind, value: SealedSecret }
+    asserts:
+      - equal: { path: metadata.name, value: valkey-notification-service }
+      - equal: { path: metadata.namespace, value: notification-service }
+      - equal: { path: spec.encryptedData, value: { urls: *sealed } }
 
   - it: takes the canary in thirds and halves of the pods, without a weighted route
     documentSelector: { path: kind, value: Rollout }
@@ -54,14 +67,14 @@ tests:
           }
       - equal: { path: 'spec.template.spec.containers[0].livenessProbe.httpGet.path', value: /ping }
 
-  - it: reads the credentials from Secrets and the CA from a directory that follows a renewal
+  - it: reads the credentials from Secrets and the CAs from directories that follow a renewal
     documentSelector: { path: kind, value: Rollout }
     asserts:
       - equal:
           path: spec.template.spec.containers[0].env
           value:
             - name: KAFKA_SASL_PASSWORD
-              valueFrom: { secretKeyRef: { name: kafka-user-notification-service, key: password } }
+              valueFrom: { secretKeyRef: { name: kafka-user-notification-service, key: notification-service } }
             - name: VALKEY_URLS
               valueFrom: { secretKeyRef: { name: valkey-notification-service, key: urls } }
       - contains:
@@ -72,6 +85,14 @@ tests:
           content:
             name: kafka-ca
             configMap: { name: kafka-ca, defaultMode: 292, items: [{ key: ca.crt, path: ca.crt }] }
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: valkey-ca, mountPath: /etc/valkey-ca, readOnly: true }
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: valkey-ca
+            configMap: { name: valkey-ca, defaultMode: 292, items: [{ key: ca.crt, path: ca.crt }] }
 
   - it: keeps the hardening of the library after the own additions
     documentSelector: { path: kind, value: Rollout }
@@ -97,10 +118,12 @@ tests:
           { path: 'spec.template.metadata.labels["vilna.io/egress-valkey-history"]', value: 'true' }
 
   - it: encrypts and authenticates the Kafka connection and holds no credential
-    documentSelector: { path: kind, value: ConfigMap }
+    documentSelector: { path: data.APP_PORT, value: '8080' }
     asserts:
       - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: sasl_ssl }
       - equal: { path: data.KAFKA_TLS_CA_FILE, value: /etc/kafka-ca/ca.crt }
+      - equal: { path: data.VALKEY_TLS_CA_FILE, value: /etc/valkey-ca/ca.crt }
+      - equal: { path: data.UNREAD_COUNT_TOPIC, value: notification.unread-counts.v1 }
       - equal: { path: data.APP_PORT, value: '8080' }
       - equal: { path: data.CORS_ALLOWED_ORIGINS, value: 'https://app.vilnacrm.com' }
       - notExists: { path: data.KAFKA_SASL_PASSWORD }
@@ -128,7 +151,7 @@ tests:
       - equal: { path: spec.template.spec.priorityClassName, value: vilna-test }
 
   - it: reads the Kafka of the test namespace
-    documentSelector: { path: kind, value: ConfigMap }
+    documentSelector: { path: data.APP_PORT, value: '8080' }
     asserts:
       - equal:
           { path: data.KAFKA_BOOTSTRAP_SERVERS, value: 'kafka.kafka-test.svc.cluster.local:9093' }
@@ -145,9 +168,8 @@ set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
   monitoring.serviceMonitor: true
   canaryAnalysis.enabled: true
-  smoke.enabled: true
 tests:
-  - it: measures the new revision after each pause and runs the smoke Job last
+  - it: measures the new revision after each pause
     documentSelector: { path: kind, value: Rollout }
     asserts:
       - equal:
@@ -163,8 +185,6 @@ tests:
             - pause: { duration: 90s }
             - *measured
             - setWeight: 100
-            - analysis:
-                templates: [{ templateName: smoke }]
 
   - it: tells the revisions apart by the pod template hash
     documentSelector: { path: kind, value: ServiceMonitor }
@@ -172,10 +192,10 @@ tests:
       - equal: { path: spec.podTargetLabels, value: [rollouts-pod-template-hash] }
       - equal: { path: spec.endpoints, value: [{ port: http, path: /metrics }] }
 
-  - it: judges both tails, and takes a missing series for no answer
+  - it: judges every tail, and takes a missing series for no answer
     documentSelector: { path: metadata.name, value: canary-health }
     asserts:
-      - lengthEqual: { path: spec.metrics, count: 5 }
+      - lengthEqual: { path: spec.metrics, count: 6 }
       - equal: { path: 'spec.metrics[2].name', value: iam-tail-up }
       - equal:
           { path: 'spec.metrics[2].successCondition', value: 'len(result) == 1 && result[0] >= 1' }
@@ -185,28 +205,32 @@ tests:
       - equal:
           path: 'spec.metrics[2].provider.prometheus.query'
           value: 'min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
-      - equal: { path: 'spec.metrics[4].name', value: history-store-up }
+      - equal: { path: 'spec.metrics[3].name', value: unread-counts-ready }
+      - equal: { path: 'spec.metrics[5].name', value: history-store-up }
       - equal:
-          { path: 'spec.metrics[4].failureCondition', value: 'len(result) == 1 && result[0] < 1' }
+          { path: 'spec.metrics[5].failureCondition', value: 'len(result) == 1 && result[0] < 1' }
       - equal:
-          path: 'spec.metrics[4].provider.prometheus.query'
+          path: 'spec.metrics[5].provider.prometheus.query'
           value: 'min(notification_history_database_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
 
-  - it: runs the smoke Job hardened, with no secret and no token
-    documentSelector: { path: metadata.name, value: smoke }
+  - it: runs the smoke Job after the sync, hardened, with no secret and no token
+    documentSelector: { path: kind, value: Job }
     asserts:
-      - equal: { path: 'spec.metrics[0].provider.job.spec.backoffLimit', value: 0 }
+      - equal:
+          path: metadata.annotations
+          value:
+            argocd.argoproj.io/hook: PostSync
+            argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      - equal: { path: spec.backoffLimit, value: 0 }
+      - equal: { path: spec.activeDeadlineSeconds, value: 120 }
+      - equal: { path: spec.template.spec.automountServiceAccountToken, value: false }
       - equal:
           {
-            path: 'spec.metrics[0].provider.job.spec.template.spec.automountServiceAccountToken',
-            value: false,
-          }
-      - equal:
-          {
-            path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem',
+            path: 'spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem',
             value: true,
           }
-      - notExists: { path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].envFrom' }
+      - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
+      - notExists: { path: 'spec.template.metadata.labels["vilna.io/egress-synthetic-load"]' }
 ---
 suite: the values that the chart refuses
 templates:
@@ -247,7 +271,7 @@ tests:
     set:
       vilna-service.image.digest: *digest
       secretEnv:
-        - { name: KAFKA_SASL_PASSWORD, secret: kafka-user-notification-service, key: password }
+        - { name: KAFKA_SASL_PASSWORD, secret: kafka-user-notification-service, key: notification-service }
     asserts:
       - failedTemplate: { errorPattern: secretEnv }
   - it: refuses a credential in the ConfigMap
@@ -258,6 +282,19 @@ tests:
       }
     asserts:
       - failedTemplate: { errorPattern: VALKEY_URLS }
+  - it: refuses to write the unread counts to the topic of another service
+    set: { vilna-service.image.digest: *digest, vilna-service.config.UNREAD_COUNT_TOPIC: notifications }
+    asserts:
+      - failedTemplate: { errorPattern: UNREAD_COUNT_TOPIC }
+  - it: refuses the URLs of Valkey in clear text where the sealed ones belong
+    set: { vilna-service.image.digest: *digest, sealedValkeyUrls: 'rediss://user:password@example.test' }
+    asserts:
+      - failedTemplate: { errorPattern: sealedValkeyUrls }
+  - it: refuses the namespace of Kafka with a library that would start the service there
+    release: { namespace: kafka-test }
+    set: { vilna-service.image.digest: *digest }
+    asserts:
+      - failedTemplate: { errorPattern: 'rendered 1 Rollouts in kafka-test, 0 expected' }
   - it: refuses a route from the edge past the gateway
     set: { vilna-service.image.digest: *digest, vilna-service.httpRoute.enabled: true }
     asserts:

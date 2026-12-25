@@ -7,7 +7,8 @@ Run by scripts/validate-service-chart.sh; needs PyYAML. Exit status: 0 no findin
   gateway, and every public path of the OpenAPI document has its route.
 - Two keep-alives of a stream fit into the idle timeout that its route sets.
 - No route is anonymous and none sends credentials of a browser.
-- The user of the Kafka declaration has exactly the operations that the service needs, on literal names.
+- The Kafka declaration has one topic of the service, and its user has exactly the operations that it needs, on literal
+  names; it writes to its own topic only.
 - The event types of the chart are those of event-types.yaml, without the type of the load test.
 """
 
@@ -22,14 +23,16 @@ ROOT = Path(__file__).resolve().parent.parent
 # Served to the platform, or a page for developers; never to a client of the gateway.
 INTERNAL = {"/ping", "/metrics", "/api/health", "/api/docs", "/api/docs/openapi.json", "/api/docs/{file}"}
 LOAD_TEST_TYPE = "load.test"
+# The variable of the chart that holds the name, the kind of the name, and what the service may do with it.
 ACCESS = {
-    ("topic", "notifications"): {"Read", "Write", "Describe"},
-    ("topic", "iam.events.v1"): {"Read", "Describe"},
-    ("group", "notification-history"): {"Read"},
+    "UNREAD_COUNT_TOPIC": ("topic", {"Read", "Write", "Describe"}),
+    "KAFKA_TOPIC": ("topic", {"Read", "Describe"}),
+    "IAM_EVENTS_TOPIC": ("topic", {"Read", "Describe"}),
+    "HISTORY_CONSUMER_GROUP": ("group", {"Read"}),
 }
-# Another key could widen a grant, for example to every name with a prefix.
-ACL_KEYS = {"user", "resource", "name", "operations"}
-GRANT_KEYS = {"consumer", "topic", "operations", "group"}
+ACL_KEYS = {"user", "type", "name", "pattern", "operations"}
+# The platform gives the topics with this prefix to the service (grants.yaml of its Kafka add-on).
+OWN_PREFIX = "notification."
 
 
 def load(path):
@@ -68,29 +71,26 @@ def check_routes(config):
 
 
 def check_kafka(config):
-    kafka = load("deploy/platform/kafka.yaml")["kafka"]
+    kafka = load("deploy/platform/kafka.yaml")["vilna-service"]["kafka"]
     if [user["name"] for user in kafka["users"]] != [config["KAFKA_SASL_USERNAME"]]:
         yield "kafka.yaml: the one user must be KAFKA_SASL_USERNAME of the chart"
     access = {}
     for acl in kafka["acls"]:
         if acl.keys() != ACL_KEYS:
-            yield f"kafka.yaml: an ACL has the keys {sorted(acl)}, only {sorted(ACL_KEYS)} are allowed"
+            yield f"kafka.yaml: an ACL has the keys {sorted(acl)}, it needs exactly {sorted(ACL_KEYS)}"
+        if acl.get("pattern") != "literal":
+            yield f"kafka.yaml: the ACL on {acl['name']} covers more than its literal name"
         if acl["user"] != config["KAFKA_SASL_USERNAME"]:
             yield f"kafka.yaml: an ACL names the user {acl['user']}"
-        access.setdefault((acl["resource"], acl["name"]), set()).update(acl["operations"])
-    if access != ACCESS:
-        yield f"kafka.yaml: the ACLs grant {access}, the service needs {ACCESS}"
-    wanted = {("topic", config["KAFKA_TOPIC"]), ("topic", config["IAM_EVENTS_TOPIC"]), ("group", config["HISTORY_CONSUMER_GROUP"])}
-    if access.keys() != wanted:
-        yield "kafka.yaml: the names differ from KAFKA_TOPIC, IAM_EVENTS_TOPIC and HISTORY_CONSUMER_GROUP of the chart"
-    if [(topic["name"], topic["partitions"]) for topic in kafka["topics"]] != [(config["KAFKA_TOPIC"], 1)]:
-        yield "kafka.yaml: the service has one topic with one partition (ADR 0015)"
-    grants = load("deploy/platform/kafka-grants.yaml")["grants"]
-    if any(grant.keys() != GRANT_KEYS for grant in grants):
-        yield f"kafka-grants.yaml: a grant has other keys than {sorted(GRANT_KEYS)}"
-    consumed = {(grant["topic"], frozenset(grant["operations"]), grant["group"]) for grant in grants}
-    if consumed != {(config["IAM_EVENTS_TOPIC"], frozenset(ACCESS["topic", "iam.events.v1"]), config["HISTORY_CONSUMER_GROUP"])}:
-        yield "kafka-grants.yaml: the grant differs from the ACL on the IAM topic"
+        access.setdefault((acl["type"], acl["name"]), set()).update(acl["operations"])
+    wanted = {(kind, config[variable]): operations for variable, (kind, operations) in ACCESS.items()}
+    if access != wanted:
+        yield f"kafka.yaml: the ACLs grant {access}, the chart needs {wanted}"
+    own = config["UNREAD_COUNT_TOPIC"]
+    if [(topic["name"], topic["partitions"]) for topic in kafka["topics"]] != [(own, 1)]:
+        yield "kafka.yaml: the service declares one topic, UNREAD_COUNT_TOPIC, with one partition"
+    if not own.startswith(OWN_PREFIX):
+        yield f"kafka.yaml: {own} does not begin with {OWN_PREFIX}, so it belongs to another service"
 
 
 def check_event_types(config):

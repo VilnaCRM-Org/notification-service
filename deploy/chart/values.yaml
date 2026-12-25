@@ -6,20 +6,30 @@
 secretEnv:
   - name: KAFKA_SASL_PASSWORD
     secret: kafka-user-notification-service
-    key: password
+    # One key per Kafka user, as the platform seals it.
+    key: notification-service
   - name: VALKEY_URLS
     secret: valkey-notification-service
     key: urls
 
-# The certificate of the Kafka CA, which the platform copies into the namespace as a ConfigMap.
+# The value of the key `urls` of the Secret valkey-notification-service, as kubeseal prints it. It belongs into
+# values-test.yaml and values-prod.yaml, sealed for the namespace of each. While it is empty the chart renders no
+# SealedSecret and the Secret must come from elsewhere. The password of Kafka is sealed under the key `kafka` of the
+# library (deploy/platform/kafka.yaml).
+sealedValkeyUrls: ''
+
+# The certificates of the private authorities, which the platform puts into the namespace as ConfigMaps.
 kafkaCa:
   configMap: kafka-ca
+  key: ca.crt
+valkeyCa:
+  configMap: valkey-ca
   key: ca.crt
 
 # How long a new pod must stay ready before the next old one stops, so that reconnecting clients arrive in portions.
 minReadySeconds: 30
 
-# Off until the platform admits the objects (docs/kubernetes.md, "What the platform must provide").
+# Off until the platform reads the metrics (docs/kubernetes.md, "What the platform must provide").
 monitoring:
   # A ServiceMonitor on the HTTP port, which also serves /metrics, with a label for the revision of each pod.
   serviceMonitor: false
@@ -30,9 +40,10 @@ canaryAnalysis:
   # How often the pods are measured, and how many measurements make one analysis.
   interval: 30s
   count: 4
+# A Job that Argo CD runs after each sync: the probes, the status and two streams that each get a keep-alive. The platform
+# admits the image by this digest only (platform/addons/admission-policies, images.load).
 smoke:
-  # A Job as the last step of a canary: the probes, the status and two streams that each get a keep-alive.
-  enabled: false
+  enabled: true
   image: docker.io/grafana/k6@sha256:2cd9cd09e4119340a122aaf06f30cf3009c19db23b87954909fba0d3eda58e08
 
 vilna-service:
@@ -102,11 +113,14 @@ vilna-service:
     EVENT_TYPES: crm.broadcast,notification.unread-count,user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
     HISTORY_EVENT_TYPES: user.account.all_sessions_revoked,user.account.email_changed,user.account.name_changed,user.account.password_changed,user.account.password_reset,user.account.two_factor_disabled,user.account.two_factor_enabled
     KAFKA_TOPIC: notifications
+    # The own topic of the service: the platform lets nobody write to the topic of another service, as notifications is.
+    UNREAD_COUNT_TOPIC: notification.unread-counts.v1
     KAFKA_SECURITY_PROTOCOL: sasl_ssl
     KAFKA_SASL_MECHANISM: SCRAM-SHA-512
     KAFKA_SASL_USERNAME: notification-service
     KAFKA_TLS_CA_FILE: /etc/kafka-ca/ca.crt
     HISTORY_CONSUMER_GROUP: notification-history
+    VALKEY_TLS_CA_FILE: /etc/valkey-ca/ca.crt
     IAM_EVENTS_ENABLED: 'true'
     IAM_EVENTS_TOPIC: iam.events.v1
     IAM_EVENTS_LOOKBACK: 15m

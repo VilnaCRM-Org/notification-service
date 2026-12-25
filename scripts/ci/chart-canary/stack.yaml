@@ -1,6 +1,6 @@
 # The stand-ins of scripts/ci/chart-canary.sh for what the platform provides: Kafka, Valkey, a metrics store, a proxy
 # that cuts idle streams, and a publisher. For a disposable cluster only: nothing here is replicated or stored.
-# The script creates the namespaces, the Secrets (kafka-tls, canary-publisher) and the ConfigMap kafka-ca first.
+# The script creates the namespaces, the Secrets (kafka-tls, valkey-tls, canary-publisher) and the ConfigMap kafka-ca first.
 apiVersion: v1
 kind: Service
 metadata:
@@ -78,7 +78,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: valkey-history
-  namespace: valkey
+  namespace: valkey-test
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -86,12 +86,13 @@ spec:
   ports:
     - { name: valkey, port: 6379 }
 ---
-# One shard that holds every slot, in cluster mode as the client of the service needs it.
+# One shard that holds every slot, in cluster mode as the client of the service needs it, on a TLS port only, with the
+# rights that the platform gives the user of the service.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: valkey-history
-  namespace: valkey
+  namespace: valkey-test
 spec:
   serviceName: valkey-history
   replicas: 1
@@ -111,14 +112,33 @@ spec:
             - --cluster-enabled
             - 'yes'
             - --cluster-announce-hostname
-            - valkey-history.valkey.svc.cluster.local
+            - valkey-history.valkey-test.svc.cluster.local
             - --cluster-preferred-endpoint-type
             - hostname
             - --protected-mode
             - 'no'
+            - --port
+            - '0'
+            - --tls-port
+            - '6379'
+            - --tls-cert-file
+            - /tls/tls.crt
+            - --tls-key-file
+            - /tls/tls.key
+            - --tls-ca-cert-file
+            - /tls/ca.crt
+            - --tls-auth-clients
+            - 'no'
+            - --aclfile
+            - /tls/users.acl
           readinessProbe:
-            exec: { command: [valkey-cli, ping] }
+            exec: { command: [valkey-cli, --tls, --cacert, /tls/ca.crt, ping] }
             periodSeconds: 3
+          volumeMounts:
+            - { name: tls, mountPath: /tls, readOnly: true }
+      volumes:
+        - name: tls
+          secret: { secretName: valkey-tls }
 ---
 apiVersion: v1
 kind: ConfigMap

@@ -55,12 +55,28 @@ plant_sed() { # <file> <expression>
   assert_output --partial 'kafka.yaml: the ACLs grant'
 }
 
-@test "validate-service-chart: an ACL that covers more than its literal name is refused" {
+@test "validate-service-chart: an ACL with an unknown key is refused" {
   require_command python3
-  plant_sed deploy/platform/kafka.yaml 's/^      name: iam.events.v1$/&\n      patternType: prefixed/'
+  plant_sed deploy/platform/kafka.yaml 's/^        name: iam.events.v1$/&\n        host: anywhere/'
   run python3 scripts/check-platform-requests.py
   assert_failure 1
   assert_output --partial 'kafka.yaml: an ACL has the keys'
+}
+
+@test "validate-service-chart: an ACL that covers more than its literal name is refused" {
+  require_command python3
+  plant_sed deploy/platform/kafka.yaml '/^        name: iam.events.v1$/,/pattern:/s/pattern: literal/pattern: prefixed/'
+  run python3 scripts/check-platform-requests.py
+  assert_failure 1
+  assert_output --partial 'the ACL on iam.events.v1 covers more than its literal name'
+}
+
+@test "validate-service-chart: a write to the topic of another service is refused" {
+  require_command python3
+  plant_sed deploy/platform/kafka.yaml 's/operations: \[Read, Describe\]/operations: [Read, Write, Describe]/'
+  run python3 scripts/check-platform-requests.py
+  assert_failure 1
+  assert_output --partial 'kafka.yaml: the ACLs grant'
 }
 
 @test "pull-service-library.sh: a package with another digest than the recorded one is refused" {

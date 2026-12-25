@@ -6,6 +6,8 @@
   "required": [
     "secretEnv",
     "kafkaCa",
+    "valkeyCa",
+    "sealedValkeyUrls",
     "minReadySeconds",
     "monitoring",
     "canaryAnalysis",
@@ -60,18 +62,15 @@
       ]
     },
     "kafkaCa": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["configMap", "key"],
-      "properties": {
-        "configMap": {
-          "$ref": "#/$defs/name"
-        },
-        "key": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9._-]{1,253}$"
-        }
-      }
+      "$ref": "#/$defs/authority"
+    },
+    "valkeyCa": {
+      "$ref": "#/$defs/authority"
+    },
+    "sealedValkeyUrls": {
+      "description": "Ciphertext of kubeseal, never the URLs themselves.",
+      "type": "string",
+      "pattern": "^(Ag[A-Za-z0-9+/=]{62,})?$"
     },
     "minReadySeconds": {
       "type": "integer",
@@ -157,6 +156,8 @@
             "APP_PORT",
             "KAFKA_BOOTSTRAP_SERVERS",
             "KAFKA_SECURITY_PROTOCOL",
+            "UNREAD_COUNT_TOPIC",
+            "VALKEY_TLS_CA_FILE",
             "STREAM_KEEP_ALIVE",
             "IAM_EVENTS_ENABLED",
             "SHUTDOWN_GRACE_PERIOD",
@@ -168,6 +169,14 @@
             },
             "KAFKA_SECURITY_PROTOCOL": {
               "const": "sasl_ssl"
+            },
+            "UNREAD_COUNT_TOPIC": {
+              "description": "A topic that belongs to this service by its prefix; without one the counts go to a foreign topic.",
+              "type": "string",
+              "pattern": "^notification\\.([a-z][a-z0-9-]*\\.)*v[1-9][0-9]*$"
+            },
+            "VALKEY_TLS_CA_FILE": {
+              "const": "/etc/valkey-ca/ca.crt"
             },
             "IAM_EVENTS_ENABLED": {
               "const": "true"
@@ -194,6 +203,20 @@
     }
   },
   "$defs": {
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configMap", "key"],
+      "properties": {
+        "configMap": {
+          "$ref": "#/$defs/name"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,253}$"
+        }
+      }
+    },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
