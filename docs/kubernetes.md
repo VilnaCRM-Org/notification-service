@@ -155,9 +155,9 @@ Hold one stream open through the gateway as a logged-in user, with the types of 
 | # | Do | Must be seen | If not |
 | --- | --- | --- | --- |
 | 1 | Release a bad revision on purpose: a pull request that sets `IAM_EVENTS_TOPIC` in `values-prod.yaml` to `iam.rehearsal.v1`, a topic that does not exist. Only prod gets it: test must stay good, or it is never promoted | The new pod is ready, and the analysis `canary-health` fails at `iam-tail-up` within two minutes after the first pause. The Rollout is `Degraded`, and all old pods still serve | `kubectl argo rollouts --namespace notification-service abort notification-service` |
-| 2 | Wait | `deploy/prod` points to the release before in less than 3 minutes after the failure, and the issue with the label `hold-prod` exists | Start `service-rollback.yml` for this service |
+| 2 | Wait | the branch of prod points to the release before in less than 3 minutes after the failure, and the issue with the label `hold-prod` exists | Start `service-rollback.yml` for this service |
 | 3 | Let the next scheduled promotion run | It refuses to promote the bad release again | Keep the `hold-prod` issue open and stop here |
-| 4 | Start `service-rollback.yml` with a tag that does not exist | It fails and says why, and `deploy/prod` has not moved | Compare `deploy/prod` with the note of its commit from before and put it back |
+| 4 | Start `service-rollback.yml` with a tag that does not exist | It fails and says why, and the branch of prod has not moved | Compare the branch with the commit that you noted before and put it back |
 | 5 | Revert the bad value, release, and close the `hold-prod` issue | The promotion runs, both analyses and the smoke Job pass | Step 2 again |
 
 Write down the times of each step, the names of the AnalysisRuns, and the events that the open stream received. The record belongs to S17.9 in bootstrap-infrastructure.

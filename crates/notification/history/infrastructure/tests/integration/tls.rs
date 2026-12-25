@@ -65,7 +65,13 @@ impl TlsValkey {
         for (part, file) in [("-nokeys", "cert.pem"), ("-nocerts", "key.pem")] {
             let password = "pass:changeit";
             let export = [
-                "pkcs12", "-in", &keystore, "-passin", password, "-nodes", part,
+                "pkcs12",
+                "-in",
+                &keystore,
+                "-password",
+                password,
+                "-nodes",
+                part,
             ];
             fs::write(valkey.files.join(file), run("openssl", &export)).unwrap();
         }

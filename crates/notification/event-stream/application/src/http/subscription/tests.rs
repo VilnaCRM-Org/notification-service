@@ -2594,6 +2594,27 @@ async fn a_stream_that_fell_behind_with_the_counts_catches_up_with_the_latest() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stream_that_fell_behind_does_not_repeat_a_count_that_it_wrote() {
+    let (node, counts) = node_with_counts(HubSettings {
+        max_subscribers: 1,
+        buffer: 1,
+    });
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), None);
+    pass_count(&node, &counts, 3, "u");
+    assert_eq!(pairs(&mut subscription, 1).await, [(10, Some(3))]);
+
+    for sequence in 11..=13 {
+        node.pass(sequence, "a");
+    }
+
+    assert_eq!(
+        pairs(&mut subscription, 3).await,
+        [(11, None), (12, None), (13, None)]
+    );
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_queued_count_of_a_type_that_was_removed_is_not_written() {
     let (node, counts) = node_with_counts(HUB);
     let mut subscription = node.open_scoped(&[COUNT], scope(Some("u"), None), None);
