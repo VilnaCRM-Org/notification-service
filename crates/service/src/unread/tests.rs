@@ -16,7 +16,7 @@ use test_support::topic::{ScriptedTopicProbe, ScriptedTopicTail, TailCall};
 use tokio::sync::watch;
 use tokio::time::advance;
 
-use super::{Unread, UnreadAdapters, wire};
+use super::{Unread, UnreadPorts, wire};
 use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
 use crate::config::Config;
 use crate::iam::TailSource;
@@ -101,7 +101,7 @@ fn wired_with(
         buffer: 1,
     };
     let hub = Hub::new(settings, Arc::clone(clock));
-    let adapters = UnreadAdapters {
+    let adapters = UnreadPorts {
         topic: Arc::from("counts"),
         probe: Arc::new(probe.clone()),
         tails,

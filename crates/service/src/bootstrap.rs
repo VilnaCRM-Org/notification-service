@@ -45,7 +45,7 @@ use crate::http::router::assemble;
 use crate::iam::{self, Iam, IamAdapters, IamInputs};
 use crate::iam_events_probe::IamEventsProbe;
 use crate::otel::OtelTraceLink;
-use crate::unread::{self, Unread, UnreadAdapters, UnreadBackground, UnreadHealth};
+use crate::unread::{self, Unread, UnreadBackground, UnreadHealth, UnreadPorts};
 
 /// Every driven port of the application.
 #[derive(Debug)]
@@ -68,7 +68,7 @@ pub struct Adapters {
     /// The ports of the IAM topic, used while `IAM_EVENTS_ENABLED` is `true`.
     pub iam: IamAdapters,
     /// The ports of the topic of the unread counts; `None` while `UNREAD_COUNT_TOPIC` is unset.
-    pub unread: Option<UnreadAdapters>,
+    pub unread: Option<UnreadPorts>,
     /// The ports of the notification history; `None` while `VALKEY_URLS` is unset, which
     /// disables the history without touching delivery.
     pub history: Option<HistoryAdapters>,
@@ -117,7 +117,7 @@ impl Adapters {
             topic_tail: Box::new(topic.tail()),
             topic_replay: Arc::new(topic.replay()),
             iam: IamAdapters::kafka(config),
-            unread: UnreadAdapters::kafka(config),
+            unread: UnreadPorts::kafka(config),
             history,
         })
     }
@@ -168,7 +168,7 @@ struct Observability {
     metrics: Arc<PrometheusMetrics>,
     trace_link: Arc<dyn TraceLink>,
     iam: IamWiring,
-    unread: Option<UnreadAdapters>,
+    unread: Option<UnreadPorts>,
 }
 
 /// The IAM tail of the node: its ports, its settings and the bound of its optional probe.

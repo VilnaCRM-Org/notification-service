@@ -34,7 +34,7 @@ pub const WINDOW_BYTES: usize = 8 * 1_048_576;
 
 /// The driven ports of the tail of the unread counts.
 #[derive(Debug, Clone)]
-pub struct UnreadAdapters {
+pub struct UnreadPorts {
     /// The name of the topic, for the log.
     pub topic: Arc<str>,
     /// Reader of the metadata and the watermarks of the topic.
@@ -43,7 +43,7 @@ pub struct UnreadAdapters {
     pub tails: Arc<dyn TailSource>,
 }
 
-impl UnreadAdapters {
+impl UnreadPorts {
     /// The production adapters on the brokers and with the credentials of the event tail, or
     /// `None` while `UNREAD_COUNT_TOPIC` is unset. Nothing connects until a reader is first called.
     #[must_use]
@@ -100,7 +100,7 @@ type MakeTail = Box<dyn Fn() -> (TailEvents, EventStreamProbe) + Send + Sync>;
 /// Wires the tail that feeds `hub`; it counts what it reads in `metrics`, like the event tail.
 #[must_use]
 pub fn wire(
-    adapters: UnreadAdapters,
+    adapters: UnreadPorts,
     streams: &StreamConfig,
     hub: &Arc<Hub>,
     clock: &Arc<dyn Clock>,

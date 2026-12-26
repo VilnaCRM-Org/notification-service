@@ -10,7 +10,7 @@ use super::wiring::{IAM_FETCH_WAIT, Pacing};
 use super::*;
 use crate::cli::{IamArgs, KafkaArgs};
 use crate::iam::TailSource;
-use crate::unread::UnreadAdapters;
+use crate::unread::UnreadPorts;
 
 const TOPIC: &str = "notification.unread-counts.v1";
 const COUNT: &str = "notification.unread-count";
@@ -29,7 +29,7 @@ impl TailSource for Readers {
 /// A node whose counts are read from `topic` through `probe`.
 fn node_on(probe: Arc<dyn TopicProbe>, topic: &StaticTopic) -> Adapters {
     let mut adapters = paced();
-    adapters.unread = Some(UnreadAdapters {
+    adapters.unread = Some(UnreadPorts {
         topic: Arc::from(TOPIC),
         probe,
         tails: Arc::new(Readers(topic.clone())),
@@ -79,9 +79,9 @@ fn kafka(topic: Option<&str>) -> Config {
 
 #[test]
 fn the_production_adapters_exist_only_with_a_topic_and_name_it() {
-    assert!(UnreadAdapters::kafka(&kafka(None)).is_none());
+    assert!(UnreadPorts::kafka(&kafka(None)).is_none());
 
-    let adapters = UnreadAdapters::kafka(&kafka(Some(TOPIC))).unwrap();
+    let adapters = UnreadPorts::kafka(&kafka(Some(TOPIC))).unwrap();
 
     assert_eq!(&*adapters.topic, TOPIC);
 }
