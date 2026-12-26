@@ -159,6 +159,7 @@ fn every_variable_accepts_a_valid_value() {
         log_level: some("service=debug,warn"),
         valkey: ValkeyArgs {
             urls: some("rediss://app:secret@valkey.internal:6380"),
+            tls_ca_file: some(ca_file.path()),
             connect_timeout: some("1500ms"),
             command_timeout: some("250ms"),
         },
@@ -170,6 +171,7 @@ fn every_variable_accepts_a_valid_value() {
         kafka: KafkaArgs {
             bootstrap_servers: some("a:9092,b:9093"),
             topic: some("events.v1"),
+            unread_count_topic: some("notification.unread-counts.v1"),
             security_protocol: some("sasl_ssl"),
             sasl_mechanism: some("SCRAM-SHA-256"),
             sasl_username: some("reader"),
@@ -859,12 +861,17 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 50] = [
+const FIELDS: [(&str, Mutator, &str); 52] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
     ("LOG_LEVEL", |a| a.log_level = some("x=y"), "LOG_LEVEL"),
     ("VALKEY_URLS", |a| a.valkey.urls = some("x"), "VALKEY_URLS"),
+    (
+        "VALKEY_TLS_CA_FILE",
+        |a| a.valkey.tls_ca_file = some("c"),
+        "VALKEY_TLS_CA_FILE",
+    ),
     (
         "VALKEY_CONNECT_TIMEOUT",
         |a| a.valkey.connect_timeout = some("x"),
@@ -902,6 +909,11 @@ const FIELDS: [(&str, Mutator, &str); 50] = [
         "KAFKA_BOOTSTRAP_SERVERS",
     ),
     ("KAFKA_TOPIC", |a| a.kafka.topic = some(""), "KAFKA_TOPIC"),
+    (
+        "UNREAD_COUNT_TOPIC",
+        |a| a.kafka.unread_count_topic = some(""),
+        "UNREAD_COUNT_TOPIC",
+    ),
     (
         "KAFKA_SECURITY_PROTOCOL",
         |a| a.kafka.security_protocol = some("x"),

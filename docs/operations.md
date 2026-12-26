@@ -110,6 +110,7 @@ Fixed messages:
 | `health probe failed` | WARN | `dependency`, `cause` | see the health-probe runbook |
 | `unread count not published` | WARN | `operation` (`unread publish`), `reason` (`unavailable`), `suppressed`, `error` | the unread count of an owner could not be published to Kafka (the broker is down or too slow); best effort, the next change publishes the current count. Rate bounded per operation and reason: the first line at once, then at most one every 10 seconds, whose `suppressed` counts the failures left out since the previous line |
 | `unread count not read` | WARN | `operation` (`unread read`), `reason` (`unavailable`), `suppressed`, `error` | the unread count could not be read from the notification history, so none was published; bounded like `unread count not published` |
+| `unread count tail failed, restarting` | ERROR | `topic` | the task that reads `UNREAD_COUNT_TOPIC` panicked and starts again after `KAFKA_RETRY_DELAY`; events, the history and readiness are not affected, the streams get no new count until it reads again |
 | `event tail ready` | INFO | `position` | the node read to the end of the topic for the first time and accepts subscriptions from now on; written once |
 | `event topic invalid` | ERROR | `reason` (`topic-not-found`, `partition-count`), `topic`, `partitions` (only with `partition-count`: the number the topic has) | once per change of the fault: the topic does not exist or has not exactly one partition. At start the node stays `starting` and retries after `KAFKA_RETRY_DELAY`; on a started node (a partition added while it runs) the readiness probe fails, the node keeps reading partition 0 and the count is read again every 10 seconds |
 | `event topic valid again` | INFO | `topic`, `partitions` (1) | a started node whose partition count was wrong found one partition again |
@@ -254,6 +255,12 @@ The file is read again each time the node opens a Kafka connection. The tail, th
 
 A connection that is still open keeps the trust it was made with, and never drops by itself because the file changed. A file that was replaced by one that does not match the brokers is noticed at the next reconnection, as `the TLS handshake with the broker failed` in the readiness probe; restore the file and the next connection passes. Client certificates (the Strimzi `tls` user type) and OAUTHBEARER are not supported.
 
+#### The topic of the unread counts
+
+With `UNREAD_COUNT_TOPIC` the history writes the unread counts to a topic of its own and each node reads it ([ADR 0035](adr/0035-the-unread-counts-have-a-topic-of-their-own.md)). The topic must exist, because the service creates none, and must have exactly one partition. The principal needs `Read`, `Write` and `Describe` on it, and then no `Write` on `KAFKA_TOPIC`. A retention of one day is enough: only the latest count of a user matters.
+
+When `notification_unread_counts_ready` is 0, or a bell does not move while `notification_history_unread_published_total{outcome="published"}` grows, check in this order: the topic exists, it has one partition, the principal may read it. `GET /api/health` does not report this tail, and `GET /api/notifications/unread-count` answers the right number meanwhile.
+
 #### Oversized records
 
 Every node skips a record whose value is larger than `EVENT_MAX_DATA_BYTES`, measured on the uncompressed value, and writes `event record rejected` with the reason `value too large`; the event is lost for every client. The broker compares `max.message.bytes` with the record batch after compression, so with producer or topic compression a value larger than `EVENT_MAX_DATA_BYTES` can be accepted by the broker and then be skipped by every node, and its producer gets no error. A deployment therefore takes one of two measures: every producer checks the size of the value against `EVENT_MAX_DATA_BYTES` before it writes, or the deployment relies on the broker limit and sets `compression.type` to `none` on the topic and on its producers, so that the broker refuses an oversized record to its producer.
@@ -377,6 +384,10 @@ The history ([`notification-history.md`](notification-history.md)) is the one pa
 
 The service needs a Valkey Cluster (Valkey 8 or later, cluster mode, three masters or more) that it reaches through the seed URLs of `VALKEY_URLS`. Set `cluster-require-full-coverage no` on every node: with the default `yes`, one master that is down for the cluster node timeout (and has no replica to take over) puts the whole cluster in the state `fail`, and the owners of the masters that are still up get 503 as well. With `no`, only the owners whose slots lie on the failed master see errors, while the other owners keep their answers. Give every master a replica so that a failover restores the failed slots; a cluster whose live masters are a minority (two of three down) refuses every call, whatever the setting. Locally, `make ensure-valkey` runs a cluster of three masters on `localhost:7001` to `7003` for the host tests, and the compose stack runs `valkey-1` to `valkey-3` inside its network ([`make-targets-service.md`](make-targets-service.md)). The Helm chart deploys no Valkey: it takes the URLs from the Secret `valkeyUrlsSecret` and allows egress on `valkey.port` ([deployment.md](deployment.md#the-notification-history)). The history has no schema and no migration, so there is nothing to apply before a new version starts, and a rollback of the service needs no step on the cluster.
 
+#### A cluster with a private certificate authority
+
+With `rediss://` URLs the node trusts the public roots. `VALKEY_TLS_CA_FILE` names a PEM file that replaces them, as `KAFKA_TLS_CA_FILE` does for the brokers. Mount it as a directory, not with `subPath`, so that a renewal reaches the pod. `check-config` and `serve` refuse a file that cannot be read or holds no PEM certificate. While the service runs, the file is read again at every connect and after every failed call: when its content changed, the next call connects again. For a renewal put the old and the new certificate into the file before the nodes of the cluster present the new one. A file that goes missing later, or does not match, shows as an outage of the store ([Valkey outage](#valkey-outage)). A connection that works keeps the authorities it started with, so **after the key of an authority was stolen, take it out of the file and restart the pods**; the same holds for Kafka.
+
 ### Durability
 
 Run the managed cluster with AOF and `appendfsync everysec`. A crash of a master can then lose about one second of acknowledged writes:
@@ -452,6 +463,7 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_history_stored_total` | counter | none | notifications the history consumer stored (only while `VALKEY_URLS` is set; the history series are absent while the history is disabled) |
 | `notification_history_skipped_total` | counter | `reason` (`not_scoped`, `type_not_stored`, `invalid`, `too_large`, `expired`, `duplicate`, `over_cap`) | records the history consumer did not store |
 | `notification_history_unread_published_total` | counter | `outcome` (`published`, `failed`) | unread-count records written to the topic |
+| `notification_unread_counts_ready` | gauge | none | 1 while the tail of `UNREAD_COUNT_TOPIC` is started and its last read of the broker and its last time at the end of the topic are each at most `EVENT_TAIL_STALE_AFTER` old, 0 otherwise; absent while the variable is unset |
 | `notification_catch_up_requests_total` | counter | `mode` (`list`, `after`, `since`), `outcome` (`ok`, `retention_gap`, `cursor_unknown`) | catch-up requests of the history by operation and result (only while `VALKEY_URLS` is set) |
 | `notification_catch_up_streams_total` | counter | `outcome` (`live`, `behind`, `reset`, `unavailable`) | catch-up streams that finished their check and replay, by how they went on |
 | `notification_catch_up_frames_total` | counter | `kind` (`replayed`, `floor_dropped`) | frames the replay of a catch-up stream wrote (`replayed`); `floor_dropped` stays registered and is always 0, because the replay no longer drops a notification at the `Last-Event-ID` of the connection |
@@ -459,6 +471,8 @@ No label holds a value a client chose. `transport`, `operation` and `reason` are
 | `notification_history_consumer_running` | gauge | none | 1 once a consumer round has succeeded, 0 at the start, after a failed round and after a restart; a consumer that fails every round stays at 0 |
 | `notification_history_consumer_lag` | gauge | none | records between the committed offset of the history consumer and the high watermark, summed over its partitions: a batch that was read and not yet stored is still behind. It keeps its last value while the broker does not answer, and is updated after every poll and every commit; while the consumer holds no partition (it rejoins its group after a restart of the broker, for at most `HISTORY_SESSION_TIMEOUT`) it is computed from the committed offsets of the group and the end offsets of the partitions it had before |
 | `notification_history_restarts_total` | counter | none | restarts of the history consumer after a failure |
+
+With `UNREAD_COUNT_TOPIC` the counters of the tail (`events_in`, `records_rejected`, `retention_losses`, `kafka_read_errors`) hold both topics; the log entries of the second tail carry the span `unread_counts`.
 
 Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the gateway sees every request. Every node reads every event of the one partition, so the counters of `events_in` and `records_rejected` are the same on every node; alert on one of them, not on their sum.
 
@@ -472,6 +486,7 @@ Per-request HTTP metrics (rate, errors, latency by route) are not recorded: the 
 | `NotificationRecordsRejected` | warning | records were rejected in the last 15 minutes, for 5 minutes | [below](#notificationrecordsrejected) |
 | `NotificationTailLagHigh` | critical | `notification_tail_lag_seconds` is above 10 for 1 minute | [below](#notificationtaillaghigh) |
 | `NotificationKafkaReadErrors` | warning | reads of the topic fail, for 5 minutes | [below](#notificationkafkareaderrors) |
+| `NotificationFanOutSlow` | warning | the p95 of `notification_fan_out_duration_seconds` is above 50 ms for 10 minutes | [below](#notificationfanoutslow) |
 | `NotificationNotReady` | critical | `notification_event_stream_ready` is 0 for 2 minutes | [below](#notificationnotready) |
 | `NotificationSubscribersNearLimit` | warning | subscribers are above 80% of `MAX_SUBSCRIBERS` for 5 minutes | [below](#notificationsubscribersnearlimit) |
 | `NotificationHistoryDown` | warning | the history Valkey Cluster is unreachable or its consumer is stopped, for 5 minutes | [below](#notificationhistorydown) |
@@ -512,13 +527,20 @@ The tail of a node has not been at the end of the topic for more than 10 seconds
 
 #### NotificationKafkaReadErrors
 
-Reads of the topic fail: the label `operation` is `metadata` (the topic check), `watermarks`, `fetch` (the long poll of the tail), `seek` or `replay` (the page read of a replay).
+Reads of the event topic (`KAFKA_TOPIC`) or of the topic of the unread counts (`KAFKA_UNREAD_TOPIC`) fail; the span `unread_counts` in the log marks the second. The label `operation` is `metadata` (the topic check), `watermarks`, `fetch` (the long poll of the tail), `seek` or `replay` (the page read of a replay).
 
-1. Check the Kafka pods (`kubectl get pods -l strimzi.io/cluster=<cluster>`) and the leader of partition 0 of the topic.
+1. Check the Kafka pods (`kubectl get pods -l strimzi.io/cluster=<cluster>`) and the leader of partition 0 of both topics.
 2. Check that the pod reaches the bootstrap servers: `KAFKA_BOOTSTRAP_SERVERS`, the `NetworkPolicy` towards the brokers, the TLS and SASL settings (`event topic unreachable` and `event tail failed` carry the error chain, which never holds a secret).
 3. `replay` alone means that the replay reads fail while the tail reads fine: check `EVENT_REPLAY_PERMITS` and the brokers' load.
 
 A node keeps its subscribers during an outage and continues from its position when the broker returns; the alert clears 5 minutes after the last failed read.
+
+#### NotificationFanOutSlow
+
+One event in twenty takes longer than 50 ms to reach the queues of its subscribers. The budget is provisional: no capacity run on the nodes of VilnaCRM has been made yet, so replace it with the measured value in the rule, its test and here.
+
+1. Compare `notification_subscribers` with the capacity of a node ([Sizing a node](#sizing-a-node)): the time grows with the subscribers of a type.
+2. Check CPU throttling and the load of the Kubernetes node. If the pod is not throttled, add replicas: each node then holds fewer connections.
 
 #### NotificationNotReady
 

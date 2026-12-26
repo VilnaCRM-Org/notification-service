@@ -57,6 +57,7 @@ fn adapters(probe: Arc<dyn HealthProbe>) -> Adapters {
         topic_tail: Box::new(StaticTopic::empty()),
         topic_replay: Arc::new(StaticTopic::empty()),
         iam: IamAdapters::kafka(&config()),
+        unread: None,
         history: None,
     }
 }

@@ -12,12 +12,13 @@
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use redis::cluster::{ClusterClient, ClusterClientBuilder};
 use redis::cluster_async::ClusterConnection;
-use redis::{Cmd, RedisError, Value};
+use redis::{Cmd, RedisError, TlsCertificates, Value};
 
 use super::script::Eval;
 
@@ -254,10 +255,20 @@ fn settled<T: Clone, V>(
     answer
 }
 
+/// A cluster connection and the content of the CA file that it trusts. The client keeps that content
+/// for its own reconnects, so a renewed file needs a new connection.
+#[derive(Clone)]
+struct Handle {
+    connection: ClusterConnection,
+    roots: Option<Arc<[u8]>>,
+}
+
 /// The client and its cached connection.
 pub struct ValkeyLink {
     client: ClusterClient,
-    connection: Cache<ClusterConnection>,
+    urls: Vec<String>,
+    ca_file: Option<PathBuf>,
+    connection: Cache<Handle>,
     gate: tokio::sync::Mutex<()>,
     connect_timeout: Duration,
     command_timeout: Duration,
@@ -268,7 +279,10 @@ pub struct ValkeyLink {
 
 impl fmt::Debug for ValkeyLink {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("ValkeyLink").finish_non_exhaustive()
+        formatter
+            .debug_struct("ValkeyLink")
+            .field("ca_file", &self.ca_file)
+            .finish_non_exhaustive()
     }
 }
 
@@ -299,6 +313,18 @@ fn node_connect_limit(connect_timeout: Duration, command_timeout: Duration) -> D
     connect_timeout.min(command_timeout.div_f64(2.0))
 }
 
+/// The client of the seeds `urls` with the limits of the link.
+fn builder(
+    urls: &[String],
+    connect_timeout: Duration,
+    command_timeout: Duration,
+) -> ClusterClientBuilder {
+    ClusterClientBuilder::new(urls.iter().map(String::as_str))
+        .connection_timeout(node_connect_limit(connect_timeout, command_timeout))
+        .response_timeout(command_timeout)
+        .overall_response_timeout(Some(command_timeout))
+}
+
 impl ValkeyLink {
     /// The link over the seeds `urls`. It performs no I/O.
     ///
@@ -311,14 +337,13 @@ impl ValkeyLink {
         command_timeout: Duration,
     ) -> Result<Self, LinkError> {
         check_schemes(urls)?;
-        let client = ClusterClientBuilder::new(urls.iter().map(String::as_str))
-            .connection_timeout(node_connect_limit(connect_timeout, command_timeout))
-            .response_timeout(command_timeout)
-            .overall_response_timeout(Some(command_timeout))
+        let client = builder(urls, connect_timeout, command_timeout)
             .build()
             .map_err(|_invalid| LinkError::Url)?;
         Ok(Self {
             client,
+            urls: urls.to_vec(),
+            ca_file: None,
             connection: Cache::new(),
             gate: tokio::sync::Mutex::new(()),
             connect_timeout,
@@ -349,11 +374,55 @@ impl ValkeyLink {
             .pop_front()
     }
 
-    async fn open(&self) -> Result<ClusterConnection, Failure> {
-        self.client
+    /// The link whose nodes must present a certificate that an authority of the PEM file `path`
+    /// signed, instead of a public one; only for `rediss://` seeds. The file is read at every
+    /// connect and after every failed call: when its content changed, the next call connects again,
+    /// so a renewed authority is trusted without a restart.
+    #[must_use]
+    pub fn with_ca_file(mut self, path: &Path) -> Self {
+        self.ca_file = Some(path.to_path_buf());
+        self
+    }
+
+    /// The content of the CA file now, or `None` without one. An unreadable file is a connection
+    /// that cannot be made.
+    fn roots(&self) -> Result<Option<Arc<[u8]>>, Failure> {
+        self.ca_file
+            .as_ref()
+            .map(|path| std::fs::read(path).map(Arc::from))
+            .transpose()
+            .map_err(|_unreadable| Failure::Connection)
+    }
+
+    /// The client of the next connect: with `roots`, one that trusts these alone. Unusable ones are
+    /// a connection that cannot be made.
+    fn trusting_client(&self, roots: Option<&[u8]>) -> Result<ClusterClient, Failure> {
+        let Some(root_cert) = roots else {
+            return Ok(self.client.clone());
+        };
+        builder(&self.urls, self.connect_timeout, self.command_timeout)
+            .certs(TlsCertificates {
+                client_tls: None,
+                root_cert: Some(root_cert.to_vec()),
+            })
+            .build()
+            .map_err(|_unusable| Failure::Connection)
+    }
+
+    async fn open(&self) -> Result<Handle, Failure> {
+        let roots = self.roots()?;
+        let connection = self
+            .trusting_client(roots.as_deref())?
             .get_async_connection()
             .await
-            .map_err(|error| Failure::of(&error))
+            .map_err(|error| Failure::of(&error))?;
+        Ok(Handle { connection, roots })
+    }
+
+    /// Whether the CA file can be read and no longer holds `trusted`.
+    fn renewed(&self, trusted: Option<&[u8]>) -> bool {
+        self.roots()
+            .is_ok_and(|current| current.as_deref() != trusted)
     }
 
     async fn send(
@@ -386,7 +455,8 @@ impl ValkeyLink {
     /// Sends `request` within the command timeout. After a [`Failure::Connection`] the connection that
     /// the call used is dropped from the cache unless a newer one replaced it, so the next call connects
     /// and discovers the topology again. After a timeout or a server error it stays: one slow node
-    /// must not make the owners of the other nodes wait for a new connect.
+    /// must not make the owners of the other nodes wait for a new connect. The exception is a CA file
+    /// with a new content: the connection could never trust a node with a renewed certificate.
     ///
     /// # Errors
     ///
@@ -400,15 +470,21 @@ impl ValkeyLink {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Value, Failure> {
-        let (mut connection, generation) = connected(
+        let (mut handle, generation) = connected(
             &self.connection,
             &self.gate,
             self.connect_timeout,
             self.open(),
         )
         .await?;
-        let sent = tokio::time::timeout(self.command_timeout, Self::send(request, &mut connection));
+        let sent = tokio::time::timeout(
+            self.command_timeout,
+            Self::send(request, &mut handle.connection),
+        );
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
+        if answer.is_err() && self.renewed(handle.roots.as_deref()) {
+            self.connection.clear(generation);
+        }
         settled(&self.connection, answer, generation)
     }
 }

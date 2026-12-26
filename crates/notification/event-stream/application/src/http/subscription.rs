@@ -16,10 +16,16 @@
 //! connection: the hub hands it only the live events whose scope reaches it, and a replay, from
 //! the window and from Kafka alike, keeps only such events, so a reconnect never replays the
 //! events of another user or project.
+//!
+//! A frame of the unread-count topic (ADR 0035) is no event of the event topic: it repeats the
+//! position of the stream as its id and moves no floor. It is written when its own sequence is
+//! above the last one written. Such an event is never replayed; when a stream resumes, from a
+//! cursor or after it fell behind, the latest count of its user follows the replay.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::iter;
+use std::mem;
 use std::sync::Arc;
 
 use event_stream_domain::{
@@ -34,6 +40,7 @@ use crate::envelope::parse_event;
 use crate::http::frame::Frame;
 use crate::http::hub::{Hub, HubError, RevocationSignal, Revoked, Subscriber};
 use crate::tail::TailState;
+use crate::unread::UNREAD_COUNT;
 use crate::window::{Interest, Window, WindowRead};
 
 /// What a streaming request asks for, on both routes.
@@ -74,6 +81,7 @@ pub struct Subscriptions {
     permits: Arc<Semaphore>,
     settings: ReplaySettings,
     metrics: Arc<dyn StreamMetrics>,
+    counts: Option<Arc<Window>>,
 }
 
 impl Subscriptions {
@@ -95,7 +103,16 @@ impl Subscriptions {
             permits: Arc::new(Semaphore::new(permits)),
             settings,
             metrics: Arc::new(NoMetrics),
+            counts: None,
         }
+    }
+
+    /// The subscriptions whose streams get the latest unread count of their user from `counts`,
+    /// the window of the unread-count topic, when they resume.
+    #[must_use]
+    pub fn with_counts(mut self, counts: Arc<Window>) -> Self {
+        self.counts = Some(counts);
+        self
     }
 
     /// The subscriptions with their connections counted by transport, their replays that wait
@@ -143,6 +160,9 @@ impl Subscriptions {
             stalls: 0,
             ahead_since: None,
             skipped: false,
+            counts: self.counts.clone(),
+            count_due: false,
+            counted: Cursor::START,
             failure: None,
         })
     }
@@ -276,6 +296,12 @@ pub struct Subscription {
     /// Set when the subscription raised its floor over events it did not write: the cap of
     /// `max_events` or the start of the log. From then on a cursor of the stream proves nothing.
     skipped: bool,
+    /// The window of the unread-count topic, when the node reads one.
+    counts: Option<Arc<Window>>,
+    /// Set by a resume: the latest unread count follows the replay.
+    count_due: bool,
+    /// The highest sequence of the unread-count topic written on this connection.
+    counted: Cursor,
     /// The error chain of the read that ended the replay with [`EndReason::TopicFailed`].
     failure: Option<String>,
 }
@@ -315,8 +341,31 @@ impl Subscription {
         match self.target {
             None => self.start().await,
             Some(target) if self.floor < target => self.page(target, kafka).await,
-            Some(_) => self.live().await,
+            Some(_) => match self.latest_count() {
+                Some(frame) => Step::Frame(frame),
+                None => self.live().await,
+            },
         }
+    }
+
+    /// Once after a resume, when the replay is done: the latest unread count of the user of this
+    /// connection, unless it was written already.
+    fn latest_count(&mut self) -> Option<Arc<Frame>> {
+        if !mem::take(&mut self.count_due) {
+            return None;
+        }
+        let counts = self.counts.as_ref()?;
+        let held = self
+            .types
+            .keys()
+            .find(|event_type| event_type.as_str() == UNREAD_COUNT)?;
+        let latest = counts.latest(held, &self.scope)?;
+        let own = Cursor::from(latest.sequence);
+        if own <= self.counted {
+            return None;
+        }
+        self.counted = own;
+        Some(Arc::new(Frame::beside(&latest, self.floor)))
     }
 
     /// Steps until a frame (`Some`) or the end (`None`). Every [`Step::Idle`] spends one unit of
@@ -345,6 +394,9 @@ impl Subscription {
             let step = if let Some(event) = self.pending.pop_front() {
                 self.drain(event)
             } else if self.target.is_some_and(|target| self.floor >= target) {
+                if let Some(frame) = self.latest_count() {
+                    return Some(frame);
+                }
                 let frame = self.subscriber.try_recv()?;
                 self.take_frame(frame)
             } else {
@@ -530,6 +582,7 @@ impl Subscription {
         if self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
+        self.count_due = true;
         let position = self.subscriber.position();
         if self.floor > position {
             return self.wait_ahead(position).await;
@@ -721,7 +774,20 @@ impl Subscription {
         }
     }
 
+    /// A queued frame of the unread-count topic: written when it is newer than the last one and its
+    /// type is still held; the floor stays.
+    fn take_beside(&mut self, frame: Arc<Frame>, own: Cursor) -> Step {
+        if own <= self.counted || !self.holds(frame.event_type()) {
+            return Step::Idle;
+        }
+        self.counted = own;
+        Step::Frame(frame)
+    }
+
     fn take_frame(&mut self, frame: Arc<Frame>) -> Step {
+        if let Some(own) = frame.sequence_beside() {
+            return self.take_beside(frame, Cursor::from(own));
+        }
         let id = Cursor::from(frame.sequence());
         if id <= self.floor {
             return Step::Idle;

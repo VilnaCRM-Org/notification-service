@@ -158,7 +158,7 @@ pub fn connect(
     config: &Config,
     valkey: &ValkeySettings,
 ) -> Result<HistoryAdapters, BootstrapError> {
-    let link = ValkeyLink::new(&valkey.urls, valkey.connect_timeout, valkey.command_timeout)?;
+    let link = link(valkey)?;
     let health = Arc::new(HistoryHealth::enabled());
     let registry = Arc::new(PrometheusHistoryMetrics::new());
     let metrics: Arc<dyn HistoryMetrics> = Arc::new(StatusMetrics::new(
@@ -167,7 +167,10 @@ pub fn connect(
     ));
     let kafka = kafka_settings(&config.kafka);
     let publisher = UnreadProducer::new(
-        kafka.clone(),
+        KafkaSettings {
+            topic: (config.unread_count_topic.clone()).unwrap_or_else(|| kafka.topic.clone()),
+            ..kafka.clone()
+        },
         Arc::new(SystemClock),
         Arc::new(UuidV7Generator),
     );
@@ -207,15 +210,23 @@ pub fn connect(
     })
 }
 
+/// A link to the cluster of `valkey`.
+fn link(valkey: &ValkeySettings) -> Result<ValkeyLink, BootstrapError> {
+    let link = ValkeyLink::new(&valkey.urls, valkey.connect_timeout, valkey.command_timeout)?;
+    Ok(match &valkey.tls_ca_file {
+        Some(path) => link.with_ca_file(std::path::Path::new(path)),
+        None => link,
+    })
+}
+
 /// The progress mark of the consumer group, over a link of its own so that a slow store call never
 /// holds up the mark.
 fn progress_mark(
     config: &Config,
     valkey: &ValkeySettings,
 ) -> Result<Arc<dyn HistoryProgress>, BootstrapError> {
-    let link = ValkeyLink::new(&valkey.urls, valkey.connect_timeout, valkey.command_timeout)?;
     Ok(Arc::new(ValkeyProgress::new(
-        link,
+        link(valkey)?,
         &config.history.consumer_group,
         config.history.progress_refresh.get(),
         config.kafka.fetch_wait,

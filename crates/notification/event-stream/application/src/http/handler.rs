@@ -75,7 +75,7 @@ pub(crate) const MAX_CHUNK_BYTES: usize = 32_768;
 
 /// The description of the event stream of the SSE route.
 const STREAM_OPENED: &str = "The event stream: one frame per event of the listed types, in \
-    strictly increasing id order with gaps, and the comment line `:` followed by an empty line \
+    strictly increasing id order with gaps (a `notification.unread-count` event may repeat an id, see `id`), and the comment line `:` followed by an empty line \
     when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The \
     response stays open; it ends without a final frame when the node shuts down, when a replay \
     below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.";
@@ -122,7 +122,7 @@ const NOT_UPGRADABLE_TEXT: &str =
 /// The description of the 101 answer of the WebSocket route: the frames of both directions.
 const WS_UPGRADED: &str = r#"Switching Protocols: the connection is a WebSocket.
 
-**Server frames.** One text frame per event of the connection's types, in strictly increasing id order: `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
+**Server frames.** One text frame per event of the connection's types, in strictly increasing id order (a `notification.unread-count` event may repeat the id before it or carry `0`: apply it, never drop it by its id): `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
 
 `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 

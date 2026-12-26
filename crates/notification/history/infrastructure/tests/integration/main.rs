@@ -17,4 +17,6 @@ mod publisher;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
+mod tls;
+#[cfg(test)]
 mod valkey;

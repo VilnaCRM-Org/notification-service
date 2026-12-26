@@ -1,0 +1,132 @@
+diff --git a/deploy/platform/workflows/service-ci.yml b/.github/workflows/service-ci.yml
+similarity index 85%
+rename from deploy/platform/workflows/service-ci.yml
+rename to .github/workflows/service-ci.yml
+index d70fa02..a4eccb9 100644
+--- a/deploy/platform/workflows/service-ci.yml
++++ b/.github/workflows/service-ci.yml
+@@ -1,5 +1,4 @@
+-# Only the release App may change deploy/chart/release.yaml, and only by one signed release. A maintainer moves this
+-# file to .github/workflows/ (docs/kubernetes.md, "Requests to the maintainers"); here GitHub does not run it.
++# Only the release App may change deploy/chart/release.yaml, and only by one signed release.
+ #
+ # `pull_request_target` takes this file from `main`, so a pull request cannot change the check that judges it. That is
+ # safe because the called job reads the pull request through the API only. Never add a job that checks it out.
+diff --git a/deploy/platform/workflows/service-publish.yml b/.github/workflows/service-publish.yml
+similarity index 89%
+rename from deploy/platform/workflows/service-publish.yml
+rename to .github/workflows/service-publish.yml
+index 78215b3..3b47cee 100644
+--- a/deploy/platform/workflows/service-publish.yml
++++ b/.github/workflows/service-publish.yml
+@@ -1,5 +1,4 @@
+-# Publishes the image and the chart for the platform. A maintainer moves this file to .github/workflows/
+-# (docs/kubernetes.md, "Requests to the maintainers"); here GitHub does not run it.
++# Publishes the image and the chart for the platform (docs/kubernetes.md).
+ #
+ # The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
+ # repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
+diff --git a/.prettierignore b/.prettierignore
+index 6880768..2632915 100644
+--- a/.prettierignore
++++ b/.prettierignore
+@@ -7,4 +7,5 @@
+ .ralph/
+ tests/CLI/bats/fixtures/
+ tests/Load/
++deploy/chart/templates/
+ *.md
+diff --git a/.yamllint.yml b/.yamllint.yml
+index 20df7ed..37baba1 100644
+--- a/.yamllint.yml
++++ b/.yamllint.yml
+@@ -11,6 +11,7 @@
+   _bmad-output/
+   .ralph/
+   bmalph/state/
++  deploy/chart/templates/
+   **/node_modules/
+ rules:
+   braces: { min-spaces-inside: 1, max-spaces-inside: 1 }
+diff --git a/deploy/chart/templates/all.yaml.txt b/deploy/chart/templates/all.yaml
+similarity index 100%
+rename from deploy/chart/templates/all.yaml.txt
+rename to deploy/chart/templates/all.yaml
+diff --git a/docs/kubernetes.md b/docs/kubernetes.md
+index 0088546..25836d7 100644
+--- a/docs/kubernetes.md
++++ b/docs/kubernetes.md
+@@ -31,8 +31,6 @@
+ 
+ The service listens on port 8080 there, because 8081, the default of the image, is the control port of the gateway. `CORS_ALLOWED_ORIGINS` names the pages of the CRM: without it the service answers 403 to the WebSocket of a browser. It asks for the egress classes `kafka` and `valkey-history` and for nothing else, and it has no route at the edge: clients reach it through the gateway, which decides who may subscribe.
+ 
+-The templates end in `.yaml.txt`, which Helm renders like any other template, until the lint rule of [Requests to the maintainers](#requests-to-the-maintainers) exists.
+-
+ ## Release and canary
+ 
+ A push to `main` builds, signs and publishes the image and the chart. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch that prod is deployed from.
+diff --git a/docs/repository-settings-service.md b/docs/repository-settings-service.md
+index 802d54b..2f32bc5 100644
+--- a/docs/repository-settings-service.md
++++ b/docs/repository-settings-service.md
+@@ -31,3 +31,7 @@
+ | `alerts` | Alert rules | none | yes |
+ 
+ `alerts` runs `scripts/validate-alerts.sh`: `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. Mark it as a required status check of the branch protection of `main`; it depends on the change detection and is skipped for a documentation-only change.
++
++## `service-ci.yml` and `service-publish.yml`
++
++Both call a reusable workflow of bootstrap-infrastructure and have no gate. `service-ci.yml` lets only the release App change `deploy/chart/release.yaml`; make its check required once the App works. `service-publish.yml` runs on `main` and publishes the image and the chart for the VilnaCRM clusters ([kubernetes.md](kubernetes.md)).
+diff --git a/scripts/check-invariants.sh b/scripts/check-invariants.sh
+index 275f71a..0151d67 100755
+--- a/scripts/check-invariants.sh
++++ b/scripts/check-invariants.sh
+@@ -217,7 +217,7 @@
+     }
+     function flush_job() {
+       if (job != "") {
+-        if (!has_timeout) out("job " job " has no timeout-minutes")
++        if (!has_timeout && !calls_platform) out("job " job " has no timeout-minutes")
+         if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
+       }
+       job = ""
+@@ -353,7 +353,7 @@
+       flush_job()
+       job = $1
+       sub(/:$/, "", job)
+-      has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0
++      has_timeout = 0; has_perm = 0; perm_ok = 0; calls_platform = 0; body = 0
+       next
+     }
+     in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
+@@ -367,6 +367,8 @@
+     in_jobs && job != "" {
+       if ($0 ~ /[^[:space:]]/) body = 1
+       if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
++      # GitHub refuses timeout-minutes in a job that calls a reusable workflow; the jobs of that workflow set their own.
++      if ($0 ~ /^    uses:[[:space:]]+VilnaCRM-Org\/bootstrap-infrastructure\/\.github\/workflows\/[a-z0-9-]+\.yml@[0-9a-f]+[[:space:]]*(#.*)?$/) calls_platform = 1
+       # The value of the key ends at the next line of the indentation of the key (the next key of the job, such as
+       # steps:), so the `with:` inputs of a step, such as permission-contents: write of create-github-app-token,
+       # are no scopes of the job token.
+diff --git a/tests/CLI/bats/check_invariants.bats b/tests/CLI/bats/check_invariants.bats
+index 8523c08..c2c8623 100644
+--- a/tests/CLI/bats/check_invariants.bats
++++ b/tests/CLI/bats/check_invariants.bats
+@@ -386,6 +386,17 @@
+   assert_violation a 'job fmt has no timeout-minutes'
+ }
+ 
++@test "(a) only a job that calls a reusable workflow of the platform needs no timeout-minutes" {
++  append .github/workflows/quality.yml "  called:
++    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-ci.yml@${d40} # v0.53.0"
++  append docs/repository-settings.md '| `called` | Called |'
++  check
++  assert_success
++  replace .github/workflows/quality.yml 'uses: VilnaCRM-Org/bootstrap-infrastructure/' 'uses: someone-else/bootstrap-infrastructure/'
++  check
++  assert_violation a 'job called has no timeout-minutes'
++}
++
+ @test "(a) a job-level permissions block without contents: read is refused" {
+   replace .github/workflows/quality.yml $'      contents: read\n      pull-requests: read' '      pull-requests: read'
+   check

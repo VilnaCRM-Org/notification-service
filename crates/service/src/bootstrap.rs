@@ -45,6 +45,7 @@ use crate::http::router::assemble;
 use crate::iam::{self, Iam, IamAdapters, IamInputs};
 use crate::iam_events_probe::IamEventsProbe;
 use crate::otel::OtelTraceLink;
+use crate::unread::{self, Unread, UnreadAdapters, UnreadBackground, UnreadHealth};
 
 /// Every driven port of the application.
 #[derive(Debug)]
@@ -66,6 +67,8 @@ pub struct Adapters {
     pub topic_replay: Arc<dyn TopicReplay>,
     /// The ports of the IAM topic, used while `IAM_EVENTS_ENABLED` is `true`.
     pub iam: IamAdapters,
+    /// The ports of the topic of the unread counts; `None` while `UNREAD_COUNT_TOPIC` is unset.
+    pub unread: Option<UnreadAdapters>,
     /// The ports of the notification history; `None` while `VALKEY_URLS` is unset, which
     /// disables the history without touching delivery.
     pub history: Option<HistoryAdapters>,
@@ -114,6 +117,7 @@ impl Adapters {
             topic_tail: Box::new(topic.tail()),
             topic_replay: Arc::new(topic.replay()),
             iam: IamAdapters::kafka(config),
+            unread: UnreadAdapters::kafka(config),
             history,
         })
     }
@@ -155,14 +159,16 @@ struct EventStream {
     tail_state: watch::Receiver<TailState>,
     background: Background,
     iam_probe: Option<IamEventsProbe>,
+    unread: Option<Arc<UnreadHealth>>,
 }
 
 /// What the event stream reports about itself: the registry of its metrics, the link of its
-/// delivery spans to the trace of the producer and the IAM tail that reports beside it.
+/// delivery spans to the trace of the producer, and the two tails beside its own.
 struct Observability {
     metrics: Arc<PrometheusMetrics>,
     trace_link: Arc<dyn TraceLink>,
     iam: IamWiring,
+    unread: Option<UnreadAdapters>,
 }
 
 /// The IAM tail of the node: its ports, its settings and the bound of its optional probe.
@@ -275,6 +281,26 @@ fn status_source(
     })
 }
 
+/// The subscriptions with the window of the tail of the unread counts, and the gauge and the task of
+/// that tail; without it the subscriptions as they are.
+fn with_counts(
+    subscriptions: Subscriptions,
+    unread: Option<Unread>,
+) -> (
+    Subscriptions,
+    Option<Arc<UnreadHealth>>,
+    Option<UnreadBackground>,
+) {
+    match unread {
+        Some(unread) => (
+            subscriptions.with_counts(unread.window),
+            Some(unread.health),
+            Some(unread.background),
+        ),
+        None => (subscriptions, None, None),
+    }
+}
+
 /// Wires the window, the hub, the tail on `ports`, the subscriptions on `replay`, the IAM tail
 /// that ends the streams of the hub, the status and the background work of the event stream.
 fn event_stream(
@@ -288,6 +314,7 @@ fn event_stream(
         metrics,
         trace_link,
         iam,
+        unread,
     } = observability;
     let iam_metrics: Arc<dyn IamMetrics> = Arc::<PrometheusMetrics>::clone(&metrics);
     let recorder: Arc<dyn StreamMetrics> = metrics;
@@ -297,12 +324,15 @@ fn event_stream(
     ));
     let hub = hub(streams, &recorder, &ports);
     let iam = wire_iam(iam, &hub, &iam_metrics, &ports, streams);
+    let unread =
+        unread.map(|adapters| unread::wire(adapters, streams, &hub, &ports.clock, &recorder));
     let (tail, tail_state) = tail_events(streams, ports, &window, &hub);
     let tail = tail
         .with_metrics(Arc::clone(&recorder))
         .with_trace_link(trace_link);
     let subscriptions =
         subscriptions(streams, &hub, &window, replay, &tail_state).with_metrics(recorder);
+    let (subscriptions, unread_health, unread) = with_counts(subscriptions, unread);
     let subscriptions = Arc::new(subscriptions);
     let status = status_source(&tail_state, window, &hub, iam.state);
     let state = EventStreamState {
@@ -325,8 +355,10 @@ fn event_stream(
             retry_delay: streams.retry_delay,
             history: None,
             iam: iam.background,
+            unread,
         },
         iam_probe: iam.probe,
+        unread: unread_health,
     }
 }
 
@@ -373,6 +405,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
                 config: config.iam.clone(),
                 stale_after: config.streams.stale_after,
             },
+            unread: adapters.unread,
         },
     );
     let probe = || stream_probe(&stream.tail_state, &adapters.clock, config);
@@ -381,6 +414,7 @@ pub fn application(adapters: Adapters, config: &Config) -> Result<Application, B
             MetricsPorts {
                 registry,
                 history: history.exposition,
+                unread: stream.unread.clone(),
                 status: Arc::clone(&stream.state.status),
                 tail: stream.tail_state.clone(),
                 clock: Arc::clone(&adapters.clock),

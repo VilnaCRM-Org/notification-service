@@ -8,12 +8,12 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use event_stream_domain::{
     Batch, CloseWindow, Closure, ClosureTarget, Cursor, EventType, Offset, PolicyVersion,
-    PrincipalText, ReadOperation, Scope, StreamIdentity, TopicError, TopicRecord, TopicReplay,
-    Transport,
+    PrincipalText, ReadOperation, Scope, Sequence, StreamIdentity, TopicError, TopicRecord,
+    TopicReplay, Transport,
 };
 use rstest::rstest;
 use test_support::clock::FixedClock;
-use test_support::fixture::scope;
+use test_support::fixture::{scope, scoped_event};
 use test_support::log::{LogLine, LogRecorder};
 use test_support::metrics::MetricCall;
 use test_support::static_topic::StaticTopic;
@@ -31,6 +31,7 @@ use super::{
 use crate::http::hub::{Hub, HubError, HubSettings, StreamCloser as _};
 use crate::http::test_node::{Node, REPLAY, names};
 use crate::status::SubscriberCount as _;
+use crate::window::Window;
 
 /// Bounds every await of these tests (time is paused, so nothing really waits).
 const WAIT: Duration = Duration::from_secs(5);
@@ -2453,4 +2454,173 @@ async fn the_subscriptions_stamp_the_opening_instant_with_the_clock_of_the_hub()
         node.hub.opened_at_of(0).unwrap(),
         SystemTime::UNIX_EPOCH + Duration::from_secs(77)
     );
+}
+
+// ----- the unread counts beside the event topic -------------------------------------------------
+
+const COUNT: &str = crate::unread::UNREAD_COUNT;
+
+/// A quiet node at 10 whose streams resume with the latest count of the returned window.
+fn node_with_counts(hub: HubSettings) -> (Node, Arc<Window>) {
+    let counts = Arc::new(Window::new(100, usize::MAX));
+    let replay = Arc::new(ScriptedTopicReplay::new());
+    let mut node = Node::started(10, replay, NO_PERMIT, hub, usize::MAX);
+    node.subscriptions = node.subscriptions.with_counts(Arc::clone(&counts));
+    (node, counts)
+}
+
+/// What the tail of the counts does with the count `own` of `user`.
+fn pass_count(node: &Node, counts: &Window, own: u64, user: &str) {
+    let event = scoped_event(own, COUNT, Some(user), None);
+    counts.push(Arc::new(event.clone()));
+    node.hub.deliver_beside(&event);
+}
+
+/// The wire id and the own sequence of the next `frames` frames.
+async fn pairs(subscription: &mut Subscription, frames: usize) -> Vec<(u64, Option<u64>)> {
+    let mut found = Vec::new();
+    for _ in 0..frames {
+        let frame = timeout(WAIT, subscription.next()).await.unwrap().unwrap();
+        found.push((
+            frame.sequence().value(),
+            frame.sequence_beside().map(Sequence::value),
+        ));
+    }
+    found
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_count_repeats_the_position_and_does_not_hide_the_next_event() {
+    let (node, counts) = node_with_counts(HUB);
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), None);
+
+    node.pass(11, "a");
+    pass_count(&node, &counts, 3, "u");
+    pass_count(&node, &counts, 4, "u");
+    node.pass(12, "a");
+
+    assert_eq!(
+        pairs(&mut subscription, 4).await,
+        [(11, None), (11, Some(3)), (11, Some(4)), (12, None)]
+    );
+    assert_eq!(subscription.position(), Cursor::new(12));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_without_a_cursor_starts_without_an_older_count() {
+    let (node, counts) = node_with_counts(HUB);
+    pass_count(&node, &counts, 3, "u");
+
+    let mut subscription = node.open_scoped(&[COUNT], scope(Some("u"), None), None);
+
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_gets_the_latest_count_once_after_the_replay() {
+    let (node, counts) = node_with_counts(HUB);
+    pass_count(&node, &counts, 3, "u");
+    pass_count(&node, &counts, 4, "u");
+    pass_count(&node, &counts, 5, "other");
+    node.pass(11, "a");
+
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), Some(10));
+
+    assert_eq!(
+        pairs(&mut subscription, 2).await,
+        [(11, None), (11, Some(4))]
+    );
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn try_next_also_takes_the_latest_count_of_a_resume() {
+    let (node, counts) = node_with_counts(HUB);
+    pass_count(&node, &counts, 4, "u");
+    let mut subscription = node.open_scoped(&[COUNT], scope(Some("u"), None), Some(10));
+
+    idle(&mut subscription).await;
+    let frame = subscription.try_next().unwrap();
+
+    assert_eq!(frame.sequence_beside().map(Sequence::value), Some(4));
+    assert!(subscription.try_next().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_without_the_type_or_without_the_window_gets_no_count() {
+    let (node, counts) = node_with_counts(HUB);
+    pass_count(&node, &counts, 4, "u");
+    let mut without_type = node.open_scoped(&["a"], scope(Some("u"), None), Some(10));
+    let (bare, _replay) = quiet_node(10);
+    let mut without_window = bare.open_scoped(&[COUNT], scope(Some("u"), None), Some(10));
+
+    idle(&mut without_type).await;
+    idle(&mut without_window).await;
+
+    assert!(waits(&mut without_type).await);
+    assert!(waits(&mut without_window).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_count_that_is_queued_and_the_latest_is_written_once() {
+    let (node, counts) = node_with_counts(HUB);
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), Some(10));
+    pass_count(&node, &counts, 4, "u");
+    pass_count(&node, &counts, 5, "u");
+    node.pass(11, "a");
+
+    assert_eq!(
+        pairs(&mut subscription, 2).await,
+        [(10, Some(5)), (11, None)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_fell_behind_with_the_counts_catches_up_with_the_latest() {
+    let (node, counts) = node_with_counts(HubSettings {
+        max_subscribers: 1,
+        buffer: 1,
+    });
+    let mut subscription = node.open_scoped(&[COUNT], scope(Some("u"), None), None);
+    for own in 3..=6 {
+        pass_count(&node, &counts, own, "u");
+    }
+
+    assert_eq!(
+        pairs(&mut subscription, 2).await,
+        [(10, Some(3)), (10, Some(6))]
+    );
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_fell_behind_does_not_repeat_a_count_that_it_wrote() {
+    let (node, counts) = node_with_counts(HubSettings {
+        max_subscribers: 1,
+        buffer: 1,
+    });
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), None);
+    pass_count(&node, &counts, 3, "u");
+    assert_eq!(pairs(&mut subscription, 1).await, [(10, Some(3))]);
+
+    for sequence in 11..=13 {
+        node.pass(sequence, "a");
+    }
+
+    assert_eq!(
+        pairs(&mut subscription, 3).await,
+        [(11, None), (12, None), (13, None)]
+    );
+    assert!(waits(&mut subscription).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_count_of_a_type_that_was_removed_is_not_written() {
+    let (node, counts) = node_with_counts(HUB);
+    let mut subscription = node.open_scoped(&[COUNT], scope(Some("u"), None), None);
+    pass_count(&node, &counts, 3, "u");
+
+    subscription.unsubscribe(&names(&[COUNT]));
+
+    assert!(waits(&mut subscription).await);
 }

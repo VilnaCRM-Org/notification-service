@@ -1,0 +1,18 @@
+# The fragment that the root Tiltfile of bootstrap-infrastructure loads for this service (S10.3). It builds the
+# production image and renders deploy/chart with values-local.yaml. Kafka, Valkey, their Secrets and Argo Rollouts come
+# from the root Tiltfile, which does not exist yet, so this fragment has never run.
+image = 'localhost/notification-service'
+docker_build(image, '..', dockerfile='../Dockerfile', target='prod')
+
+# The chart accepts an image by digest only. Tilt replaces the whole reference of an image that it built, so the digest
+# here is a placeholder.
+k8s_kind('Rollout', api_version='argoproj.io/v1alpha1', image_json_path='{.spec.template.spec.containers[*].image}')
+local('../scripts/pull-service-library.sh chart')
+k8s_yaml(helm(
+    'chart',
+    name='notification-service',
+    namespace='notification-service-test',
+    values=['chart/values-local.yaml'],
+    set=['vilna-service.image.digest=sha256:' + '0' * 64],
+))
+k8s_resource('notification-service', port_forwards=['8081:8080'])

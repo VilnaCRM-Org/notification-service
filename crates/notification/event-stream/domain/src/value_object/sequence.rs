@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::InvalidEvent;
+use crate::value_object::cursor::Cursor;
 
 /// The wire id of an event, 1 or greater: the Kafka offset of its record plus 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -34,6 +35,14 @@ impl Sequence {
     #[must_use]
     pub const fn value(self) -> u64 {
         self.0
+    }
+}
+
+impl From<Cursor> for Sequence {
+    /// The wire id of a frame that is no event of the event topic: it repeats the position of the
+    /// stream, so that a client that resumes from it misses nothing; 0 at the start of the topic.
+    fn from(position: Cursor) -> Self {
+        Self(position.value())
     }
 }
 

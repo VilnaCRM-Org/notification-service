@@ -164,6 +164,7 @@ fn hand_built(json: &'static str) -> Frame {
         sequence: Sequence::new(5).unwrap(),
         event_type: EventType::new("order.paid".to_owned()).unwrap(),
         user: None,
+        beside: None,
         sse: axum::body::Bytes::new(),
         json: Utf8Bytes::from_static(json),
         graphql: std::sync::OnceLock::new(),

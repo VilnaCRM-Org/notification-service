@@ -1,5 +1,7 @@
 # 0030. The notification history is stored in a Valkey Cluster
 
+> Amended by [ADR 0035](0035-the-unread-counts-have-a-topic-of-their-own.md): with `UNREAD_COUNT_TOPIC` the unread count is written to that topic, not to the event topic, and `VALKEY_TLS_CA_FILE` names a private authority of the store.
+
 Planning decisions: issue #17 (a per-user notification history) and the owner's decisions of 2026-12-02 on the store; D1, D2, D8, D12, D14, D17, D18, D20, D21 and D22 of `specs/17-notification-history/architecture.md`; FR-13, FR-14, FR-17 and NFR-1 of its PRD. Supersedes [ADR 0020](0020-postgresql-is-removed.md) for the notification history only, and amends [ADR 0013](0013-every-node-reads-kafka-directly.md), [ADR 0014](0014-no-election-lock-or-link-between-nodes.md) and [ADR 0021](0021-graphql-subscriptions-over-server-sent-events.md) in the points named below.
 
 ## Context

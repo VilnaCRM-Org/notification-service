@@ -1,5 +1,7 @@
 # Deployment on Kubernetes
 
+For the clusters of VilnaCRM, with the chart in `deploy/chart`, read [kubernetes.md](kubernetes.md). This guide is for a cluster of your own.
+
 The service runs on plain Kubernetes with a Strimzi Kafka cluster. This guide covers the Helm chart in `deploy/helm/notification-service`, the Strimzi objects in `deploy/strimzi` and what the cluster must provide. Nothing here needs a cloud provider: the image comes from GHCR, the events from Kafka, and the service stores nothing ([ADR 0028](adr/0028-the-service-is-deployed-with-a-helm-chart.md)).
 
 - [Prerequisites](#prerequisites)

@@ -28,6 +28,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | Document | Content |
 | --- | --- |
 | [Deployment](deployment.md) | the Helm chart, the Strimzi objects, install, values (the Valkey secret and the history settings), probes and shutdown, sizing, NetworkPolicy, monitoring, release and version pinning |
+| [The VilnaCRM clusters](kubernetes.md) | the chart on the library chart of the platform, canary, smoke Job, what the platform must provide, requests to the maintainers, the rehearsal on prod |
 | [Operations](operations.md) | the health-probe runbook, log schema, shutdown sequence, metrics, tracing, the runbook of every alert, the notification history (Valkey outage, durability, sizing), toolchain and tool-version updates, first measurements, scan exceptions |
 | [Org-wide end-to-end suite](org-e2e.md) | what the suite proves and does not, the topology and ports, the pins and their bump, `make e2e-org` and its variables, how to read `report.md`, the scenarios, the Kafka outage rule, how to add a scenario, the workflow and its maintainer setup, the drift list, the pending scenarios and the cross-repository dependencies XR-1 to XR-8 |
 | [Load testing](load-testing.md) | profiles, budgets, the `subscriptions` and `history` scenarios, adding a scenario, the isolated environment, the Kubernetes Job |

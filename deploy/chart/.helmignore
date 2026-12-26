@@ -1,0 +1,5 @@
+/release.yaml
+/tests/
+/vilna-service.digest
+/values-local.yaml
+/.gitignore

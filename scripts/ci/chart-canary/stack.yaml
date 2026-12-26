@@ -1,0 +1,332 @@
+# The stand-ins of scripts/ci/chart-canary.sh for what the platform provides: Kafka, Valkey, a metrics store, a proxy
+# that cuts idle streams, and a publisher. For a disposable cluster only: nothing here is replicated or stored.
+# The script creates the namespaces, the Secrets (kafka-tls, valkey-tls, canary-publisher) and the ConfigMap kafka-ca first.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: kafka-test
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app.kubernetes.io/name: kafka }
+  ports:
+    - { name: clients, port: 9093 }
+---
+# One KRaft node. Clients come through CLIENTS (SASL_SSL with SCRAM); INTERNAL is bound to the loopback address of the
+# pod, where the script creates the users and the ACLs as the super user ANONYMOUS. Without an ACL everything is denied.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: kafka-test
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: kafka }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: kafka }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: kafka
+          image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
+          env:
+            - { name: KAFKA_NODE_ID, value: '1' }
+            - { name: KAFKA_PROCESS_ROLES, value: 'broker,controller' }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: '1@localhost:9095' }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: INTERNAL }
+            - name: KAFKA_LISTENERS
+              value: 'INTERNAL://127.0.0.1:9094,CONTROLLER://127.0.0.1:9095,CLIENTS://:9093'
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: 'INTERNAL://localhost:9094,CLIENTS://kafka.kafka-test.svc.cluster.local:9093'
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: 'CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,CLIENTS:SASL_SSL'
+            - { name: KAFKA_SASL_ENABLED_MECHANISMS, value: SCRAM-SHA-512 }
+            - name: KAFKA_LISTENER_NAME_CLIENTS_SCRAM___SHA___512_SASL_JAAS_CONFIG
+              value: org.apache.kafka.common.security.scram.ScramLoginModule required;
+            # The image insists on this variable with a SASL listener.
+            - { name: KAFKA_OPTS, value: -Dkafka.test.broker=true }
+            - { name: KAFKA_SSL_KEYSTORE_TYPE, value: PKCS12 }
+            - { name: KAFKA_SSL_KEYSTORE_LOCATION, value: /etc/kafka/secrets/server.p12 }
+            - { name: KAFKA_SSL_KEYSTORE_PASSWORD, value: changeit }
+            - { name: KAFKA_SSL_KEY_PASSWORD, value: changeit }
+            - name: KAFKA_AUTHORIZER_CLASS_NAME
+              value: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+            - { name: KAFKA_SUPER_USERS, value: 'User:ANONYMOUS' }
+            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: 'false' }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '1' }
+            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: '0' }
+            - { name: KAFKA_HEAP_OPTS, value: '-Xms384m -Xmx384m' }
+          readinessProbe:
+            tcpSocket: { port: 9093 }
+            periodSeconds: 3
+            failureThreshold: 40
+          volumeMounts:
+            - { name: tls, mountPath: /etc/kafka/secrets, readOnly: true }
+      volumes:
+        - name: tls
+          secret: { secretName: kafka-tls }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey-history
+  namespace: valkey-test
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app.kubernetes.io/name: valkey-history }
+  ports:
+    - { name: valkey, port: 6379 }
+---
+# One shard that holds every slot, in cluster mode as the client of the service needs it, on a TLS port only, with the
+# rights that the platform gives the user of the service.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: valkey-history
+  namespace: valkey-test
+spec:
+  serviceName: valkey-history
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: valkey-history }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: valkey-history }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: valkey
+          image: valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8
+          args:
+            - valkey-server
+            - --cluster-enabled
+            - 'yes'
+            - --cluster-announce-hostname
+            - valkey-history.valkey-test.svc.cluster.local
+            - --cluster-preferred-endpoint-type
+            - hostname
+            - --protected-mode
+            - 'no'
+            - --port
+            - '0'
+            - --tls-port
+            - '6379'
+            - --tls-cert-file
+            - /tls/tls.crt
+            - --tls-key-file
+            - /tls/tls.key
+            - --tls-ca-cert-file
+            - /tls/ca.crt
+            - --tls-auth-clients
+            - 'no'
+            - --aclfile
+            - /tls/users.acl
+          readinessProbe:
+            exec: { command: [valkey-cli, --tls, --cacert, /tls/ca.crt, ping] }
+            periodSeconds: 3
+          volumeMounts:
+            - { name: tls, mountPath: /tls, readOnly: true }
+      volumes:
+        - name: tls
+          secret: { secretName: valkey-tls }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: proxy
+  namespace: api-gateway
+data:
+  # The timeouts of `idle20` are shorter than every idle timeout on the way to a client (docs/kubernetes.md, "Streams"),
+  # and longer than one keep-alive. `idle10` is the control: it is shorter than a keep-alive, so it must cut the stream.
+  haproxy.cfg: |
+    global
+      maxconn 8000
+    defaults
+      mode http
+      timeout connect 5s
+      timeout client 20s
+      timeout server 20s
+      option http-server-close
+    resolvers cluster
+      parse-resolv-conf
+      hold valid 1s
+    frontend idle20
+      bind :8080
+      default_backend service20
+    frontend idle10
+      bind :8081
+      timeout client 10s
+      default_backend service10
+    backend service20
+      server service notification-service.notification-service-test.svc.cluster.local:8080 resolvers cluster init-addr none
+    backend service10
+      timeout server 10s
+      server service notification-service.notification-service-test.svc.cluster.local:8080 resolvers cluster init-addr none
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proxy
+  namespace: api-gateway
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: proxy }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: proxy }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: haproxy
+          image: haproxy:3.2.4-alpine@sha256:436a5691e6fd563ca4090e351048fda1066bec93b595cc8eaf26988c65eb1152
+          readinessProbe:
+            tcpSocket: { port: 8080 }
+          volumeMounts:
+            - { name: config, mountPath: /usr/local/etc/haproxy, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: proxy }
+---
+# The metrics store. It reads the pods as the ServiceMonitor of the chart describes it, because the cluster has no
+# operator that would: the same label for the revision, the same names for the job and the namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: metrics
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: metrics
+  namespace: notification-service-test
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: metrics
+  namespace: notification-service-test
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: metrics }
+subjects:
+  - { kind: ServiceAccount, name: metrics, namespace: observability }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: metrics
+  namespace: observability
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      scrape_timeout: 4s
+    scrape_configs:
+      - job_name: notification-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces: { names: [notification-service-test] }
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            regex: notification-service
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_rollouts_pod_template_hash]
+            target_label: rollouts_pod_template_hash
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: metrics
+  namespace: observability
+spec:
+  selector: { app.kubernetes.io/name: metrics }
+  ports:
+    - { name: http, port: 9090 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics
+  namespace: observability
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: metrics }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: metrics }
+    spec:
+      serviceAccountName: metrics
+      enableServiceLinks: false
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+          readinessProbe:
+            httpGet: { path: /-/ready, port: 9090 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: metrics }
+---
+# Ten events of type `load.test` a second. `seq` grows by one for each event, so a client can prove that it lost none.
+# The script starts it once its user exists.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: publisher
+  namespace: kafka-test
+spec:
+  replicas: 0
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: publisher }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: publisher }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: publisher
+          image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
+          command: [bash, -c]
+          args:
+            - |
+              set -eu
+              prefix="$(cut -c1-24 /proc/sys/kernel/random/uuid)"
+              seq=0
+              while true; do
+                seq=$((seq + 1))
+                printf '{"id":"%s%012d","type":"load.test","occurredAt":"%s","data":{"seq":%d,"sentAtMs":%s}}\n' \
+                  "${prefix}" "${seq}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${seq}" "$(date +%s%3N)"
+                sleep 0.1
+              done | /opt/kafka/bin/kafka-console-producer.sh --topic notifications \
+                --bootstrap-server kafka.kafka-test.svc.cluster.local:9093 --producer.config /client/client.properties
+          env:
+            - { name: LOG_DIR, value: /tmp }
+          volumeMounts:
+            - { name: client, mountPath: /client, readOnly: true }
+      volumes:
+        - name: client
+          projected:
+            sources:
+              - secret: { name: canary-publisher }
+              - configMap: { name: kafka-ca }
