@@ -386,7 +386,7 @@ The service needs a Valkey Cluster (Valkey 8 or later, cluster mode, three maste
 
 #### A cluster with a private certificate authority
 
-With `rediss://` URLs the node trusts the public roots. `VALKEY_TLS_CA_FILE` names a PEM file that replaces them, as `KAFKA_TLS_CA_FILE` does for the brokers. Mount it as a directory, not with `subPath`, so that a renewal reaches the pod. `check-config` and `serve` refuse a file that cannot be read or holds no PEM certificate. While the service runs, the file is read again at every connect and after every failed call: when its content changed, the next call connects again. For a renewal put the old and the new certificate into the file before the nodes of the cluster present the new one. A file that goes missing later, or does not match, shows as an outage of the store ([Valkey outage](#valkey-outage)).
+With `rediss://` URLs the node trusts the public roots. `VALKEY_TLS_CA_FILE` names a PEM file that replaces them, as `KAFKA_TLS_CA_FILE` does for the brokers. Mount it as a directory, not with `subPath`, so that a renewal reaches the pod. `check-config` and `serve` refuse a file that cannot be read or holds no PEM certificate. While the service runs, the file is read again at every connect and after every failed call: when its content changed, the next call connects again. For a renewal put the old and the new certificate into the file before the nodes of the cluster present the new one. A file that goes missing later, or does not match, shows as an outage of the store ([Valkey outage](#valkey-outage)). A connection that works keeps the authorities it started with, so **after the key of an authority was stolen, take it out of the file and restart the pods**; the same holds for Kafka.
 
 ### Durability
 

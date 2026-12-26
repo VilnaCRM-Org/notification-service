@@ -55,8 +55,8 @@ spec:
           annotations:
             summary: Reads of the Kafka topic keep failing.
             description: >-
-              {{ $labels.pod }} fails to read the topic; the tail retries after KAFKA_RETRY_DELAY and
-              readiness follows its freshness.
+              {{ $labels.pod }} fails to read the event topic, whose freshness readiness follows, or
+              the topic of the unread counts, which readiness does not cover; the tail retries after KAFKA_RETRY_DELAY.
             runbook_url: https://github.com/VilnaCRM-Org/notification-service/blob/main/docs/operations.md#notificationkafkareaderrors
         # The budget is provisional until a capacity run on the nodes of the platform sets it.
         - alert: NotificationFanOutSlow

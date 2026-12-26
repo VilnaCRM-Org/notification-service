@@ -123,6 +123,8 @@ spec:
   endpoints:
     - port: http
       path: /metrics
+      {{- /* A pod must not send the collector to another address with a redirect. */}}
+      followRedirects: false
 {{- end -}}
 
 {{/* One metric of the analysis. Receives a dict with "root", "name", "ok", "bad" and "query". No data is inconclusive. */}}

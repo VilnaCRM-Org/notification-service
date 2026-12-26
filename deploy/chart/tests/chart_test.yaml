@@ -194,7 +194,8 @@ tests:
     documentSelector: { path: kind, value: ServiceMonitor }
     asserts:
       - equal: { path: spec.podTargetLabels, value: [rollouts-pod-template-hash] }
-      - equal: { path: spec.endpoints, value: [{ port: http, path: /metrics }] }
+      - equal:
+          { path: spec.endpoints, value: [{ port: http, path: /metrics, followRedirects: false }] }
 
   - it: judges every tail, and takes a missing series for no answer
     documentSelector: { path: metadata.name, value: canary-health }
