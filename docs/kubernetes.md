@@ -86,7 +86,7 @@ This is the whole list. "Ready" means that a pull request of bootstrap-infrastru
 | 1 | Tenant, namespaces, quota, network policies | ready in 910 | the merge. `deploy/platform/tenant.yaml` is the final state |
 | 2 | Own Argo Rollouts controller | ready in 910, off | the namespace `argo-rollouts-notification-service` enabled in the add-on `namespaces`, then `enabled: true` in the add-on of that name. Without it nothing reconciles the Rollout |
 | 3 | Sealed Secrets | ready, off | switched on in both clusters, and allowed to work in `kafka` and `kafka-test`: the list `additionalNamespaces` has our namespaces but not these two. Rows 8 and 9 depend on it |
-| 4 | Kafka and Valkey running | ready in 902, off | the source of the certificates, which 902 leaves to the owner; the namespaces; the Secrets `kafka-admin`, `kafka-tls`, `valkey-tls` and `valkey-acl`; then `enabled: true` in both add-ons |
+| 4 | Kafka and Valkey running | ready in 902, off | the private authority that the owner chose for each cluster; the namespaces; the Secrets `kafka-admin`, `kafka-tls`, `valkey-tls` and `valkey-acl`; then `enabled: true` in both add-ons |
 | 5 | `kafka: true` in the tenant | open | lift the refusal TN001, and create the second Application, `notification-service-kafka` and in test `notification-service-test-kafka`, which installs our chart in the namespace `kafka` or `kafka-test`. It needs the sync option `FailOnSharedResource=true` |
 | 6 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | the rules are ready in 902 | nothing in the grants: `Read` and `Describe` on `notifications` and `iam.events.v1` are there, and the prefix `notification.` is ours. The declaration is `deploy/platform/kafka.yaml`. Their test fixture for this service says that we have no topic; add this one |
 | 7 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | ready in 902, empty | the tenancy chart writes both for every tenant that may reach the stores. Put the public certificate of each authority, for each environment, into `authorities.kafka` and `authorities.valkey` of the values of the tenancy chart. Without them no pod starts |
@@ -178,8 +178,9 @@ S17.1 asks for an agreement with the owner of this service. The technical questi
 | May the service write to it? | No. The unread counts have a topic of their own |
 | Where does the smoke test run? | After the sync, not as a step of the canary |
 
-Three decisions are the owner's:
+The owner decided on 2026-12-26:
 
-1. **Who writes to `notifications`?** user-service and core-service both do, and the platform allows one owner. Recommended: user-service keeps the topic, core-service gets a topic of its own, and this service reads both, which is a change of its own here.
-2. **How is a service behind the gateway promoted to prod?** Recommended: by the image digest and the smoke Job (row 16), not by a public `/version.json`.
-3. **Where do the certificates of Kafka and Valkey come from?** 902 asks this, and nothing of row 4 starts without the answer. Recommended, as in 902: a private authority of cert-manager in the cluster.
+1. **Who writes to `notifications`?** Only user-service. core-service gets a topic of its own, and this service then reads both, which is a change of its own here.
+2. **How is a service behind the gateway promoted to prod?** By the image digest and the smoke Job (row 16), not by a public `/version.json`.
+3. **Where do the certificates of Kafka and Valkey come from?** From a private authority in each cluster, as 902 proposes.
+4. **What may wait?** The lint rule for a maintainer, the route for S7.7, the deployed verification for 926 and the dashboard for Perses. The Job for the topic is proven at the first sync in test. The budget of 50 ms for the fan-out is provisional until a capacity run before prod.

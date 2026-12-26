@@ -11,3 +11,7 @@ CVE-2026-124709
 # The service binary does not link libssl (TLS goes through rustls) and uses no QUIC (the finding is a denial of
 # service through unbounded QUIC frames), so the vulnerable code is never loaded. Review by 2027-02-28.
 CVE-2026-107494
+# 2026-12-26: libc6 2.41-12+deb13u6 in the distroless cc-debian13 runtime layer; no fixed package exists yet.
+# The flaw is in wcrtomb and wcsrtombs with the character set CP1255 (locale yi_US). The amd64 service binary imports
+# neither function and none that sets a locale; arm64 was not checked. Review by 2027-01-22.
+CVE-2026-146838
