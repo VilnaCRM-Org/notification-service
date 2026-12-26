@@ -496,9 +496,11 @@ fn no_problem_line_prints_a_value() {
     }
 }
 
+const BROKEN_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 const CA_FORBIDDEN: &str = "must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl";
 const CA_UNREADABLE: &str = "must name a file that the service can read";
-const CA_WITHOUT_CERTIFICATE: &str = "must name a PEM file with at least one certificate";
+const CA_WITHOUT_CERTIFICATE: &str =
+    "must name a PEM file with at least one certificate and no broken one";
 
 /// The arguments of a TLS protocol with the CA file `path`; a SASL protocol gets credentials.
 fn with_ca_file(protocol: &str, path: &str) -> ServeArgs {
@@ -572,6 +574,9 @@ fn a_ca_file_that_cannot_be_read_is_rejected_without_its_path(#[case] path: &str
 #[case::empty("")]
 #[case::text("not a certificate\n")]
 #[case::a_key_only("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n")]
+#[case::a_cut_off_block("-----BEGIN CERTIFICATE-----\nMIIB\n")]
+#[case::a_block_that_is_no_certificate(BROKEN_PEM)]
+#[case::a_good_one_and_a_broken_one(&format!("{CA_PEM}{BROKEN_PEM}"))]
 fn a_ca_file_without_a_certificate_is_rejected(#[case] contents: &str) {
     let file = TempFile::with("no-certificate.pem", contents);
 

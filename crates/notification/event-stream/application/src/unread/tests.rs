@@ -116,7 +116,17 @@ fn a_frame_beside_the_event_topic_keeps_its_own_sequence_in_every_copy() {
     let event = count(7, UNREAD_COUNT, Some("owner"));
     let frame = Frame::beside(&event, Cursor::START);
 
+    let placed = frame.placed_at(Cursor::new(20));
+
     assert_eq!(frame.id(), "0");
+    assert_eq!(
+        (placed.id(), placed.sequence()),
+        ("20", Sequence::new(20).unwrap())
+    );
+    assert_eq!(placed.sequence_beside(), Some(event.sequence));
+    let at_20 = Frame::beside(&event, Cursor::new(20));
+    assert_eq!((placed.sse(), placed.json()), (at_20.sse(), at_20.json()));
+    assert_eq!(placed.graphql_data(), at_20.graphql_data());
     assert_eq!(frame.without_id().sequence_beside(), Some(event.sequence));
     assert_eq!(Frame::encode(&event).sequence_beside(), None);
 }

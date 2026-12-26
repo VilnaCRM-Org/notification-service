@@ -18,7 +18,7 @@ use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 
 use crate::broker::{TYPE as STORED, TestTopic, bootstrap_servers, unique_name};
-use crate::client::{Sse, local, wait_for};
+use crate::client::{Frame, Sse, local, wait_for};
 use crate::history_runtime::{scoped, wait_for_unread};
 use crate::limit::bounded;
 use crate::support::{Scratch, serve, valkey_urls};
@@ -176,11 +176,20 @@ async fn with_a_topic_of_its_own_the_count_is_live_and_a_resumed_stream_gets_the
     counts.delete().await;
     drop((events, counts));
 
-    for frames in [received, replayed] {
-        let seen: Vec<_> = frames.iter().map(|f| (f.id, f.event.as_str())).collect();
-        assert_eq!(seen, [(1, STORED), (1, TYPE)]);
-        assert_eq!(frames[1].data["data"], json!({"unread": 1}));
+    let seen =
+        |frames: &[Frame]| -> Vec<_> { frames.iter().map(|f| (f.id, f.event.clone())).collect() };
+    let (event, count) = ((1, STORED.to_owned()), (1, TYPE.to_owned()));
+    assert_eq!(seen(&replayed), [event.clone(), count.clone()]);
+    assert_eq!(replayed[1].data["data"], json!({"unread": 1}));
+    // Two tails race on a live stream: a count that comes first carries the position before the event.
+    let live_order = seen(&received);
+    if live_order[0].1 == TYPE {
+        assert_eq!(live_order, [(0, TYPE.to_owned()), event]);
+    } else {
+        assert_eq!(live_order, [event, count]);
     }
+    let live_count = received.iter().find(|f| f.event == TYPE).unwrap();
+    assert_eq!(live_count.data["data"], json!({"unread": 1}));
     assert_eq!(
         end,
         Cursor::new(1),

@@ -450,8 +450,9 @@ pub(crate) const EXAMPLE_TYPE: &str = "load.test";
 /// The cursor of the examples, also the id of the example frames.
 pub(crate) const EXAMPLE_CURSOR: &str = "1043";
 
-/// The grammar of a frame id: a decimal number of 1 or greater, without a leading zero.
-const FRAME_ID_PATTERN: &str = "^[1-9][0-9]*$";
+/// The grammar of a frame id: a decimal number without a leading zero. `0` is the id of an unread
+/// count that is written before the first event.
+const FRAME_ID_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 
 /// The digits of the largest frame id, 18446744073709551615.
 const FRAME_ID_DIGITS: usize = 20;

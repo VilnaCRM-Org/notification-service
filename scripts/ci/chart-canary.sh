@@ -357,7 +357,7 @@ through_route() {
   curl --silent --no-buffer --max-time 50 'http://127.0.0.1:18080/api/events/stream?types=crm.broadcast'
 }
 through_control() {
-  curl --silent --no-buffer --max-time 50 'http://127.0.0.1:18081/api/events/stream?types=crm.broadcast'
+  curl --silent --no-buffer --max-time 50 --include 'http://127.0.0.1:18081/api/events/stream?types=crm.broadcast'
 }
 quiet_stream() { # <function that opens the stream> <name of its files>
   local status=0
@@ -373,6 +373,8 @@ wait "${quiet_pid}" "${control_pid}"
 keep_alives="$(grep -c '^:' "${results}/quiet-route.txt" || true)"
 [[ "$(cat "${work}/quiet-route")" == 28 && "${keep_alives}" -ge 2 ]] \
   || fail "the quiet stream ended (curl status $(cat "${work}/quiet-route"), ${keep_alives} keep-alives)"
+# A refused connection ends curl too, so the control counts only once its stream was open.
+grep -Eq '^HTTP/[0-9.]+ 200' "${results}/quiet-control.txt" || fail "the control stream never opened"
 [[ "$(cat "${work}/quiet-control")" != 28 ]] || fail "the control was not cut: the proxy enforces no idle timeout"
 step "2. passed: ${keep_alives} keep-alives in 50 seconds, never cut; the control was cut"
 

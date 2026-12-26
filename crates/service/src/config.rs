@@ -18,6 +18,9 @@ use event_stream_domain::EventType;
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
 use history_application::ProgressRefresh;
 use jiff::fmt::friendly::SpanParser;
+use rustls::RootCertStore;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject as _;
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
@@ -517,7 +520,8 @@ const SASL_FORBIDDEN: &str =
     "must not be set unless KAFKA_SECURITY_PROTOCOL is sasl_plaintext or sasl_ssl";
 const TLS_FORBIDDEN: &str = "must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl";
 const CA_FILE_UNREADABLE: &str = "must name a file that the service can read";
-const CA_FILE_WITHOUT_CERTIFICATE: &str = "must name a PEM file with at least one certificate";
+const CA_FILE_WITHOUT_CERTIFICATE: &str =
+    "must name a PEM file with at least one certificate and no broken one";
 
 /// The value of `KAFKA_SECURITY_PROTOCOL`, before the credentials are attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,14 +651,23 @@ fn tls_ca_file(
     collector.collect("KAFKA_TLS_CA_FILE", outcome)
 }
 
-/// The path when the file can be read and holds a PEM certificate.
+/// The path when the file can be read and holds at least one PEM certificate and none that is
+/// unusable. Both clients are this strict when they connect, so a wrong file ends the start instead.
 fn ca_file(path: &str) -> Parsed<String> {
     let bytes = std::fs::read(path).map_err(|_error| CA_FILE_UNREADABLE.to_owned())?;
-    if String::from_utf8_lossy(&bytes).contains("-----BEGIN CERTIFICATE-----") {
+    if holds_certificates(&bytes) {
         Ok(path.to_owned())
     } else {
         Err(CA_FILE_WITHOUT_CERTIFICATE.to_owned())
     }
+}
+
+/// Whether `pem` holds at least one certificate and each one can be an authority.
+fn holds_certificates(pem: &[u8]) -> bool {
+    let mut roots = RootCertStore::empty();
+    CertificateDer::pem_slice_iter(pem)
+        .all(|read| read.is_ok_and(|certificate| roots.add(certificate).is_ok()))
+        && !roots.is_empty()
 }
 
 /// The security of the protocol; a SASL protocol needs all three credentials.

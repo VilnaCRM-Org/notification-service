@@ -82,6 +82,25 @@ impl Frame {
         }
     }
 
+    /// This frame with the wire id `position`; everything else stays, also its sequence in its own
+    /// topic. The shared frame stays as it is.
+    #[must_use]
+    pub fn placed_at(&self, position: Cursor) -> Self {
+        let sequence = Sequence::from(position);
+        // The id is the first number of both texts, because no digit stands before it.
+        let (old, new) = (self.id(), sequence.value().to_string());
+        let sse = String::from_utf8_lossy(self.sse.as_ref()).replacen(old, &new, 1);
+        Self {
+            sequence,
+            beside: self.beside,
+            event_type: self.event_type.clone(),
+            user: self.user.clone(),
+            sse: Bytes::from(sse),
+            json: Utf8Bytes::from(self.json.as_str().replacen(old, &new, 1)),
+            graphql: self.graphql.clone(),
+        }
+    }
+
     /// The sequence in its own topic of a frame made by [`Frame::beside`]; `None` for every other
     /// frame.
     #[must_use]

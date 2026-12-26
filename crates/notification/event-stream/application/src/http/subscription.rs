@@ -777,13 +777,20 @@ impl Subscription {
     }
 
     /// A queued frame of the unread-count topic: written when it is newer than the last one and its
-    /// type is still held; the floor stays.
+    /// type is still held; the floor stays. A stream resumed above the position of the hub has a floor
+    /// above the wire id of the frame: the frame then takes the floor as its id, because a lower one
+    /// would move the client back.
     fn take_beside(&mut self, frame: Arc<Frame>, own: Cursor) -> Step {
         if own <= self.counted || !self.holds(frame.event_type()) {
             return Step::Idle;
         }
         self.counted = own;
-        Step::Frame(frame)
+        let id = Cursor::from(frame.sequence());
+        let safe = id.max(self.floor);
+        if safe == id {
+            return Step::Frame(frame);
+        }
+        Step::Frame(Arc::new(frame.placed_at(safe)))
     }
 
     fn take_frame(&mut self, frame: Arc<Frame>) -> Step {

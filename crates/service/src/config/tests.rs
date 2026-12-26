@@ -58,7 +58,8 @@ impl Drop for TempFile {
 }
 
 /// What a PEM file with a certificate section looks like to the validation.
-const CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+/// The self-signed certificate of an authority whose key was thrown away.
+const CA_PEM: &str = include_str!("../../tests/fixtures/ca.pem");
 
 fn problems(args: ServeArgs) -> Vec<(&'static str, String)> {
     Config::from_args(args)

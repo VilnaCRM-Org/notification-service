@@ -257,7 +257,7 @@ A connection that is still open keeps the trust it was made with, and never drop
 
 #### The topic of the unread counts
 
-With `UNREAD_COUNT_TOPIC` the history writes the unread counts to a topic of its own and each node reads it ([ADR 0035](adr/0035-the-unread-counts-have-a-topic-of-their-own.md)). The topic must exist, because the service creates none, and must have exactly one partition. The principal needs `Read`, `Write` and `Describe` on it, and then no `Write` on `KAFKA_TOPIC`. A retention of one day is enough: only the latest count of a user matters.
+With `UNREAD_COUNT_TOPIC` the history writes the unread counts to a topic of its own and each node reads it ([ADR 0035](adr/0035-the-unread-counts-have-a-topic-of-their-own.md)). The topic must exist, because the service creates none, and must have exactly one partition. The principal needs `Read`, `Write` and `Describe` on it, and then no `Write` on `KAFKA_TOPIC`. A retention of one day is enough while the tail of a node is never away from the topic for longer than that, because only the latest count of a user matters. After a longer outage the counts that expired are skipped: a client keeps the number it has until the next change of that user or until it reads `GET /api/notifications/unread-count`. Raise the retention when you accept longer outages.
 
 When `notification_unread_counts_ready` is 0, or a bell does not move while `notification_history_unread_published_total{outcome="published"}` grows, check in this order: the topic exists, it has one partition, the principal may read it. `GET /api/health` does not report this tail, and `GET /api/notifications/unread-count` answers the right number meanwhile.
 
@@ -497,12 +497,12 @@ The thresholds are in the expressions of the rule file. The lag of 10 seconds is
 
 #### NotificationRetentionLoss
 
-Retention removed records that the tail had not read yet, so the node jumped to the log start and the events between were never delivered by it. Every node of the deployment reads the same topic and loses the same events if its tail is as slow.
+Retention removed records that a tail had not read yet, so the node jumped to the log start and the records between were never delivered by it. The log entry of step 1 says which topic: with the span `unread_counts` it is `UNREAD_COUNT_TOPIC`, without it `KAFKA_TOPIC`. Look at and change that topic in the steps below. Every node of the deployment reads the same topic and loses the same events if its tail is as slow.
 
 1. Read the entry `events lost to retention` (`from`, `to`, `distance`) in the logs of the pod: `distance` is how many events were lost.
-2. Compare the retention of the topic (`kubectl get kafkatopic notifications -o yaml` with Strimzi: `retention.ms`, `retention.bytes`) with the time the node was away. A node that was stopped or starved of CPU for longer than the retention loses events, and so does a broker whose retention is shorter than the longest outage you accept.
+2. Compare the retention of the topic (`kafka-configs.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --entity-type topics --entity-name <topic> --describe --all`: `retention.ms`, `retention.bytes`) with the time the node was away. A node that was stopped or starved of CPU for longer than the retention loses events, and so does a broker whose retention is shorter than the longest outage you accept.
 3. Raise the retention of the topic (see [Broker settings a deployment needs](#broker-settings-a-deployment-needs)) and check that `notification_tail_lag_seconds` is low (see [NotificationTailLagHigh](#notificationtaillaghigh)).
-4. Subscribers that need the lost events must read them from their source of truth: a reconnect with a cursor below the log start continues from the log start.
+4. Subscribers that need lost events must read them from their source of truth: a reconnect with a cursor below the log start continues from the log start. Lost counts need nothing: the next change of the user or a read of `GET /api/notifications/unread-count` gives the right number.
 
 The alert clears 10 minutes after the last loss. A loss is never normal: do not silence it.
 
@@ -511,7 +511,7 @@ The alert clears 10 minutes after the last loss. A loss is never normal: do not 
 The tail skips records that are not valid events. A rising count means that a producer writes records that break the envelope; subscribers lose nothing the node could have delivered, and the producer loses the events it thought it sent.
 
 1. The label `reason` names the rule: `missing_value` (a record without a value), `value_too_large` (above `EVENT_MAX_DATA_BYTES`), `shape` (not a JSON object with `id`, `type`, `occurredAt` and `data`, or a member twice), `invalid_id`, `invalid_type`, `invalid_occurred_at` or `invalid_scope` (`userId` or `projectId` is not a valid scope id; the label never holds the id itself).
-2. The entry `event record rejected` gives the `offset` and the reason; the value, the key and the headers are never logged. Read the record at that offset with the Kafka tools (`kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --topic notifications --partition 0 --offset <offset> --max-messages 1`) and find the producer from its headers.
+2. The entry `event record rejected` gives the `offset` and the reason; the value, the key and the headers are never logged. Read the record at that offset with the Kafka tools (`kafka-console-consumer.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --topic <topic> --partition 0 --offset <offset> --max-messages 1`; the topic is `UNREAD_COUNT_TOPIC` when the entry has the span `unread_counts`, and `KAFKA_TOPIC` otherwise) and find the producer from its headers.
 3. Fix the producer. The envelope a producer must write is the table of [Events, ids and cursors](streaming-protocol.md#events-ids-and-cursors).
 
 The alert clears 15 minutes after the last rejected record.
@@ -540,7 +540,7 @@ A node keeps its subscribers during an outage and continues from its position wh
 One event in twenty takes longer than 50 ms to reach the queues of its subscribers. The budget is provisional: no capacity run on the nodes of VilnaCRM has been made yet, so replace it with the measured value in the rule, its test and here.
 
 1. Compare `notification_subscribers` with the capacity of a node ([Sizing a node](#sizing-a-node)): the time grows with the subscribers of a type.
-2. Check CPU throttling and the load of the Kubernetes node. If the pod is not throttled, add replicas: each node then holds fewer connections.
+2. Check CPU throttling and the load of the Kubernetes node. If the pod is not throttled, add replicas. They take new connections only: an open stream stays on its node, so the load moves as clients reconnect, at the latest when the gateway ends their streams at its `STREAM_MAX_LIFETIME`. To move it at once, restart the pods one after the other (`kubectl argo rollouts restart notification-service`); the clients resume without a loss.
 
 #### NotificationNotReady
 

@@ -106,7 +106,7 @@ The matrix jobs have an aggregator job with a fixed name. The aggregator is the 
 
 The jobs that are not required have a reason:
 
-- `mutation-plan` sizes the matrix of the mutation run and `mutation-shard` is one slice of it; their aggregator `mutation-tests` fails when any shard fails.
+- `mutation-plan` sizes the matrix of the mutation run, with at most 50 mutants for each shard on a pull request and 150 otherwise (`MUTATION_PER_SHARD`), and `mutation-shard` is one slice of it; their aggregator `mutation-tests` fails when any shard fails.
 - `bats-group` is one of six groups of the Bats suite; its aggregator `bats` fails when any group fails.
 - `clippy-sarif-upload` and `codeql` publish findings to code scanning. They are not gates, and they are skipped where code scanning is not available (see [Code scanning](#code-scanning)).
 

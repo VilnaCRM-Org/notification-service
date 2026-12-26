@@ -2507,6 +2507,23 @@ async fn a_live_count_repeats_the_position_and_does_not_hide_the_next_event() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_live_count_never_moves_a_stream_back_below_its_floor() {
+    let (node, counts) = node_with_counts(HUB);
+    let mut subscription = node.open_scoped(&["a", COUNT], scope(Some("u"), None), None);
+    subscription.floor = Cursor::new(20);
+
+    pass_count(&node, &counts, 3, "u");
+    let frame = timeout(WAIT, subscription.next()).await.unwrap().unwrap();
+
+    assert_eq!(frame.id(), "20");
+    assert_eq!(frame.sequence_beside().map(Sequence::value), Some(3));
+    assert_eq!(subscription.position(), Cursor::new(20));
+    node.pass(20, "a");
+    node.pass(21, "a");
+    assert_eq!(pairs(&mut subscription, 1).await, [(21, None)]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stream_without_a_cursor_starts_without_an_older_count() {
     let (node, counts) = node_with_counts(HUB);
     pass_count(&node, &counts, 3, "u");

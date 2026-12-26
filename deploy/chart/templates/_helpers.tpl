@@ -146,7 +146,8 @@ spec:
 {{/*
 Whether the pods of the new revision read their topics, keep up and reach the history store. Readiness does not cover the
 IAM tail, and a node without it keeps the streams of a revoked session open; nor does it cover the unread counts and the
-store, which every node pings itself. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted.
+store, which every node pings itself. Two bad measurements end the canary; a missing series pauses it for a person, so an unmeasured revision is never promoted. The query of the IAM tail
+is good only when every scraped pod has its series, so one measured pod does not speak for another; one bad pod is enough.
 */}}
 {{- define "notification.canaryhealth" -}}
 {{- $pods := printf "{namespace=%q,job=%q,rollouts_pod_template_hash=%q}" .Release.Namespace (index .Values "vilna-service").name "{{args.canary-hash}}" -}}
@@ -163,7 +164,7 @@ spec:
   metrics:
     {{- include "notification.canarymetric" (dict "root" . "name" "stream-ready" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_event_stream_ready%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "broker-reachable" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_broker_reachable%s)" $pods)) | nindent 4 }}
-    {{- include "notification.canarymetric" (dict "root" . "name" "iam-tail-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_iam_events_tail_up%s)" $pods)) | nindent 4 }}
+    {{- include "notification.canarymetric" (dict "root" . "name" "iam-tail-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_iam_events_tail_up%[1]s) < 1 or min(notification_iam_events_tail_up%[1]s) and count(notification_iam_events_tail_up%[1]s) == count(up%[1]s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "unread-counts-ready" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_unread_counts_ready%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "tail-lag-seconds" "ok" "result[0] <= 30" "bad" "result[0] > 30" "query" (printf "max(notification_tail_lag_seconds%s)" $pods)) | nindent 4 }}
     {{- include "notification.canarymetric" (dict "root" . "name" "history-store-up" "ok" "result[0] >= 1" "bad" "result[0] < 1" "query" (printf "min(notification_history_database_up%s)" $pods)) | nindent 4 }}

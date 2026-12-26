@@ -21,7 +21,7 @@ The Valkey of the platform speaks TLS only, with a certificate of a private auth
 
 ## Consequences
 
-The service writes to no topic but its own, and the grant on `notifications` is Read and Describe. A node holds one more Kafka connection and at most 8 MiB more memory. Counts and events are no longer in one order; a count is a hint and the next one corrects it, so nothing depends on that order. Two frames of one stream can have the same id, which the [streaming protocol](../streaming-protocol.md#delivery-guarantee) now says.
+The service writes to no topic but its own, and the grant on `notifications` is Read and Describe. A node holds one more Kafka connection and the window. The 8 MiB are the budget for the counted size of the events in it, not for all the memory: the set of users, the list and the encoded frames of a send come on top. Counts and events are no longer in one order; a count is a hint and the next one corrects it, so nothing depends on that order. Two frames of one stream can have the same id, which the [streaming protocol](../streaming-protocol.md#delivery-guarantee) now says.
 
 A resumed client no longer sees old counts one after the other. It gets the latest one the node holds; a user whose last change is not among the newest 10 000 counts gets none and reads `unread-count`.
 

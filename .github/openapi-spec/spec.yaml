@@ -1874,7 +1874,7 @@ components:
           - '1043'
           maxLength: 20
           minLength: 1
-          pattern: ^[1-9][0-9]*$
+          pattern: ^(0|[1-9][0-9]*)$
     GraphQLRequest:
       type: object
       description: One GraphQL operation, the JSON body of GraphQL over HTTP (section 4.4). Members other than the four listed are accepted and ignored; a JSON array, a batch, is refused. `query` and `operationName` are bounded by their `maxLength`, the whole body by `HTTP_MAX_BODY_BYTES`, whose default holds both at their bound in any encoding.
@@ -2308,7 +2308,7 @@ components:
           - '1043'
           maxLength: 20
           minLength: 1
-          pattern: ^[1-9][0-9]*$
+          pattern: ^(0|[1-9][0-9]*)$
     SseStreamFrame:
       oneOf:
       - $ref: '#/components/schemas/SseFrame'

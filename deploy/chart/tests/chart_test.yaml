@@ -209,7 +209,7 @@ tests:
       - equal: { path: 'spec.metrics[2].inconclusiveLimit', value: 0 }
       - equal:
           path: 'spec.metrics[2].provider.prometheus.query'
-          value: 'min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
+          value: 'min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"}) < 1 or min(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"}) and count(notification_iam_events_tail_up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"}) == count(up{namespace="notification-service",job="notification-service",rollouts_pod_template_hash="{{args.canary-hash}}"})'
       - equal: { path: 'spec.metrics[3].name', value: unread-counts-ready }
       - equal: { path: 'spec.metrics[5].name', value: history-store-up }
       - equal:

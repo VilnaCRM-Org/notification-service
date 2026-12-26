@@ -325,6 +325,10 @@ fn builder(
         .overall_response_timeout(Some(command_timeout))
 }
 
+/// The most that a failed call waits for the CA file, which is a local file of a few kilobytes: the
+/// answer of the call is known already, and only a disk that hangs takes this long.
+const RENEWAL_LIMIT: Duration = Duration::from_millis(50);
+
 impl ValkeyLink {
     /// The link over the seeds `urls`. It performs no I/O.
     ///
@@ -386,11 +390,13 @@ impl ValkeyLink {
 
     /// The content of the CA file now, or `None` without one. An unreadable file is a connection
     /// that cannot be made.
-    fn roots(&self) -> Result<Option<Arc<[u8]>>, Failure> {
-        self.ca_file
-            .as_ref()
-            .map(|path| std::fs::read(path).map(Arc::from))
-            .transpose()
+    async fn roots(&self) -> Result<Option<Arc<[u8]>>, Failure> {
+        let Some(path) = &self.ca_file else {
+            return Ok(None);
+        };
+        tokio::fs::read(path)
+            .await
+            .map(|content| Some(Arc::from(content)))
             .map_err(|_unreadable| Failure::Connection)
     }
 
@@ -410,7 +416,7 @@ impl ValkeyLink {
     }
 
     async fn open(&self) -> Result<Handle, Failure> {
-        let roots = self.roots()?;
+        let roots = self.roots().await?;
         let connection = self
             .trusting_client(roots.as_deref())?
             .get_async_connection()
@@ -419,10 +425,12 @@ impl ValkeyLink {
         Ok(Handle { connection, roots })
     }
 
-    /// Whether the CA file can be read and no longer holds `trusted`.
-    fn renewed(&self, trusted: Option<&[u8]>) -> bool {
-        self.roots()
-            .is_ok_and(|current| current.as_deref() != trusted)
+    /// Whether the CA file can be read within [`RENEWAL_LIMIT`] and no longer holds `trusted`. A file
+    /// that takes longer is looked at again after the next failed call.
+    async fn renewed(&self, trusted: Option<&[u8]>) -> bool {
+        tokio::time::timeout(RENEWAL_LIMIT, self.roots())
+            .await
+            .is_ok_and(|read| read.is_ok_and(|current| current.as_deref() != trusted))
     }
 
     async fn send(
@@ -482,7 +490,7 @@ impl ValkeyLink {
             Self::send(request, &mut handle.connection),
         );
         let answer = sent.await.unwrap_or(Err(Failure::Timeout));
-        if answer.is_err() && self.renewed(handle.roots.as_deref()) {
+        if answer.is_err() && self.renewed(handle.roots.as_deref()).await {
             self.connection.clear(generation);
         }
         settled(&self.connection, answer, generation)
