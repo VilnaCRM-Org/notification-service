@@ -108,3 +108,63 @@ STUB
   assert_success
   assert_exists "${chart}"/charts/vilna-service-*.tgz
 }
+
+# The check with a stand-in for every tool that reaches a registry or the network, for the answers of kubeconform:
+# each argument is the answer of one call, the last one repeats. The number of calls is in ${calls}.
+check_with_answers() {
+  local bin="${BATS_TEST_TMPDIR}/bin" library="${BATS_TEST_TMPDIR}/library"
+  calls="${BATS_TEST_TMPDIR}/calls"
+  mkdir -p "${bin}" "${library}"
+  : >"${calls}"
+  printf '%s\n' "$@" >"${BATS_TEST_TMPDIR}/answers"
+  printf 'version: %s\n' \
+    "$(awk '$3 == "vilna-service" { found = 1 } found && $1 == "version:" { print $2; exit }' deploy/chart/Chart.yaml)" \
+    >"${library}/Chart.yaml"
+  cat >"${bin}/docker" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *kubeconform* ]] || exit 0
+echo call >>"${CALLS}"
+line=$(wc -l <"${CALLS}")
+answer=$(sed -n "${line}p" "${ANSWERS}")
+case "${answer:-$(tail -n 1 "${ANSWERS}")}" in
+  valid) echo 'Valid: 1' ;;
+  invalid) echo 'Invalid: 1'; exit 1 ;;
+  download) echo 'x failed validation: failed downloading schema at y'; exit 1 ;;
+  broken) exit 125 ;;
+esac
+EOF
+  for tool in curl sha256sum python3; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"${bin}/${tool}"
+  done
+  chmod +x "${bin}"/*
+  run env PATH="${bin}:${PATH}" CI= CALLS="${calls}" ANSWERS="${BATS_TEST_TMPDIR}/answers" SCHEMA_RETRY_SECONDS=0 \
+    VILNA_SERVICE_CHART_DIR="${library}" DOCKER=docker scripts/validate-service-chart.sh
+}
+
+@test "validate-service-chart: a failed schema download is tried again and may recover" {
+  check_with_answers download download valid
+  assert_success
+  assert_output --partial 'everything is valid'
+  # Six rendered files, and two more calls for the first.
+  assert_equal "$(wc -l <"${calls}")" 8
+}
+
+@test "validate-service-chart: a schema download that keeps failing fails the check after four tries" {
+  check_with_answers download
+  assert_failure 1
+  assert_output --partial 'kubeconform failed'
+  assert_equal "$(wc -l <"${calls}")" 4
+}
+
+@test "validate-service-chart: an invalid resource and a broken kubeconform fail the check at once" {
+  local answer
+  for answer in invalid broken; do
+    check_with_answers "${answer}"
+    assert_failure 1
+    assert_output --partial 'kubeconform failed'
+    assert_equal "$(wc -l <"${calls}")" 1
+  done
+  check_with_answers download invalid
+  assert_failure 1
+  assert_equal "$(wc -l <"${calls}")" 2
+}
