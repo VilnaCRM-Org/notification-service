@@ -9,7 +9,8 @@
 set -euo pipefail
 
 title="Scheduled run failed: ${RUN_NAME:?}"
-number=$(TITLE="$title" gh issue list --state open --author app/github-actions --limit 100 --json number,title \
+number=$(TITLE="$title" gh issue list --state open --author app/github-actions \
+  --search "in:title \"${title}\"" --limit 100 --json number,title \
   --jq '[.[] | select(.title == env.TITLE) | .number] | first // empty')
 
 if [ "${RUN_CONCLUSION:?}" = success ]; then

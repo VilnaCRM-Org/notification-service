@@ -20,15 +20,13 @@ A service that adds pull-request workflows of its own lists their jobs in a seco
 
 The check "Persistence query metadata" (job query-metadata of `quality.yml`) no longer exists in this service. If the branch protection of `main` still requires it, a maintainer removes it there; otherwise every pull request waits for a check that never reports.
 
-Every workflow below runs on pull requests to `main`. A push to `main` does not repeat them: Quality, Tests, Contracts, Security and Helm run on `main` every night at 22:00 UTC instead, which also saves the build caches. A job with several gates has one step for each, and every step runs even after another one failed. The mutation tests (G15) and the Bats suite (G16) run only at night, in `scheduled.yml`. The tables name every job by its id, with the check name that GitHub shows in brackets. Mark the jobs in the column "Required" as required status checks of the branch protection of `main`.
+Every workflow below runs on pull requests to `main`. A push to `main` does not repeat them: Quality, Tests, Contracts, Security, Repository and Helm run on `main` every night at 22:00 UTC instead, which also saves the build caches. A job with several gates has one step for each, and every step runs even after another one failed. The mutation tests (G15) and the Bats suite (G16) run only at night, in `scheduled.yml`. The tables name every job by its id, with the check name that GitHub shows in brackets. Mark the jobs in the column "Required" as required status checks of the branch protection of `main`.
 
 A job that is skipped counts as passing for a required check. This is intended for a documentation-only change: jobs that depend on the change detection (the "code" jobs) are skipped for a documentation-only change. Every job is a "code" job except the `changes` job itself and `security-policy`, `repository-checks` and `change-control`, which run for every change. The title step of `change-control` is skipped for Dependabot pull requests and for pull requests labelled `template_sync`. A job that has nothing to do reports why in its log.
 
 The `changes` job of each workflow is a required check too, under a name of its own ("Changes (Quality)", "Changes (Tests)" and so on). This is what makes a failure of the change detection block the merge: when `changes` fails or is cancelled, every code job that needs it is skipped, and the skipped jobs would count as passing, so the red `changes` check is the only signal left. The names are unique because a required check is matched by name: checks that are all called "Changes" would be satisfied by any one of them.
 
 `e2e-tests`, `image-checks` and the job `smoke` of `helm.yml` are the slow checks. On a draft their first step fails at once, because a skipped check would count as passed; they run when the pull request is marked ready for review.
-
-The matrix job `native-image` has an aggregator job with a fixed name. The aggregator is the required check, because the names of the matrix jobs depend on the runners: mark `multi-arch`, never `native-image`.
 
 ### `quality.yml` (Quality)
 
@@ -163,5 +161,4 @@ The template does not ship the following. Each is a decision for the owners of a
 - OSSF Scorecard, to publish a supply-chain score.
 - Native `linux/arm64` builds. An arm64 image is available only under QEMU through `PUBLISH_ARM64`; use a native ARM runner once the cluster has ARM nodes.
 - Stored performance baselines and a trend comparison of the load tests.
-- An automatic issue for a failed scheduled run.
 - Automatic updates of the versions in `make/tool-versions.mk` (a maintainer reviews it, see `docs/operations.md`).

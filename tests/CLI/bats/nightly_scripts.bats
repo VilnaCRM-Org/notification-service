@@ -140,3 +140,33 @@ gate_findings() {
   gate_findings
   assert_output '(a) .github/workflows/nightly-alert.yml: job nightly-alert grants issues: write'
 }
+
+# mutation-plan.sh with a stand-in cargo that lists $1 mutants; extra arguments are NAME=value settings.
+mutation_shards() {
+  mkdir -p "${BATS_TEST_TMPDIR}/plan-bin"
+  printf '#!/usr/bin/env bash\nseq %s\n' "$1" >"${BATS_TEST_TMPDIR}/plan-bin/cargo"
+  chmod +x "${BATS_TEST_TMPDIR}/plan-bin/cargo"
+  shift
+  run --separate-stderr env PATH="${BATS_TEST_TMPDIR}/plan-bin:${PATH}" EVENT_NAME=schedule "$@" \
+    "${REPO_ROOT}/scripts/ci/mutation-plan.sh"
+}
+
+@test "mutation-plan: MUTATION_MAX_SHARDS raises the limit, and 3336 mutants give 23 shards" {
+  mutation_shards 3336 MUTATION_MAX_SHARDS=30
+  assert_success
+  assert_line 'count=3336'
+  assert_output --partial '{"index":23,"shard":"22/23"}]'
+  mutation_shards 9000 MUTATION_MAX_SHARDS=30
+  assert_output --partial '"29/30"}]'
+  mutation_shards 3336
+  assert_output --partial '"7/8"}]'
+}
+
+@test "mutation-plan: a MUTATION_MAX_SHARDS that is no number from 1 to 256 fails" {
+  local value
+  for value in 0 257 eight 8x -1; do
+    mutation_shards 10 MUTATION_MAX_SHARDS="${value}"
+    assert_failure 2
+    assert_output ''
+  done
+}

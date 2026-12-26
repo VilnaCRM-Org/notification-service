@@ -209,6 +209,8 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          # 8 shards of more than 400 mutants met the 45-minute limit on every run. 150 per shard need 23 today.
+          MUTATION_MAX_SHARDS: '30'
           BASE_REF: ${{ github.base_ref }}
         run: |
           mkdir -p target
@@ -232,6 +234,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # Leaves half of the 20 parallel jobs of the organisation to the others.
+      max-parallel: 10
       matrix:
         include: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
     steps:

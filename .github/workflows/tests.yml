@@ -112,6 +112,7 @@ jobs:
         with:
           cache-shared-key: e2e
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: make e2e-tests
-      - if: ${{ failure() }}
+      - id: run
+        run: make e2e-tests
+      - if: ${{ failure() && steps.run.outcome == 'failure' }}
         run: docker compose logs --no-color
