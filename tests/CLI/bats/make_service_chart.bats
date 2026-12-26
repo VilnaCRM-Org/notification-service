@@ -114,6 +114,7 @@ STUB
 check_with_answers() {
   local bin="${BATS_TEST_TMPDIR}/bin" library="${BATS_TEST_TMPDIR}/library"
   calls="${BATS_TEST_TMPDIR}/calls"
+  require_command python3
   mkdir -p "${bin}" "${library}"
   : >"${calls}"
   printf '%s\n' "$@" >"${BATS_TEST_TMPDIR}/answers"
@@ -133,9 +134,8 @@ case "${answer:-$(tail -n 1 "${ANSWERS}")}" in
   broken) exit 125 ;;
 esac
 EOF
-  for tool in curl sha256sum python3; do
-    printf '#!/usr/bin/env bash\nexit 0\n' >"${bin}/${tool}"
-  done
+  # The other tools always succeed.
+  printf '#!/usr/bin/env bash\nexit 0\n' | tee "${bin}/curl" "${bin}/sha256sum" >"${bin}/python3"
   chmod +x "${bin}"/*
   run env PATH="${bin}:${PATH}" CI= CALLS="${calls}" ANSWERS="${BATS_TEST_TMPDIR}/answers" SCHEMA_RETRY_SECONDS=0 \
     VILNA_SERVICE_CHART_DIR="${library}" DOCKER=docker scripts/validate-service-chart.sh
