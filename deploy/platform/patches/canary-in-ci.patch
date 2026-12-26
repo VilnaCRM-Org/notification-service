@@ -2,7 +2,7 @@ diff --git a/.github/workflows/helm.yml b/.github/workflows/helm.yml
 index bfbb93b..d41ef0d 100644
 --- a/.github/workflows/helm.yml
 +++ b/.github/workflows/helm.yml
-@@ -83,3 +83,37 @@ jobs:
+@@ -83,3 +83,37 @@
            cluster_name: notification-smoke
        - run: kind load docker-image notification-service:smoke --name notification-smoke
        - run: scripts/ci/helm-smoke.sh
@@ -44,7 +44,7 @@ diff --git a/docs/repository-settings-service.md b/docs/repository-settings-serv
 index 47365ef..fcaf130 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -9,8 +9,9 @@ The jobs of the workflows that this service adds to those of the template. [`rep
+@@ -9,8 +9,9 @@
  | `changes` | Changes (Helm) | none (decides which jobs run) | yes |
  | `chart` | Helm chart | none (`scripts/validate-helm-chart.sh` and `scripts/validate-service-chart.sh`, the scripts of `make validate-helm-chart` and `make validate-service-chart`) | yes |
  | `smoke` | Helm chart on kind | none (installs the chart on a kind cluster with Strimzi, `scripts/ci/helm-smoke.sh`) | yes |
@@ -59,7 +59,7 @@ diff --git a/docs/repository-settings.md b/docs/repository-settings.md
 index 5b213c0..543e28e 100644
 --- a/docs/repository-settings.md
 +++ b/docs/repository-settings.md
-@@ -26,7 +26,7 @@ A job that is skipped counts as passing for a required check. This is intended f
+@@ -26,7 +26,7 @@
  
  The `changes` job of each workflow is a required check too, under a name of its own ("Changes (Quality)", "Changes (Tests)" and so on). This is what makes a failure of the change detection block the merge: when `changes` fails or is cancelled, every code job that needs it is skipped, and the skipped jobs would count as passing, so the red `changes` check is the only signal left. The names are unique because a required check is matched by name: checks that are all called "Changes" would be satisfied by any one of them.
  
