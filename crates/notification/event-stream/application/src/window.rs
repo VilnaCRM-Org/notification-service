@@ -194,16 +194,10 @@ fn collect(
     let mut bytes: usize = 0;
     let mut last_examined = after;
     let first = held.partition_point(|event| Cursor::from(event.sequence) <= after);
-    let candidates = held
+    let mut candidates = held
         .range(first..)
         .take_while(|event| Cursor::from(event.sequence) <= up_to);
-    for (examined, event) in candidates.enumerate() {
-        if examined == Window::SCAN {
-            return WindowRead::Page {
-                events,
-                settled: last_examined,
-            };
-        }
+    for event in candidates.by_ref().take(Window::SCAN) {
         let id = Cursor::from(event.sequence);
         last_examined = id;
         if !wanted(interest, event, id) {
@@ -218,10 +212,9 @@ fn collect(
             };
         }
     }
-    WindowRead::Page {
-        events,
-        settled: up_to,
-    }
+    // A candidate beyond the scan limit is left for the next read, which continues after the last one.
+    let settled = candidates.next().map_or(up_to, |_| last_examined);
+    WindowRead::Page { events, settled }
 }
 
 /// True when the event's type is in the types of `interest` with a since below the event's id and
