@@ -133,6 +133,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          # Mutants of the service crate take about 20 seconds each; 121 of them passed the 45-minute limit.
+          MUTATION_PER_SHARD: '50'
         run: scripts/ci/mutation-plan.sh >> "$GITHUB_OUTPUT"
 
   mutation-shard:

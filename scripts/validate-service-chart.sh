@@ -13,7 +13,7 @@
 #   4. scripts/check-platform-requests.py: the route file, the Kafka declaration and the event types of the values.
 # The templates of the chart end in .yaml.txt for the reason in docs/deployment.md ("The chart files"); the unit tests
 # run on a copy without the .txt.
-# Environment: VILNA_SERVICE_CHART_DIR takes an unpacked library instead of GHCR, for local work without access to the
+# Environment: SCHEMA_RETRY_SECONDS (default 15), the pause before a failed schema download is tried again. VILNA_SERVICE_CHART_DIR takes an unpacked library instead of GHCR, for local work without access to the
 # registry; the run then says that it did not test the published library, and CI refuses it. DOCKER (default docker).
 # Needs Docker, curl and python3 with PyYAML, and network access.
 # Exit status: 0 everything is valid; 1 a check failed; 2 usage error or a missing tool.
@@ -70,6 +70,25 @@ step() {
 container=("${docker_cmd}" run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "${work}:/work" -w /work)
 helm=("${container[@]}" "${helm_image}")
 
+# Validates one rendered file. The schemas come from raw.githubusercontent.com, which answers 503 at times: only a
+# failed download is tried again, and the cache keeps what the earlier tries loaded.
+schemas() {
+  local try status
+  mkdir -p "${work}/schemas"
+  for try in 1 2 3 4; do
+    status=0
+    "${container[@]}" "${kubeconform_image}" -strict -summary -kubernetes-version "${kubernetes_version}" \
+      -cache /work/schemas -schema-location default -schema-location "${catalog}" "$1" > "${work}/schemas.log" 2>&1 \
+      || status=$?
+    if ((try == 4)) || ! grep -q 'failed downloading schema' "${work}/schemas.log"; then
+      break
+    fi
+    sleep "$((try * ${SCHEMA_RETRY_SECONDS:-15}))"
+  done
+  cat "${work}/schemas.log"
+  return "${status}"
+}
+
 version="$(awk '$1 == "-" && $2 == "name:" { found = ($3 == "vilna-service") } found && $1 == "version:" { print $2; exit }' "${source_chart}/Chart.yaml")"
 [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Chart.yaml must pin an exact version of vilna-service, not '${version}'"
 
@@ -114,7 +133,7 @@ for template in "${work}"/unittest/templates/*.yaml.txt; do
 done
 "${container[@]}" "${unittest_image}" --strict /work/unittest || fail "helm unittest failed"
 
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --output "${work}/admission.py" "${rules_url}"
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 5 --retry-delay 10 --output "${work}/admission.py" "${rules_url}"
 echo "${rules_sha256}  ${work}/admission.py" | sha256sum --check --status - || fail "the admission rules are not the pinned file"
 
 # Stands in for the digest that a release provides.
@@ -130,8 +149,7 @@ for environment in test prod local; do
     step "${name}: lint, render, schemas and admission rules"
     "${helm[@]}" lint --strict /work/notification-service "${values[@]}" > "${work}/lint.log" 2>&1 || { cat "${work}/lint.log" >&2; fail "${name}: helm lint failed"; }
     "${helm[@]}" template notification-service /work/notification-service "${values[@]}" > "${render}" || fail "${name}: helm template failed"
-    "${container[@]}" "${kubeconform_image}" -strict -summary -kubernetes-version "${kubernetes_version}" \
-      -schema-location default -schema-location "${catalog}" "/work/${environment}-${optional}.yaml" || fail "${name}: kubeconform failed"
+    schemas "/work/${environment}-${optional}.yaml" || fail "${name}: kubeconform failed"
     python3 -I "${work}/admission.py" check "${render}" --namespace "${namespace}" || fail "${name}: the platform would refuse the chart"
   done
 done

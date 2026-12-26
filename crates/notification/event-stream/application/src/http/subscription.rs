@@ -633,8 +633,10 @@ impl Subscription {
     }
 
     /// One page of the window, or of Kafka when the floor is below the window floor and `kafka`
-    /// allows the read.
+    /// allows the read. It is called below `target` only: a page at its target settles nothing, and
+    /// the caller would idle forever.
     async fn page(&mut self, target: Cursor, kafka: KafkaRead) -> Step {
+        debug_assert!(self.floor < target);
         if self.subscriber.hub_closed() {
             return Step::End(EndReason::HubClosed);
         }
