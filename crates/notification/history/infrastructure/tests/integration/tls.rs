@@ -36,12 +36,12 @@ user notification-service on >local-dev-only resetchannels ~nh:* -@all +@read +@
 /// How long a connect and a call may take.
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// The output of `program`, which must succeed.
+/// The output of `program`, which must succeed. A failure does not print the arguments: one of them is a password.
 fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
     let output = Command::new(program).args(arguments).output().unwrap();
     assert!(
         output.status.success(),
-        "{program} {arguments:?}: {}",
+        "{program}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
