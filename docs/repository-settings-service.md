@@ -7,10 +7,10 @@ The jobs of the workflows that this service adds to those of the template. [`rep
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `changes` | Changes (Helm) | none (decides which jobs run) | yes |
-| `chart` | Helm chart | none (`scripts/validate-helm-chart.sh`, the script of `make validate-helm-chart`) | yes |
+| `chart` | Helm chart | none (`scripts/validate-helm-chart.sh` and `scripts/validate-service-chart.sh`, the scripts of `make validate-helm-chart` and `make validate-service-chart`) | yes |
 | `smoke` | Helm chart on kind | none (installs the chart on a kind cluster with Strimzi, `scripts/ci/helm-smoke.sh`) | yes |
 
-The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template. On a draft the first step of `smoke` fails at once; it runs when the pull request is ready for review.
+The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the scripts of `make validate-helm-chart` and `make validate-service-chart`, the second with the library chart from GHCR, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template. On a draft the first step of `smoke` fails at once; it runs when the pull request is ready for review.
 
 ## `org-e2e.yml` (Org e2e)
 

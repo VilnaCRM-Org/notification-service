@@ -47,7 +47,8 @@ jobs:
       # The script of `make validate-helm-chart`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md).
       - run: scripts/validate-helm-chart.sh deploy/helm/notification-service deploy/strimzi
       # The chart for the VilnaCRM clusters, with the library from GHCR; its negative tests run at night.
-      - run: scripts/validate-service-chart.sh
+      - if: ${{ !cancelled() }}
+        run: scripts/validate-service-chart.sh
 
   smoke:
     name: Helm chart on kind

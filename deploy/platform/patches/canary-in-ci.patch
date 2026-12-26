@@ -1,8 +1,8 @@
 diff --git a/.github/workflows/helm.yml b/.github/workflows/helm.yml
-index 078483e..95f120e 100644
+index bfbb93b..d41ef0d 100644
 --- a/.github/workflows/helm.yml
 +++ b/.github/workflows/helm.yml
-@@ -71,3 +71,31 @@
+@@ -83,3 +83,37 @@ jobs:
            cluster_name: notification-smoke
        - run: kind load docker-image notification-service:smoke --name notification-smoke
        - run: scripts/ci/helm-smoke.sh
@@ -14,6 +14,12 @@ index 078483e..95f120e 100644
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 40
 +    steps:
++      # A skipped required check counts as passed, so a draft fails here instead.
++      - name: Require a pull request that is ready for review
++        if: ${{ github.event.pull_request.draft }}
++        run: |
++          echo '::error::This check runs when the pull request is ready for review'
++          exit 1
 +      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 +        with:
 +          persist-credentials: false
@@ -35,17 +41,30 @@ index 078483e..95f120e 100644
 +      - run: kind load docker-image notification-service:smoke --name notification-canary
 +      - run: scripts/ci/chart-canary.sh
 diff --git a/docs/repository-settings-service.md b/docs/repository-settings-service.md
-index 802d54b..b38bc08 100644
+index 47365ef..fcaf130 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -9,8 +9,9 @@
+@@ -9,8 +9,9 @@ The jobs of the workflows that this service adds to those of the template. [`rep
  | `changes` | Changes (Helm) | none (decides which jobs run) | yes |
- | `chart` | Helm chart | none (`scripts/validate-helm-chart.sh`, the script of `make validate-helm-chart`) | yes |
+ | `chart` | Helm chart | none (`scripts/validate-helm-chart.sh` and `scripts/validate-service-chart.sh`, the scripts of `make validate-helm-chart` and `make validate-service-chart`) | yes |
  | `smoke` | Helm chart on kind | none (installs the chart on a kind cluster with Strimzi, `scripts/ci/helm-smoke.sh`) | yes |
 +| `canary` | Platform chart on kind | none (installs the chart of the VilnaCRM clusters on a kind cluster with Argo Rollouts, Kafka and Valkey, `scripts/ci/chart-canary.sh`) | yes, once a maintainer adds it after its first green run |
  
--The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template.
-+The three jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template.
+-The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the scripts of `make validate-helm-chart` and `make validate-service-chart`, the second with the library chart from GHCR, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template. On a draft the first step of `smoke` fails at once; it runs when the pull request is ready for review.
++The three jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the scripts of `make validate-helm-chart` and `make validate-service-chart`, the second with the library chart from GHCR, and `smoke` and `canary` need a cluster. A documentation-only change skips the code jobs, like those of the template. On a draft the first step of `smoke` and of `canary` fails at once; they run when the pull request is ready for review.
  
  ## `org-e2e.yml` (Org e2e)
+ 
+diff --git a/docs/repository-settings.md b/docs/repository-settings.md
+index 5b213c0..543e28e 100644
+--- a/docs/repository-settings.md
++++ b/docs/repository-settings.md
+@@ -26,7 +26,7 @@ A job that is skipped counts as passing for a required check. This is intended f
+ 
+ The `changes` job of each workflow is a required check too, under a name of its own ("Changes (Quality)", "Changes (Tests)" and so on). This is what makes a failure of the change detection block the merge: when `changes` fails or is cancelled, every code job that needs it is skipped, and the skipped jobs would count as passing, so the red `changes` check is the only signal left. The names are unique because a required check is matched by name: checks that are all called "Changes" would be satisfied by any one of them.
+ 
+-`e2e-tests`, `image-checks` and the job `smoke` of `helm.yml` are the slow checks. On a draft their first step fails at once, because a skipped check would count as passed; they run when the pull request is marked ready for review.
++`e2e-tests`, `image-checks` and the jobs `smoke` and `canary` of `helm.yml` are the slow checks. On a draft their first step fails at once, because a skipped check would count as passed; they run when the pull request is marked ready for review.
+ 
+ ### `quality.yml` (Quality)
  
