@@ -10,6 +10,7 @@ load test_helper
 # bats file_tags=repository
 
 setup() {
+  require_command jq
   _common_setup
   bin="${BATS_TEST_TMPDIR}/bin"
   calls="${BATS_TEST_TMPDIR}/calls"
@@ -43,6 +44,7 @@ teardown() {
 
 # The jobs of a run whose two suites ended with the given conclusion, under the names that scheduled.yml gives them.
 jobs_of() {
+  require_command jq
   sed -nE '/^  (mutation-tests|bats):$/,/^    name: /s/^    name: (.*)$/\1/p' "${REPO_ROOT}/.github/workflows/scheduled.yml" |
     jq -Rn --arg conclusion "$1" '{jobs: [inputs | {name: ., conclusion: $conclusion}]}'
 }
