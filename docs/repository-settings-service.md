@@ -10,7 +10,7 @@ The jobs of the workflows that this service adds to those of the template. [`rep
 | `chart` | Helm chart | none (`scripts/validate-helm-chart.sh`, the script of `make validate-helm-chart`) | yes |
 | `smoke` | Helm chart on kind | none (installs the chart on a kind cluster with Strimzi, `scripts/ci/helm-smoke.sh`) | yes |
 
-The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template.
+The two jobs have no gate target and no place in `make ci` (see the CI-only steps in [`make-targets.md`](make-targets.md#ci-only-steps)): `chart` runs the script of `make validate-helm-chart`, and `smoke` needs a cluster. A documentation-only change skips both code jobs, like those of the template. On a draft the first step of `smoke` fails at once; it runs when the pull request is ready for review.
 
 ## `org-e2e.yml` (Org e2e)
 
@@ -24,10 +24,6 @@ The two jobs have no gate target and no place in `make ci` (see the CI-only step
 
 The jobs have no gate target and no place in `make ci`: `make e2e-org` needs Docker and takes too long for a gate. Only `harness` starts for an ordinary pull request. The nightly runs at 02:17 UTC on the pinned versions of `tests/e2e/org/images.lock` and is skipped when the head commit already passed it; the weekly run on Monday at 03:47 UTC builds the main commit of the gateway. The Docker Hub pulls log in with the secret `DOCKERHUB_TOKEN` (a read-only token) and the variable `DOCKERHUB_USERNAME` when the secret exists; a fork has neither and pulls anonymously, which can meet the rate limit.
 
-## `repository.yml` (Repository)
+## The step "Alert rules" of `repository.yml`
 
-| Job | Check name | Gate | Required |
-| --- | --- | --- | --- |
-| `alerts` | Alert rules | none | yes |
-
-`alerts` runs `scripts/validate-alerts.sh`: `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. Mark it as a required status check of the branch protection of `main`; it depends on the change detection and is skipped for a documentation-only change.
+The job `repository-checks` has one step that the template does not have: `scripts/validate-alerts.sh`. `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. It runs for every change.

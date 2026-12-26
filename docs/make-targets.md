@@ -171,7 +171,7 @@ These steps of the hosted pipeline have no place in `make ci`. Each has a reason
 | Evaluation of the two approval labels | local runs read `CONFIG_CHANGE_APPROVED` and `BREAKING_CHANGE_APPROVED` from the environment and otherwise fail and print the label name; only CI can read the labels |
 | CodeQL analysis and the SARIF upload | publications without a threshold of their own; no local runner exists |
 | The Codecov upload and the artifact uploads | publication, not verification |
-| The full sharded mutation run | `make mutation-tests` exists locally but is not part of `make ci`: it takes up to an hour, so CI runs it on `main` and on a schedule, and `make ci` runs `mutation-tests-diff` for the changed code |
+| The full sharded mutation run | `make mutation-tests` exists locally but is not part of `make ci`: it takes up to an hour, so CI runs it on `main` at night, and `make ci` runs `mutation-tests-diff` for the changed code |
 | The build of the development container definition and the checks run in it (scheduled workflow) | it needs the devcontainers CLI through npx and builds an image for several minutes; FR95 and FR118 ask for it on a schedule only and no gate of `make ci` covers it. The local commands are those of the workflow: `npx --yes @devcontainers/cli@<version> build --workspace-folder .`, then `up --workspace-folder .` and `exec --workspace-folder .` with `docker info`, `make format-check` and `make start-deps`, with the version `DEVCONTAINER_CLI_VERSION` of `make/tool-versions.mk` |
 | The check of the Helm chart and of the Strimzi examples (job `chart` of `helm.yml`) | `make validate-helm-chart` runs the same script, `scripts/validate-helm-chart.sh`, and its negative tests are in `make_helm_chart.bats`; it is no gate of `make ci` because a gate target needs an allow rule in `.claude/settings.json`, a protected file, and a workflow may run only gate targets and the CI-only targets of the invariants check, so the job calls the script and not the target. Run `make validate-helm-chart` for a change below `deploy/` |
 | The smoke test of the Helm chart on a kind cluster (job `smoke` of `helm.yml`) | it needs a Kubernetes cluster with the Strimzi operator, builds the production image and runs for several minutes, so it is a pull-request job and no gate of `make ci`. It has no Make target: `scripts/ci/helm-smoke.sh` runs it against any disposable cluster that has the image `notification-service:smoke` loaded (`kind load docker-image`), and its header lists the checks |
@@ -210,7 +210,7 @@ A gate target has its negative test in the Bats suite and no second passing run 
 | G25 | `validate-configuration` | stage 1 | `make_quality_gates.bats` (a comment appended to `clippy.toml`) |
 | G26 | `docs-check` | stage 2 | `make_repository.bats` (an unknown target cited in `README.md`) |
 | G27 | `validate-architecture-model` | stage 1 | `make_repository.bats` and `check_architecture_model.bats` |
-| G28 | `check-commit-message` | CI only (pull-request job `title`) | `make_hooks_and_commits.bats` (each rejected example) |
+| G28 | `check-commit-message` | CI only (pull-request job `change-control`) | `make_hooks_and_commits.bats` (each rejected example) |
 | G29 | `check-crate-isolation` | stage 2 | `make_quality_gates.bats` (a function that breaks the build of one crate alone) |
 | G31 | `validate-invariants` | stage 1 | `make_repository.bats` and `check_invariants.bats` (one test per rule) |
 | G32 | `check-event-types` | stage 2 | `make_event_types.bats` (a type in `EVENT_TYPES` without a registry entry; a registry whose table differs from the contract) |
@@ -226,7 +226,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `update`: rewrites the lock file.
 - `build`: minutes of image build. Its command line is tested with a Make dry run (`-n`) in `make_execution_mode.bats`, together with the `--build` and `--no-build` forms of `start`.
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
-- `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `alerts` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request that changes code.
+- `validate-alerts`: runs promtool from a pinned image (make/service.mk). The job `repository-checks` of `repository.yml` runs the same script, `scripts/validate-alerts.sh`, on every pull request.
 - `format`, `format-repo`, `static-analysis-fix` and `unused-dependencies-fix`: fix-style targets that rewrite tracked files.
 - `e2e-org`, `e2e-org-check` and `e2e-org-down`: `e2e-org` and `e2e-org-down` need a container engine and minutes of stack, and `e2e-org-check` compiles and runs the 500 or so tests of the harness. The logic of all three is tested by the `org_harness` tests, which `e2e-org-check` and the job `harness` of `org-e2e.yml` run on every change of the suite (see `docs/org-e2e.md`).
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
