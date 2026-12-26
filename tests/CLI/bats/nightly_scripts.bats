@@ -21,6 +21,7 @@ setup() {
 printf '%s\n' "$*" >>"${CALLS}"
 case "$*" in
   *'/runs?'*) [ "${RUNS_STATUS:-0}" -eq 0 ] || exit "${RUNS_STATUS}"; answer=${RUNS:-'{"workflow_runs":[]}'} ;;
+  *'/runs/8/jobs?'*) answer=${NEWER_JOBS-} ;;
   *'/jobs?'*) answer=${JOBS-} ;;
   'issue list'*) answer=${ISSUES:-[]} ;;
   *) exit 0 ;;
@@ -69,6 +70,18 @@ alert() {
   plan RUNS=
   assert_output 'needed=true'
   plan RUNS_STATUS=1
+  assert_output 'needed=true'
+}
+
+@test "nightly-plan: the latest run that ran the suites decides, and a run that skipped them does not" {
+  local two='{"workflow_runs":[{"id":8},{"id":7}]}'
+  plan RUNS="${two}" NEWER_JOBS="$(jobs_of failure)" JOBS="${passed}"
+  assert_output 'needed=true'
+  plan RUNS="${two}" NEWER_JOBS="$(jobs_of cancelled)" JOBS="${passed}"
+  assert_output 'needed=true'
+  plan RUNS="${two}" NEWER_JOBS="$(jobs_of skipped)" JOBS="${passed}"
+  assert_output 'needed=false'
+  plan RUNS="${two}" NEWER_JOBS='no answer' JOBS="${passed}"
   assert_output 'needed=true'
 }
 

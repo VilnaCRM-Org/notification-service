@@ -171,7 +171,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Look for an earlier green run of this commit
+      - name: Look for the last result of the suites on this commit
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -209,7 +209,7 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          # Mutants of the service crate take about 20 seconds each; 121 of them passed the 45-minute limit. 75 per shard
+          # Mutants of the service crate take about 20 seconds each; 121 of them were stopped by the 45-minute limit. 75 per shard
           # need 46 shards today.
           MUTATION_PER_SHARD: '75'
           MUTATION_MAX_SHARDS: '60'
