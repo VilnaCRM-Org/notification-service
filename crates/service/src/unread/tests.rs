@@ -10,7 +10,7 @@ use event_stream_domain::{
     Watermarks,
 };
 use test_support::clock::SettableClock;
-use test_support::fixture::scope;
+use test_support::fixture::{scope, stored_event};
 use test_support::metrics::{MetricCall, RecordingMetrics};
 use test_support::topic::{ScriptedTopicProbe, ScriptedTopicTail, TailCall};
 use tokio::sync::watch;
@@ -157,6 +157,24 @@ async fn the_tail_starts_ten_thousand_counts_below_the_end_and_fills_the_window(
     assert_eq!(tail.calls()[0], TailCall::Seek(Cursor::new(10_001)));
     assert_eq!(latest(&unread.window), Some(20_001));
     assert!(unread.health.is_ready());
+}
+
+/// Counts of about a mebibyte each: the window keeps seven, because an eighth passes its 8 MiB.
+#[test]
+fn the_window_holds_eight_mebibytes_of_counts() {
+    let unread = wired(
+        &ScriptedTopicProbe::new(),
+        Arc::new(Readers(Mutex::new([].into()))),
+    );
+    let json = format!("{{\"pad\":\"{}\"}}", "x".repeat(1_048_576));
+
+    for sequence in 1..=10 {
+        let event = stored_event(sequence, "notification.unread-count", &json);
+        unread.window.push(Arc::new(event));
+    }
+
+    assert_eq!(unread.window.start(), Cursor::new(3));
+    assert!(unread.window.bytes() < 8 * 1_048_576);
 }
 
 /// A user without the right to read gets empty batches while the end of the topic can be read.

@@ -527,7 +527,7 @@ The tail of a node has not been at the end of the topic for more than 10 seconds
 
 #### NotificationKafkaReadErrors
 
-Reads of the event topic (`KAFKA_TOPIC`) or of the topic of the unread counts (`KAFKA_UNREAD_TOPIC`) fail; the span `unread_counts` in the log marks the second. The label `operation` is `metadata` (the topic check), `watermarks`, `fetch` (the long poll of the tail), `seek` or `replay` (the page read of a replay).
+Reads of the event topic (`KAFKA_TOPIC`) or of the topic of the unread counts (`UNREAD_COUNT_TOPIC`) fail; the span `unread_counts` in the log marks the second. The label `operation` is `metadata` (the topic check), `watermarks`, `fetch` (the long poll of the tail), `seek` or `replay` (the page read of a replay).
 
 1. Check the Kafka pods (`kubectl get pods -l strimzi.io/cluster=<cluster>`) and the leader of partition 0 of both topics.
 2. Check that the pod reaches the bootstrap servers: `KAFKA_BOOTSTRAP_SERVERS`, the `NetworkPolicy` towards the brokers, the TLS and SASL settings (`event topic unreachable` and `event tail failed` carry the error chain, which never holds a secret).
