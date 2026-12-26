@@ -50,6 +50,8 @@ An open stream stays on its pod until the pod stops. So the canary first gets ne
 
 With `canaryAnalysis.enabled` each pause is followed by the analysis `canary-health`, which reads six metrics of the pods of the new revision only: the event stream is ready, the broker is reachable, the IAM tail and the tail of the unread counts run, the tail of the events is at most 30 seconds behind, and the history store answers. Two bad measurements abort the canary and the old pods stay. A missing series pauses it for a person, so an unmeasured revision after the first is never promoted; for the IAM tail one pod without the series is enough, because the others must not speak for it. The IAM tail is there because readiness does not cover it: a node that cannot read that topic is ready, and keeps the streams of a revoked session open. The history store is there for the same reason: every pod pings it, and a pod that cannot reach it is ready.
 
+No analysis follows the step to 100 percent. With two replicas the second new pod is therefore not measured before the old ones are gone. It has the image and the settings of the first one, which was measured twice; a fault of that one pod is what the alerts `NotificationIamEventsDown` and `NotificationHistoryDown` are for.
+
 A pod stops in at most 60 seconds: 10 s for the endpoints to forget it, at most 30 s of draining, one keep-alive of 15 s and 5 s to spare. Pods are replaced one at a time, and the next one waits until the last has been ready for 30 seconds.
 
 ## Streams

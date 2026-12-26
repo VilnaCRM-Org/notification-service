@@ -676,9 +676,11 @@ async fn a_ca_file_that_hangs_does_not_hold_a_failed_call_back() {
     let looked = tokio::time::timeout(Duration::from_secs(5), link.renewed(None)).await;
 
     // A writer lets the read end, for which the runtime waits when the test is over. Opened for both
-    // directions, the pipe does not wait for a reader itself.
-    let mut both = std::fs::OpenOptions::new();
-    drop(both.read(true).write(true).open(&pipe).unwrap());
+    // directions, the pipe does not wait for a reader itself. It is closed after the path is gone, so a
+    // read that starts late finds no pipe instead of one without a writer.
+    let mut options = std::fs::OpenOptions::new();
+    let both = options.read(true).write(true).open(&pipe).unwrap();
     std::fs::remove_file(&pipe).unwrap();
+    drop(both);
     assert_eq!(looked, Ok(false));
 }
