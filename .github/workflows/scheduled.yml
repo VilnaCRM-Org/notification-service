@@ -209,7 +209,7 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          # 8 shards of more than 400 mutants met the 45-minute limit on every run. 150 per shard need 23 today.
+          # 8 shards of more than 400 mutants met the 45-minute limit on the last full runs. 150 per shard need 23 today.
           MUTATION_MAX_SHARDS: '30'
           BASE_REF: ${{ github.base_ref }}
         run: |
