@@ -630,3 +630,57 @@ fn a_node_connect_never_takes_longer_than_the_connect_limit() {
     let short = Duration::from_millis(100);
     assert_eq!(node_connect_limit(short, Duration::from_secs(1)), short);
 }
+
+#[tokio::test]
+async fn a_ca_file_that_cannot_be_used_is_a_failed_connection() {
+    let urls = seeds(&["rediss://127.0.0.1:1"]);
+    let ping = Request::Command(redis::cmd("PING"));
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let missing = ValkeyLink::new(&urls, LIMIT, LIMIT)
+        .unwrap()
+        .with_ca_file(std::path::Path::new("/nonexistent/valkey-ca.pem"));
+
+    assert_eq!(missing.call(&ping).await, Err(Failure::Connection));
+    let without_a_certificate = ValkeyLink::new(&urls, LIMIT, LIMIT)
+        .unwrap()
+        .with_ca_file(std::path::Path::new(manifest));
+    assert!(without_a_certificate.call(&ping).await.is_err());
+}
+
+#[tokio::test]
+async fn the_ca_file_is_renewed_once_it_can_be_read_and_holds_another_content() {
+    let urls = seeds(&["rediss://127.0.0.1:1"]);
+    let link = || ValkeyLink::new(&urls, LIMIT, LIMIT).unwrap();
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let content = std::fs::read(manifest).unwrap();
+    let file = link().with_ca_file(std::path::Path::new(manifest));
+    let missing = link().with_ca_file(std::path::Path::new("/nonexistent/valkey-ca.pem"));
+
+    assert!(file.renewed(Some(b"another content")).await);
+    assert!(!file.renewed(Some(&content)).await);
+    assert!(!missing.renewed(Some(&content)).await);
+    assert!(!link().renewed(None).await);
+}
+
+/// A pipe that nobody writes to stands in for a disk that hangs.
+#[tokio::test]
+async fn a_ca_file_that_hangs_does_not_hold_a_failed_call_back() {
+    let pipe = std::env::temp_dir().join(format!("valkey-ca-{}.pipe", std::process::id()));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let urls = seeds(&["rediss://127.0.0.1:1"]);
+    let link = ValkeyLink::new(&urls, LIMIT, LIMIT)
+        .unwrap()
+        .with_ca_file(&pipe);
+
+    let looked = tokio::time::timeout(Duration::from_secs(5), link.renewed(None)).await;
+
+    // A writer lets the read end, for which the runtime waits when the test is over. Opened for both
+    // directions, the pipe does not wait for a reader itself. It is closed after the path is gone, so a
+    // read that starts late finds no pipe instead of one without a writer.
+    let mut options = std::fs::OpenOptions::new();
+    let both = options.read(true).write(true).open(&pipe).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    drop(both);
+    assert_eq!(looked, Ok(false));
+}

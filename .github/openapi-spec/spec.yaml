@@ -266,7 +266,7 @@ paths:
       tags:
       - EventStream
       summary: Opens an event stream of the listed event types.
-      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order: after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
+      description: 'Opens a Server-Sent Events stream that delivers every event of the listed types as one frame, in increasing id order (a `notification.unread-count` event may repeat an id or carry `0`: never drop it by its id): after the cursor of `Last-Event-ID` or `lastEventId` when one is given, live otherwise (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever the id is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`). The checks run in this order: the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503); no answer depends on a broker read. docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_stream_get
       parameters:
       - name: types
@@ -360,7 +360,7 @@ paths:
         example: '42'
       responses:
         '200':
-          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps, and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down, when a replay below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.'
+          description: 'The event stream: one frame per event of the listed types, in strictly increasing id order with gaps (a `notification.unread-count` event may repeat an id, see `id`), and the comment line `:` followed by an empty line when no frame was written for `STREAM_KEEP_ALIVE`. The schema describes one frame: an event, or the `CatchUp` signal (`event: CatchUp`, no `id` line) that follows the replay of `notificationCursor`. The response stays open; it ends without a final frame when the node shuts down, when a replay below the memory window cannot read Kafka or when IAM revokes the session or the access of the user (the gateway headers `X-IAM-*` name them), and the client then reconnects with its last id; the gateway refuses a revoked token.'
           headers:
             cache-control:
               schema:
@@ -445,7 +445,7 @@ paths:
       tags:
       - EventStream
       summary: Upgrades to a WebSocket subscription of the listed event types.
-      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
+      description: 'Upgrades the connection to a WebSocket that delivers every event of its types as one text frame, in increasing id order (a `notification.unread-count` event may repeat an id or carry `0`: never drop it by its id; a catch-up connection, one with `notificationCursor`, also replays the stored notifications of the user after that cursor whatever `lastEventId` is, so a frame at or below the id may repeat, and its guarantee covers the stored notifications only: the events at or below the replay boundary that the history does not keep are not replayed, so a client that needs them opens a stream without `notificationCursor`); the client adds and removes types at run time with commands. The checks run in this order: an `Origin` outside `CORS_ALLOWED_ORIGINS` (403), the query string (400), the types (422), the scope `userId` and `projectId` (422), the cursor (400), the notification cursor (422 for a cursor that is no cursor, 409 for one without `userId`), the history (503), the node (503), then the upgrade (400 or 426). docs/streaming-protocol.md describes the protocol.'
       operationId: api_events_ws_get
       parameters:
       - name: types
@@ -574,7 +574,7 @@ paths:
           description: |-
             Switching Protocols: the connection is a WebSocket.
 
-            **Server frames.** One text frame per event of the connection's types, in strictly increasing id order: `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
+            **Server frames.** One text frame per event of the connection's types, in strictly increasing id order (a `notification.unread-count` event may repeat the id before it or carry `0`: apply it, never drop it by its id): `{"id":"<event id>","type":"<event type>","data":<event object>}`, the id a decimal string and the event object that of the SSE frame. For example:
 
             `{"id":"1043","type":"load.test","data":{"id":"8f14e45f-ceea-467f-a8f4-3d1b5c4e1a2b","type":"load.test","occurredAt":"2026-11-14T10:00:00Z","data":{"run":1}}}`
 
@@ -1874,7 +1874,7 @@ components:
           - '1043'
           maxLength: 20
           minLength: 1
-          pattern: ^[1-9][0-9]*$
+          pattern: ^(0|[1-9][0-9]*)$
     GraphQLRequest:
       type: object
       description: One GraphQL operation, the JSON body of GraphQL over HTTP (section 4.4). Members other than the four listed are accepted and ignored; a JSON array, a batch, is refused. `query` and `operationName` are bounded by their `maxLength`, the whole body by `HTTP_MAX_BODY_BYTES`, whose default holds both at their bound in any encoding.
@@ -2303,12 +2303,12 @@ components:
           pattern: ^[a-z][a-z0-9]*([._-][a-z0-9]+)*$
         id:
           type: string
-          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one connection strictly increase and have gaps. On a catch-up connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or `lastEventId` the client sent, because the replay ignores it; when that id is above the replay boundary the live part writes again the events between the boundary and the id, which repeats and never loses. The `id` line is absent from a frame of a catch-up stream written after a `behind` signal, a skip of events or a change of the view, so that the id a client holds never claims a frame that was not written in order; a client keeps the last id it received and resumes with it.'
+          description: 'The event id in decimal: the Kafka offset plus one, the same on every node. The ids of one connection strictly increase and have gaps, except that a `notification.unread-count` event may repeat the id before it, or carry `0`: it holds the latest value and is no position, so a client applies it and never drops it by its id. On a catch-up connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or `lastEventId` the client sent, because the replay ignores it; when that id is above the replay boundary the live part writes again the events between the boundary and the id, which repeats and never loses. The `id` line is absent from a frame of a catch-up stream written after a `behind` signal, a skip of events or a change of the view, so that the id a client holds never claims a frame that was not written in order; a client keeps the last id it received and resumes with it.'
           examples:
           - '1043'
           maxLength: 20
           minLength: 1
-          pattern: ^[1-9][0-9]*$
+          pattern: ^(0|[1-9][0-9]*)$
     SseStreamFrame:
       oneOf:
       - $ref: '#/components/schemas/SseFrame'

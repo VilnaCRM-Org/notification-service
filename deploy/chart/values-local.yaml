@@ -1,0 +1,23 @@
+# A disposable local cluster: scripts/ci/chart-canary.sh and deploy/Tiltfile. The chart package leaves this file out.
+minReadySeconds: 5
+
+vilna-service:
+  image:
+    repository: localhost/notification-service
+  replicas: 2
+  # A local cluster has one node and none of the priority classes of the platform.
+  topologySpread:
+    whenUnsatisfiable: ScheduleAnyway
+  canary:
+    maxSurge: 1
+    steps:
+      - setWeight: 25
+      - pause:
+          duration: 40s
+      - setWeight: 50
+      - pause:
+          duration: 20s
+      - setWeight: 100
+  config:
+    CORS_ALLOWED_ORIGINS: https://app.example.test
+    KAFKA_BOOTSTRAP_SERVERS: kafka.kafka-test.svc.cluster.local:9093

@@ -2,17 +2,18 @@
 # Size the mutation matrix of the `Tests` workflow (architecture-delivery.md DD-09).
 #
 # Usage: mutation-plan.sh >> "$GITHUB_OUTPUT"
-# Reads EVENT_NAME and BASE_REF. On a pull request it counts the mutants of the changed code
+# Reads EVENT_NAME and BASE_REF, and MUTATION_PER_SHARD (the mutants per shard, 150 when unset). On a pull request it counts the mutants of the changed code
 # (`scripts/mutation-diff.sh "origin/$BASE_REF" --list -- cargo mutants --workspace`); otherwise it counts the
 # mutants of the whole scope (`cargo mutants --workspace --list`). Prints `count=<n>` and `shards=<JSON>`: one
-# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by 150 rounded up, at least 1 and
+# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by MUTATION_PER_SHARD rounded up, at least 1 and
 # at most 8; `shards=[]` for 0 mutants. `index` counts from 1 (it names the artifact and picks the shard that
 # saves the Rust cache); `shard` is the value of `cargo mutants --shard`, whose first shard is 0.
 # Run it at the root of the repository (the directory above scripts/).
-# Exit status: 0; 2 the mutants could not be counted (a base ref that cannot be resolved, a missing variable).
+# Exit status: 0; 2 the mutants could not be counted (a base ref that cannot be resolved, a missing variable) or
+# MUTATION_PER_SHARD is not a number from 1 to 999.
 set -euo pipefail
 
-per_shard=150
+per_shard=${MUTATION_PER_SHARD:-150}
 max_shards=8
 
 fail() {
@@ -21,6 +22,7 @@ fail() {
 }
 
 [ -n "${EVENT_NAME-}" ] || fail "EVENT_NAME is not set"
+[[ "$per_shard" =~ ^[1-9][0-9]{0,2}$ ]] || fail "MUTATION_PER_SHARD is not a number from 1 to 999: ${per_shard}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 if [ "$EVENT_NAME" = pull_request ]; then

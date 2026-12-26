@@ -115,7 +115,7 @@ The notification history ([`notification-history.md`](notification-history.md)) 
 4. **List the members in the registry.** Add `history: { parameters: [..] }` to the entry of the type in `event-types.yaml`. `make check-event-types` refuses a member that is not a scalar property of `data`, a member listed twice and a member named like a credential or an address (`password`, `token`, `secret`, `code`, `otp`, `recovery`, `email`, `mail`).
 5. **A change of a parameter is additive.** Add a member and list it; never rename or retype one. A breaking change is a new type name.
 
-The service writes one type itself: `notification.unread-count`, scoped to the user, with `data` `{"unread": N}`, after every change of the history. It is owned by `notification-service`, so no other producer writes it, and it is never stored in the history.
+The service writes one type itself: `notification.unread-count`, scoped to the user, with `data` `{"unread": N}`, after every change of the history. On an installation with `UNREAD_COUNT_TOPIC` the record goes to that topic, which belongs to this service, and nothing is written to the event topic. It is owned by `notification-service`, so no other producer writes it, and it is never stored in the history.
 
 ## Kafka settings producers must use
 

@@ -33,7 +33,7 @@ ensure-deps: ensure-kafka ensure-valkey
 # ---------------------------------------------------------------------------------------------------------------
 # Helm chart (deploy/helm/notification-service) and the Strimzi examples (deploy/strimzi)
 # ---------------------------------------------------------------------------------------------------------------
-.PHONY: validate-helm-chart
+.PHONY: validate-helm-chart validate-service-chart
 
 HELM_CHART_DIR ?= deploy/helm/notification-service
 HELM_EXAMPLES_DIR ?= deploy/strimzi
@@ -44,6 +44,11 @@ HELM_EXAMPLES_DIR ?= deploy/strimzi
 validate-helm-chart: ## Lint, unit-test and schema-check the Helm chart and the Strimzi examples
 	$(REQUIRE_DOCKER)
 	scripts/validate-helm-chart.sh "$(HELM_CHART_DIR)" "$(HELM_EXAMPLES_DIR)"
+
+# Not a gate either, for the same reason. CI runs it in the Bats tests of the group `repository`.
+validate-service-chart: ## Check deploy/chart, the route file and the requests to the platform
+	$(REQUIRE_DOCKER)
+	scripts/validate-service-chart.sh
 
 validate-alerts: ## Check the alert rules of deploy/observability with promtool: rules, rule tests, runbook sections
 	$(REQUIRE_DOCKER)

@@ -66,9 +66,9 @@ pub(crate) const EXAMPLE_SUBSCRIPTION_RESULT: &str = r#"{"data":{"events":{"id":
 /// The JSON-encoded empty object, the example of `variables` and `extensions`.
 const EMPTY_OBJECT: &str = "{}";
 
-/// The grammar of an event id, the `id` of a subscription result: a decimal number of 1 or
-/// greater, without a leading zero.
-const EVENT_ID_PATTERN: &str = "^[1-9][0-9]*$";
+/// The grammar of an event id, the `id` of a subscription result: a decimal number without a
+/// leading zero. `0` is the id of an unread count that is written before the first event.
+const EVENT_ID_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 
 /// The digits of the largest event id, 18446744073709551615.
 const EVENT_ID_DIGITS: usize = 20;

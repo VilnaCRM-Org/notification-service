@@ -450,8 +450,9 @@ pub(crate) const EXAMPLE_TYPE: &str = "load.test";
 /// The cursor of the examples, also the id of the example frames.
 pub(crate) const EXAMPLE_CURSOR: &str = "1043";
 
-/// The grammar of a frame id: a decimal number of 1 or greater, without a leading zero.
-const FRAME_ID_PATTERN: &str = "^[1-9][0-9]*$";
+/// The grammar of a frame id: a decimal number without a leading zero. `0` is the id of an unread
+/// count that is written before the first event.
+const FRAME_ID_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 
 /// The digits of the largest frame id, 18446744073709551615.
 const FRAME_ID_DIGITS: usize = 20;
@@ -483,7 +484,9 @@ pub(crate) const EXAMPLE_SIGNAL: &str =
 
 /// The description of the `id` field of [`SseFrame`].
 const FRAME_ID_TEXT: &str = "The event id in decimal: the Kafka offset plus one, the same on \
-    every node. The ids of one connection strictly increase and have gaps. On a catch-up \
+    every node. The ids of one connection strictly increase and have gaps, except that a \
+    `notification.unread-count` event may repeat the id before it, or carry `0`: it holds the \
+    latest value and is no position, so a client applies it and never drops it by its id. On a catch-up \
     connection (`notificationCursor`) the ids may be at or below the `Last-Event-ID` or \
     `lastEventId` the client sent, because the replay ignores it; when that id is above the \
     replay boundary the live part writes again the events between the boundary and the id, which \

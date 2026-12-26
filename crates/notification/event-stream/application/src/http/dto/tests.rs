@@ -1349,7 +1349,7 @@ fn the_frame_schema_is_one_event_whose_data_is_the_event_object_as_json() {
     assert_eq!(id["type"], "string");
     assert_eq!(id["minLength"], 1);
     assert_eq!(id["maxLength"], u64::MAX.to_string().len());
-    assert_eq!(id["pattern"], "^[1-9][0-9]*$");
+    assert_eq!(id["pattern"], "^(0|[1-9][0-9]*)$");
     assert_eq!(id["examples"], json!([EXAMPLE_CURSOR]));
     assert!(id["description"].as_str().unwrap().contains("resumes"));
     assert_eq!(

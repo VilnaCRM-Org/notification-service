@@ -22,6 +22,7 @@ pub mod iam_events_probe;
 pub mod openapi;
 pub mod otel;
 pub mod telemetry;
+pub mod unread;
 
 /// Runs the service command line and maps the outcome to a process exit status.
 ///

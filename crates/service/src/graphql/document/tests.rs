@@ -254,7 +254,7 @@ fn the_event_schema_admits_the_empty_data_of_complete_before_the_json_of_a_resul
                     "examples": [EXAMPLE_ID],
                     "maxLength": 20,
                     "minLength": 1,
-                    "pattern": "^[1-9][0-9]*$"
+                    "pattern": "^(0|[1-9][0-9]*)$"
                 }
             }
         })

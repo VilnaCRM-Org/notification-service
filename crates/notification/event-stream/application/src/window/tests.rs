@@ -653,3 +653,29 @@ fn a_poisoned_lock_is_taken_over() {
     assert_eq!(window.last(), None);
     assert_eq!(window.bytes(), 0);
 }
+
+#[test]
+fn latest_is_the_newest_event_of_the_type_for_the_user_of_the_scope() {
+    let window = Window::new(100, usize::MAX);
+    let owner = scope(Some("a"), None);
+    for (id, event_type, user) in [
+        (1, "count", Some("a")),
+        (2, "count", Some("a")),
+        (3, "count", Some("b")),
+        (4, "other", Some("a")),
+        (5, "count", None),
+    ] {
+        window.push(Arc::new(scoped_event(id, event_type, user, None)));
+    }
+    let latest = |name: &str, scope: &Scope| {
+        let event_type = EventType::new(name.to_owned()).unwrap();
+        window
+            .latest(&event_type, scope)
+            .map(|event| event.sequence.value())
+    };
+
+    assert_eq!(latest("count", &owner), Some(2));
+    assert_eq!(latest("other", &owner), Some(4));
+    assert_eq!(latest("count", &scope(Some("c"), None)), None);
+    assert_eq!(latest("count", &Scope::default()), None);
+}

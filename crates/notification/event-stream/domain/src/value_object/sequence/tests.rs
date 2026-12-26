@@ -48,3 +48,9 @@ fn the_sequence_of_a_signal_is_below_every_event_id() {
     assert!(Sequence::SIGNAL < Sequence::new(1).unwrap());
     assert_eq!(Sequence::new(0), Err(InvalidEvent::SequenceZero));
 }
+
+#[test]
+fn the_sequence_of_a_position_repeats_its_number_also_at_the_start_of_the_topic() {
+    assert_eq!(Sequence::from(crate::Cursor::new(41)).value(), 41);
+    assert_eq!(Sequence::from(crate::Cursor::START).value(), 0);
+}
