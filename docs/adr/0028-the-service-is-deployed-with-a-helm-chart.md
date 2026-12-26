@@ -1,5 +1,7 @@
 # 0028. The service is deployed with a Helm chart
 
+> Amended by [ADR 0034](0034-the-service-runs-on-the-library-chart.md): on the VilnaCRM clusters the service runs on the library chart of the platform.
+
 Planning decisions: the production readiness tracker (issue 26) and issue 27; the deployment target is plain Kubernetes with a Strimzi Kafka cluster, with no AWS service, and the registry is GHCR. Builds on [ADR 0013](0013-every-node-reads-kafka-directly.md), [ADR 0015](0015-one-topic-one-partition.md) and [ADR 0023](0023-sqs-is-removed.md).
 
 ## Context

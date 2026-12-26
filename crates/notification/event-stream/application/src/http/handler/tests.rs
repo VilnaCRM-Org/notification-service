@@ -2562,6 +2562,14 @@ fn every_catch_up_signal_of_the_route_matches_the_stream_frame_schema(#[case] si
 }
 
 #[test]
+fn a_count_before_the_first_event_matches_the_frame_schema() {
+    let fields = json!({"id": "0", "event": "a", "data": event_json(1, "a")});
+    let schema = json!({"$ref": "#/components/schemas/SseFrame"});
+
+    assert!(json_schema::admits(&document(), &schema, &fields));
+}
+
+#[test]
 fn the_example_signal_and_an_event_frame_with_a_cursor_match_the_stream_frame_schema() {
     let document = document();
     let frame_schema = json!({"$ref": "#/components/schemas/SseStreamFrame"});
@@ -2594,7 +2602,7 @@ fn a_signal_the_route_never_writes_does_not_match_the_stream_frame_schema(#[case
 }
 
 #[rstest]
-#[case::id_zero(json!({"id": "0", "event": "a", "data": event_json(1, "a")}))]
+#[case::no_id_text(json!({"id": "", "event": "a", "data": event_json(1, "a")}))]
 #[case::id_padded(json!({"id": "01", "event": "a", "data": event_json(1, "a")}))]
 #[case::event_not_a_name(json!({"id": "1", "event": "A", "data": event_json(1, "a")}))]
 #[case::no_event(json!({"id": "1", "data": event_json(1, "a")}))]

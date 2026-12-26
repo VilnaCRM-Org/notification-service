@@ -235,7 +235,7 @@ fn the_debug_output_of_the_kafka_arguments_changes_only_the_password() {
 
     assert_eq!(
         format!("{args:?}"),
-        "KafkaArgs { bootstrap_servers: Some(\"a:9092\"), topic: None, security_protocol: None, \
+        "KafkaArgs { bootstrap_servers: Some(\"a:9092\"), topic: None, unread_count_topic: None, security_protocol: None, \
          sasl_mechanism: None, sasl_username: Some(\"reader\"), sasl_password: Some(<redacted>), \
          tls_ca_file: None, client_id: None, request_timeout: None, connect_timeout: None, fetch_max_wait: None, \
          retry_delay: Some(\"2s\") }"
@@ -285,18 +285,19 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
 fn the_debug_output_of_the_valkey_arguments_changes_only_the_urls() {
     let args = ValkeyArgs {
         urls: Some("redis://:valkey-secret-value@cache:6379".to_owned()),
+        tls_ca_file: Some("/ca".to_owned()),
         connect_timeout: Some("1s".to_owned()),
         command_timeout: Some("2s".to_owned()),
     };
 
     assert_eq!(
         format!("{args:?}"),
-        "ValkeyArgs { urls: Some(<redacted>), connect_timeout: Some(\"1s\"), \
+        "ValkeyArgs { urls: Some(<redacted>), tls_ca_file: Some(\"/ca\"), connect_timeout: Some(\"1s\"), \
          command_timeout: Some(\"2s\") }"
     );
     assert_eq!(
         format!("{:?}", ValkeyArgs::default()),
-        "ValkeyArgs { urls: None, connect_timeout: None, command_timeout: None }"
+        "ValkeyArgs { urls: None, tls_ca_file: None, connect_timeout: None, command_timeout: None }"
     );
 }
 
@@ -477,8 +478,10 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "SHUTDOWN_GRACE_PERIOD",
         "STREAM_KEEP_ALIVE",
         "SUBSCRIBER_BUFFER",
+        "UNREAD_COUNT_TOPIC",
         "VALKEY_COMMAND_TIMEOUT",
         "VALKEY_CONNECT_TIMEOUT",
+        "VALKEY_TLS_CA_FILE",
         "VALKEY_URLS",
     ];
     expected.sort_unstable();

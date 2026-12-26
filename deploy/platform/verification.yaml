@@ -1,0 +1,17 @@
+# The suites that deployed-verify.yml (S37.3 of bootstrap-infrastructure) runs against a deployed revision. A request:
+# the workflow and its input format do not exist yet.
+suites:
+  - name: api-e2e
+    command: make e2e-tests
+    profiles: [test]
+    # The suite starts the service in its own process today; it needs a target host before it can judge a deployment.
+    waitsFor: a target host in tests/e2e
+  - name: schemathesis
+    command: make schemathesis-validate
+    profiles: [test]
+    waitsFor: a target host in scripts/schemathesis.sh
+  - name: k6-smoke
+    command: make smoke-load-tests
+    profiles: [test]
+    # The suite starts its own compose stack, and one scenario needs the type load.test, which the chart leaves out.
+    waitsFor: a target host in scripts/with-load-test-stack.sh

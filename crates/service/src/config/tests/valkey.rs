@@ -116,6 +116,58 @@ fn the_debug_output_of_the_settings_holds_no_url() {
     assert!(!printed.contains("hunter2"), "{printed}");
     assert_eq!(
         printed,
-        "ValkeySettings { seeds: 1, connect_timeout: 2s, command_timeout: 1s }"
+        "ValkeySettings { seeds: 1, tls_ca_file: None, connect_timeout: 2s, command_timeout: 1s }"
     );
+}
+
+#[test]
+fn the_ca_file_is_taken_with_tls_seeds_and_is_unset_by_default() {
+    let file = TempFile::with("valkey-ca.pem", CA_PEM);
+    let args = with_valkey(|valkey| {
+        valkey.urls = some("rediss://cache:6379");
+        valkey.tls_ca_file = some(file.path());
+    });
+    let default = with_valkey(|valkey| valkey.urls = some("rediss://cache:6379"));
+
+    let read = |args| Config::from_args(args).unwrap().valkey.unwrap().tls_ca_file;
+
+    assert_eq!(read(args).as_deref(), Some(file.path()));
+    assert_eq!(read(default), None);
+}
+
+#[rstest]
+#[case::without_tls(Some("redis://cache:6379"))]
+#[case::without_a_cluster(None)]
+fn the_ca_file_is_forbidden_without_tls_seeds(#[case] urls: Option<&str>) {
+    let args = with_valkey(|valkey| {
+        valkey.urls = urls.map(str::to_owned);
+        valkey.tls_ca_file = some("/etc/valkey/ca.crt");
+    });
+
+    assert_eq!(
+        problems(args),
+        [(
+            "VALKEY_TLS_CA_FILE",
+            "must not be set unless VALKEY_URLS holds rediss:// URLs".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_ca_file_that_cannot_be_read_is_rejected_and_invalid_seeds_hide_it() {
+    let with = |urls: &str| {
+        with_valkey(|valkey| {
+            valkey.urls = some(urls);
+            valkey.tls_ca_file = some("/nonexistent/valkey-ca.pem");
+        })
+    };
+
+    assert_eq!(
+        problems(with("rediss://cache:6379")),
+        [(
+            "VALKEY_TLS_CA_FILE",
+            "must name a file that the service can read".to_owned()
+        )]
+    );
+    assert_eq!(variables(with("nothing")), ["VALKEY_URLS"]);
 }

@@ -190,6 +190,7 @@ fn node(ports: TailPorts) -> Node {
             retry_delay: RETRY_DELAY,
             history: None,
             iam: None,
+            unread: None,
         },
         hub,
         state,

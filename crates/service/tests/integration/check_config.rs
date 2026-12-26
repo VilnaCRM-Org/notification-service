@@ -114,7 +114,7 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
     assert!(!errors.contains("staging"));
 }
 
-const CA_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+const CA_PEM: &str = include_str!("../fixtures/ca.pem");
 
 #[test]
 fn a_readable_ca_file_with_a_tls_protocol_is_accepted() {
@@ -138,7 +138,10 @@ fn a_readable_ca_file_with_a_tls_protocol_is_accepted() {
 
 #[rstest]
 #[case::missing("ca-missing.pem", "must name a file that the service can read")]
-#[case::without_certificate("ca-empty.pem", "must name a PEM file with at least one certificate")]
+#[case::without_certificate(
+    "ca-empty.pem",
+    "must name a PEM file with at least one certificate and no broken one"
+)]
 fn an_unusable_ca_file_fails_check_config_without_its_path(
     #[case] name: &str,
     #[case] reason: &str,

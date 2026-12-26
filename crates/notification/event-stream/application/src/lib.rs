@@ -6,7 +6,7 @@
 //!
 //! This crate depends on the domain layer of its own context and of the shared kernel, never on the
 //! infrastructure layer. Module rule: the use-case modules (`catalog`, `query`, `envelope`, `iam`,
-//! `window`, `tail`, `status`, `error`) do not import `axum`, `utoipa` or `async_graphql`; only
+//! `window`, `tail`, `unread`, `status`, `error`) do not import `axum`, `utoipa` or `async_graphql`; only
 //! `http` and `graphql` may.
 
 pub mod catalog;
@@ -21,6 +21,7 @@ pub mod settings;
 pub mod status;
 pub mod tail;
 pub mod trace;
+pub mod unread;
 pub mod window;
 
 pub use catalog::EventCatalog;
@@ -41,4 +42,5 @@ pub use settings::{InvalidSetting, StoreWait};
 pub use status::{IamStatus, NodeState, NodeStatus, StartReason, StatusSource, SubscriberCount};
 pub use tail::{EventPublisher, RoundFailed, TailPorts, TailSettings, TailState, TopicFault};
 pub use trace::{NoTraceLink, TraceLink};
+pub use unread::{UNREAD_COUNT, UnreadCounts};
 pub use window::{Interest, Window, WindowRead};

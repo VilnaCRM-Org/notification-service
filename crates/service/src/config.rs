@@ -18,6 +18,9 @@ use event_stream_domain::EventType;
 use event_stream_infrastructure::{KafkaSecurity, KafkaSettings, SaslCredentials, SaslMechanism};
 use history_application::ProgressRefresh;
 use jiff::fmt::friendly::SpanParser;
+use rustls::RootCertStore;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject as _;
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
@@ -90,6 +93,9 @@ pub struct Config {
     pub valkey: Option<ValkeySettings>,
     /// Settings of the Kafka connection.
     pub kafka: KafkaSettings,
+    /// The topic of the unread counts (`UNREAD_COUNT_TOPIC`); `None` while it is unset, and the
+    /// counts then go to the event topic.
+    pub unread_count_topic: Option<String>,
     /// Settings of the event stream.
     pub streams: StreamConfig,
     /// Settings of the notification history, validated while the history is disabled too.
@@ -182,6 +188,7 @@ impl Config {
         let valkey = valkey::valkey_settings(&mut collector, &args.valkey);
         let limits = limits(&mut collector, &args);
         let kafka = kafka_fields(&mut collector, &args.kafka);
+        let unread = unread_topic(&mut collector, &args.kafka);
         let streams = stream_settings(&mut collector, &args);
         let history = history::history_settings(&mut collector, &args.history);
         let parsed_iam = iam::iam_settings(&mut collector, &args.iam);
@@ -200,11 +207,17 @@ impl Config {
             history.as_ref().map(|history| history.progress_refresh),
         );
         collector.iam_topic_differs(parsed_iam.topic.as_deref(), kafka.topic.as_deref());
+        collector.unread_topic_differs(
+            unread.as_deref(),
+            kafka.topic.as_deref(),
+            parsed_iam.topic.as_deref(),
+        );
         collector.lookback_not_below_grace(parsed_iam.lookback, parsed_iam.grace);
         collector.required_needs_enabled(parsed_iam.enabled, parsed_iam.required);
         let iam = parsed_iam.build();
         let parts = Parts {
             kafka: kafka_settings(&mut collector, &args.kafka, kafka),
+            unread,
             server,
             valkey,
             limits,
@@ -221,12 +234,14 @@ impl Config {
     }
 }
 
-/// The groups of a configuration, each `None` when one of its variables is invalid.
+/// The groups of a configuration, each `None` when one of its variables is invalid; `unread`
+/// is `None` also when it is unset.
 struct Parts {
     server: Option<Server>,
     valkey: Result<Option<ValkeySettings>, Invalid>,
     limits: Option<Limits>,
     kafka: Option<KafkaSettings>,
+    unread: Option<String>,
     streams: Option<StreamConfig>,
     history: Option<HistoryConfig>,
     iam: Option<IamEventsConfig>,
@@ -249,6 +264,7 @@ impl Parts {
             shutdown_grace_period: limits.shutdown_grace_period,
             valkey: self.valkey.ok()?,
             kafka: self.kafka?,
+            unread_count_topic: self.unread,
             streams: self.streams?,
             history: self.history?,
             iam: self.iam?,
@@ -343,6 +359,23 @@ impl Collector {
                 reason: "must differ from KAFKA_TOPIC, so that a notification record is never \
                          read as an IAM record"
                     .to_owned(),
+            });
+        }
+    }
+
+    /// `UNREAD_COUNT_TOPIC` must differ from `KAFKA_TOPIC`, which would deliver every count twice,
+    /// and from `IAM_EVENTS_TOPIC`, whose writer is another service. Skipped for a name that is unset
+    /// or invalid.
+    fn unread_topic_differs(
+        &mut self,
+        unread: Option<&str>,
+        notifications: Option<&str>,
+        iam: Option<&str>,
+    ) {
+        if unread.is_some() && (unread == notifications || unread == iam) {
+            self.problems.push(ConfigProblem {
+                variable: "UNREAD_COUNT_TOPIC",
+                reason: "must differ from KAFKA_TOPIC and IAM_EVENTS_TOPIC".to_owned(),
             });
         }
     }
@@ -487,7 +520,8 @@ const SASL_FORBIDDEN: &str =
     "must not be set unless KAFKA_SECURITY_PROTOCOL is sasl_plaintext or sasl_ssl";
 const TLS_FORBIDDEN: &str = "must not be set unless KAFKA_SECURITY_PROTOCOL is ssl or sasl_ssl";
 const CA_FILE_UNREADABLE: &str = "must name a file that the service can read";
-const CA_FILE_WITHOUT_CERTIFICATE: &str = "must name a PEM file with at least one certificate";
+const CA_FILE_WITHOUT_CERTIFICATE: &str =
+    "must name a PEM file with at least one certificate and no broken one";
 
 /// The value of `KAFKA_SECURITY_PROTOCOL`, before the credentials are attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,14 +651,23 @@ fn tls_ca_file(
     collector.collect("KAFKA_TLS_CA_FILE", outcome)
 }
 
-/// The path when the file can be read and holds a PEM certificate.
+/// The path when the file can be read and holds at least one PEM certificate and none that is
+/// unusable. Both clients are this strict when they connect, so a wrong file ends the start instead.
 fn ca_file(path: &str) -> Parsed<String> {
     let bytes = std::fs::read(path).map_err(|_error| CA_FILE_UNREADABLE.to_owned())?;
-    if String::from_utf8_lossy(&bytes).contains("-----BEGIN CERTIFICATE-----") {
+    if holds_certificates(&bytes) {
         Ok(path.to_owned())
     } else {
         Err(CA_FILE_WITHOUT_CERTIFICATE.to_owned())
     }
+}
+
+/// Whether `pem` holds at least one certificate and each one can be an authority.
+fn holds_certificates(pem: &[u8]) -> bool {
+    let mut roots = RootCertStore::empty();
+    CertificateDer::pem_slice_iter(pem)
+        .all(|read| read.is_ok_and(|certificate| roots.add(certificate).is_ok()))
+        && !roots.is_empty()
 }
 
 /// The security of the protocol; a SASL protocol needs all three credentials.
@@ -990,6 +1033,13 @@ const MAX_TOPIC_LENGTH: usize = 249;
 /// `KAFKA_TOPIC`: 1 to 249 characters of `A-Za-z0-9._-`, neither `.` nor `..`.
 fn topic(raw: Option<&str>) -> Parsed<String> {
     topic_named(raw, "notifications")
+}
+
+/// `UNREAD_COUNT_TOPIC`: a Kafka topic name; `None` when it is unset, and when it is invalid, which is
+/// a reported problem.
+fn unread_topic(collector: &mut Collector, args: &KafkaArgs) -> Option<String> {
+    let raw = args.unread_count_topic.as_deref()?;
+    collector.collect("UNREAD_COUNT_TOPIC", topic_named(Some(raw), raw))
 }
 
 /// A Kafka topic name, `default` when unset.

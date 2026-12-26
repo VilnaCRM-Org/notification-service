@@ -50,12 +50,14 @@ const DEFAULTED: [&str; 23] = [
 ];
 
 /// The FR-29 variables without a default.
-const UNSET: [&str; 8] = [
+const UNSET: [&str; 10] = [
     "EVENT_TYPES",
     "KAFKA_SASL_MECHANISM",
     "KAFKA_SASL_USERNAME",
     "KAFKA_SASL_PASSWORD",
     "KAFKA_TLS_CA_FILE",
+    "UNREAD_COUNT_TOPIC",
+    "VALKEY_TLS_CA_FILE",
     "CORS_ALLOWED_ORIGINS",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_TRACES_SAMPLER_ARG",

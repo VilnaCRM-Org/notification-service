@@ -243,6 +243,7 @@ async fn the_source_factory_makes_a_new_source_each_time() {
 fn valkey(urls: &[&str]) -> ValkeySettings {
     ValkeySettings {
         urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+        tls_ca_file: None,
         connect_timeout: Duration::from_millis(200),
         command_timeout: Duration::from_millis(300),
     }
@@ -327,4 +328,16 @@ async fn the_store_reads_the_record_limit_of_event_max_data_bytes() {
 
     assert_eq!((report.stored, report.skipped), (1, 1));
     assert_eq!(repository.row_count(), 1);
+}
+
+#[tokio::test]
+async fn a_link_with_a_ca_file_reads_the_file_at_every_connect() {
+    let settings = ValkeySettings {
+        tls_ca_file: Some("/nonexistent/valkey-ca.pem".to_owned()),
+        ..valkey(&["rediss://127.0.0.1:1"])
+    };
+
+    let debug = format!("{:?}", super::link(&settings).unwrap());
+
+    assert!(debug.contains("/nonexistent/valkey-ca.pem"), "{debug}");
 }

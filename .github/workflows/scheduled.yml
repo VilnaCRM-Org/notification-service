@@ -209,8 +209,10 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          # 8 shards of more than 400 mutants met the 45-minute limit on the last full runs. 150 per shard need 23 today.
-          MUTATION_MAX_SHARDS: '30'
+          # Mutants of the service crate take about 20 seconds each; 121 of them passed the 45-minute limit. 75 per shard
+          # need 46 shards today.
+          MUTATION_PER_SHARD: '75'
+          MUTATION_MAX_SHARDS: '60'
           BASE_REF: ${{ github.base_ref }}
         run: |
           mkdir -p target

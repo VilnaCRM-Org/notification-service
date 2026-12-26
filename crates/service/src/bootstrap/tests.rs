@@ -1,6 +1,7 @@
 mod history;
 mod iam;
 mod metrics;
+mod unread;
 pub(crate) mod wiring;
 
 use std::sync::{Arc, Mutex};

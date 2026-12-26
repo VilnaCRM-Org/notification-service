@@ -3157,6 +3157,7 @@ dependencies = [
  "opentelemetry_sdk",
  "rlimit",
  "rstest",
+ "rustls",
  "serde_json",
  "shared-application",
  "shared-domain",

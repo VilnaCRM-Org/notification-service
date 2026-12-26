@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use event_stream_application::parse_event;
-use event_stream_domain::{Cursor, Offset, ScopeId, TopicTail as _};
+use event_stream_domain::{Cursor, Offset, ScopeId, TopicProbe as _, TopicTail as _};
 use event_stream_infrastructure::{
     KafkaSecurity as StreamSecurity, KafkaSettings as StreamSettings, KafkaTopic,
 };
@@ -17,10 +17,11 @@ use serde_json::json;
 use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 
-use crate::broker::{TestTopic, bootstrap_servers};
-use crate::client::{Sse, local, wait_for};
+use crate::broker::{TYPE as STORED, TestTopic, bootstrap_servers, unique_name};
+use crate::client::{Frame, Sse, local, wait_for};
+use crate::history_runtime::{scoped, wait_for_unread};
 use crate::limit::bounded;
-use crate::support::{Scratch, serve};
+use crate::support::{Scratch, serve, valkey_urls};
 
 /// The type of the record that the history writes.
 const TYPE: &str = "notification.unread-count";
@@ -131,5 +132,68 @@ async fn a_scoped_subscriber_of_the_owner_receives_the_count_and_the_subscriber_
     assert_eq!(received[0].event, TYPE);
     assert_eq!(received[0].data["data"], json!({"unread": 3}));
     assert!(rest_of_b.is_empty(), "nothing follows: {rest_of_b:?}");
+    assert_eq!(finished.code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_a_topic_of_its_own_the_count_is_live_and_a_resumed_stream_gets_the_latest() {
+    let mut events = TestTopic::create("unread-own-events", 1).await;
+    let mut counts = TestTopic::create("unread-own-counts", 1).await;
+    let (owner_a, group) = (unique_name("owner-a"), unique_name("unread-own-group"));
+    let scratch = Scratch::new();
+    let (bootstrap, urls) = (bootstrap_servers(), valkey_urls());
+    let (types, stored) = (format!("{STORED},{TYPE}"), format!("{STORED}:n"));
+    let server = serve(
+        &scratch,
+        &[
+            ("KAFKA_BOOTSTRAP_SERVERS", bootstrap.as_str()),
+            ("KAFKA_TOPIC", events.name.as_str()),
+            ("UNREAD_COUNT_TOPIC", counts.name.as_str()),
+            ("EVENT_TYPES", types.as_str()),
+            ("KAFKA_RETRY_DELAY", "100ms"),
+            ("STREAM_KEEP_ALIVE", "1s"),
+            ("VALKEY_URLS", urls.as_str()),
+            ("HISTORY_EVENT_TYPES", stored.as_str()),
+            ("HISTORY_CONSUMER_GROUP", group.as_str()),
+        ],
+    );
+    let address = local(server.port);
+    wait_for(address, "state", &json!("ready")).await;
+    let query = format!("?types={STORED},{TYPE}&userId={owner_a}");
+    let mut live = Sse::open(address, &query, None).await;
+
+    events.produce(&[scoped(1, &owner_a)]).await;
+    let received = live.events(2).await;
+    wait_for_unread(address, &owner_a, 1).await;
+    let mut resumed = Sse::open(address, &query, Some(0)).await;
+    let replayed = resumed.events(2).await;
+    let finished = server.terminate();
+    let end = bounded(events.readers().probe().watermarks())
+        .await
+        .unwrap()
+        .end;
+    events.delete().await;
+    counts.delete().await;
+    drop((events, counts));
+
+    let seen =
+        |frames: &[Frame]| -> Vec<_> { frames.iter().map(|f| (f.id, f.event.clone())).collect() };
+    let (event, count) = ((1, STORED.to_owned()), (1, TYPE.to_owned()));
+    assert_eq!(seen(&replayed), [event.clone(), count.clone()]);
+    assert_eq!(replayed[1].data["data"], json!({"unread": 1}));
+    // Two tails race on a live stream: a count that comes first carries the position before the event.
+    let live_order = seen(&received);
+    if live_order[0].1 == TYPE {
+        assert_eq!(live_order, [(0, TYPE.to_owned()), event]);
+    } else {
+        assert_eq!(live_order, [event, count]);
+    }
+    let live_count = received.iter().find(|f| f.event == TYPE).unwrap();
+    assert_eq!(live_count.data["data"], json!({"unread": 1}));
+    assert_eq!(
+        end,
+        Cursor::new(1),
+        "no count is written to the event topic"
+    );
     assert_eq!(finished.code, Some(0));
 }

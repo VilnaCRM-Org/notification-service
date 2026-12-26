@@ -2,19 +2,21 @@
 # Size the mutation matrix of `scheduled.yml` (architecture-delivery.md DD-09).
 #
 # Usage: mutation-plan.sh >> "$GITHUB_OUTPUT"
-# Reads EVENT_NAME and BASE_REF, and MUTATION_MAX_SHARDS (the most shards of the matrix, 8 when unset). On a pull
-# request it counts the mutants of the changed code
+# Reads EVENT_NAME and BASE_REF, MUTATION_PER_SHARD (the mutants per shard, 150 when unset) and MUTATION_MAX_SHARDS
+# (the most shards of the matrix, 8 when unset). On a pull request it counts the mutants of the changed code
 # (`scripts/mutation-diff.sh "origin/$BASE_REF" --list -- cargo mutants --workspace`); otherwise it counts the
 # mutants of the whole scope (`cargo mutants --workspace --list`). Prints `count=<n>` and `shards=<JSON>`: one
-# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by 150 rounded up, at least 1 and
-# at most MUTATION_MAX_SHARDS; `shards=[]` for 0 mutants. `index` counts from 1 (it names the artifact and picks
-# the shard that saves the Rust cache); `shard` is the value of `cargo mutants --shard`, whose first shard is 0.
+# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by MUTATION_PER_SHARD rounded up, at
+# least 1 and at most MUTATION_MAX_SHARDS; `shards=[]` for 0 mutants. `index` counts from 1 (it names the artifact
+# and picks the shard that saves the Rust cache); `shard` is the value of `cargo mutants --shard`, whose first
+# shard is 0.
 # Run it at the root of the repository (the directory above scripts/).
-# Exit status: 0; 2 the mutants could not be counted (a base ref that cannot be resolved, a missing variable) or
-# MUTATION_MAX_SHARDS is not a number from 1 to 256, the limit of a matrix.
+# Exit status: 0; 2 the mutants could not be counted (a base ref that cannot be resolved, a missing variable),
+# MUTATION_PER_SHARD is not a number from 1 to 999 or MUTATION_MAX_SHARDS is not one from 1 to 256, the limit of a
+# matrix.
 set -euo pipefail
 
-per_shard=150
+per_shard=${MUTATION_PER_SHARD:-150}
 max_shards=${MUTATION_MAX_SHARDS:-8}
 
 fail() {
@@ -23,6 +25,7 @@ fail() {
 }
 
 [ -n "${EVENT_NAME-}" ] || fail "EVENT_NAME is not set"
+[[ "$per_shard" =~ ^[1-9][0-9]{0,2}$ ]] || fail "MUTATION_PER_SHARD is not a number from 1 to 999: ${per_shard}"
 [[ "$max_shards" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$max_shards" -le 256 ] ||
   fail "MUTATION_MAX_SHARDS is not a number from 1 to 256: ${max_shards}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

@@ -377,9 +377,13 @@ struct FanOut {
 }
 
 impl FanOut {
-    /// Queues one shared frame, encoded on first use, to every live route that `event` reaches; a
+    /// Queues one shared frame, made by `encode` on first use, to every live route that `event` reaches; a
     /// dead route (its signal fired) is skipped and noted, before its scope is read.
-    fn queue(routes: &BTreeMap<u64, Route>, event: &StoredEvent) -> Self {
+    fn queue(
+        routes: &BTreeMap<u64, Route>,
+        event: &StoredEvent,
+        encode: impl Fn() -> Frame,
+    ) -> Self {
         let mut frame: Option<Arc<Frame>> = None;
         let mut fan_out = Self {
             reached: 0,
@@ -391,7 +395,7 @@ impl FanOut {
                 fan_out.dead = true;
             } else if event.scope.reaches(&route.scope) {
                 fan_out.reached = fan_out.reached.saturating_add(1);
-                let frame = frame.get_or_insert_with(|| Arc::new(Frame::encode(event)));
+                let frame = frame.get_or_insert_with(|| Arc::new(encode()));
                 if route.sender.try_send(Arc::clone(frame)).is_err() {
                     fan_out.behind.push(*id);
                 }
@@ -556,17 +560,44 @@ impl Hub {
     /// encoded, and the position has still moved. Before [`Hub::start`] the position stays unset.
     pub fn deliver(&self, event: &StoredEvent) -> Option<Delivery> {
         let started = Instant::now();
-        drop(self.closing.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut registry = self.lock();
+        let mut registry = self.turn();
         if let Some(position) = registry.position.as_mut() {
             *position = Cursor::from(event.sequence);
         }
+        self.fan_out(registry, event, || Frame::encode(event), started)
+    }
+
+    /// Queues an event of another topic (ADR 0035) for the same subscribers as [`Hub::deliver`].
+    /// The position stays: the frame repeats it as its wire id, and every event up to it was queued
+    /// before the frame, so it is a safe cursor. `None` when no subscriber is reached, also before
+    /// [`Hub::start`].
+    pub fn deliver_beside(&self, event: &StoredEvent) -> Option<Delivery> {
+        let started = Instant::now();
+        let registry = self.turn();
+        let position = registry.position?;
+        self.fan_out(registry, event, || Frame::beside(event, position), started)
+    }
+
+    /// The registry, once a waiting closure has had its turn (see `closing`).
+    fn turn(&self) -> MutexGuard<'_, Registry> {
+        drop(self.closing.lock().unwrap_or_else(PoisonError::into_inner));
+        self.lock()
+    }
+
+    /// Queues the frame that `encode` makes of `event` and counts what that did.
+    fn fan_out(
+        &self,
+        mut registry: MutexGuard<'_, Registry>,
+        event: &StoredEvent,
+        encode: impl Fn() -> Frame,
+        started: Instant,
+    ) -> Option<Delivery> {
         let routes = registry.by_type.get(&event.event_type)?;
         let FanOut {
             reached,
             behind,
             dead,
-        } = FanOut::queue(routes, event);
+        } = FanOut::queue(routes, event, encode);
         let garbage = if dead {
             registry.prune(&event.event_type)
         } else {

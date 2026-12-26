@@ -170,3 +170,10 @@ mutation_shards() {
     assert_output ''
   done
 }
+
+@test "mutation-plan: the settings of the nightly run together give 46 shards for 3426 mutants" {
+  mutation_shards 3426 MUTATION_PER_SHARD=75 MUTATION_MAX_SHARDS=60
+  assert_success
+  assert_line 'count=3426'
+  assert_output --partial '{"index":46,"shard":"45/46"}]'
+}

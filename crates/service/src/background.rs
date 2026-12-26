@@ -17,6 +17,7 @@ use tokio::task::{JoinError, JoinSet};
 
 use crate::history::HistoryBackground;
 use crate::iam::IamBackground;
+use crate::unread::UnreadBackground;
 
 /// How long the shutdown of a node waits for the streams to end after the hub was closed (FR-27).
 pub const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -45,6 +46,9 @@ pub struct Background {
     /// The IAM tail, supervised apart from the tail and from the history; `None` while
     /// `IAM_EVENTS_ENABLED` is `false`. It is stopped before the hub is closed.
     pub iam: Option<IamBackground>,
+    /// The tail of the unread counts, supervised apart like the IAM tail; `None` while
+    /// `UNREAD_COUNT_TOPIC` is unset.
+    pub unread: Option<UnreadBackground>,
 }
 
 impl Background {
@@ -65,10 +69,14 @@ impl Background {
         let iam = self
             .iam
             .map_or_else(JoinSet::new, |iam| iam.spawn(&stopping_history));
+        let unread = self
+            .unread
+            .map_or_else(JoinSet::new, |unread| unread.spawn(&stopping_history));
         Running {
             stop,
             tasks,
             iam,
+            unread,
             history,
             hub: self.hub,
         }
@@ -120,6 +128,9 @@ pub struct Running {
     /// The supervisor of the IAM task. Its end never stops the node; the shutdown joins it before
     /// the hub is closed.
     iam: JoinSet<()>,
+    /// The supervisor of the tail of the unread counts. Its end never stops the node; the shutdown
+    /// joins it before the hub is closed.
+    unread: JoinSet<()>,
     /// The supervisors of the history. Their end never stops the node: only `tasks` are watched.
     history: JoinSet<()>,
     hub: Arc<Hub>,
@@ -138,20 +149,20 @@ impl Running {
         cause
     }
 
-    /// The shutdown up to the HTTP drain: the loop (a round in flight is cut), the IAM task (cut
-    /// the same way, so that no closure is applied while the hub closes), the hub (every
-    /// stream ends after its queued frames and new subscriptions are refused), then the streams,
-    /// for at most [`STREAM_DRAIN_TIMEOUT`], and last the history, for at most
+    /// The shutdown up to the HTTP drain: the loop (a round in flight is cut), the IAM task and
+    /// the tail of the unread counts (cut the same way, so that neither uses the hub while it
+    /// closes), the hub (every stream ends after its queued frames and new subscriptions are
+    /// refused), then the streams, for at most [`STREAM_DRAIN_TIMEOUT`], and last the history, for at most
     /// [`HISTORY_JOIN_TIMEOUT`], after which what still runs is aborted. The history is joined
     /// after the hub is closed, so that it can never delay the end of the streams.
     pub async fn shutdown(mut self) {
         self.stop.send_replace(true);
         while self.tasks.join_next().await.is_some() {}
-        while self.iam.join_next().await.is_some() {}
+        joined(&mut self.iam).await;
+        joined(&mut self.unread).await;
         self.hub.close();
         drop(tokio::time::timeout(STREAM_DRAIN_TIMEOUT, self.hub.drained()).await);
-        let history = async { while self.history.join_next().await.is_some() {} };
-        drop(tokio::time::timeout(HISTORY_JOIN_TIMEOUT, history).await);
+        drop(tokio::time::timeout(HISTORY_JOIN_TIMEOUT, joined(&mut self.history)).await);
         self.history.abort_all();
     }
 
@@ -165,6 +176,11 @@ impl Running {
         }
         std::future::pending().await
     }
+}
+
+/// Waits until every task of `tasks` has ended.
+async fn joined(tasks: &mut JoinSet<()>) {
+    while tasks.join_next().await.is_some() {}
 }
 
 /// `work`, unless the stop flag is set first (biased: the flag is checked before every poll of
@@ -197,7 +213,7 @@ const fn after_round(outcome: Result<(), RoundFailed>, retry_delay: Duration) ->
 }
 
 /// The tail loop: a round, then the pause it calls for, until stopped.
-async fn tail(mut tail: TailEvents, retry_delay: Duration, mut stop: Stop) {
+pub(crate) async fn tail(mut tail: TailEvents, retry_delay: Duration, mut stop: Stop) {
     loop {
         let Some(outcome) = until_stopped(&mut stop, tail.round()).await else {
             return;

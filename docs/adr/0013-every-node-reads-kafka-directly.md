@@ -1,5 +1,6 @@
 # 0013. Every node reads Kafka directly
 
+> Amended by [ADR 0035](0035-the-unread-counts-have-a-topic-of-their-own.md): with `UNREAD_COUNT_TOPIC` each node also reads the topic of the unread counts, which this service owns.
 > Amended by [ADR 0030](0030-notification-history-is-stored-in-valkey-cluster.md): the history consumer reads the topic in its own consumer group, and the service writes the record type `notification.unread-count`; the tail of each node is unchanged.
 > Amended by [ADR 0032](0032-streams-are-closed-on-iam-revocation-events.md): each node also reads `iam.events.v1`. The sentences "Producers write events to one Kafka topic. Each node tails that topic itself ..." of the Decision and "the tail reads the topic once per node for all its clients" of the Consequences now hold for the `notifications` topic only; the second read is a second tail with its own position.
 

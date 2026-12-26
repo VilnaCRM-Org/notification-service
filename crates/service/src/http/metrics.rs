@@ -22,6 +22,7 @@ use tokio::sync::watch;
 
 use crate::event_stream_probe::EventStreamProbe;
 use crate::history::HistoryExposition;
+use crate::unread::UnreadHealth;
 
 /// What a scrape reads: the registry, the status of the node, the tail state and the readiness
 /// rule.
@@ -29,6 +30,7 @@ use crate::history::HistoryExposition;
 pub struct MetricsSource {
     registry: Arc<PrometheusMetrics>,
     history: Option<Arc<HistoryExposition>>,
+    unread: Option<Arc<UnreadHealth>>,
     status: Arc<StatusSource>,
     tail: watch::Receiver<TailState>,
     clock: Arc<dyn Clock>,
@@ -44,6 +46,8 @@ pub struct MetricsPorts {
     pub registry: Arc<PrometheusMetrics>,
     /// The series of the notification history; `None` while the history is disabled.
     pub history: Option<Arc<HistoryExposition>>,
+    /// The tail of the unread counts; `None` while `UNREAD_COUNT_TOPIC` is unset.
+    pub unread: Option<Arc<UnreadHealth>>,
     /// The status of the node.
     pub status: Arc<StatusSource>,
     /// The state the tail publishes.
@@ -61,6 +65,7 @@ impl MetricsSource {
         Self {
             registry: ports.registry,
             history: ports.history,
+            unread: ports.unread,
             status: ports.status,
             tail: ports.tail,
             clock: ports.clock,
@@ -102,6 +107,7 @@ impl MetricsSource {
             Kind::Gauge,
             &self.max_subscribers,
         );
+        self.write_unread(out);
         if let Some(lag) = status.lag {
             out.single(
                 "notification_tail_lag_offsets",
@@ -126,6 +132,18 @@ impl MetricsSource {
         );
         write_iam_counters(out, &status);
         write_build_info(out);
+    }
+
+    /// The gauge of the tail of the unread counts, on a node that has one.
+    fn write_unread(&self, out: &mut Exposition) {
+        if let Some(unread) = &self.unread {
+            out.single(
+                "notification_unread_counts_ready",
+                "1 while the node reads the topic of the unread counts (UNREAD_COUNT_TOPIC).",
+                Kind::Gauge,
+                &flag(unread.is_ready()),
+            );
+        }
     }
 
     /// How long ago the tail was last at the end of the topic; `None` before it ever was. An
