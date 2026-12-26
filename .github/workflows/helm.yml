@@ -3,8 +3,11 @@ name: Helm
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Every night on main: proves the merged result and saves the caches that pull requests restore.
+  schedule:
+    - cron: '0 22 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -43,6 +46,9 @@ jobs:
           persist-credentials: false
       # The script of `make validate-helm-chart`: a workflow runs gate targets only, and this is no gate (docs/make-targets.md).
       - run: scripts/validate-helm-chart.sh deploy/helm/notification-service deploy/strimzi
+      # The chart for the VilnaCRM clusters, with the library from GHCR; its negative tests run at night.
+      - if: ${{ !cancelled() }}
+        run: scripts/validate-service-chart.sh
 
   smoke:
     name: Helm chart on kind
@@ -51,6 +57,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
+      # A skipped required check counts as passed, so a draft fails here instead.
+      - name: Require a pull request that is ready for review
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo '::error::This check runs when the pull request is ready for review'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -53,7 +53,7 @@ similarity index 100%
 rename from deploy/chart/templates/all.yaml.txt
 rename to deploy/chart/templates/all.yaml
 diff --git a/docs/kubernetes.md b/docs/kubernetes.md
-index 0088546..25836d7 100644
+index 3049f90..0197825 100644
 --- a/docs/kubernetes.md
 +++ b/docs/kubernetes.md
 @@ -31,8 +31,6 @@
@@ -66,22 +66,22 @@ index 0088546..25836d7 100644
  
  A push to `main` builds, signs and publishes the image and the chart. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch that prod is deployed from.
 diff --git a/docs/repository-settings-service.md b/docs/repository-settings-service.md
-index 802d54b..2f32bc5 100644
+index 47365ef..b2773de 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -31,3 +31,7 @@
- | `alerts` | Alert rules | none | yes |
+@@ -27,3 +27,7 @@
+ ## The step "Alert rules" of `repository.yml`
  
- `alerts` runs `scripts/validate-alerts.sh`: `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. Mark it as a required status check of the branch protection of `main`; it depends on the change detection and is skipped for a documentation-only change.
+ The job `repository-checks` has one step that the template does not have: `scripts/validate-alerts.sh`. `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. It runs for every change.
 +
 +## `service-ci.yml` and `service-publish.yml`
 +
 +Both call a reusable workflow of bootstrap-infrastructure and have no gate. `service-ci.yml` lets only the release App change `deploy/chart/release.yaml`; make its check required once the App works. `service-publish.yml` runs on `main` and publishes the image and the chart for the VilnaCRM clusters ([kubernetes.md](kubernetes.md)).
 diff --git a/scripts/check-invariants.sh b/scripts/check-invariants.sh
-index 275f71a..0151d67 100755
+index 214cd7f..d9d8dbd 100755
 --- a/scripts/check-invariants.sh
 +++ b/scripts/check-invariants.sh
-@@ -217,7 +217,7 @@
+@@ -219,7 +219,7 @@
      }
      function flush_job() {
        if (job != "") {
@@ -90,7 +90,7 @@ index 275f71a..0151d67 100755
          if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
        }
        job = ""
-@@ -353,7 +353,7 @@
+@@ -356,7 +356,7 @@
        flush_job()
        job = $1
        sub(/:$/, "", job)
@@ -99,7 +99,7 @@ index 275f71a..0151d67 100755
        next
      }
      in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
-@@ -367,6 +367,8 @@
+@@ -370,6 +370,8 @@
      in_jobs && job != "" {
        if ($0 ~ /[^[:space:]]/) body = 1
        if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }

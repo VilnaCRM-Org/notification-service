@@ -103,6 +103,11 @@ SECURITY.md
 .devcontainer/devcontainer.json
 .github/workflows/quality.yml
 .github/workflows/scheduled.yml
+# The nightly start, the image scan and the alert rules of this service differ from the template.
+.github/workflows/contracts.yml
+.github/workflows/nightly-alert.yml
+.github/workflows/repository.yml
+.github/workflows/security.yml
 .github/workflows/tests.yml
 Dockerfile
 Makefile

@@ -12,7 +12,7 @@ Test doubles are hand-written fakes in the workspace crate `test-support`, which
 
 Coverage is measured over the unit and integration suites in one run and gates 100% of lines and functions, with no ignore patterns; files named `tests.rs`, directories named `tests` and build scripts are absent from the report by construction. The end-to-end suite is not instrumented. Mutation testing covers every production source file, excluding only `main.rs`, build scripts and test files, each with its reason in the scope record. Each mutant is judged by the unit and integration tests of its own crate. A surviving or timed-out mutant fails the gate, and a mutant that does not compile is not counted.
 
-Pull requests and the local full check run mutation on the changed code only; a pull request splits it into shards of about 50 mutants. Pushes to `main` and a weekly schedule run the full scope, split into shards of about 150 mutants, between one and eight.
+The local full check runs mutation on the changed code only. A nightly run on `main` covers the full scope (until 2026-12-26 pull requests, pushes to `main` and a weekly schedule ran it too), split into shards of about 75 mutants, at most 60. The limits were 150 and eight until the scope passed 3,300 mutants: 2 to 5 of the eight shards of 417 mutants were stopped by the 45-minute limit on each of the last full runs, and so was one shard of 121 mutants of the service crate, which take about 20 seconds each.
 
 ## Consequences
 

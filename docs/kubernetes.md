@@ -75,7 +75,7 @@ After each sync, once the Rollout is healthy, Argo CD runs a Job (a `PostSync` h
 
 ## Checks
 
-`make validate-service-chart` runs `scripts/validate-service-chart.sh`: the signature and digest of the library, the unit tests in `deploy/chart/tests`, lint and render for every environment with the optional objects off and on, the schemas, the admission rules of the platform, and `scripts/check-platform-requests.py`, which compares the route file, the Kafka declaration and the event types with the rest of the repository. In CI the Bats tests of the group `repository` run it.
+`make validate-service-chart` runs `scripts/validate-service-chart.sh`: the signature and digest of the library, the unit tests in `deploy/chart/tests`, lint and render for every environment with the optional objects off and on, the schemas, the admission rules of the platform, and `scripts/check-platform-requests.py`, which compares the route file, the Kafka declaration and the event types with the rest of the repository. The job `chart` of `.github/workflows/helm.yml` runs the script on every pull request that changes code; its negative tests are in the nightly Bats suite.
 
 `scripts/ci/chart-canary.sh` tests the chart on a disposable kind cluster with Argo Rollouts. Its header lists what it checks. It takes about ten minutes. Its Kafka and its Valkey speak TLS with a private authority and give the service the rights of the platform and no more.
 
@@ -128,7 +128,7 @@ The platform runs Kafka as a plain StatefulSet without an operator, so `deploy/s
 | --- | --- |
 | Delete | `deploy/strimzi`, `deploy/helm/notification-service`, `scripts/ci/helm-smoke.sh`, `scripts/validate-helm-chart.sh` |
 | Port to `deploy/chart` and the stand-ins of `scripts/ci/chart-canary` | `scripts/ci/capacity.sh` and `tests/Load/k8s/capacity` |
-| Workflows (maintainer) | `.github/workflows/helm.yml` line 45 and the job `smoke`; `.github/workflows/publish.yml` from line 139, which packages the older chart under the same name in the registry as the new one |
+| Workflows (maintainer) | the step `scripts/validate-helm-chart.sh` of the job `chart` in `.github/workflows/helm.yml` and the job `smoke`; `.github/workflows/publish.yml` from line 139, which packages the older chart under the same name in the registry as the new one |
 | Protected test (maintainer) | `tests/CLI/bats/make_helm_chart.bats` lines 19 and 20 |
 | Make | `make/service.mk`: `validate-helm-chart`, `HELM_CHART_DIR`, `HELM_EXAMPLES_DIR` |
 | Documents | `README.md` lines 71 and 88, [the index](README.md), [load-testing.md](load-testing.md), [org-e2e.md](org-e2e.md), [deployment.md](deployment.md), [environment.md](environment.md), [operations.md](operations.md), [architecture.md](architecture.md), [make-targets.md](make-targets.md), [make-targets-service.md](make-targets-service.md), [repository-settings-service.md](repository-settings-service.md) |

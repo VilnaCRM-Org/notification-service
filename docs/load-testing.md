@@ -8,7 +8,7 @@ Each scenario runs up to four profiles. The settings of every profile are declar
 
 | Profile | Shape | Requests per second | Virtual users | Duration | Where it runs |
 | --- | --- | --- | --- | --- | --- |
-| `smoke` | constant arrival rate | 10 | 5 | 10 seconds | every pull request and every push to `main` (`make smoke-load-tests`) |
+| `smoke` | constant arrival rate | 10 | 5 | 10 seconds | every pull request that is ready for review, and every night on `main` (`make smoke-load-tests`) |
 | `average` | ramp up, plateau, ramp down | peak 25 | 25 | 3 seconds rise, 10 seconds plateau, 3 seconds fall | on demand (`make average-load-tests`) |
 | `stress` | ramp up, plateau, ramp down | peak 150 | 150 | 3 seconds rise, 10 seconds plateau, 3 seconds fall | on demand (`make stress-load-tests`) |
 | `spike` | ramp up, ramp down | peak 200 | 200 | 5 seconds rise, 5 seconds fall | on demand (`make spike-load-tests`) |
