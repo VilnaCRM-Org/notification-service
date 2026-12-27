@@ -37,7 +37,7 @@ ensure-deps: ensure-kafka ensure-valkey
 # ---------------------------------------------------------------------------------------------------------------
 # Helm chart (deploy/helm/notification-service) and the Strimzi examples (deploy/strimzi)
 # ---------------------------------------------------------------------------------------------------------------
-.PHONY: validate-helm-chart validate-service-chart
+.PHONY: validate-helm-chart validate-service-chart platform-readiness
 
 HELM_CHART_DIR ?= deploy/helm/notification-service
 HELM_EXAMPLES_DIR ?= deploy/strimzi
@@ -53,6 +53,12 @@ validate-helm-chart: ## Lint, unit-test and schema-check the Helm chart and the 
 validate-service-chart: ## Check deploy/chart, the route file and the requests to the platform
 	$(REQUIRE_DOCKER)
 	scripts/validate-service-chart.sh
+
+# Fails until a maintainer has sealed the credentials of the environment, so it is no part of the check above.
+PLATFORM_ENV ?= test
+
+platform-readiness: ## Name what the values of PLATFORM_ENV (test or prod) still lack before a release of deploy/chart
+	scripts/platform-readiness.py --env "$(PLATFORM_ENV)"
 
 validate-alerts: ## Check the alert rules of deploy/observability with promtool: rules, rule tests, runbook sections
 	$(REQUIRE_DOCKER)

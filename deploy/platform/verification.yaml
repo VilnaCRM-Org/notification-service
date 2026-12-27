@@ -1,5 +1,5 @@
 # The suites that deployed-verify.yml (S37.3 of bootstrap-infrastructure) runs against a deployed revision. A request:
-# the workflow and its input format do not exist yet.
+# it calls make targets that read SITE_URL, and no suite here does yet.
 suites:
   - name: api-e2e
     command: make e2e-tests

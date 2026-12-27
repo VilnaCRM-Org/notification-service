@@ -14,8 +14,8 @@ secretEnv:
 
 # The value of the key `urls` of the Secret valkey-notification-service, as kubeseal prints it. It belongs into
 # values-test.yaml and values-prod.yaml, sealed for the namespace of each. While it is empty the chart renders no
-# SealedSecret and the Secret must come from elsewhere. The password of Kafka is sealed under the key `kafka` of the
-# library (deploy/platform/kafka.yaml).
+# SealedSecret and the Secret must come from elsewhere. The two sealed passwords of Kafka
+# belong into vilna-service.kafka.sealedUsers.
 sealedValkeyUrls: ''
 
 # The certificates of the private authorities, which the platform puts into the namespace as ConfigMaps.
@@ -33,6 +33,8 @@ minReadySeconds: 30
 monitoring:
   # A ServiceMonitor on the HTTP port, which also serves /metrics, with a label for the revision of each pod.
   serviceMonitor: false
+  # The alerts of deploy/observability/prometheusrule.yaml, whose copy is files/prometheusrule.yaml. Needs serviceMonitor.
+  alerts: false
 canaryAnalysis:
   # Judges the pods of the new revision by their own metrics after every pause. Needs monitoring.serviceMonitor.
   enabled: false
@@ -105,6 +107,51 @@ vilna-service:
     classes:
       - kafka
       - valkey-history
+  # The topic, the user and the rights in Kafka. A second installation of this chart in the namespace of Kafka renders
+  # them, and nothing else does. Off until the platform runs Kafka: the values of an environment switch it on, together
+  # with the two sealed passwords in sealedUsers (docs/kubernetes.md, "Owner steps for test"), and hold nothing else of it.
+  kafka:
+    enabled: false
+    topics:
+      # The unread counts that the service sends to its own nodes. The prefix `notification.` makes the topic its own; the
+      # platform lets nobody write to the topic of another service (ADR 0035). One partition, because one tail reads it.
+      # A count is worth nothing once a newer one exists, so a day is enough.
+      - name: notification.unread-counts.v1
+        partitions: 1
+        config:
+          cleanup.policy: delete
+          retention.ms: '86400000'
+          # Without it a segment in use for seven days would keep its records that long.
+          segment.ms: '21600000'
+          max.message.bytes: '16384'
+    users:
+      # Bytes per second for each broker: 1 MiB to write, 10 MiB to read.
+      - name: notification-service
+        producerByteRate: 1048576
+        consumerByteRate: 10485760
+    # Every name is literal; a prefix would cover topics that do not exist yet.
+    acls:
+      - user: notification-service
+        type: topic
+        name: notification.unread-counts.v1
+        pattern: literal
+        operations: [Read, Write, Describe]
+      # Two topics of other services, granted in platform/addons/kafka/files/grants.yaml of the platform.
+      - user: notification-service
+        type: topic
+        name: notifications
+        pattern: literal
+        operations: [Read, Describe]
+      - user: notification-service
+        type: topic
+        name: iam.events.v1
+        pattern: literal
+        operations: [Read, Describe]
+      - user: notification-service
+        type: group
+        name: notification-history
+        pattern: literal
+        operations: [Read]
   config:
     APP_ENV: prod
     APP_PORT: '8080'

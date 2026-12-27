@@ -38,6 +38,9 @@ declaration of the topics and users only and this chart adds nothing. */ -}}
 {{- if and .Values.canaryAnalysis.enabled (not .Values.monitoring.serviceMonitor) -}}
 {{- fail "notification-service: canaryAnalysis.enabled needs monitoring.serviceMonitor; nothing scrapes the pods without it" -}}
 {{- end -}}
+{{- if and .Values.monitoring.alerts (not .Values.monitoring.serviceMonitor) -}}
+{{- fail "notification-service: monitoring.alerts needs monitoring.serviceMonitor; without a scrape no alert can fire" -}}
+{{- end -}}
 {{- $v := index .Values "vilna-service" -}}
 {{- $grace := trimSuffix "s" $v.config.SHUTDOWN_GRACE_PERIOD | int -}}
 {{- $keepAlive := trimSuffix "s" $v.config.STREAM_KEEP_ALIVE | int -}}
@@ -50,6 +53,9 @@ declaration of the topics and users only and this chart adds nothing. */ -}}
 {{- end -}}
 {{- if .Values.monitoring.serviceMonitor -}}
 {{- $docs = append $docs (include "notification.servicemonitor" .) -}}
+{{- end -}}
+{{- if .Values.monitoring.alerts -}}
+{{- $docs = append $docs (include "notification.alerts" .) -}}
 {{- end -}}
 {{- if .Values.canaryAnalysis.enabled -}}
 {{- $docs = append $docs (include "notification.canaryhealth" .) -}}
@@ -125,6 +131,17 @@ spec:
       path: /metrics
       {{- /* A pod must not send the collector to another address with a redirect. */}}
       followRedirects: false
+{{- end -}}
+
+{{/* The rules of files/prometheusrule.yaml as they are: their braces belong to Prometheus, so they never pass `tpl`. */}}
+{{- define "notification.alerts" -}}
+{{- $rules := .Files.Get "files/prometheusrule.yaml" | fromYaml -}}
+{{- if hasKey $rules "Error" -}}
+{{- fail (printf "notification-service: files/prometheusrule.yaml is no YAML mapping: %s" $rules.Error) -}}
+{{- end -}}
+{{- $labels := include "notification.labels" . | fromYaml -}}
+{{- $_ := set $rules "metadata" (dict "name" (index .Values "vilna-service").name "namespace" .Release.Namespace "labels" $labels) -}}
+{{- toYaml $rules -}}
 {{- end -}}
 
 {{/* One metric of the analysis. Receives a dict with "root", "name", "ok", "bad" and "query". No data is inconclusive. */}}

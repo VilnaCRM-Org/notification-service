@@ -12,7 +12,7 @@ tenant:
   kafka: true
   gateway: false
   size: small
-  # Both stay off until the first release record, the Secrets and the route exist (docs/kubernetes.md, "Merge order").
+  # Both stay off until the first release record, the Secrets and the route exist (docs/kubernetes.md, "Owner steps for test").
   deploy:
     test: false
     prod: false

@@ -2,7 +2,9 @@
 # Stages: base -> chef -> planner -> builder -> prod   (production image)
 #         base -> dev                                  (development image)
 # The tag of this image is the toolchain version: it equals rust-toolchain.toml and rust-version (G31 rule (c)).
-FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS base
+# The compiler always runs on the platform of the builder, also for an image of another platform (stage builder): emulated,
+# the arm64 build does not fit into the 60 minutes of the publish workflow (docs/kubernetes.md).
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS base
 WORKDIR /app
 ENV CARGO_TERM_COLOR=always \
     CARGO_NET_RETRY=10 \
@@ -19,13 +21,29 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
+# The Rust target of the image. For another platform than that of the builder it also installs the C cross compiler.
+# `build.target` in the configuration of cargo holds for every cargo call below, so all of them write to target/<triple>/.
+ARG BUILDARCH
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "unsupported platform: ${TARGETARCH}" >&2; exit 1 ;; esac \
+ && target="${arch}-unknown-linux-gnu" \
+ && echo "${target}" > /rust-target \
+ && printf '[build]\ntarget = "%s"\n' "${target}" > "${CARGO_HOME}/config.toml" \
+ && if [ "${TARGETARCH}" != "${BUILDARCH}" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends "crossbuild-essential-${TARGETARCH}" \
+      && rm -rf /var/lib/apt/lists/* \
+      && rustup target add "${target}" \
+      && printf '[target.%s]\nlinker = "%s-linux-gnu-gcc"\n' "${target}" "${arch}" >> "${CARGO_HOME}/config.toml"; \
+    fi
 COPY --from=planner /app/recipe.json recipe.json
 # Dependency layer: rebuilt only when a manifest or Cargo.lock changes.
-RUN cargo chef cook --release --locked --package service --recipe-path recipe.json
+# cargo-chef does not read `build.target`: without the option it leaves its dummy libraries in target/<triple>/.
+RUN cargo chef cook --release --locked --package service --recipe-path recipe.json --target "$(cat /rust-target)"
 # Application layer: the sources arrive with this COPY.
 COPY . .
 RUN cargo build --release --locked --package service --bin service \
- && install -D target/release/service /out/service
+ && install -D "target/$(cat /rust-target)/release/service" /out/service
 
 FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

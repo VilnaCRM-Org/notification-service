@@ -80,9 +80,12 @@
     "monitoring": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["serviceMonitor"],
+      "required": ["serviceMonitor", "alerts"],
       "properties": {
         "serviceMonitor": {
+          "type": "boolean"
+        },
+        "alerts": {
           "type": "boolean"
         }
       }
