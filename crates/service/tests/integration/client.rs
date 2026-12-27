@@ -91,6 +91,25 @@ pub(crate) async fn wait_for(address: SocketAddr, field: &str, expected: &Value)
     waited.unwrap_or_else(|_elapsed| panic!("{field} never became {expected}"))
 }
 
+/// Polls the status route until the live reader of the node has passed the event `id`, within
+/// [`LIMIT`]. The history reads the topic on its own, so what it stored says nothing about this.
+pub(crate) async fn wait_for_position(address: SocketAddr, id: u64) {
+    let waited = tokio::time::timeout(LIMIT, async {
+        loop {
+            let status = status(address).await;
+            let position = status["position"]
+                .as_str()
+                .and_then(|text| text.parse::<u64>().ok());
+            if position.is_some_and(|position| position >= id) {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_elapsed| panic!("the position never reached {id}"));
+}
+
 /// One event of an SSE stream.
 #[derive(Debug)]
 pub(crate) struct Frame {

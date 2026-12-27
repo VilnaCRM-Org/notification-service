@@ -17,10 +17,14 @@ export KAFKA_TLS_TEST_PASSWORD ?= local-dev-only
 kafka-tls-dir: ## Create target/kafka-tls, where the TLS test broker writes its certificates and the tests read them
 	mkdir -p target/kafka-tls
 
+KAFKA_HOST_FILES := -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.kafka-host.yml
+
 ensure-kafka: kafka-tls-dir ## Start the Kafka brokers (plain and TLS) with their host listeners unless this shell is the development container
-	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.kafka-host.yml up --detach --wait kafka kafka-tls
+	[ "$(IN_DEV_CONTAINER)" = 1 ] || scripts/pull-images.sh $(KAFKA_HOST_FILES) -- kafka kafka-tls
+	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) $(KAFKA_HOST_FILES) up --detach --wait kafka kafka-tls
 
 ensure-valkey: ## Start the Valkey Cluster of the host tests (localhost:7001 to 7003) unless this shell is the development container
+	[ "$(IN_DEV_CONTAINER)" = 1 ] || scripts/pull-images.sh -f docker-compose.valkey-host.yml
 	[ "$(IN_DEV_CONTAINER)" = 1 ] || $(DOCKER_COMPOSE) -f docker-compose.valkey-host.yml up --detach --wait
 
 # The development environment starts the TLS test broker with the rest of it.

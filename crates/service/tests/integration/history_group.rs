@@ -103,7 +103,7 @@ async fn stored_of(owner: &str) -> (Vec<(u64, String)>, u64) {
 }
 
 /// Waits until the progress mark of `group` reaches `last`, within [`LIMIT`].
-async fn wait_for_mark(group: &str, last: u64) {
+pub(crate) async fn wait_for_mark(group: &str, last: u64) {
     let progress = ValkeyProgress::new(
         link(),
         &ConsumerGroup::new(group.to_owned()).unwrap(),
