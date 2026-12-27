@@ -2,10 +2,15 @@
 //! stack: the notifications the client missed arrive once, then the signal, then the live ones,
 //! each once, with their cursors (decisions D8 and D10). Every owner is fresh.
 
+use std::net::SocketAddr;
+
 use serde_json::{Value, json};
 
 use crate::broker::{TYPE, TestTopic, bootstrap_servers, unique_name};
-use crate::client::{Block, GraphqlSse, Sse, get, get_with, ids, local, wait_for};
+use crate::client::{
+    Block, GraphqlSse, Sse, get, get_with, ids, local, wait_for, wait_for_position,
+};
+use crate::history_group::wait_for_mark;
 use crate::history_runtime::{scoped, wait_for_unread};
 use crate::support::{Scratch, serve, valkey_urls};
 
@@ -18,12 +23,21 @@ fn key_of(cursor: &Value) -> u64 {
         .unwrap()
 }
 
+/// Waits until a replay reaches the event `id`: it ends at the lower one of the progress mark of
+/// the history, which follows the stored notifications, and the position of the live reader (ADR
+/// 0031). Before that the signal comes first and the rest arrives live.
+async fn wait_for_replay(address: SocketAddr, group: &str, id: u64) {
+    wait_for_mark(group, id).await;
+    wait_for_position(address, id).await;
+}
+
 #[tokio::test]
 async fn a_stream_with_the_cursor_of_an_absence_delivers_each_notification_once_the_signal_and_the_live_ones()
  {
     let urls = valkey_urls();
     let owner = unique_name("owner-catch-up");
     let mut topic = TestTopic::create("catch-up-stream", 1).await;
+    let mut counts = TestTopic::create("catch-up-stream-counts", 1).await;
     let group = unique_name("history-group");
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
@@ -33,6 +47,8 @@ async fn a_stream_with_the_cursor_of_an_absence_delivers_each_notification_once_
         &[
             ("KAFKA_BOOTSTRAP_SERVERS", bootstrap.as_str()),
             ("KAFKA_TOPIC", topic.name.as_str()),
+            // The ids of the events are 1, 2, 3 and so on only without the records of the counts.
+            ("UNREAD_COUNT_TOPIC", counts.name.as_str()),
             ("EVENT_TYPES", TYPE),
             ("KAFKA_RETRY_DELAY", "100ms"),
             ("VALKEY_URLS", urls.as_str()),
@@ -46,6 +62,7 @@ async fn a_stream_with_the_cursor_of_an_absence_delivers_each_notification_once_
         .produce(&[scoped(1, &owner), scoped(2, &owner), scoped(3, &owner)])
         .await;
     wait_for_unread(address, &owner, 3).await;
+    wait_for_replay(address, &group, 3).await;
     let query = format!("?types={TYPE}&userId={owner}&notificationCursor=0");
 
     let mut stream = Sse::open(address, &query, None).await;
@@ -58,6 +75,7 @@ async fn a_stream_with_the_cursor_of_an_absence_delivers_each_notification_once_
         cursor.as_str().unwrap()
     );
     wait_for_unread(address, &owner, 5).await;
+    wait_for_replay(address, &group, live[1].id).await;
     let mut resumed = Sse::open(address, &resumed_query, None).await;
     let (missed, resumed_signal) = resumed.until_signal().await;
     let listed = get(
@@ -67,15 +85,15 @@ async fn a_stream_with_the_cursor_of_an_absence_delivers_each_notification_once_
     .await;
     let finished = server.terminate();
     topic.delete().await;
-    drop(topic);
+    counts.delete().await;
+    drop((topic, counts));
 
     assert_eq!(ids(&replayed), [1, 2, 3]);
     assert_eq!(signal["status"], "live");
     assert_eq!(signal["retentionGap"], false);
     assert_eq!(key_of(&cursor), 3);
-    // A commit marker takes an offset, so the live ids follow the replayed ones with a gap.
     let live_ids = ids(&live);
-    assert!(live_ids[0] > 3 && live_ids[0] < live_ids[1], "{live_ids:?}");
+    assert_eq!(live_ids, [4, 5]);
     for frame in &live {
         assert_eq!(key_of(&frame.data["cursor"]), frame.id);
     }
@@ -176,6 +194,7 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
     let urls = valkey_urls();
     let owner = unique_name("owner-graphql-catch-up");
     let mut topic = TestTopic::create("catch-up-graphql", 1).await;
+    let mut counts = TestTopic::create("catch-up-graphql-counts", 1).await;
     let group = unique_name("history-group");
     let scratch = Scratch::new();
     let bootstrap = bootstrap_servers();
@@ -185,6 +204,8 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
         &[
             ("KAFKA_BOOTSTRAP_SERVERS", bootstrap.as_str()),
             ("KAFKA_TOPIC", topic.name.as_str()),
+            // The ids of the events are 1, 2, 3 and so on only without the records of the counts.
+            ("UNREAD_COUNT_TOPIC", counts.name.as_str()),
             ("EVENT_TYPES", TYPE),
             ("KAFKA_RETRY_DELAY", "100ms"),
             ("VALKEY_URLS", urls.as_str()),
@@ -198,19 +219,23 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
         .produce(&[scoped(1, &owner), scoped(2, &owner), scoped(3, &owner)])
         .await;
     wait_for_unread(address, &owner, 3).await;
+    wait_for_replay(address, &group, 3).await;
 
     let mut stream = GraphqlSse::open(address, &resume(&owner, "0"), None).await;
     let missed = stream.blocks(3).await;
     let signal = stream.blocks(1).await;
     topic.produce(&[scoped(4, &owner)]).await;
     let live = stream.blocks(1).await;
+    // The store looks a cursor up only once the history has caught up; before, the answer is `behind`.
+    wait_for_replay(address, &group, 4).await;
     let unknown = GraphqlSse::open(address, &resume(&owner, "n1.0000000000000000.1"), None)
         .await
         .rest()
         .await;
     let finished = server.terminate();
     topic.delete().await;
-    drop(topic);
+    counts.delete().await;
+    drop((topic, counts));
 
     let events: Vec<Value> = missed
         .iter()
