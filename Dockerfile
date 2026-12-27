@@ -45,6 +45,7 @@ COPY . .
 RUN cargo build --release --locked --package service --bin service \
  && install -D "target/$(cat /rust-target)/release/service" /out/service
 
+# For the platform of the builder, like every stage that starts from base.
 FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \

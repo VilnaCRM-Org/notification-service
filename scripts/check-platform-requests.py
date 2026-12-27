@@ -9,6 +9,8 @@ Run by scripts/validate-service-chart.sh; needs PyYAML. Exit status: 0 no findin
 - No route is anonymous and none sends credentials of a browser.
 - The Kafka declaration has one topic of the service, and its user has exactly the operations that it needs, on literal
   names; it writes to its own topic only.
+- The declaration has no other key, and the rates of the user stay below the limits here. The settings of the topic are
+  left to the review.
 - The chart holds the same declaration, switched off, and the values of an environment only switch it on and add the
   sealed passwords: no environment may widen a right.
 - The alerts that the chart carries are those of deploy/observability, whose rule tests run in CI.
@@ -36,6 +38,9 @@ ACCESS = {
 ACL_KEYS = {"user", "type", "name", "pattern", "operations"}
 # The platform gives the topics with this prefix to the service (grants.yaml of its Kafka add-on).
 OWN_PREFIX = "notification."
+KAFKA_KEYS = {"enabled", "topics", "users", "acls"}
+# The most bytes per second for each broker.
+RATES = {"producerByteRate": 1048576, "consumerByteRate": 10485760}
 # All that the values of one environment may say about Kafka.
 ENVIRONMENT_KEYS = {"enabled", "sealedUsers"}
 
@@ -95,6 +100,11 @@ def check_kafka(config):
     kafka = load("deploy/platform/kafka.yaml")["vilna-service"]["kafka"]
     if [user["name"] for user in kafka["users"]] != [config["KAFKA_SASL_USERNAME"]]:
         yield "kafka.yaml: the one user must be KAFKA_SASL_USERNAME of the chart"
+    if kafka.keys() != KAFKA_KEYS:
+        yield f"kafka.yaml: the declaration has the keys {sorted(kafka)}, it needs exactly {sorted(KAFKA_KEYS)}"
+    for user in kafka["users"]:
+        if user.keys() != {"name", *RATES} or any(user[key] > limit for key, limit in RATES.items()):
+            yield f"kafka.yaml: the user {user['name']} needs both rates and no other key, and at most {RATES}"
     access = {}
     for acl in kafka["acls"]:
         if acl.keys() != ACL_KEYS:

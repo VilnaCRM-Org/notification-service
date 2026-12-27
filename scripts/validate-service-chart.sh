@@ -6,7 +6,8 @@
 # Steps, all but the last two in containers, so that no Helm is needed on the host:
 #   1. pull the library chart from GHCR at the version of deploy/chart/Chart.yaml, compare its digest with
 #      deploy/chart/vilna-service.digest and verify its keyless signature (cosign);
-#   2. `helm unittest --strict` of the suites in deploy/chart/tests;
+#   2. `helm unittest --strict` of the suites in deploy/chart/tests, also with every value of test and prod filled in:
+#      a maintainer who seals a password must not have to change a test;
 #   3. for test, prod and local, once with the committed values and once with every optional object on:
 #      `helm lint --strict`, `helm template`, kubeconform and the admission rules of the platform, which are one file
 #      of bootstrap-infrastructure at the pinned commit, checked against its SHA-256; then the second installation,
@@ -134,11 +135,32 @@ for template in "${work}"/unittest/templates/*.yaml.txt; do
 done
 "${container[@]}" "${unittest_image}" --strict /work/unittest || fail "helm unittest failed"
 
+# Stands in for what kubeseal prints: the values here hold no sealed value until a maintainer has made one.
+sealed="Ag$(printf 'AB%.0s' $(seq 360))"
+step "helm unittest, with every value of test and prod filled in"
+SEALED="${sealed}" python3 - "${work}/unittest" << 'PY'
+import os
+import sys
+
+import yaml
+
+for environment in ("test", "prod"):
+    path = f"{sys.argv[1]}/values-{environment}.yaml"
+    with open(path, encoding="utf-8") as file:
+        values = yaml.safe_load(file)
+    password = {"notification-service": os.environ["SEALED"]}
+    values["sealedValkeyUrls"] = os.environ["SEALED"]
+    values["monitoring"] = {"serviceMonitor": True, "alerts": True}
+    values["canaryAnalysis"] = {"enabled": True}
+    values["vilna-service"]["kafka"] = {"enabled": True, "sealedUsers": {"platform": password, "service": password}}
+    with open(path, "w", encoding="utf-8") as file:
+        yaml.safe_dump(values, file)
+PY
+"${container[@]}" "${unittest_image}" --strict /work/unittest || fail "helm unittest failed with the filled values"
+
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 5 --retry-delay 10 --output "${work}/admission.py" "${rules_url}"
 echo "${rules_sha256}  ${work}/admission.py" | sha256sum --check --status - || fail "the admission rules are not the pinned file"
 
-# Stands in for what kubeseal prints: the values here hold no sealed value until a maintainer has made one.
-sealed="Ag$(printf 'AB%.0s' $(seq 360))"
 # Stands in for the digest that a release provides.
 image="vilna-service.image.digest=sha256:$(printf 'ab%.0s' $(seq 32))"
 for environment in test prod local; do

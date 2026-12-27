@@ -1,0 +1,11 @@
+# Everything that an environment switches on or seals over time, back to the state of values.yaml. The suites load it
+# after the values of an environment, so that a sealed password or a switch there changes no test.
+sealedValkeyUrls: ''
+monitoring:
+  serviceMonitor: false
+  alerts: false
+canaryAnalysis:
+  enabled: false
+vilna-service:
+  kafka:
+    enabled: false

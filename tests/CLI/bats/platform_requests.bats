@@ -58,6 +58,17 @@ PY
   assert_output --partial 'values-prod.yaml: vilna-service.kafka.acls belongs into values.yaml'
 }
 
+@test "platform-requests: the same change in both files cannot bring another key or a higher rate" {
+  for file in chart/values.yaml platform/kafka.yaml; do
+    sed -i 's/producerByteRate: 1048576/producerByteRate: 104857600/; s/^    topics:$/    legacyTopics: []\n&/' "${tree}/deploy/${file}"
+  done
+  check
+  assert_failure
+  assert_output --partial 'kafka.yaml: the declaration has the keys'
+  assert_output --partial 'kafka.yaml: the user notification-service needs both rates'
+  refute_output --partial 'switched off'
+}
+
 @test "platform-requests: alerts that differ from the tested ones are refused" {
   sed -i '0,/severity: critical/s//severity: warning/' "${tree}/deploy/chart/files/prometheusrule.yaml"
   check

@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 CHART = Path(__file__).resolve().parent.parent / "deploy/chart"
-PLACEHOLDER = re.compile(r"<[a-z][a-z0-9-]*>")
+PLACEHOLDER = re.compile(r"<[a-z][a-z0-9_-]*>", re.IGNORECASE)
 # The key of the session, encrypted with the 4096-bit RSA key of the controller, and the tag of AES-GCM.
 WRAPPED_KEY = 512
 TAG = 16
@@ -90,7 +90,7 @@ def main():
             for name in ("values.yaml", f"values-{environment}.yaml")
         )
         found = list(findings(merged(base, over)))
-    except (OSError, yaml.YAMLError, AttributeError, KeyError, TypeError) as error:
+    except (OSError, yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError) as error:
         print(f"platform-readiness: the values of {environment} cannot be read: {type(error).__name__}", file=sys.stderr)
         return 2
     for finding in found:

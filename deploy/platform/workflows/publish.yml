@@ -4,7 +4,7 @@
 # The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
 # repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
 # skipped. release-pr.yml of bootstrap-infrastructure writes deploy/chart/release.yaml from what this publishes.
-name: service-publish
+name: publish
 
 on:
   push:

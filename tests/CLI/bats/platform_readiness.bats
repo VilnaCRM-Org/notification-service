@@ -13,6 +13,15 @@ setup() {
   mkdir -p "${tree}/scripts" "${tree}/deploy/chart"
   cp "${REPO_ROOT}/scripts/platform-readiness.py" "${tree}/scripts/"
   cp "${REPO_ROOT}"/deploy/chart/values*.yaml "${tree}/deploy/chart/"
+  # What a maintainer has sealed since then goes out of the copy.
+  python3 - "${tree}"/deploy/chart/values-{test,prod}.yaml <<'PY'
+import sys, yaml
+for path in sys.argv[1:]:
+    v = yaml.safe_load(open(path, encoding="utf-8"))
+    v.pop("sealedValkeyUrls", None)
+    v["vilna-service"].pop("kafka", None)
+    yaml.safe_dump(v, open(path, "w", encoding="utf-8"))
+PY
 }
 
 # Fills the values of an environment in the copy, with a different made-up blob of the form of kubeseal for each value,
@@ -37,7 +46,7 @@ PY
   run "${tree}/scripts/platform-readiness.py" --env "$1"
 }
 
-@test "platform-readiness: the values of the tree are refused by name until a maintainer has sealed them" {
+@test "platform-readiness: values without the credentials are refused, each one by name" {
   for environment in test prod; do
     run "${tree}/scripts/platform-readiness.py" --env "${environment}"
     assert_failure 1
@@ -79,7 +88,7 @@ PY
 }
 
 @test "platform-readiness: a placeholder in any setting is refused by the name of the setting" {
-  check test 'v["vilna-service"].setdefault("config", {})["CORS_ALLOWED_ORIGINS"] = "https://<crm-host>"'
+  check test 'v["vilna-service"].setdefault("config", {})["CORS_ALLOWED_ORIGINS"] = "https://<CRM-host>"'
   assert_failure 1
   assert_output 'platform-readiness: test: vilna-service.config.CORS_ALLOWED_ORIGINS holds a placeholder'
 }
@@ -89,6 +98,9 @@ PY
   run "${tree}/scripts/platform-readiness.py" --env test
   assert_failure 2
   assert_output 'platform-readiness: the values of test cannot be read: ParserError'
+  printf 'vilna-service: \377\n' >"${tree}/deploy/chart/values-test.yaml"
+  run "${tree}/scripts/platform-readiness.py" --env test
+  assert_failure 2
   run "${tree}/scripts/platform-readiness.py" --env local
   assert_failure 2
   run "${tree}/scripts/platform-readiness.py"

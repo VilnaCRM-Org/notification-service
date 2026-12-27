@@ -6,6 +6,7 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
@@ -145,6 +146,7 @@ release:
   namespace: notification-service-test
 values:
   - ../values-test.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
@@ -168,6 +170,7 @@ release:
   namespace: kafka-test
 values:
   - ../values-test.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
   vilna-service.kafka.enabled: true
@@ -204,6 +207,7 @@ release:
   namespace: notification-service-test
 values:
   - ../values-test.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
   vilna-service.kafka.enabled: true
@@ -229,6 +233,7 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
   monitoring.serviceMonitor: true
@@ -319,6 +324,7 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 tests:
   - it: refuses a render without the digest of a release
     asserts:
