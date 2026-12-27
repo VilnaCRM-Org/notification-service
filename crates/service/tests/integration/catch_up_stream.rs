@@ -226,7 +226,8 @@ async fn a_graphql_subscription_with_a_notification_cursor_resumes_then_ends_wit
     let signal = stream.blocks(1).await;
     topic.produce(&[scoped(4, &owner)]).await;
     let live = stream.blocks(1).await;
-    // The store looks a cursor up only once the history has caught up; before, the answer is `behind`.
+    // The mark expires while the history is busy with event 4 for long, and a stream without a mark
+    // answers `behind` instead of looking the cursor up.
     wait_for_replay(address, &group, 4).await;
     let unknown = GraphqlSse::open(address, &resume(&owner, "n1.0000000000000000.1"), None)
         .await
