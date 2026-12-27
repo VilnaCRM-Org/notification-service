@@ -24,7 +24,10 @@ case "$1" in
   pull) [ "$(grep -c '^pull' "${CALLS}")" -gt "${FAILURES}" ] || exit 18 ;;
 esac
 EOF
-  printf '#!/usr/bin/env bash\necho "sleep $*" >>"${CALLS}"\n' >"${bin}/sleep"
+  cat >"${bin}/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "sleep $*" >>"${CALLS}"
+EOF
   chmod +x "${bin}/docker" "${bin}/sleep"
 }
 
