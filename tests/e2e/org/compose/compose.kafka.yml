@@ -5,7 +5,7 @@ services:
   # Writes the CA and the keystore of the broker into <run dir>/kafka-tls, once. The script keeps existing files, so
   # the run directory is new for every run and the authority is per run.
   kafka-tls-setup:
-    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     # The script writes the authority, the second authority and the broker's keystore into /certs. Only the two
     # authorities are copied to /ca, the directory that the clients mount: the keystore (server.p12, with its key)
     # stays with the broker.
@@ -43,7 +43,7 @@ services:
   # of the broker) and the health check. SECURE_HOST is advertised as the port that is published, so that the
   # metadata that the host-side producer reads leads back to the published port. The broker has no authorizer.
   kafka-tls:
-    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     depends_on:
       kafka-tls-setup:
         condition: service_completed_successfully
@@ -106,7 +106,7 @@ services:
   # only the replication factor and min.insync.replicas, so the gateway's policy bootstrap and its relay still check
   # the other three.
   kafka-init:
-    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     depends_on:
       kafka-tls:
         condition: service_started

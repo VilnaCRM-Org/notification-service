@@ -26,7 +26,7 @@ services:
   # host.docker.internal. A one-shot job and not a compose `configs` entry, because Compose refuses a config in a
   # read-only service. It uses the image of the broker, which has bash and is pinned already.
   iam-endpoints:
-    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     entrypoint: ['bash', '-euc']
     command:
       - |
@@ -48,7 +48,7 @@ services:
     networks: [org]
 
   database:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_DB: app
       POSTGRES_USER: app
@@ -71,7 +71,7 @@ services:
   # The store of the rate limits: the Valkey of the service's cluster, as a single node.
   iam-valkey:
     <<: *hardening
-    image: valkey/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8
+    image: valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
     command: ['valkey-server', '--save', '', '--appendonly', 'no']
     user: '999:999'
     healthcheck:
@@ -84,7 +84,7 @@ services:
 
   loki:
     <<: *hardening
-    image: grafana/loki:3.4.2@sha256:58a6c186ce78ba04d58bfe2a927eff296ba733a430df09645d56cdc158f3ba08
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     command: ['-config.file=/etc/loki/local-config.yaml']
     volumes:
       - type: bind
