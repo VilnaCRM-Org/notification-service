@@ -26,30 +26,21 @@ pub async fn method_not_allowed() -> Problem {
     Problem::new(StatusCode::METHOD_NOT_ALLOWED)
 }
 
-/// The 500 problem for `CatchPanicLayer::custom`; the panic message is logged, never returned.
+/// The 500 problem for `CatchPanicLayer::custom`.
+///
+/// The text of the panic is neither returned nor logged here, because it may hold the value that
+/// caused it; the panic hook of the service writes what may be said about it.
 #[must_use]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`CatchPanicLayer::custom` fixes the signature of the handler"
-)]
-pub fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
-    Problem::internal(&HandlerPanic(panic_message(panic.as_ref()))).into_response()
-}
-
-fn panic_message(panic: &(dyn Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(ToString::to_string)
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "the panic payload is not text".to_owned())
+pub fn panic_response(_panic: Box<dyn Any + Send + 'static>) -> Response {
+    Problem::internal(&HandlerPanic).into_response()
 }
 
 #[derive(Debug)]
-struct HandlerPanic(String);
+struct HandlerPanic;
 
 impl fmt::Display for HandlerPanic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "a request handler panicked: {}", self.0)
+        formatter.write_str("a request handler panicked")
     }
 }
 

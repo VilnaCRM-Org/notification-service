@@ -33,7 +33,7 @@ The platform installs the same chart a second time, in the namespace `kafka` or 
 | `release.yaml` | the released digests; only the release App of bootstrap-infrastructure writes it, and until its first release it names no digest and nothing is deployed |
 | `vilna-service.digest` | the digest of the library chart that the check compares |
 
-Every container has a limit for the CPU and for the memory: 1 CPU for the service, as in user-service, and half a CPU for the Jobs. The schema refuses a service without either. The provisioning Job of Kafka is the exception: it comes from the library, which sets no CPU limit there and has no key for one.
+Every container has a limit for the CPU and for the memory: 1 CPU for the service, as in user-service, half a CPU for the smoke Job and the registration of the routes, and 1 CPU for the Job that provisions Kafka, which the library leaves without one. The schema refuses a service without either.
 
 The service listens on port 8080 there, because 8081, the default of the image, is the control port of the gateway. `CORS_ALLOWED_ORIGINS` names the pages of the CRM: without it the service answers 403 to the WebSocket of a browser. It asks for the egress classes `kafka` and `valkey-history` and for nothing else, and it has no route at the edge: clients reach it through the gateway, which decides who may subscribe.
 
@@ -94,10 +94,12 @@ It is switched off, because two lists must name the service first; a Job that is
      role: route-registrar
      routes:
        pathPrefixes: [/api/event-types, /api/events, /api/notifications]
-     upstream: { service: notification-service, port: 8080 }
+       anonymous: []
+       # The gateway tells the service who calls in headers of its own, so it keeps the token.
+       upstream: { service: notification-service, port: 8080, forwardCredentials: false }
    ```
 
-   Beside it the values of each environment name its host and the origin of the CRM, as they do for user-service. The API keys of this service must be in the catalogue of the gateway with a role for the users of the CRM, or every request is answered with 403.
+   Beside it the values of each environment name the namespace of the service (`notification-service-test` in test), its host and the origin of the CRM, as they do for user-service. The API keys of this service must be in the catalogue of the gateway with a role for the users of the CRM, or every request is answered with 403.
 2. **bootstrap-infrastructure**, the tenant: the egress class `gateway-control`, without which the network policies stop the Job.
 
 **The first release registers nothing**, because Argo Rollouts runs no step for the first revision. The second release does, and it can be the change that sets `routeRegister.enabled: true`.
@@ -128,16 +130,16 @@ This is the whole list. "Ready, off" means that `main` of bootstrap-infrastructu
 | 2 | Own Argo Rollouts controller | ready, off | the namespace `argo-rollouts-notification-service` enabled in the add-on `namespaces`, then `enabled: true` in the add-on of that name. Without it nothing reconciles the Rollout |
 | 3 | Sealed Secrets | on | nothing: it opens the values of our namespaces and of those of Kafka and Valkey |
 | 4 | Kafka and Valkey running | on | nothing for the servers. In test Kafka has one broker, which fits our declaration, because it names no number of replicas |
-| 5 | `kafka: true` in the tenant | ready, off | the value. It creates the second Application, `notification-service-test-kafka` and in prod `notification-service-kafka` |
+| 5 | `kafka: true` in the tenant | ready, off | the value, and in the same pull request the two projects `notification-service-test-kafka` and `notification-service-kafka`, which its `platform_tenancy.py projects --write` writes (`kafka.md` there, step 8 of the switch-on). It creates the second Application of the same name. Without the project it has no topic and no login |
 | 6 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | ready, off | nothing: the prefix `notification.` is ours, `Read` and `Describe` on `notifications` and `iam.events.v1` are granted, and the declaration is in our chart. It gives no right to write to `notifications`: only user-service writes there |
 | 7 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | ready | nothing: the certificates of all authorities are in the values of the tenancy chart |
 | 8 | Secret `kafka-user-notification-service`, key `notification-service` | ready here, empty | the owner seals one password twice ([Seal the credentials](#seal-the-credentials)) |
 | 9 | Secret `valkey-notification-service`, key `urls`, and the login in Valkey | ready here, empty | the owner seals the URL. The login `notification-service` of Valkey in test has a sealed stand-in, whose password nobody knows: the hash of our own password replaces it as `sealed.acl.notification-service` in `platform/addons/valkey/values-test.yaml`, and then `valkey-history` restarts once. **No other service shares this login** |
 | 10 | Topics of other services | on in test | nothing: user-service declares `notifications` and the gateway `iam.events.v1`. core-service has declared no topic for notifications yet. When it does, reading a second topic is a change of this service, with a grant for it |
-| 11 | Metrics | the tools are on, ours off | one pull request at the switch-on, as "Switch on the metrics" of the document "Backend launch" says. Our lines are written already, in `backend.yaml` among the test values of the observability add-on. **These lists replace those of the base values: keep every entry that is there**, or the canary analyses of the other services are cut off. In the tenant: `scrapePorts: [8080]`; the port also serves the API, so it stays closed to the monitoring until then. Then set `monitoring.serviceMonitor`, `monitoring.alerts` and `canaryAnalysis.enabled` in our chart |
+| 11 | Metrics | the tools are on, ours off | one pull request at the switch-on, as "Switch on the metrics" of the document "Backend launch" says. Our lines are written already, in `backend.yaml` among the test values of the observability add-on. **These lists replace those of the base values: keep every entry that is there**, or the canary analyses of the other services are cut off. In the tenant: `scrapePorts: [8080]`; the port also serves the API and trusts the identity headers of its caller, so it stays closed to the monitoring until then. **Every pod of the namespace `observability` can then act as any user of this service**, because the policy of the platform admits the whole namespace: the owner accepts that, or the platform narrows the rule to the scraper first. The namespaces of the service and of its Rollouts controller also go into `ADDON_EXTRA_NAMESPACES`, the project `addon-observability` and the rights of `observability` there. Start no canary in that cluster for 20 minutes after the merge. Then set `monitoring.serviceMonitor`, `monitoring.alerts` and `canaryAnalysis.enabled` in our chart |
 | 12 | Alerts and dashboard | alerts ready here, off | who receives an alert is open for the owner. The dashboard is one for Grafana; the plan makes dashboards with Perses (S36.19), so it has to be translated |
-| 13 | Library chart | 0.14.0, in use | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port, and a CPU limit of the Job that provisions Kafka. They block nothing; each of the first five removes a part of `_helpers.tpl` |
-| 14 | Release | partly ready | a manual run of `release-pr.yml` may name this service. Open: `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release (`_release_origin.py` in its folder of scripts), the namespace on the status page, the release App on this repository and its rulesets |
+| 13 | Library chart | 0.14.0, in use | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port, and a CPU limit of the Job that provisions Kafka. They block nothing; each removes a part of `_helpers.tpl` |
+| 14 | Release | partly ready | a manual run of `release-pr.yml` may name this service. Open: `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release (`_release_origin.py` in its folder of scripts), the namespace on the status page (its list, `ADDON_EXTRA_NAMESPACES`, the project `addon-status-page` and the rights of the page), the release App on this repository and its rulesets |
 | 15 | Route | ready here, off | the two entries of [Routes in the gateway](#routes-in-the-gateway). Without them no client reaches the service; it runs without them |
 | 16 | Promotion to prod and rollback | open | `promote.yml` and `service-rollback.yml` know no `notification-service`. The platform promotes user-service without a public page: by the release report, a signed availability record and a gate that reads the chart of that service. Our chart has other keys and its canary counts pods, so the platform needs a variant of this gate that accepts our `canaryAnalysis`, and this repository needs the record |
 | 17 | Verification of a deployed revision | ready, off | a host in `SITES` of the platform and suites here that take `SITE_URL` (`deploy/platform/verification.yaml`). Not needed for the first deploy |
@@ -180,7 +182,7 @@ For a maintainer only: `AGENTS.md` line 63 and `.claude/skills/verification-work
 
 ## Owner steps for test
 
-One line is one step, in this order. "Platform" is a pull request of bootstrap-infrastructure, "here" one of this repository. Before step 12 nothing of this service runs.
+One line is one step, in this order. "Platform" is a pull request of bootstrap-infrastructure; each needs the new digests in its `versions.yaml` and changes the tests and the recorded tenant (`notification-service.yaml` among its render fixtures) that say "off". "Here" is a pull request of this repository. Before step 12 nothing of this service runs.
 
 | # | Do | Must be seen |
 | --- | --- | --- |

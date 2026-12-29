@@ -284,4 +284,20 @@ mod exported {
 
         assert_eq!(span.parent_span_id, SpanId::INVALID);
     }
+
+    #[test]
+    fn a_request_id_that_looks_like_a_token_is_not_exported() {
+        let request = Request::get("/ping")
+            .header("x-request-id", "eyJhbGciOiJub25l.eyJzdWIiOiJqb2huIn0.x")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let span = exported_span_of(&request);
+
+        let id = span
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key.as_str() == "request_id");
+        assert_eq!(id.unwrap().value.as_str(), "[REDACTED]");
+    }
 }

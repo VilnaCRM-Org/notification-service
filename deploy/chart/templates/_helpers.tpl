@@ -6,6 +6,9 @@ file; nothing here may loosen what the library sets.
 {{- define "notification.objects" -}}
 {{- $root := . -}}
 {{- include "notification.setroutes" . -}}
+{{- /* The platform installs the chart a second time in the namespace of Kafka, where the library renders the
+declaration of the topics and users only and this chart adds no object. */ -}}
+{{- $inKafka := has .Release.Namespace (list "kafka" "kafka-test") -}}
 {{- $rollouts := 0 -}}
 {{- $docs := list -}}
 {{- range $doc := splitList "\n---\n" (include "vilna-service.all" . | trim | trimPrefix "---\n") -}}
@@ -16,13 +19,16 @@ file; nothing here may loosen what the library sets.
 {{- if eq (toString $object.kind) "Rollout" -}}
 {{- $rollouts = add1 $rollouts -}}
 {{- $docs = append $docs (include "notification.rollout" (dict "root" $root "rollout" $object)) -}}
+{{- else if and (eq (toString $object.kind) "Job") $inKafka -}}
+{{- /* The Job that provisions Kafka: the library gives it no limit for the CPU. */ -}}
+{{- range $container := $object.spec.template.spec.containers -}}
+{{- $_ := set $container.resources.limits "cpu" (dig "cpu" "1" $container.resources.limits) -}}
+{{- end -}}
+{{- $docs = append $docs (toYaml $object) -}}
 {{- else if $object -}}
 {{- $docs = append $docs $doc -}}
 {{- end -}}
 {{- end -}}
-{{- /* The platform installs the chart a second time in the namespace of Kafka, where the library renders the
-declaration of the topics and users only and this chart adds nothing. */ -}}
-{{- $inKafka := has .Release.Namespace (list "kafka" "kafka-test") -}}
 {{- $expected := ternary 0 1 $inKafka -}}
 {{- if ne (int $rollouts) $expected -}}
 {{- fail (printf "notification-service: vilna-service rendered %d Rollouts in %s, %d expected" (int $rollouts) .Release.Namespace $expected) -}}

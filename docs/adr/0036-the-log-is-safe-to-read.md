@@ -10,7 +10,7 @@ The clusters copy the log of every pod to a store that many people and agents re
 
 - **One format.** `JsonLines` writes each line: the service, the release, the environment and the request id on the top level, the values of listed fields only, and every text scrubbed. A field that is on no list is written as `[REDACTED]`. The lists are in `crates/service/src/telemetry/fields.rs`: one that is the same in every service and one of this service.
 - **The scrubber is the last net.** It replaces credentials, e-mail addresses, phone numbers, query strings, headers with credentials, tokens and the values that a decoder repeats, and it cuts an address of the internet to its network.
-- **No words of a client.** The path of a request is not logged; its route template is. A method outside the HTTP standard is `_OTHER`. The exported spans follow the same rule.
+- **No words of a client.** The path of a request is not logged; its route template is. A method outside the HTTP standard is `_OTHER`. The exported spans follow the same rule: a request id that looks like a token is scrubbed in them too, and the `tracestate` header is not read.
 - **A panic** is one line with its location. Its text is written when the source fixes it, not when it holds a value.
 - **`debug` and `trace` are refused outside `APP_ENV=dev`**, with exit status 2, because they print what a request holds.
 - **`DEPLOYMENT_ENVIRONMENT`** names the cluster in every line. Both clusters run with `APP_ENV=prod`, so that value cannot tell them apart.
@@ -23,7 +23,7 @@ Two parts of the template are left out. They need protected files, which a maint
 
 ## Consequences
 
-A new field needs a line in the list, which a reviewer sees; without it the value is lost, not leaked. A deployment with `LOG_LEVEL=debug` and `APP_ENV=test` or `prod` no longer starts. A reader of the log who used `url.path` uses `http.route` and the request id.
+A new field needs a line in the list, which a reviewer sees; without it the value is lost, not leaked. A deployment with `LOG_LEVEL=debug` and `APP_ENV=test` or `prod` no longer starts. `release` is the version of the binary, so two images of one version look alike there; the pod name tells them apart. A reader of the log who used `url.path` uses `http.route` and the request id.
 
 The scrubber knows patterns. It cannot recognise the name of a person or a phone number without a country code, so the field lists and the fixed messages carry that part. It reads the first 4,000 characters of a text only and drops the rest.
 

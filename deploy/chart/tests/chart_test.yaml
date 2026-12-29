@@ -198,6 +198,12 @@ tests:
         documentIndex: 1
       - equal: { path: kind, value: Job }
         documentIndex: 2
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].resources.limits',
+            value: { cpu: '1', memory: 512Mi },
+          }
+        documentIndex: 2
 ---
 suite: the password of Kafka in the namespace of the service
 templates:

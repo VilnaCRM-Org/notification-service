@@ -12,6 +12,7 @@ use tracing::Span;
 use crate::http::method::method_name;
 use crate::http::request_id::REQUEST_ID_HEADER;
 use crate::otel::adopt_request_context;
+use crate::telemetry::scrub::clean;
 
 /// Route recorded for a request that matched no route.
 const UNMATCHED: &str = "unmatched";
@@ -19,8 +20,9 @@ const UNMATCHED: &str = "unmatched";
 /// Opens the span `http.request` with the method, the route template (or `unmatched`) and the
 /// request id.
 ///
-/// The path is no field, because a client chooses it, and no other header is recorded. With a trace export, a request that carries the `traceparent`
-/// header of the gateway continues that trace.
+/// The path is no field, because a client chooses it, and no other header is recorded. A client may
+/// choose the request id too, so it is scrubbed here, before the trace export reads it. With that
+/// export, a request that carries the `traceparent` header of the gateway continues that trace.
 #[must_use]
 pub fn make_span(request: &Request) -> Span {
     let route = request
@@ -31,7 +33,7 @@ pub fn make_span(request: &Request) -> Span {
         .headers()
         .get(&REQUEST_ID_HEADER)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
+        .map_or_default(clean);
     let method = method_name(request.method());
     let span = tracing::info_span!(
         "http.request",

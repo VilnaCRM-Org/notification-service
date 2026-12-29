@@ -280,19 +280,18 @@ fn the_exporter_of_an_https_url_builds_over_rustls() {
 }
 
 #[test]
-fn the_carrier_of_headers_reads_text_values_and_lists_the_names() {
-    use opentelemetry::propagation::Extractor as _;
-
+fn the_trace_state_of_a_client_is_not_exported() {
+    let node = Node::new(1.0);
     let mut map = headers(&sampled());
-    map.insert("x-binary", HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
-    let carrier = super::HeaderCarrier(&map);
+    map.insert("tracestate", HeaderValue::from_static("v=john@example.com"));
+    let span = tracing::info_span!(target: "service::http::trace", "http.request");
+    adopt_request_context(&span, &map);
+    drop(span);
 
-    assert_eq!(carrier.get("traceparent"), Some(sampled().as_str()));
-    assert_eq!(carrier.get("x-binary"), None, "a value that is not text");
-    assert_eq!(carrier.get("missing"), None);
-    let mut keys = carrier.keys();
-    keys.sort_unstable();
-    assert_eq!(keys, ["traceparent", "x-binary"]);
+    let exported = node.exported();
+
+    assert_eq!(exported[0].span_context.trace_id(), trace_id(TRACE));
+    assert_eq!(exported[0].span_context.trace_state().header(), "");
 }
 
 #[test]

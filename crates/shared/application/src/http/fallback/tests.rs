@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE};
@@ -5,6 +7,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::get;
 use http_body_util::BodyExt as _;
+use rstest::rstest;
 use serde_json::{Value, json};
 use test_support::log::LogRecorder;
 use tower::ServiceExt as _;
@@ -101,42 +104,21 @@ async fn assert_internal_problem(response: axum::response::Response) {
     );
 }
 
+#[rstest]
+#[case::text(Box::new("boom"))]
+#[case::formatted(Box::new("no user John Smith".to_owned()))]
+#[case::no_text(Box::new(42_u8))]
 #[tokio::test]
-async fn a_str_panic_is_the_500_problem_and_its_message_is_logged() {
+async fn a_panic_is_the_500_problem_and_its_text_is_not_logged(
+    #[case] payload: Box<dyn Any + Send>,
+) {
     let (recorder, _guard) = LogRecorder::install();
 
-    assert_internal_problem(panic_response(Box::new("boom"))).await;
+    assert_internal_problem(panic_response(payload)).await;
 
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     let line = lines.first().unwrap();
     assert_eq!(line.level, Level::ERROR);
-    assert_eq!(
-        line.field("error"),
-        Some("a request handler panicked: boom")
-    );
-}
-
-#[tokio::test]
-async fn a_string_panic_is_the_500_problem_and_its_message_is_logged() {
-    let (recorder, _guard) = LogRecorder::install();
-
-    assert_internal_problem(panic_response(Box::new("bang".to_owned()))).await;
-
-    assert_eq!(
-        recorder.lines().first().unwrap().field("error"),
-        Some("a request handler panicked: bang")
-    );
-}
-
-#[tokio::test]
-async fn a_panic_with_another_payload_is_the_500_problem() {
-    let (recorder, _guard) = LogRecorder::install();
-
-    assert_internal_problem(panic_response(Box::new(42_u8))).await;
-
-    assert_eq!(
-        recorder.lines().first().unwrap().field("error"),
-        Some("a request handler panicked: the panic payload is not text")
-    );
+    assert_eq!(line.field("error"), Some("a request handler panicked"));
 }

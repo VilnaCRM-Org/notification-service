@@ -76,7 +76,9 @@ fn send_refused(server: &Server) {
         ("POST", "/api/graphql".to_owned(), QUERY),
     ] {
         let status = send(server, method, &path, body);
-        assert!(status >= 200, "{method} {path}: {status}");
+        // GraphQL reports an error in its body.
+        let refused = (400..500).contains(&status) || path.ends_with("graphql");
+        assert!(refused, "{method} {path}: {status}");
     }
 }
 
