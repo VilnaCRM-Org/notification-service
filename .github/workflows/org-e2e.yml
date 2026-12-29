@@ -49,7 +49,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/e2e-org.sh scope >> "$GITHUB_OUTPUT"
       - if: ${{ steps.scope.outputs.relevant == 'true' }}
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache-shared-key: org-e2e-harness
           # A pull request never saves it (no push trigger runs this job on main); a cache that a PR could write would be
@@ -213,7 +213,7 @@ jobs:
         run: |
           docker load --input "${IMAGES}/org-gateway.tar"
           docker load --input "${IMAGES}/org-service.tar"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache-shared-key: org-e2e-suite
           # A pull request never saves it (no push trigger runs this job on main); a cache that a PR could write would be
