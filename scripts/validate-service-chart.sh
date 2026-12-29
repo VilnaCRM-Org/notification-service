@@ -36,7 +36,7 @@ kubeconform_image=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1
 cosign_image=ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769
 registry=ghcr.io/vilnacrm-org/charts
 # The commit and the file move together with the version of the library.
-rules_commit=7239074c465c28d3173265a7e3b1a4637c1c349c
+rules_commit=dbe003d9ea6cbd1a5eb1e70bb29a1b111abf03ba
 rules_sha256=a5c1809abb8f5d698858bfe5a1430449a3c48d71695ffffe9b2bf9d8c5b9588a
 rules_url="https://raw.githubusercontent.com/VilnaCRM-Org/bootstrap-infrastructure/${rules_commit}/scripts/platform_chart_admission.py"
 kubernetes_version=1.34.1
@@ -175,6 +175,8 @@ for environment in test prod local; do
       values+=(--set "sealedValkeyUrls=${sealed},vilna-service.kafka.enabled=true"
         --set "vilna-service.kafka.sealedUsers.platform.notification-service=${sealed}"
         --set "vilna-service.kafka.sealedUsers.service.notification-service=${sealed}")
+      # A local cluster has no gateway.
+      [[ "${environment}" == local ]] || values+=(--set vilna-service.routeRegister.enabled=true)
     fi
     step "${name}: lint, render, schemas and admission rules"
     "${helm[@]}" lint --strict /work/notification-service "${values[@]}" > "${work}/lint.log" 2>&1 || { cat "${work}/lint.log" >&2; fail "${name}: helm lint failed"; }
@@ -197,6 +199,17 @@ for environment in test prod; do
   [[ "$(sed -n 's/^kind: //p' "${render}" | sort | tr '\n' ' ')" == 'ConfigMap Job SealedSecret ' ]] \
     || fail "${namespace}: the chart renders more or less than the declaration, its password and its Job"
 done
+
+step "the smoke Job has another name in another release"
+smoke_name() { # <digest of the image>
+  "${helm[@]}" template notification-service /work/notification-service --namespace notification-service \
+    --values /work/notification-service/values-prod.yaml --set "vilna-service.image.digest=$1" \
+    | sed -n 's/^  name: \(notification-service-smoke-[0-9a-f]*\)$/\1/p'
+}
+one="$(smoke_name "${image#*=}")"
+other="$(smoke_name "sha256:$(printf 'cd%.0s' $(seq 32))")"
+[[ -n "${one}" && "${one}" != "${other}" && "${one}" == "$(smoke_name "${image#*=}")" ]] \
+  || fail "the name of the smoke Job does not follow the release: ${one}, ${other}"
 
 step "the route file and the requests to the platform"
 python3 scripts/check-platform-requests.py || exit 1

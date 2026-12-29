@@ -48,6 +48,10 @@ smoke:
   enabled: true
   image: docker.io/grafana/k6@sha256:2cd9cd09e4119340a122aaf06f30cf3009c19db23b87954909fba0d3eda58e08
 
+# The host of the routes that vilna-service.routeRegister registers in the gateway: the public API of the environment.
+gatewayRoutes:
+  host: ''
+
 vilna-service:
   name: notification-service
   image:
@@ -102,11 +106,26 @@ vilna-service:
       cpu: 100m
       memory: 64Mi
     limits:
+      # One CPU, as user-service has: a flood of streams on one pod must not take the node from its neighbours.
+      cpu: '1'
       memory: 256Mi
   egress:
     classes:
       - kafka
       - valkey-history
+  # Registers the routes of files/routes.json in the gateway, as the last step of the canary, when every analysis has
+  # passed. Off until the gateway lists our account and paths and the tenant has the egress class gateway-control
+  # (docs/kubernetes.md, "Routes in the gateway").
+  routeRegister:
+    enabled: false
+    command: [/app/service, route-register]
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
   # The topic, the user and the rights in Kafka. A second installation of this chart in the namespace of Kafka renders
   # them, and nothing else does. Off until the platform runs Kafka: the values of an environment switch it on, together
   # with the two sealed passwords in sealedUsers (docs/kubernetes.md, "Owner steps for test"), and hold nothing else of it.
@@ -153,6 +172,7 @@ vilna-service:
         pattern: literal
         operations: [Read]
   config:
+    # The mode of the binary, the same in every cluster; DEPLOYMENT_ENVIRONMENT tells the clusters apart in the log.
     APP_ENV: prod
     APP_PORT: '8080'
     LOG_LEVEL: info

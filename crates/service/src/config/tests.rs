@@ -155,6 +155,7 @@ fn every_variable_accepts_a_valid_value() {
     let ca_file = TempFile::with("every-variable.pem", CA_PEM);
     let args = ServeArgs {
         app_env: some("dev"),
+        deployment_environment: some("test"),
         app_host: some("127.0.0.1"),
         app_port: some("9000"),
         log_level: some("service=debug,warn"),
@@ -406,6 +407,7 @@ fn app_port_rejects_the_rest(#[case] raw: &str) {
 #[case("warn,service=trace")]
 fn log_level_accepts_filter_directives(#[case] raw: &str) {
     let args = ServeArgs {
+        app_env: some("dev"),
         log_level: some(raw),
         ..valid()
     };
@@ -423,6 +425,29 @@ fn log_level_rejects_invalid_directives(#[case] raw: &str) {
     };
 
     assert_eq!(variables(args), ["LOG_LEVEL"]);
+}
+
+#[rstest]
+#[case(None, "debug")]
+#[case(some("prod"), "info,krafka=trace")]
+#[case(some("test"), "service=debug")]
+fn log_level_refuses_debug_and_trace_outside_development(
+    #[case] app_env: Option<String>,
+    #[case] raw: &str,
+) {
+    let args = ServeArgs {
+        app_env,
+        log_level: some(raw),
+        ..valid()
+    };
+
+    assert_eq!(
+        problems(args),
+        [(
+            "LOG_LEVEL",
+            "must not switch on `debug` or `trace` outside development".to_owned()
+        )]
+    );
 }
 
 #[test]
@@ -862,8 +887,13 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 52] = [
+const FIELDS: [(&str, Mutator, &str); 53] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
+    (
+        "DEPLOYMENT_ENVIRONMENT",
+        |a| a.deployment_environment = some("X"),
+        "DEPLOYMENT_ENVIRONMENT",
+    ),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
     ("LOG_LEVEL", |a| a.log_level = some("x=y"), "LOG_LEVEL"),

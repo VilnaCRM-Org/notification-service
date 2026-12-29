@@ -92,8 +92,10 @@ When more than one probe fails, `detail` lists all messages in registration orde
 | `level` | always | `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE` |
 | `message` | always | fixed text from the list below |
 | `target` | always | Rust module path |
-| event fields | per message | flattened into the top level |
-| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"url.path":…,"request_id":…}`, or a span opened inside the request |
+| `service`, `release`, `environment` | always | `notification-service`, the version of the binary, and `DEPLOYMENT_ENVIRONMENT` or else `APP_ENV` |
+| `request_id` | inside a request | the id of the request, the same as in `spans` |
+| event fields | per message | flattened into the top level; a field that is on no list of `crates/service/src/telemetry/fields.rs` is `[REDACTED]` |
+| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"request_id":…}`, or a span opened inside the request |
 | `spans` | inside a request | every open span, outermost first; the first element is always the `http.request` span with the `request_id` |
 
 Fixed messages:
@@ -106,7 +108,7 @@ Fixed messages:
 | `listening` | INFO | `addr`, `env`, `version` | start-up marker |
 | `request completed` | INFO | `http.response.status_code`, `duration_ms` | the access log, exactly one per request that reaches the router, `/ping`, 404 and 405 included; a request that the HTTP server refuses itself writes none: on an HTTP/1.1 connection, a request-target over 65 534 bytes gets its bare 414 (maintainer decision M6), a malformed request head its bare 400 and a head of more than 100 header fields its bare 431 (see [Answers before a stream opens](streaming-protocol.md#answers-before-a-stream-opens)) |
 | `request failed` | ERROR | `error` | the error chain behind a 5xx problem |
-| `panic` | ERROR | `panic` | message and location; the request gets a 500 problem and the process keeps running |
+| `panic` | ERROR | `panic`, `panic.location` | the location, and the text when the source fixes it (a text that holds a value is left out); the request gets a 500 problem and the process keeps running |
 | `health probe failed` | WARN | `dependency`, `cause` | see the health-probe runbook |
 | `unread count not published` | WARN | `operation` (`unread publish`), `reason` (`unavailable`), `suppressed`, `error` | the unread count of an owner could not be published to Kafka (the broker is down or too slow); best effort, the next change publishes the current count. Rate bounded per operation and reason: the first line at once, then at most one every 10 seconds, whose `suppressed` counts the failures left out since the previous line |
 | `unread count not read` | WARN | `operation` (`unread read`), `reason` (`unavailable`), `suppressed`, `error` | the unread count could not be read from the notification history, so none was published; bounded like `unread count not published` |
@@ -139,16 +141,18 @@ Fixed messages:
 | `stopped` | INFO | none | `serve` then exits with status 0 |
 | `serve failed` | ERROR | `error` | bind or runtime failure; `serve` then exits with status 1 |
 
+Every text is scrubbed before it is written: credentials, e-mail addresses, phone numbers and query strings become `[REDACTED]`, and an address of the internet is cut to its network ([ADR 0036](adr/0036-the-log-is-safe-to-read.md)). The path of a request is never logged, because a client chooses it; `http.route` has its template.
+
 Lines written outside a request (start-up, shutdown) carry no request span.
 
-The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,event_stream_application=debug`. The directive `krafka=error` is always added: the Kafka client writes errors only, and the entries of the event tail report its states. The directive `redis=off` is added too: the Valkey client writes nothing, because its warnings name the host and port of a node that is down and its errors repeat about 280 times a second while the whole cluster is unreachable. The history reports that outage with its own `history database call failed` warning, which is rate bounded: per operation and reason it writes the first failure at once, then at most one line every 10 seconds, whose field `suppressed` counts the failures that were left out since the previous line. The warnings `history kafka call failed` (per operation and reason), `history round failed, retrying` (per task), `unread count not published` and `unread count not read` (per operation and reason) of a broker or store outage are bounded the same way. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and the value of the secret variable `KAFKA_SASL_PASSWORD` are never logged.
+The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,event_stream_application=debug`. The directive `krafka=error` is always added: the Kafka client writes errors only, and the entries of the event tail report its states. The directive `redis=off` is added too: the Valkey client writes nothing, because its warnings name the host and port of a node that is down and its errors repeat about 280 times a second while the whole cluster is unreachable. The history reports that outage with its own `history database call failed` warning, which is rate bounded: per operation and reason it writes the first failure at once, then at most one line every 10 seconds, whose field `suppressed` counts the failures that were left out since the previous line. The warnings `history kafka call failed` (per operation and reason), `history round failed, retrying` (per task), `unread count not published` and `unread count not read` (per operation and reason) of a broker or store outage are bounded the same way. An invalid directive is a configuration error, and so is `debug` or `trace` outside `APP_ENV=dev`. Request and response bodies, request headers other than the request id, and the value of the secret variable `KAFKA_SASL_PASSWORD` are never logged.
 
 ### Request ids
 
 The header is `x-request-id`. An inbound value is accepted when it matches `^[A-Za-z0-9._-]{1,128}$`; any other value is dropped and a UUID is generated. The id is echoed on every response of the router, including 404, 405, panic and timeout responses. A request that the HTTP server refuses before the router, such as a request-target over 65 534 bytes on an HTTP/1.1 connection, gets no `x-request-id` and is not logged, so a client's complaint about a bare 414 has no log entry to look for (see [Answers before a stream opens](streaming-protocol.md#answers-before-a-stream-opens)). The id is the field `request_id` of the first element of `spans` of every log line of the request, also of the lines written inside a span the request opened. To follow one request:
 
 ```sh
-docker compose logs --no-log-prefix app | jq -c 'select(any(.spans[]?; .request_id == "<id>"))'
+docker compose logs --no-log-prefix app | jq -c 'select(.request_id == "<id>")'
 ```
 
 A client that reports a problem should quote the `x-request-id` of the response; the bug-report template asks for it.
@@ -596,7 +600,7 @@ Two spans are exported, and nothing else:
 
 | Span | Opened | Attributes |
 | --- | --- | --- |
-| `http.request` | for every request that reaches the router | `http.request.method`, `http.route`, `url.path`, `request_id` |
+| `http.request` | for every request that reaches the router | `http.request.method` (`_OTHER` for a method outside the HTTP standard), `http.route`, `request_id` |
 | `event.deliver` | while the tail holds an event and hands it to the subscribers, for a record that carries a valid `traceparent` header | `event.type`, `event.id`, `event.sequence`, `subscribers.behind` |
 
 One trace spans the producer, Kafka and the delivery:

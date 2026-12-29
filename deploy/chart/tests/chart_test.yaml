@@ -304,7 +304,10 @@ tests:
           path: metadata.annotations
           value:
             argocd.argoproj.io/hook: PostSync
-            argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+            argocd.argoproj.io/hook-delete-policy: HookSucceeded,BeforeHookCreation
+      - matchRegex: { path: metadata.name, pattern: '^notification-service-smoke-[0-9a-f]{10}$' }
+      - equal: { path: spec.ttlSecondsAfterFinished, value: 86400 }
+      - equal: { path: 'spec.template.spec.containers[0].resources.limits.cpu', value: 500m }
       - equal: { path: spec.backoffLimit, value: 0 }
       - equal: { path: spec.activeDeadlineSeconds, value: 120 }
       - equal: { path: spec.template.spec.automountServiceAccountToken, value: false }
@@ -315,6 +318,65 @@ tests:
           }
       - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
       - notExists: { path: 'spec.template.metadata.labels["vilna.io/egress-synthetic-load"]' }
+
+  - it: limits the CPU of the service
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].resources.limits',
+            value: { cpu: '1', memory: 256Mi },
+          }
+
+  - it: registers the routes after the last weight, once a maintainer switches that on
+    documentSelector: { path: kind, value: Rollout }
+    set: &routes
+      vilna-service.routeRegister.enabled: true
+    asserts:
+      - equal: { path: 'spec.strategy.canary.steps[7]', value: { setWeight: 100 } }
+      - lengthEqual: { path: spec.strategy.canary.steps, count: 9 }
+      - equal:
+          path: 'spec.strategy.canary.steps[8]'
+          value: { analysis: { templates: [{ templateName: route-register }] } }
+
+  - it: runs the client of the gateway that the platform admits, with a CPU limit and no Secret
+    documentSelector: { path: metadata.name, value: route-register }
+    set: *routes
+    asserts:
+      - equal:
+          {
+            path: 'spec.metrics[0].provider.job.spec.template.spec.priorityClassName',
+            value: vilna-prod,
+          }
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].command'
+          value: [/app/service, route-register]
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].image'
+          value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:bbd2f9466441471d5e0f754017eacb1f5644f449fca1ffc55a1861924af1a3d3
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].resources.limits.cpu'
+          value: 500m
+      - contains:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].env'
+          content: { name: ROUTE_GATEWAY_URL, value: 'http://iam-control.api-gateway.svc:8081' }
+
+  - it: names itself, its host and the CRM in the routes, and leaves the GraphQL path to user-service
+    documentSelector: { path: metadata.name, value: notification-service-routes }
+    set: *routes
+    asserts:
+      - matchRegex: { path: 'data["routes.json"]', pattern: '"host":"api\.vilnacrm\.com"' }
+      - matchRegex: { path: 'data["routes.json"]', pattern: '"pathPattern":"/api/events/stream"' }
+      - matchRegex:
+          { path: 'data["routes.json"]', pattern: '"origins":\["https://app\.vilnacrm\.com"\]' }
+      - matchRegex:
+          path: 'data["routes.json"]'
+          pattern: '"service":"notification-service".*"upstream":"notification-service"'
+      - notMatchRegex:
+          {
+            path: 'data["routes.json"]',
+            pattern: 'graphql|upstreamId|UPSTREAM|example\.test|"service":"notification"',
+          }
 ---
 suite: the values that the chart refuses
 templates:
@@ -335,6 +397,17 @@ tests:
       canaryAnalysis.enabled: true
     asserts:
       - failedTemplate: { errorPattern: canaryAnalysis.enabled needs monitoring.serviceMonitor }
+  - it: refuses a pod without a limit of the CPU
+    set: { vilna-service.image.digest: *digest, vilna-service.resources.limits.cpu: null }
+    asserts:
+      - failedTemplate: { errorPattern: cpu }
+  - it: refuses the registration of the routes without the public host
+    set:
+      vilna-service.image.digest: *digest
+      vilna-service.routeRegister.enabled: true
+      gatewayRoutes.host: ''
+    asserts:
+      - failedTemplate: { errorPattern: routeRegister needs gatewayRoutes.host }
   - it: refuses a keep-alive of which two do not fit into the idle timeout of the route
     set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 30s }
     asserts:

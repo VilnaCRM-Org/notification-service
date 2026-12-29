@@ -90,6 +90,13 @@ pub struct ServeArgs {
     /// Deployment environment: `dev`, `test` or `prod` (default `prod`).
     #[arg(long = "app-env", env = "APP_ENV", hide_env_values = true)]
     pub app_env: Option<String>,
+    /// Name of the deployment in every log line (default: the value of `APP_ENV`).
+    #[arg(
+        long = "deployment-environment",
+        env = "DEPLOYMENT_ENVIRONMENT",
+        hide_env_values = true
+    )]
+    pub deployment_environment: Option<String>,
     /// IP address to listen on (default `0.0.0.0`).
     #[arg(long = "app-host", env = "APP_HOST", hide_env_values = true)]
     pub app_host: Option<String>,

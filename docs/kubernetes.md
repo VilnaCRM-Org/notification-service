@@ -2,11 +2,12 @@
 
 How the service runs on the k3s clusters of VilnaCRM (`test` and `prod`), which Argo CD fills from git: the chart in `deploy/chart`, what the platform must provide, and what a maintainer must do. The decision is [ADR 0034](adr/0034-the-service-runs-on-the-library-chart.md). The older chart in `deploy/helm/notification-service`, for a cluster with Strimzi, is described in [deployment.md](deployment.md) and goes away later ([Removing the Strimzi examples](#removing-the-strimzi-examples)).
 
-Nothing here is deployed yet: `deploy.test` and `deploy.prod` of the tenant are off, and so is the publishing. The names below are those of `main` of bootstrap-infrastructure on 2026-12-27 (v0.85.0, commit `7239074`), which holds the platform side of the backends, Kafka and Valkey, all switched off. Its order for all backends is in its document "Backend launch".
+Nothing here is deployed yet: `deploy.test` and `deploy.prod` of the tenant are off, and so is the publishing. The names and states below are those of `main` of bootstrap-infrastructure on 2026-12-29 (commit `6f98b78`). Kafka, Valkey, Sealed Secrets, user-service and the gateway run in test, and the platform side of this service is ready and switched off. Its order for all backends is in its document "Backend launch".
 
 - [The chart](#the-chart)
 - [Release and canary](#release-and-canary)
 - [Streams](#streams)
+- [Routes in the gateway](#routes-in-the-gateway)
 - [Smoke Job](#smoke-job)
 - [Checks](#checks)
 - [What the platform must provide](#what-the-platform-must-provide)
@@ -19,7 +20,7 @@ Nothing here is deployed yet: `deploy.test` and `deploy.prod` of the tenant are 
 
 ## The chart
 
-Most objects of `deploy/chart` come from the library chart `vilna-service`, whose keys are documented in bootstrap-infrastructure, in its document "vilna-service chart". `deploy/chart/templates/_helpers.tpl` adds what the library has no key for: two variables from Secrets, the volumes with the CAs of Kafka and Valkey, `minReadySeconds`, the own canary steps, the sealed URLs of Valkey, the alerts and the smoke Job.
+Most objects of `deploy/chart` come from the library chart `vilna-service`, whose keys are documented in bootstrap-infrastructure, in its document "vilna-service chart". `deploy/chart/templates/_helpers.tpl` adds what the library has no key for: two variables from Secrets, the volumes with the CAs of Kafka and Valkey, `minReadySeconds`, the own canary steps, the sealed URLs of Valkey, the alerts, the routes and the smoke Job.
 
 The platform installs the same chart a second time, in the namespace `kafka` or `kafka-test`, for the topic, the user and the rights. There it renders only the declaration, the sealed password and the Job `provision-notification-service`, and nothing of the service. The declaration is `vilna-service.kafka` in `values.yaml`, switched off. The values of an environment only switch it on and add the two sealed passwords; `make validate-service-chart` refuses anything else in them.
 
@@ -31,6 +32,8 @@ The platform installs the same chart a second time, in the namespace `kafka` or 
 | `values-local.yaml` | a disposable cluster; the chart package leaves it out |
 | `release.yaml` | the released digests; only the release App of bootstrap-infrastructure writes it, and until its first release it names no digest and nothing is deployed |
 | `vilna-service.digest` | the digest of the library chart that the check compares |
+
+Every container has a limit for the CPU and for the memory: 1 CPU for the service, as in user-service, and half a CPU for the Jobs. The schema refuses a service without either. The provisioning Job of Kafka is the exception: it comes from the library, which sets no CPU limit there and has no key for one.
 
 The service listens on port 8080 there, because 8081, the default of the image, is the control port of the gateway. `CORS_ALLOWED_ORIGINS` names the pages of the CRM: without it the service answers 403 to the WebSocket of a browser. It asks for the egress classes `kafka` and `valkey-history` and for nothing else, and it has no route at the edge: clients reach it through the gateway, which decides who may subscribe.
 
@@ -70,9 +73,40 @@ A keep-alive every 15 seconds has to be more frequent than every idle timeout be
 
 The schema of the chart refuses a `STREAM_KEEP_ALIVE` of 30 s or more, so two keep-alives always fit into the 60 seconds of the route file, and it refuses a sum of `preStop`, drain and keep-alive that `terminationGracePeriodSeconds` does not cover. The gateway also ends every stream when the token expires or after `STREAM_MAX_LIFETIME`, one hour by default, so clients reconnect without any release too. When a pod stops, its clients reconnect with `Last-Event-ID` and another pod replays what they missed ([streaming-protocol.md](streaming-protocol.md)).
 
+## Routes in the gateway
+
+A release can register its routes itself. With `vilna-service.routeRegister.enabled` the last step of the canary runs the client of the gateway, `route-register`, in one Job, after both analyses have passed and only the new version serves. A canary that is aborted before changes no route.
+
+| Part | Where |
+| --- | --- |
+| The routes | `deploy/routes/notification-service.json`, the file that the tests check, with a copy in `deploy/chart/files/routes.json`; `scripts/check-platform-requests.py` compares the two |
+| What the chart adds | the host `gatewayRoutes.host`, the origin of the CRM from `CORS_ALLOWED_ORIGINS`, and the name `notification-service` for the service and its upstream |
+| What the chart leaves out | `/api/graphql`. The API has one public host, and there this path belongs to user-service. The gateway refuses a path that two services claim. So the GraphQL of this service, its subscriptions included, is not reachable from outside until the owner decides where it is served ([Owner decisions](#owner-decisions)). REST, SSE and the WebSocket are |
+| The client | the image of api-gateway-service by the digest that the platform admits, the same as in user-service |
+
+It is switched off, because two lists must name the service first; a Job that is refused aborts the release:
+
+1. **api-gateway-service**, `serviceAccounts.principals` in the values of its chart. The entry names no anonymous route, because every route asks for a user:
+
+   ```yaml
+   notification-service:
+     serviceAccount: notification-service
+     role: route-registrar
+     routes:
+       pathPrefixes: [/api/event-types, /api/events, /api/notifications]
+     upstream: { service: notification-service, port: 8080 }
+   ```
+
+   Beside it the values of each environment name its host and the origin of the CRM, as they do for user-service. The API keys of this service must be in the catalogue of the gateway with a role for the users of the CRM, or every request is answered with 403.
+2. **bootstrap-infrastructure**, the tenant: the egress class `gateway-control`, without which the network policies stop the Job.
+
+**The first release registers nothing**, because Argo Rollouts runs no step for the first revision. The second release does, and it can be the change that sets `routeRegister.enabled: true`.
+
+When the Job fails, the release is aborted and the old version serves again, but the gateway may have the new routes already: the client stores them first and then waits for every pod of the gateway. Its log names the cause for an hour: `kubectl --namespace <namespace> logs --selector app.kubernetes.io/component=route-register`. Every release needs the gateway for this step. In an emergency set `routeRegister.enabled: false` in the same pull request; the routes then stay as they are.
+
 ## Smoke Job
 
-After each sync, once the Rollout is healthy, Argo CD runs a Job (a `PostSync` hook). It runs `deploy/chart/files/smoke.js` with K6 against the Service: the probes, the tails of the events and of IAM, the history store, a refused request, and two streams at once that must each get a keep-alive. It has no credentials and only reads. It is no step of the canary, because the policy `vilna-tenancy-load-jobs` of the platform lets Argo Rollouts create the Job of the synthetic load only. The price: a revision that only this Job rejects serves all clients already. The sync is then marked as failed, and a person rolls back. The platform admits its image by digest, the one of the library chart, so both change together.
+After each sync, once the Rollout is healthy, Argo CD runs a Job (a `PostSync` hook). It runs `deploy/chart/files/smoke.js` with K6 against the Service: the probes, the tails of the events and of IAM, the history store, a refused request, and two streams at once that must each get a keep-alive. It has no credentials and only reads. It is no step of the canary, because the policy `vilna-tenancy-load-jobs` of the platform lets Argo Rollouts create the Job of the synthetic load only. The price: a revision that only this Job rejects serves all clients already. The sync is then marked as failed, and a person rolls back. The platform admits its image by digest, the one of the library chart, so both change together. The name of the Job ends in a hash of the release, as those of the library do, because Argo CD could otherwise take the result of an older Job for the new one. A failed Job stays for a day, so its log can be read; a passed one is deleted at once.
 
 `deploy/platform/verification.yaml` declares the larger suites for `deployed-verify.yml` of the platform, and says what each of them still lacks. The alerts of `deploy/observability/prometheusrule.yaml` are in the chart as well, as a copy that the check compares; `monitoring.alerts` switches them on. The dashboard is `deploy/observability/grafana-dashboard.json`; its last row shows the pods of each revision during a canary.
 
@@ -86,31 +120,31 @@ After each sync, once the Rollout is healthy, Argo CD runs a Job (a `PostSync` h
 
 ## What the platform must provide
 
-This is the whole list. "Ready, off" means that `main` of bootstrap-infrastructure holds it, switched off.
+This is the whole list. "Ready, off" means that `main` of bootstrap-infrastructure holds it, switched off; "on" means that it runs. Rows without an environment are the same in test and prod.
 
 | # | Need | State | Exactly what is missing |
 | --- | --- | --- | --- |
-| 1 | Tenant, namespaces, quota, network policies | ready, off | nothing before the first release. `deploy/platform/tenant.yaml` is the final state |
+| 1 | Tenant, namespaces, quota, network policies | ready, off | `deploy.test: true` in the tenant. `deploy/platform/tenant.yaml` is the state of the first release in test |
 | 2 | Own Argo Rollouts controller | ready, off | the namespace `argo-rollouts-notification-service` enabled in the add-on `namespaces`, then `enabled: true` in the add-on of that name. Without it nothing reconciles the Rollout |
-| 3 | Sealed Secrets | ready, off | switched on. The list `additionalNamespaces` has our namespaces but not `kafka-test` and `valkey-test` (prod: `kafka` and `valkey`), and the policy `vilna-kafka-tenant` has to admit the Role and the RoleBinding of Sealed Secrets. Without both the password of row 8 never opens for Kafka |
-| 4 | Kafka and Valkey running | ready, off | the private authority of each cluster, which needs cert-manager and the replicator; the Secrets `kafka-admin`, `kafka-tls`, `valkey-tls` and `valkey-acl`, then `enabled: true` in both add-ons. The entries under `messaging` of the observability add-on belong to it, or no alert covers them |
-| 5 | `kafka: true` in the tenant | open | lift the refusal TN001, and create the second Application, `notification-service-kafka` and in test `notification-service-test-kafka`, with the sync option `FailOnSharedResource=true` |
-| 6 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | ready, off | nothing: the prefix `notification.` is ours, `Read` and `Describe` on `notifications` and `iam.events.v1` are granted, and the declaration is in our chart. The test fixture of the platform still says that this service has no topic |
-| 7 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | ready, empty | the public certificate of each authority, for each environment, in `authorities.kafka` and `authorities.valkey` of the values of the tenancy chart. Without them no pod starts |
+| 3 | Sealed Secrets | on | nothing: it opens the values of our namespaces and of those of Kafka and Valkey |
+| 4 | Kafka and Valkey running | on | nothing for the servers. In test Kafka has one broker, which fits our declaration, because it names no number of replicas |
+| 5 | `kafka: true` in the tenant | ready, off | the value. It creates the second Application, `notification-service-test-kafka` and in prod `notification-service-kafka` |
+| 6 | Kafka user, ACLs and the topic `notification.unread-counts.v1` | ready, off | nothing: the prefix `notification.` is ours, `Read` and `Describe` on `notifications` and `iam.events.v1` are granted, and the declaration is in our chart. It gives no right to write to `notifications`: only user-service writes there |
+| 7 | ConfigMaps `kafka-ca` and `valkey-ca`, key `ca.crt`, in both namespaces of the service | ready | nothing: the certificates of all authorities are in the values of the tenancy chart |
 | 8 | Secret `kafka-user-notification-service`, key `notification-service` | ready here, empty | the owner seals one password twice ([Seal the credentials](#seal-the-credentials)) |
-| 9 | Secret `valkey-notification-service`, key `urls` | ready here, empty | the owner seals the URL, and the hash of its password goes into the Secret `valkey-acl` of Valkey |
-| 10 | Topics of other services | open, not ours | user-service declares `notifications`; until it exists our pods do not get ready. api-gateway-service declares `iam.events.v1`; until it exists our pods are ready, but the smoke Job and the canary analysis fail, because nothing would end the streams of a revoked session. **The order of the platform launches the gateway after this service, so its topic has to come earlier:** the Application of the gateway for Kafka, not the gateway itself. core-service has declared no topic for notifications yet. When it does, reading a second topic is a change of this service, with a grant for it |
-| 11 | Metrics | the tools are ready, off | one pull request at the switch-on, as "Switch on the metrics" of the document "Backend launch" says. Our lines are written already, in `backend.yaml` among the test values of the observability add-on. **These lists replace those of the base values: keep every entry that is there**, or the canary analyses of the website and the CRM are cut off. In the tenant: `scrapePorts: [8080]`; the port also serves the API, so it stays closed to the monitoring until then. Before that, the policy for metrics has to require `followRedirects: false`, which our chart sets. Then set `monitoring.serviceMonitor`, `monitoring.alerts` and `canaryAnalysis.enabled` in our chart |
+| 9 | Secret `valkey-notification-service`, key `urls`, and the login in Valkey | ready here, empty | the owner seals the URL. The login `notification-service` of Valkey in test has a sealed stand-in, whose password nobody knows: the hash of our own password replaces it as `sealed.acl.notification-service` in `platform/addons/valkey/values-test.yaml`, and then `valkey-history` restarts once. **No other service shares this login** |
+| 10 | Topics of other services | on in test | nothing: user-service declares `notifications` and the gateway `iam.events.v1`. core-service has declared no topic for notifications yet. When it does, reading a second topic is a change of this service, with a grant for it |
+| 11 | Metrics | the tools are on, ours off | one pull request at the switch-on, as "Switch on the metrics" of the document "Backend launch" says. Our lines are written already, in `backend.yaml` among the test values of the observability add-on. **These lists replace those of the base values: keep every entry that is there**, or the canary analyses of the other services are cut off. In the tenant: `scrapePorts: [8080]`; the port also serves the API, so it stays closed to the monitoring until then. Then set `monitoring.serviceMonitor`, `monitoring.alerts` and `canaryAnalysis.enabled` in our chart |
 | 12 | Alerts and dashboard | alerts ready here, off | who receives an alert is open for the owner. The dashboard is one for Grafana; the plan makes dashboards with Perses (S36.19), so it has to be translated |
-| 13 | Library chart | open | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port. They block nothing; each one removes a part of `_helpers.tpl` |
-| 14 | Release | partly ready | a manual run of `release-pr.yml` may name this service. Open: `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release, the release App on this repository and its rulesets |
-| 15 | Route | ready in the library chart, off | the client of the gateway for the Job `route-register`, and a gateway that admits our account. Then `routeRegister` in our chart with `deploy/routes/notification-service.json`. Without it no client reaches the service |
-| 16 | Promotion to prod and rollback | open | `promote.yml` and `service-rollback.yml` know `website` and `crm` only, and ask for `/version.json` at the edge, which a service behind the gateway does not have. The owner decided on the image digest of the Rollout and the smoke Job instead. The gate for the chart (`analysis_gap` of the platform) also refuses it: it asks for the analysis of the library, a weighted route, `minRequestRate` and no weight above 80, which a canary by pods cannot have. So the platform needs a variant of this gate for services behind the gateway that accepts our `canaryAnalysis` |
+| 13 | Library chart | 0.14.0, in use | keys for variables from Secrets, CA volumes, `minReadySeconds`, an analysis argument with `podTemplateHashValue`, metrics on the HTTP port, and a CPU limit of the Job that provisions Kafka. They block nothing; each of the first five removes a part of `_helpers.tpl` |
+| 14 | Release | partly ready | a manual run of `release-pr.yml` may name this service. Open: `notification-service` in `BASELINES` and `MERGERS` of the script that decides who may write a release (`_release_origin.py` in its folder of scripts), the namespace on the status page, the release App on this repository and its rulesets |
+| 15 | Route | ready here, off | the two entries of [Routes in the gateway](#routes-in-the-gateway). Without them no client reaches the service; it runs without them |
+| 16 | Promotion to prod and rollback | open | `promote.yml` and `service-rollback.yml` know no `notification-service`. The platform promotes user-service without a public page: by the release report, a signed availability record and a gate that reads the chart of that service. Our chart has other keys and its canary counts pods, so the platform needs a variant of this gate that accepts our `canaryAnalysis`, and this repository needs the record |
 | 17 | Verification of a deployed revision | ready, off | a host in `SITES` of the platform and suites here that take `SITE_URL` (`deploy/platform/verification.yaml`). Not needed for the first deploy |
 
 Settled since the first version of this page: the addresses of Kafka and Valkey, the CA of Valkey, which the service now reads from a file, the address of the CRM (`app.vilnacrm.com`, `app.vilnacrmtest.com`), and the smoke Job, which needs no change of a policy any more.
 
-In the route file `UPSTREAM` and `https://crm.example.test` are placeholders, as in the file of the user service: the Job that applies the file puts in the id of the upstream and the origin of the CRM.
+In the route file `UPSTREAM` and `https://crm.example.test` are placeholders; the chart replaces them ([Routes in the gateway](#routes-in-the-gateway)).
 
 ## Requests to the maintainers
 
@@ -146,33 +180,30 @@ For a maintainer only: `AGENTS.md` line 63 and `.claude/skills/verification-work
 
 ## Owner steps for test
 
-One line is one step, in this order. "Platform" is a pull request of bootstrap-infrastructure, "here" one of this repository. Before step 14 nothing of this service runs.
+One line is one step, in this order. "Platform" is a pull request of bootstrap-infrastructure, "here" one of this repository. Before step 12 nothing of this service runs.
 
 | # | Do | Must be seen |
 | --- | --- | --- |
 | 1 | Here: apply `templates-and-callers.patch` with the label `approved-config-change` ([Requests to the maintainers](#requests-to-the-maintainers)) | every check of the pull request is green, and `publish` is skipped on `main` |
-| 2 | Platform: rows 2 and 3 of [the list](#what-the-platform-must-provide) for test | `sealed-secrets` and `argo-rollouts-notification-service` are Healthy in test |
-| 3 | [Seal the credentials](#seal-the-credentials) for test | three blobs and one hash, and no line says `FAILED` |
-| 4 | Platform: rows 4 and 7 for test, with the hash of step 3 in the Secret `valkey-acl` under the key `notification-service` | Kafka and Valkey are Healthy; `kafka-ca` and `valkey-ca` are in `notification-service-test` |
-| 5 | user-service runs in test, and the Application `api-gateway-service-test-kafka` of the gateway is on (row 10) | the topics `notifications` and `iam.events.v1` exist |
-| 6 | Here: in `values-test.yaml` the three blobs and `vilna-service.kafka.enabled: true` ([where they go](#seal-the-credentials)), and `serviceMonitor: true` and `alerts: true` under `monitoring` | `make platform-readiness` passes |
-| 7 | Settings of this repository. First allow the event `pull_request_target` for the workflow `service-ci.yml` only (`crm-launch.md` of bootstrap-infrastructure), or GitHub never starts that check. Then the rulesets `main: checks`, with `release / Release shape` beside the checks of today, and `main: history` (`service-release.md`, "Proposed rules for main") | a new pull request shows `release / Release shape` as required, and it reports |
-| 8 | The environment `publish` with `main` as its only branch, before its secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`: GitHub creates a missing environment without protection | its settings name only `main` |
-| 9 | The variable `NOTIFICATION_SERVICE_PUBLISH_ENABLED` set to `true`. Then merge one more pull request | `publish` is green and names a digest |
-| 10 | The release App on this repository, without a break its rulesets, and the label `hold-prod` | as a person, `git push origin main:refs/heads/release/test` is refused |
-| 11 | Make the packages `notification-service` and `charts/notification-service` public. Platform: row 14, with the commit of step 9 as the first reviewed one | `docker pull` of the digest works without a login |
-| 12 | Platform: row 11, a receiver for the alerts, and `notification-service-test` on the status page, which shows the result of the next steps | the metrics add-on is Healthy, and the page lists the namespace |
-| 13 | The first release: `gh workflow run release-pr.yml -R VilnaCRM-Org/bootstrap-infrastructure -f service=notification-service`, then merge the pull request that it opens here. Nothing runs yet | `deploy/chart/release.yaml` names both digests |
-| 14 | Platform: row 5 for test. Not before step 13: the chart renders nothing without the digest of a release, also in `kafka-test` | the Application `notification-service-test-kafka` is Healthy: its Job made the topic, the user and the rights |
-| 15 | Platform: `deploy.test: true` for the tenant | the Rollout is Healthy with one pod, and the smoke Job has passed |
-| 16 | Here: `canaryAnalysis.enabled: true` for test, once the six metrics of `canary-health` have a series. The first revision skips the analysis anyway | the next canary is measured |
-| 17 | The route (row 15), when the gateway runs in test | a logged-in user holds a stream open through the gateway |
+| 2 | [Seal the credentials](#seal-the-credentials) for test | four blobs, and no line says `FAILED` |
+| 3 | Platform: row 2 of [the list](#what-the-platform-must-provide) for test, and row 9 with the fourth blob of step 2. Then restart `valkey-history` once | `argo-rollouts-notification-service` and `valkey` are Healthy in test |
+| 4 | Here: in `values-test.yaml` the three blobs and `vilna-service.kafka.enabled: true` ([where they go](#seal-the-credentials)), and `serviceMonitor: true` and `alerts: true` under `monitoring` | `make platform-readiness` passes |
+| 5 | Settings of this repository. First allow the event `pull_request_target` for the workflow `service-ci.yml` only (`crm-launch.md` of bootstrap-infrastructure), or GitHub never starts that check. Then the rulesets `main: checks`, with `release / Release shape` beside the checks of today, and `main: history` (`service-release.md`, "Proposed rules for main") | a new pull request shows `release / Release shape` as required, and it reports |
+| 6 | The environment `publish` with `main` as its only branch, before its secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`: GitHub creates a missing environment without protection | its settings name only `main` |
+| 7 | The variable `NOTIFICATION_SERVICE_PUBLISH_ENABLED` set to `true`. Then merge one more pull request | `publish` is green and names a digest |
+| 8 | The release App on this repository, without a break its rulesets, and the label `hold-prod` | as a person, `git push origin main:refs/heads/release/test` is refused |
+| 9 | Make the packages `notification-service` and `charts/notification-service` public. Platform: row 14, with the commit of step 7 as the first reviewed one | `docker pull` of the digest works without a login |
+| 10 | Platform: row 11, a receiver for the alerts, and `notification-service-test` on the status page, which shows the result of the next steps. Merge it while no canary runs in test | the metrics add-on is Healthy, and the page lists the namespace |
+| 11 | The first release: `gh workflow run release-pr.yml -R VilnaCRM-Org/bootstrap-infrastructure -f service=notification-service`, then merge the pull request that it opens here. Nothing runs yet | `deploy/chart/release.yaml` names both digests |
+| 12 | Platform: `kafka: true` and `deploy.test: true` for the tenant. Not before step 11: the chart renders nothing without the digest of a release, also in `kafka-test`. The pods wait for the topic and the login, which the Job of the second Application makes in the same sync | `notification-service-test-kafka` is Healthy, then the Rollout with one pod, and the smoke Job has passed |
+| 13 | Here: `canaryAnalysis.enabled: true` for test, once the six metrics of `canary-health` have a series. The first revision skips the analysis anyway | the next canary is measured |
+| 14 | The two entries of [Routes in the gateway](#routes-in-the-gateway), then `routeRegister.enabled: true` here | the last canary step has passed, and a logged-in user holds a stream open through the gateway |
 
-Way back: `deploy.test: false` stops new releases, but Argo CD keeps the Application and its pods until a person deletes the Application. Any other value of the variable of step 9 stops the publishing.
+Way back: `deploy.test: false` stops new releases, but Argo CD keeps the Application and its pods until a person deletes the Application. Any other value of the variable of step 7 stops the publishing.
 
 ### Seal the credentials
 
-In one Bash session, with `kubeseal`, `openssl`, `curl` and the public certificate of Sealed Secrets of **this** cluster as `sealing-test.crt` or `sealing-prod.crt` (`platform-tree.md` of bootstrap-infrastructure, "Switch-on order", says how to take it out of the escrow file). The first line names the environment. The block seals nothing with a certificate whose fingerprint is not the one that the platform recorded for that cluster. Never use one password in two environments. No password is shown, stored in a file or put on a command line; a blob and the hash may be copied.
+In one Bash session, with `kubeseal`, `openssl`, `curl` and the public certificate of Sealed Secrets of **this** cluster as `sealing-test.crt` or `sealing-prod.crt` (`platform-tree.md` of bootstrap-infrastructure, "Switch-on order", says how to take it out of the escrow file). The first line names the environment. The block seals nothing with a certificate whose fingerprint is not the one that the platform recorded for that cluster. Never use one password in two environments. No password is shown, stored in a file or put on a command line; a blob may be copied.
 
 ```bash
 bash
@@ -208,12 +239,13 @@ fi
 if fresh Valkey; then
   printf 'rediss://notification-service:%s@valkey-history.%s.svc.cluster.local:6379' "$password" "$valkey" \
     | seal "$ns" valkey-notification-service sealedValkeyUrls
-  printf 'Secret valkey-acl, key notification-service: %s\n' "$(printf '%s' "$password" | sha256sum | cut -d ' ' -f 1)"
+  printf '%s' "$password" | sha256sum | cut -d ' ' -f 1 | tr -d '\n' \
+    | seal "$valkey" valkey-acl "bootstrap-infrastructure, platform/addons/valkey/values-$environment.yaml, sealed.acl.notification-service"
 fi
 unset password
 ```
 
-The three blobs go into the values of the environment, and nothing else about Kafka does:
+The last blob is the hash of the password of Valkey, for the platform. The first three go into the values of the environment here, and nothing else about Kafka does:
 
 ```yaml
 sealedValkeyUrls: <blob>
@@ -225,15 +257,15 @@ vilna-service:
       service: { notification-service: <blob> }
 ```
 
-A new password later: seal it the same way, and first change what the store knows, which is the platform blob of Kafka or the hash of Valkey. Valkey reads the hash at its start only, so restart its StatefulSet `valkey-history`; until then the old password still works. Our pods read their Secrets at the start only too, so end with a restart of the Rollout. Between the two the history does not answer. The same restart of Valkey is needed in step 4 when Valkey already runs with another hash for this service.
+A new password later: seal it the same way, and first change what the store knows, which is the platform blob of Kafka or the hash of Valkey. Valkey reads the hash at its start only, so restart its StatefulSet `valkey-history`; until then the old password still works. Our pods read their Secrets at the start only too, so end with a restart of the Rollout. Between the two the history does not answer. The restart of Valkey in step 3 has the same reason: it runs with the hash of the stand-in.
 
 ## Owner steps for prod
 
-They follow after a good week in test, and wait for row 16.
+They follow after a good week in test, and wait for row 16. Kafka, Valkey and Sealed Secrets run in prod already.
 
 | # | Do | Must be seen |
 | --- | --- | --- |
-| 1 | Platform: rows 2 to 4 and 7 for prod, in the order of steps 2 to 4 above, with credentials sealed for prod | the add-ons are Healthy in prod |
+| 1 | Platform: rows 2 and 9 for prod, as in steps 2 and 3 above, with credentials sealed for prod | the add-ons are Healthy in prod |
 | 2 | user-service runs in prod, and the Application `api-gateway-service-kafka` is on | the topics `notifications` and `iam.events.v1` exist |
 | 3 | Run the capacity test ([load-testing.md](load-testing.md)): the budget of 50 ms for the fan-out is provisional until then | the run stays within the budget, or the owner accepts another one |
 | 4 | Here: the three blobs and `vilna-service.kafka.enabled: true` in `values-prod.yaml`; the metrics, the alerts and the analysis as in test | `make platform-readiness PLATFORM_ENV=prod` passes on the branch |
@@ -279,9 +311,16 @@ S17.1 asks for an agreement with the owner of this service. The technical questi
 | May the service write to it? | No. The unread counts have a topic of their own |
 | Where does the smoke test run? | After the sync, not as a step of the canary |
 
+### Owner decisions
+
 The owner decided on 2026-12-26:
 
 1. **Who writes to `notifications`?** Only user-service. core-service gets a topic of its own, and this service then reads both, which is a change of its own here.
 2. **How is a service behind the gateway promoted to prod?** By the image digest and the smoke Job (row 16), not by a public `/version.json`.
 3. **Where do the certificates of Kafka and Valkey come from?** From a private authority in each cluster, as the platform proposes.
 4. **What may wait?** The lint rule for a maintainer, the route for S7.7, the deployed verification and the dashboard for Perses. The Job for the topic is proven at the first sync in test. The budget of 50 ms for the fan-out is provisional until a capacity run before prod.
+
+Open, and needed before the route opens in test (step 14):
+
+1. **Where is the GraphQL of this service served?** `/api/graphql` on `api.vilnacrm.com` belongs to user-service. The recommendation is to open REST, SSE and the WebSocket first and to join the GraphQL later through the federated endpoint of the gateway, which would need one subgraph for each service. Until then no client uses it from outside.
+2. **How does the CRM open a stream?** A browser cannot send the header `Authorization` with `EventSource` or a WebSocket, so it needs the session cookie of the gateway. The routes allow no credentials to a page of another origin today (`allowCredentials: false`), as decided for the first contract. The recommendation is to allow them for the origin of the CRM only, as the routes of user-service do.

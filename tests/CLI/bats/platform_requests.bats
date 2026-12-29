@@ -75,3 +75,10 @@ PY
   assert_failure
   assert_output --partial 'deploy/chart/files/prometheusrule.yaml: is no copy of deploy/observability/prometheusrule.yaml'
 }
+
+@test "platform-requests: routes of the chart that differ from the tested ones are refused" {
+  sed -i '0,/"enforce"/s//"audit"/' "${tree}/deploy/chart/files/routes.json"
+  check
+  assert_failure
+  assert_output --partial 'deploy/chart/files/routes.json: is no copy of deploy/routes/notification-service.json'
+}

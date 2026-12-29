@@ -267,7 +267,8 @@ fn the_debug_output_of_the_serve_arguments_redacts_the_password_of_the_kafka_arg
     assert_eq!(
         printed,
         format!(
-            "ServeArgs {{ app_env: None, app_host: None, app_port: Some(\"9000\"), log_level: None, \
+            "ServeArgs {{ app_env: None, deployment_environment: None, app_host: None, \
+             app_port: Some(\"9000\"), log_level: None, \
              valkey: {valkey:?}, \
              health_probe_timeout: None, http_request_timeout: None, http_max_body_bytes: None, \
              shutdown_grace_period: None, event_types: None, kafka: {kafka:?}, streams: {:?}, \
@@ -436,6 +437,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "APP_PORT",
         "CATCH_UP_STORE_WAIT",
         "CORS_ALLOWED_ORIGINS",
+        "DEPLOYMENT_ENVIRONMENT",
         "EVENT_MAX_DATA_BYTES",
         "EVENT_REPLAY_MAX_EVENTS",
         "EVENT_REPLAY_PERMITS",

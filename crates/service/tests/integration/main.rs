@@ -29,6 +29,8 @@ mod iam_gap;
 #[cfg(test)]
 mod limit;
 #[cfg(test)]
+mod log_leaks;
+#[cfg(test)]
 mod metrics;
 #[cfg(test)]
 #[cfg(test)]

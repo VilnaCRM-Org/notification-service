@@ -3155,6 +3155,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "regex",
  "rlimit",
  "rstest",
  "rustls",

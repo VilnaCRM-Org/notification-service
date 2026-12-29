@@ -15,10 +15,10 @@ use health_check_domain::{Dependency, HealthProbe};
 use http_body_util::BodyExt as _;
 use serde_json::Value;
 use service::bootstrap::{Adapters, event_bus, router};
-use service::cli::{Cli, Command};
+use service::cli::{Cli, Command, ServeArgs};
 use service::config::Config;
 use service::iam::IamAdapters;
-use service::telemetry;
+use service::telemetry::{self, identity::identity};
 use shared_domain::BoxError;
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
@@ -85,7 +85,10 @@ fn config() -> Config {
 async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
     let output = Captured::default();
     let sink = output.clone();
-    telemetry::init("info", move || sink.clone()).unwrap();
+    telemetry::init(identity(&ServeArgs::default()), "info", move || {
+        sink.clone()
+    })
+    .unwrap();
     let adapters = adapters(Arc::new(StubProbe::panicking(Dependency::Cache)));
     let request = Request::get("/api/health")
         .header("x-request-id", REQUEST_ID)
@@ -151,7 +154,7 @@ impl HealthProbe for SpanningProbe {
     }
 
     async fn check(&self) -> Result<(), BoxError> {
-        tracing::info_span!("probe.call", probe = "spanning").in_scope(|| {
+        tracing::info_span!("probe.call", operation = "spanning").in_scope(|| {
             tracing::info!("probe called");
         });
         Ok(())
@@ -162,7 +165,10 @@ impl HealthProbe for SpanningProbe {
 async fn an_entry_of_a_nested_span_inside_a_request_carries_the_request_span() {
     let output = Captured::default();
     let sink = output.clone();
-    telemetry::init("info", move || sink.clone()).unwrap();
+    telemetry::init(identity(&ServeArgs::default()), "info", move || {
+        sink.clone()
+    })
+    .unwrap();
     let request = Request::get("/api/health")
         .header("x-request-id", NESTED_REQUEST_ID)
         .body(Body::empty())
@@ -183,7 +189,7 @@ async fn an_entry_of_a_nested_span_inside_a_request_carries_the_request_span() {
     assert_eq!(called.len(), 1, "{lines:?}");
     let entry = called[0];
     assert_eq!(entry["span"]["name"], "probe.call", "{entry}");
-    assert_eq!(entry["span"]["probe"], "spanning", "{entry}");
+    assert_eq!(entry["span"]["operation"], "spanning", "{entry}");
     assert_eq!(entry["spans"][0]["name"], "http.request", "{entry}");
     assert_eq!(
         entry["spans"][0]["request_id"], NESTED_REQUEST_ID,

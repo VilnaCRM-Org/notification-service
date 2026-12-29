@@ -13,7 +13,8 @@ Run by scripts/validate-service-chart.sh; needs PyYAML. Exit status: 0 no findin
   left to the review.
 - The chart holds the same declaration, switched off, and the values of an environment only switch it on and add the
   sealed passwords: no environment may widen a right.
-- The alerts that the chart carries are those of deploy/observability, whose rule tests run in CI.
+- The alerts and the routes that the chart carries are those of deploy/observability, whose rule tests run in CI, and of
+  deploy/routes.
 - The event types of the chart are those of event-types.yaml, without the type of the load test.
 """
 
@@ -41,6 +42,11 @@ OWN_PREFIX = "notification."
 KAFKA_KEYS = {"enabled", "topics", "users", "acls"}
 # The most bytes per second for each broker.
 RATES = {"producerByteRate": 1048576, "consumerByteRate": 10485760}
+# A chart can read files of its own directory only.
+COPIES = {
+    "deploy/observability/prometheusrule.yaml": "deploy/chart/files/prometheusrule.yaml",
+    "deploy/routes/notification-service.json": "deploy/chart/files/routes.json",
+}
 # All that the values of one environment may say about Kafka.
 ENVIRONMENT_KEYS = {"enabled", "sealedUsers"}
 
@@ -90,10 +96,10 @@ def check_chart_kafka():
             yield f"{path.name}: vilna-service.kafka.{key} belongs into values.yaml, for every environment alike"
 
 
-def check_alerts():
-    source, copy = "deploy/observability/prometheusrule.yaml", "deploy/chart/files/prometheusrule.yaml"
-    if (ROOT / source).read_bytes() != (ROOT / copy).read_bytes():
-        yield f"{copy}: is no copy of {source}"
+def check_copies():
+    for source, copy in COPIES.items():
+        if (ROOT / source).read_bytes() != (ROOT / copy).read_bytes():
+            yield f"{copy}: is no copy of {source}"
 
 
 def check_kafka(config):
@@ -139,7 +145,7 @@ def check_event_types(config):
 
 def main():
     config = load("deploy/chart/values.yaml")["vilna-service"]["config"]
-    findings = [*check_routes(config), *check_kafka(config), *check_chart_kafka(), *check_alerts(), *check_event_types(config)]
+    findings = [*check_routes(config), *check_kafka(config), *check_chart_kafka(), *check_copies(), *check_event_types(config)]
     for finding in findings:
         print(f"check-platform-requests: {finding}", file=sys.stderr)
     return 1 if findings else 0

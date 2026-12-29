@@ -39,5 +39,6 @@ These records explain why the structure of the service is what it is. Each one h
 | [0033](0033-org-wide-end-to-end-suite.md) | The org-wide end-to-end suite (builds on [0025](0025-scoped-subscriptions.md) and [0026](0026-the-kafka-ca-file-is-read-at-every-connection.md)) | issue #25, D1 to D27 |
 | [0034](0034-the-service-runs-on-the-library-chart.md) | The service runs on the library chart of the platform (amends [0028](0028-the-service-is-deployed-with-a-helm-chart.md)) | issue #53, stories S17.1 to S17.10 |
 | [0035](0035-the-unread-counts-have-a-topic-of-their-own.md) | The unread counts have a topic of their own (amends [0013](0013-every-node-reads-kafka-directly.md) and [0030](0030-notification-history-is-stored-in-valkey-cluster.md)) | issue #53 |
+| [0036](0036-the-log-is-safe-to-read.md) | The log is safe to read (takes over ADR 0020 of the template) | issue #53 |
 
 A service keeps its own records in this directory next to the twelve of the template, as this one does from 0013 on. To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above. A superseded record stays as history: its title and first line name the record that replaces it. An amended record is not rewritten either: the record that amends it names the changed sentence, and the table above marks the amended record.

@@ -8,6 +8,7 @@ use history_application::HistoryApi;
 use crate::http::metrics::MetricsState;
 
 pub mod docs;
+pub mod method;
 pub mod metrics;
 pub mod origin;
 pub mod ping;

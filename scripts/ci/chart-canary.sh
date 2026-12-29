@@ -301,17 +301,19 @@ deploy() { # <values of --set>
 }
 # Stands in for Argo CD, which runs the hook of the chart when the Rollout is healthy.
 smoke() {
-  "${kube[@]}" delete job "${name}-smoke" --ignore-not-found > /dev/null
+  "${kube[@]}" delete jobs --selector "app.kubernetes.io/name=${name}-smoke" > /dev/null
   chart_objects | python3 -c '
 import sys, yaml
-objects = [item for item in yaml.safe_load_all(sys.stdin) if item and item["metadata"]["name"].endswith("-smoke")]
+objects = [item for item in yaml.safe_load_all(sys.stdin) if item and "-smoke" in item["metadata"]["name"]]
 hooks = [item["metadata"]["annotations"]["argocd.argoproj.io/hook"] for item in objects if item["kind"] == "Job"]
 assert hooks == ["PostSync"], hooks
 print(yaml.safe_dump_all(objects))' | "${kube[@]}" apply --filename - > /dev/null
 }
 smoke_is() { # <type of the condition of the Job>
-  [[ "$("${kube[@]}" get job "${name}-smoke" --output json | jq --arg type "$1" '[.status.conditions[]? | select(.type == $type and .status == "True")] | length')" == 1 ]]
+  [[ "$("${kube[@]}" get jobs --selector "app.kubernetes.io/name=${name}-smoke" --output json \
+    | jq --arg type "$1" '[.items[].status.conditions[]? | select(.type == $type and .status == "True")] | length')" == 1 ]]
 }
+smoke_log() { "${kube[@]}" logs --selector "app.kubernetes.io/name=${name}-smoke" --tail=40; }
 rollout() { # <jq filter>
   "${kube[@]}" get rollout "${name}" --output json | jq --raw-output "$1"
 }
@@ -467,7 +469,7 @@ in_phase Healthy || fail "the good revision did not pass: $(rollout '.status.mes
 [[ "$(runs stream-ready Successful)" == 2 ]] || fail "$(runs stream-ready Successful) analyses of the good revision succeeded, two were expected"
 [[ -z "$(comm -12 <(echo "${before}") <(pod_names))" ]] || fail "a pod of the first revision still runs"
 smoke
-retry 120 smoke_is Complete || fail "the smoke Job rejected the good revision: $("${kube[@]}" logs "job/${name}-smoke" --tail=40)"
+retry 120 smoke_is Complete || fail "the smoke Job rejected the good revision: $(smoke_log)"
 # The stream of one user, and a notification of a type that the history stores.
 count_stream() {
   curl --silent --no-buffer --max-time 90 \

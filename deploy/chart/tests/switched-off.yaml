@@ -9,3 +9,5 @@ canaryAnalysis:
 vilna-service:
   kafka:
     enabled: false
+  routeRegister:
+    enabled: false

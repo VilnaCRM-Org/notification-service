@@ -5,16 +5,16 @@ tenant:
   ingress:
     from: api-gateway
     ports: [8080]
-  # Becomes [8080] together with monitoring.serviceMonitor of the chart, not before: that port also serves the API.
-  scrapePorts: []
+  # Together with monitoring.serviceMonitor of the chart, not before: that port also serves the API.
+  scrapePorts: [8080]
+  # Add gateway-control before the chart registers its routes (docs/kubernetes.md, "Routes in the gateway").
   egress: [kafka, valkey-history]
-  # Refused by the tenancy chart (TN001) until the Kafka stories S5.3 and S6.5 are done.
   kafka: true
   gateway: false
   size: small
-  # Both stay off until the first release record, the Secrets and the route exist (docs/kubernetes.md, "Owner steps for test").
+  # Not before the first release record and the Secrets exist (docs/kubernetes.md, "Owner steps for test", step 12).
   deploy:
-    test: false
+    test: true
     prod: false
   syntheticLoad:
     test: false
