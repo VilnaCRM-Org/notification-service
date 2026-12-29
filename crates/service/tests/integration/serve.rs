@@ -458,6 +458,8 @@ fn the_credentials_are_never_logged() {
 async fn every_entry_of_a_request_carries_the_request_id() {
     let scratch = Scratch::new();
     let mut owned = stack();
+    // Only development admits `debug`.
+    owned.push(("APP_ENV", "dev".to_owned()));
     owned.push(("LOG_LEVEL", "debug".to_owned()));
     let server = serve(&scratch, &as_pairs(&owned));
     server.wait_until_ready().await;

@@ -11,6 +11,7 @@ use crate::cli::{Command, ServeArgs};
 use crate::config::Config;
 use crate::graphql::schema;
 use crate::openapi;
+use crate::telemetry::identity::identity;
 
 pub mod check_config;
 pub mod export;
@@ -65,8 +66,9 @@ pub(crate) fn failure(error: &dyn std::error::Error, stderr: &mut dyn Write) -> 
 
 /// Starts the service, or reports the invalid configuration as JSON log entries.
 fn start_service(args: ServeArgs) -> ExitCode {
+    let identity = identity(&args);
     match Config::from_args(args) {
-        Ok(config) => serve::run(&config),
-        Err(errors) => serve::reject(&errors),
+        Ok(config) => serve::run(&config, identity),
+        Err(errors) => serve::reject(&errors, identity),
     }
 }

@@ -192,3 +192,6 @@ tests/Load/cleanup.sh
 tests/Load/user-data.sh
 tests/Load/s3-*-policy.json
 tests/Load/trust-policy.json
+# The charts, the sealed values and the requests to the platform belong to this service: a sync would put the values of
+# the template over the credentials that a maintainer has sealed.
+deploy/

@@ -21,9 +21,9 @@ use jiff::fmt::friendly::SpanParser;
 use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
-use tracing_subscriber::EnvFilter;
 
 use crate::cli::{KafkaArgs, ServeArgs, StreamArgs};
+use crate::telemetry::{format::level_filter, identity::is_deployment};
 
 mod history;
 
@@ -465,9 +465,17 @@ impl Collector {
 
 fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
     let app_env = collector.collect("APP_ENV", app_env(args.app_env.as_deref()));
+    let deployment = collector.collect(
+        "DEPLOYMENT_ENVIRONMENT",
+        deployment(args.deployment_environment.as_deref()),
+    );
     let host = collector.collect("APP_HOST", host(args.app_host.as_deref()));
     let port = collector.collect("APP_PORT", port(args.app_port.as_deref()));
-    let log_level = collector.collect("LOG_LEVEL", log_level(args.log_level.as_deref()));
+    let log_level = collector.collect(
+        "LOG_LEVEL",
+        log_level(args.log_level.as_deref(), app_env == Some(AppEnv::Dev)),
+    );
+    deployment?;
     Some(Server {
         app_env: app_env?,
         host: host?,
@@ -1159,6 +1167,14 @@ fn app_env(raw: Option<&str>) -> Parsed<AppEnv> {
     }
 }
 
+/// The name goes to the log only (`crate::telemetry::identity`), so nothing keeps it here.
+fn deployment(raw: Option<&str>) -> Parsed<()> {
+    if raw.is_none_or(is_deployment) {
+        return Ok(());
+    }
+    Err("must be 1 to 63 characters of `a-z`, `0-9` and `-`".to_owned())
+}
+
 fn host(raw: Option<&str>) -> Parsed<IpAddr> {
     parsed(
         raw,
@@ -1171,11 +1187,12 @@ fn port(raw: Option<&str>) -> Parsed<u16> {
     parsed(raw, 8081, "must be an integer from 0 to 65535")
 }
 
-fn log_level(raw: Option<&str>) -> Parsed<String> {
+/// The filter directives of the log. `debug` and `trace` print what a request holds, so only
+/// `APP_ENV=dev` admits them.
+fn log_level(raw: Option<&str>, development: bool) -> Parsed<String> {
     let directives = raw.unwrap_or("info");
-    EnvFilter::try_new(directives)
-        .map(|_filter| directives.to_owned())
-        .map_err(|_error| "must be valid tracing filter directives, for example info".to_owned())
+    let _filter = level_filter(directives, development).map_err(|refused| refused.to_string())?;
+    Ok(directives.to_owned())
 }
 
 /// `http::Uri` checks the port only when it is read, so the authority must be the host alone, or

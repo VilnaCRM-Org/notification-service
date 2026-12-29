@@ -1,8 +1,367 @@
+diff --git a/.github/AUTORELEASE.md b/.github/AUTORELEASE.md
+--- a/.github/AUTORELEASE.md
++++ b/.github/AUTORELEASE.md
+@@ -12,7 +12,7 @@ Every push to `main` can produce a release: a version number, a changelog entry,
+ 6. Otherwise cocogitto runs the pre-bump hook `scripts/set-version.sh`, which sets the version in the workspace manifest and refreshes `Cargo.lock`, prepends the new section to `CHANGELOG.md`, commits and tags `v<version>`.
+ 7. The script amends the commit message to `chore(release): v<version> [skip ci]`, moves the tag onto the amended commit and pushes the commit to `main` and the tag.
+ 8. It creates the GitHub release `v<version>` with the changelog section of that version as its notes.
+-9. The release event starts `.github/workflows/publish.yml`, which publishes and signs the container image ([`docs/operations.md`](../docs/operations.md#verify-and-pin-the-release-image)).
++9. The release event starts `.github/workflows/release-image.yml`, which publishes and signs the container image ([`docs/operations.md`](../docs/operations.md#verify-and-pin-the-release-image)).
+ 
+ Only one release runs at a time and a running release is never cancelled. When two pushes arrive together, the later run releases both changes. A push that is rejected because `main` moved fails the job; the next push to `main` releases both changes.
+ 
+diff --git a/.github/workflows/publish.yml b/.github/workflows/publish.yml
+--- a/.github/workflows/publish.yml
++++ b/.github/workflows/publish.yml
+@@ -1,164 +1,55 @@
+-name: Publish
+-
+-# Builds the production image of a release, pushes it to GHCR, attaches an SBOM and SLSA provenance,
+-# signs it with cosign (keyless) and, when the chart exists, publishes the Helm chart as an OCI artifact.
+-# Runs on the GitHub release created by release.yml (a release event is not affected by `[skip ci]`).
++# Publishes the image and the chart for the platform (docs/kubernetes.md). The platform looks for this file name.
++#
++# The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
++# repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
++# skipped. release-pr.yml of bootstrap-infrastructure writes deploy/chart/release.yaml from what this publishes.
++name: publish
+ 
+ on:
+-  release:
+-    types: [published]
+-  workflow_dispatch:
+-    inputs:
+-      tag:
+-        description: 'Publish the image of this existing release tag (vX.Y.Z)'
+-        required: true
+-        type: string
++  push:
++    branches: [main]
++    # The release pull request changes only this file; building again from it would publish a new digest.
++    paths-ignore:
++      - deploy/chart/release.yaml
+ 
+ permissions:
+   contents: read
+ 
++# Never cancel a publish on main: a cancelled run can leave a digest without a signature.
+ concurrency:
+-  group: publish-${{ github.event.release.tag_name || inputs.tag }}
++  group: ${{ github.workflow }}-${{ github.ref }}
+   cancel-in-progress: false
+ 
+-defaults:
+-  run:
+-    shell: bash
+-
+ jobs:
+-  release:
+-    name: Image
++  readiness:
++    name: Values of test
++    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
+     runs-on: ubuntu-24.04
+-    # NFR39 caps a job at 45 minutes. The optional linux/arm64 build runs under QEMU and must fit in it; when it
+-    # does not, build arm64 on a native ARM runner instead of raising this limit.
+-    timeout-minutes: 45
+-    permissions:
+-      contents: read
+-      packages: write # push the image and the chart to GHCR
+-      id-token: write # keyless cosign signing (GitHub OIDC token)
+-    env:
+-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+-      EVENT_NAME: ${{ github.event_name }}
+-      PUBLISH_ARM64: ${{ vars.PUBLISH_ARM64 }}
++    timeout-minutes: 5
+     steps:
+-      - name: Resolve names
+-        id: names
+-        run: |
+-          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+-            echo "::error::The tag '$RELEASE_TAG' is not of the form vX.Y.Z"
+-            exit 1
+-          fi
+-          # The signer identity that consumers verify is publish.yml@refs/heads/main or publish.yml@refs/tags/vX.Y.Z,
+-          # so a run of any other ref must not sign and push anything.
+-          if [ "$EVENT_NAME" = 'workflow_dispatch' ] && [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+-            echo "::error::A manual publish runs only from the main branch, not from '$GITHUB_REF'"
+-            exit 1
+-          fi
+-          if [ "$EVENT_NAME" = 'release' ] && [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+-            echo "::error::A release publish runs from its own tag, not from '$GITHUB_REF'"
+-            exit 1
+-          fi
+-          repository="${GITHUB_REPOSITORY,,}"
+-          {
+-            echo "version=${RELEASE_TAG#v}"
+-            echo "image=ghcr.io/${repository}"
+-            echo "chart_repository=ghcr.io/${repository%%/*}/charts"
+-            echo 'tags<<TAGS_EOF'
+-            echo "ghcr.io/${repository}:${RELEASE_TAG#v}"
+-            # :latest follows the release event only; a manual re-publish of an older tag must not move it back.
+-            if [ "$EVENT_NAME" = 'release' ]; then
+-              echo "ghcr.io/${repository}:latest"
+-            fi
+-            echo 'TAGS_EOF'
+-            if [ "$PUBLISH_ARM64" = 'true' ]; then
+-              echo 'platforms=linux/amd64,linux/arm64'
+-            else
+-              echo 'platforms=linux/amd64'
+-            fi
+-          } >> "$GITHUB_OUTPUT"
+-
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+-          ref: refs/tags/${{ env.RELEASE_TAG }}
+           persist-credentials: false
++      # A published chart whose credentials nobody has sealed could only fail in the cluster.
++      - run: scripts/platform-readiness.py --env test
+ 
+-      - name: Resolve the built commit
+-        id: commit
+-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+-
+-      - name: Set up QEMU
+-        if: env.PUBLISH_ARM64 == 'true'
+-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+-
+-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+-
+-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+-        with:
+-          registry: ghcr.io
+-          username: ${{ github.actor }}
+-          password: ${{ secrets.GITHUB_TOKEN }}
+-
+-      - name: Build and push the image
+-        id: build
+-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+-        with:
+-          context: .
+-          target: prod
+-          platforms: ${{ steps.names.outputs.platforms }}
+-          push: true
+-          tags: ${{ steps.names.outputs.tags }}
+-          labels: |
+-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+-            org.opencontainers.image.version=${{ steps.names.outputs.version }}
+-            org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
+-          sbom: true
+-          provenance: mode=max
+-          cache-from: type=gha,scope=prod-image
+-
+-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+-
+-      - name: Sign the image by digest
+-        env:
+-          IMAGE: ${{ steps.names.outputs.image }}
+-          DIGEST: ${{ steps.build.outputs.digest }}
+-        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+-
+-      - name: Verify the signature
+-        env:
+-          IMAGE: ${{ steps.names.outputs.image }}
+-          DIGEST: ${{ steps.build.outputs.digest }}
+-          REPOSITORY: ${{ github.repository }}
+-        run: |
+-          cosign verify \
+-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+-            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$" \
+-            "${IMAGE}@${DIGEST}" > /dev/null
+-          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .SBOM }}' | jq -e 'length > 0' > /dev/null
+-          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .Provenance }}' | jq -e 'length > 0' > /dev/null
+-
+-      - name: Publish the Helm chart
+-        env:
+-          VERSION: ${{ steps.names.outputs.version }}
+-          CHART_REPOSITORY: ${{ steps.names.outputs.chart_repository }}
+-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+-          ACTOR: ${{ github.actor }}
+-          REPOSITORY: ${{ github.repository }}
+-        run: |
+-          chart=deploy/helm/notification-service
+-          if [ ! -d "$chart" ]; then
+-            echo "::notice::No chart at $chart; nothing to publish"
+-            exit 0
+-          fi
+-          printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+-          helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
+-          helm push "$RUNNER_TEMP/chart/notification-service-${VERSION}.tgz" "oci://${CHART_REPOSITORY}" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
+-          chart_digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/helm-push.txt")"
+-          if ! printf '%s' "$chart_digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+-            echo "::error::helm push did not report a valid chart digest: '${chart_digest}'"
+-            exit 1
+-          fi
+-          cosign sign --yes "${CHART_REPOSITORY}/notification-service@${chart_digest}"
+-          cosign verify \
+-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+-            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/publish\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$" \
+-            "${CHART_REPOSITORY}/notification-service@${chart_digest}" > /dev/null
++  # scripts/check-invariants.sh allows the write permissions only in a job of this name.
++  release:
++    name: Build, sign and push
++    needs: readiness
++    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
++    # A called workflow cannot exceed the permissions of its caller.
++    permissions:
++      contents: read
++      packages: write
++      id-token: write
++    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@036cfaf8e260906fcd76efee54c4fb06645e1bb3 # v0.83.0
++    with:
++      context: .
++      dockerfile: Dockerfile
++      chart: deploy/chart
++    # Both exist only in the environment `publish`, which admits only `main`; never as repository secrets. GitHub gives a
++    # called workflow an environment secret only if the caller names it.
++    secrets:
++      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
++      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+diff --git a/.github/workflows/release-image.yml b/.github/workflows/release-image.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/release-image.yml
+@@ -0,0 +1,136 @@
++name: Release image
++
++# Builds the production image of a release, pushes it to GHCR, attaches an SBOM and SLSA provenance
++# and signs it with cosign (keyless). The image and the chart for the clusters come from publish.yml.
++# Runs on the GitHub release created by release.yml (a release event is not affected by `[skip ci]`).
++
++on:
++  release:
++    types: [published]
++  workflow_dispatch:
++    inputs:
++      tag:
++        description: 'Publish the image of this existing release tag (vX.Y.Z)'
++        required: true
++        type: string
++
++permissions:
++  contents: read
++
++concurrency:
++  group: release-image-${{ github.event.release.tag_name || inputs.tag }}
++  cancel-in-progress: false
++
++defaults:
++  run:
++    shell: bash
++
++jobs:
++  release:
++    name: Image
++    runs-on: ubuntu-24.04
++    # NFR39 caps a job at 45 minutes. The optional linux/arm64 build runs under QEMU and must fit in it; when it
++    # does not, build arm64 on a native ARM runner instead of raising this limit.
++    timeout-minutes: 45
++    permissions:
++      contents: read
++      packages: write # push the image to GHCR
++      id-token: write # keyless cosign signing (GitHub OIDC token)
++    env:
++      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
++      EVENT_NAME: ${{ github.event_name }}
++      PUBLISH_ARM64: ${{ vars.PUBLISH_ARM64 }}
++    steps:
++      - name: Resolve names
++        id: names
++        run: |
++          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
++            echo "::error::The tag '$RELEASE_TAG' is not of the form vX.Y.Z"
++            exit 1
++          fi
++          # The signer identity that consumers verify is release-image.yml@refs/heads/main or @refs/tags/vX.Y.Z,
++          # so a run of any other ref must not sign and push anything.
++          if [ "$EVENT_NAME" = 'workflow_dispatch' ] && [ "$GITHUB_REF" != 'refs/heads/main' ]; then
++            echo "::error::A manual publish runs only from the main branch, not from '$GITHUB_REF'"
++            exit 1
++          fi
++          if [ "$EVENT_NAME" = 'release' ] && [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
++            echo "::error::A release publish runs from its own tag, not from '$GITHUB_REF'"
++            exit 1
++          fi
++          repository="${GITHUB_REPOSITORY,,}"
++          {
++            echo "version=${RELEASE_TAG#v}"
++            echo "image=ghcr.io/${repository}"
++            echo 'tags<<TAGS_EOF'
++            echo "ghcr.io/${repository}:${RELEASE_TAG#v}"
++            # :latest follows the release event only; a manual re-publish of an older tag must not move it back.
++            if [ "$EVENT_NAME" = 'release' ]; then
++              echo "ghcr.io/${repository}:latest"
++            fi
++            echo 'TAGS_EOF'
++            if [ "$PUBLISH_ARM64" = 'true' ]; then
++              echo 'platforms=linux/amd64,linux/arm64'
++            else
++              echo 'platforms=linux/amd64'
++            fi
++          } >> "$GITHUB_OUTPUT"
++
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          ref: refs/tags/${{ env.RELEASE_TAG }}
++          persist-credentials: false
++
++      - name: Resolve the built commit
++        id: commit
++        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
++
++      - name: Set up QEMU
++        if: env.PUBLISH_ARM64 == 'true'
++        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
++
++      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
++
++      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
++        with:
++          registry: ghcr.io
++          username: ${{ github.actor }}
++          password: ${{ secrets.GITHUB_TOKEN }}
++
++      - name: Build and push the image
++        id: build
++        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
++        with:
++          context: .
++          target: prod
++          platforms: ${{ steps.names.outputs.platforms }}
++          push: true
++          tags: ${{ steps.names.outputs.tags }}
++          labels: |
++            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
++            org.opencontainers.image.version=${{ steps.names.outputs.version }}
++            org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
++          sbom: true
++          provenance: mode=max
++          cache-from: type=gha,scope=prod-image
++
++      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
++
++      - name: Sign the image by digest
++        env:
++          IMAGE: ${{ steps.names.outputs.image }}
++          DIGEST: ${{ steps.build.outputs.digest }}
++        run: cosign sign --yes "${IMAGE}@${DIGEST}"
++
++      - name: Verify the signature
++        env:
++          IMAGE: ${{ steps.names.outputs.image }}
++          DIGEST: ${{ steps.build.outputs.digest }}
++          REPOSITORY: ${{ github.repository }}
++        run: |
++          cosign verify \
++            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
++            --certificate-identity-regexp "^https://github\.com/${REPOSITORY}/\.github/workflows/release-image\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)\$" \
++            "${IMAGE}@${DIGEST}" > /dev/null
++          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .SBOM }}' | jq -e 'length > 0' > /dev/null
++          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{ json .Provenance }}' | jq -e 'length > 0' > /dev/null
 diff --git a/deploy/platform/workflows/service-ci.yml b/.github/workflows/service-ci.yml
 similarity index 85%
 rename from deploy/platform/workflows/service-ci.yml
 rename to .github/workflows/service-ci.yml
-index d70fa02..a4eccb9 100644
 --- a/deploy/platform/workflows/service-ci.yml
 +++ b/.github/workflows/service-ci.yml
 @@ -1,5 +1,4 @@
@@ -12,35 +371,19 @@ index d70fa02..a4eccb9 100644
  #
  # `pull_request_target` takes this file from `main`, so a pull request cannot change the check that judges it. That is
  # safe because the called job reads the pull request through the API only. Never add a job that checks it out.
-diff --git a/deploy/platform/workflows/service-publish.yml b/.github/workflows/service-publish.yml
-similarity index 89%
-rename from deploy/platform/workflows/service-publish.yml
-rename to .github/workflows/service-publish.yml
-index 78215b3..3b47cee 100644
---- a/deploy/platform/workflows/service-publish.yml
-+++ b/.github/workflows/service-publish.yml
-@@ -1,5 +1,4 @@
--# Publishes the image and the chart for the platform. A maintainer moves this file to .github/workflows/
--# (docs/kubernetes.md, "Requests to the maintainers"); here GitHub does not run it.
-+# Publishes the image and the chart for the platform (docs/kubernetes.md).
- #
- # The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
- # repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
 diff --git a/.prettierignore b/.prettierignore
-index 6880768..2632915 100644
 --- a/.prettierignore
 +++ b/.prettierignore
-@@ -7,4 +7,5 @@
+@@ -7,4 +7,5 @@ _bmad-output/
  .ralph/
  tests/CLI/bats/fixtures/
  tests/Load/
 +deploy/chart/templates/
  *.md
 diff --git a/.yamllint.yml b/.yamllint.yml
-index 20df7ed..37baba1 100644
 --- a/.yamllint.yml
 +++ b/.yamllint.yml
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ ignore: |
    _bmad-output/
    .ralph/
    bmalph/state/
@@ -52,36 +395,158 @@ diff --git a/deploy/chart/templates/all.yaml.txt b/deploy/chart/templates/all.ya
 similarity index 100%
 rename from deploy/chart/templates/all.yaml.txt
 rename to deploy/chart/templates/all.yaml
+diff --git a/deploy/platform/workflows/publish.yml b/deploy/platform/workflows/publish.yml
+deleted file mode 100644
+--- a/deploy/platform/workflows/publish.yml
++++ /dev/null
+@@ -1,56 +0,0 @@
+-# Publishes the image and the chart for the platform. A maintainer moves this file to .github/workflows/
+-# (docs/kubernetes.md, "Requests to the maintainers"); here GitHub does not run it.
+-#
+-# The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
+-# repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
+-# skipped. release-pr.yml of bootstrap-infrastructure writes deploy/chart/release.yaml from what this publishes.
+-name: publish
+-
+-on:
+-  push:
+-    branches: [main]
+-    # The release pull request changes only this file; building again from it would publish a new digest.
+-    paths-ignore:
+-      - deploy/chart/release.yaml
+-
+-permissions:
+-  contents: read
+-
+-# Never cancel a publish on main: a cancelled run can leave a digest without a signature.
+-concurrency:
+-  group: ${{ github.workflow }}-${{ github.ref }}
+-  cancel-in-progress: false
+-
+-jobs:
+-  readiness:
+-    name: Values of test
+-    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
+-    runs-on: ubuntu-24.04
+-    timeout-minutes: 5
+-    steps:
+-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+-        with:
+-          persist-credentials: false
+-      # A published chart whose credentials nobody has sealed could only fail in the cluster.
+-      - run: scripts/platform-readiness.py --env test
+-
+-  # scripts/check-invariants.sh allows the write permissions only in a job of this name.
+-  release:
+-    name: Build, sign and push
+-    needs: readiness
+-    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
+-    # A called workflow cannot exceed the permissions of its caller.
+-    permissions:
+-      contents: read
+-      packages: write
+-      id-token: write
+-    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@036cfaf8e260906fcd76efee54c4fb06645e1bb3 # v0.83.0
+-    with:
+-      context: .
+-      dockerfile: Dockerfile
+-      chart: deploy/chart
+-    # Both exist only in the environment `publish`, which admits only `main`; never as repository secrets. GitHub gives a
+-    # called workflow an environment secret only if the caller names it.
+-    secrets:
+-      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+-      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
 diff --git a/docs/kubernetes.md b/docs/kubernetes.md
-index 3049f90..0197825 100644
 --- a/docs/kubernetes.md
 +++ b/docs/kubernetes.md
-@@ -31,8 +31,6 @@
+@@ -34,8 +34,6 @@ The platform installs the same chart a second time, in the namespace `kafka` or
  
  The service listens on port 8080 there, because 8081, the default of the image, is the control port of the gateway. `CORS_ALLOWED_ORIGINS` names the pages of the CRM: without it the service answers 403 to the WebSocket of a browser. It asks for the egress classes `kafka` and `valkey-history` and for nothing else, and it has no route at the edge: clients reach it through the gateway, which decides who may subscribe.
  
--The templates end in `.yaml.txt`, which Helm renders like any other template, until the lint rule of [Requests to the maintainers](#requests-to-the-maintainers) exists.
+-The templates end in `.yaml.txt`, which Helm renders like any other template (the check compares the rendered objects), until the lint rule of [Requests to the maintainers](#requests-to-the-maintainers) exists.
 -
  ## Release and canary
  
- A push to `main` builds, signs and publishes the image and the chart. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch that prod is deployed from.
+ A push to `main` first checks that the values of test are complete (`make platform-readiness`), then builds, signs and publishes the image and the chart, once the caller of [Requests to the maintainers](#requests-to-the-maintainers) is in place. The release App then opens a pull request that writes `deploy/chart/release.yaml`, and Argo CD deploys test from it. The promotion to prod moves the branch that prod is deployed from.
+diff --git a/docs/operations.md b/docs/operations.md
+--- a/docs/operations.md
++++ b/docs/operations.md
+@@ -937,7 +937,7 @@ Rules for both files:
+ 
+ ## Verify and pin the release image
+ 
+-Every release publishes `ghcr.io/vilnacrm-org/notification-service:<version>` (see `publish.yml`). Take the digest, verify the signature, then pin the digest in the deployment; a tag can move, a digest cannot.
++Every release publishes `ghcr.io/vilnacrm-org/notification-service:<version>` (see `release-image.yml`). Take the digest, verify the signature, then pin the digest in the deployment; a tag can move, a digest cannot.
+ 
+ ```bash
+ IMAGE=ghcr.io/vilnacrm-org/notification-service
+@@ -947,7 +947,7 @@ DIGEST=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{ .Manife
+ # Signature: only the publish workflow of this repository, run from main or from a release tag, may have signed it.
+ cosign verify \
+   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+-  --certificate-identity-regexp '^https://github\.com/VilnaCRM-Org/notification-service/\.github/workflows/publish\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)$' \
++  --certificate-identity-regexp '^https://github\.com/VilnaCRM-Org/notification-service/\.github/workflows/release-image\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)$' \
+   "$IMAGE@$DIGEST"
+ 
+ # SBOM and SLSA provenance (BuildKit attestations stored with the image).
+@@ -957,4 +957,4 @@ docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .Provenance
+ 
+ These BuildKit attestations are manifests inside the signed image index, so the cosign signature of `$IMAGE@$DIGEST` covers them through the index digest; they are not separate cosign attestations, and `cosign verify-attestation` does not apply.
+ 
+-Pin the result in the deploy repository as `image: ghcr.io/vilnacrm-org/notification-service@sha256:<digest>` (Kubernetes) or `image.digest` in the Helm values. A cluster can enforce the signature with an admission policy (for example Kyverno `verifyImages` or the Sigstore policy-controller) using the same issuer and the same anchored identity (a pattern without the ref after `@` would also accept a run of a branch). The Helm chart, when published, is `oci://ghcr.io/vilnacrm-org/charts/notification-service` and is signed the same way.
++Pin the result in the deploy repository as `image: ghcr.io/vilnacrm-org/notification-service@sha256:<digest>` (Kubernetes) or `image.digest` in the Helm values. A cluster can enforce the signature with an admission policy (for example Kyverno `verifyImages` or the Sigstore policy-controller) using the same issuer and the same anchored identity (a pattern without the ref after `@` would also accept a run of a branch). The chart and the image for the VilnaCRM clusters come from `publish.yml` ([kubernetes.md](kubernetes.md)).
 diff --git a/docs/repository-settings-service.md b/docs/repository-settings-service.md
-index 47365ef..b2773de 100644
 --- a/docs/repository-settings-service.md
 +++ b/docs/repository-settings-service.md
-@@ -27,3 +27,7 @@
+@@ -27,3 +27,7 @@ The jobs have no gate target and no place in `make ci`: `make e2e-org` needs Doc
  ## The step "Alert rules" of `repository.yml`
  
  The job `repository-checks` has one step that the template does not have: `scripts/validate-alerts.sh`. `promtool` checks the `PrometheusRule` of `deploy/observability/` and runs its rule tests, and the script checks that every alert has a test that fires it and a runbook section in [operations.md](operations.md#alerts-and-runbooks). It is not a gate of `make ci` (the list of gates is protected configuration), so `make validate-alerts` is the local command for it and it is not in the table of gates of the template. It runs for every change.
 +
-+## `service-ci.yml` and `service-publish.yml`
++## `service-ci.yml` and `publish.yml`
 +
-+Both call a reusable workflow of bootstrap-infrastructure and have no gate. `service-ci.yml` lets only the release App change `deploy/chart/release.yaml`; make its check required once the App works. `service-publish.yml` runs on `main` and publishes the image and the chart for the VilnaCRM clusters ([kubernetes.md](kubernetes.md)).
++Both call a reusable workflow of bootstrap-infrastructure and have no gate. `service-ci.yml` lets only the release App change `deploy/chart/release.yaml`; make its check required once the App works. `publish.yml` runs on `main` and publishes the image and the chart for the VilnaCRM clusters ([kubernetes.md](kubernetes.md)); the image of a GitHub release comes from `release-image.yml`.
+diff --git a/docs/repository-settings.md b/docs/repository-settings.md
+--- a/docs/repository-settings.md
++++ b/docs/repository-settings.md
+@@ -78,7 +78,7 @@ The jobs that are not required have a reason:
+ 
+ - `clippy-sarif-upload` and `codeql` publish findings to code scanning. They are not gates, and they are skipped where code scanning is not available (see [Code scanning](#code-scanning)).
+ 
+-The workflows `release.yml`, `publish.yml`, `template-sync-app.yml`, `template-sync-pat.yml`, `scheduled.yml`, `nightly-alert.yml` and `capacity.yml` (started by hand to measure capacity) do not run on pull requests, so they have no status check. `scheduled.yml` runs the mutation and Bats suites every night at 22:00 UTC when `main` changed since they last passed, and the clean clone, the security gates, code scanning and the development container every Monday. When a scheduled run on `main` fails, `nightly-alert.yml` opens one issue for it, or comments on the open one, and closes it after the next green run. A run of `scheduled.yml` started by hand runs everything and touches no issue.
++The workflows `release.yml`, `release-image.yml`, `publish.yml`, `template-sync-app.yml`, `template-sync-pat.yml`, `scheduled.yml`, `nightly-alert.yml` and `capacity.yml` (started by hand to measure capacity) do not run on pull requests, so they have no status check. `scheduled.yml` runs the mutation and Bats suites every night at 22:00 UTC when `main` changed since they last passed, and the clean clone, the security gates, code scanning and the development container every Monday. When a scheduled run on `main` fails, `nightly-alert.yml` opens one issue for it, or comments on the open one, and closes it after the next green run. A run of `scheduled.yml` started by hand runs everything and touches no issue.
+ 
+ ## Merging
+ 
+@@ -89,13 +89,13 @@ The workflows `release.yml`, `publish.yml`, `template-sync-app.yml`, `template-s
+ 
+ ## Release identity
+ 
+-`release.yml` pushes a release commit and a tag to `main` with the token of a GitHub App. Branch protection on `main` must let that App push without a pull request: add the App to the list of identities that may bypass the pull-request requirement, or the equivalent allowance of your protection model. The release commit carries `[skip ci]`, so it starts no workflow; the GitHub release that `release.yml` then creates starts `publish.yml` (see [Image publishing](#image-publishing)). Creating the App, its permissions and its two secrets are described in `.github/AUTORELEASE.md`.
++`release.yml` pushes a release commit and a tag to `main` with the token of a GitHub App. Branch protection on `main` must let that App push without a pull request: add the App to the list of identities that may bypass the pull-request requirement, or the equivalent allowance of your protection model. The release commit carries `[skip ci]`, so it starts no workflow; the GitHub release that `release.yml` then creates starts `release-image.yml` (see [Image publishing](#image-publishing)). Creating the App, its permissions and its two secrets are described in `.github/AUTORELEASE.md`.
+ 
+ Without the App and its secrets the release job succeeds with a notice and nothing is released.
+ 
+ ## Image publishing
+ 
+-`publish.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` (and `:latest`, on the release event only, so a manual re-publish of an older tag never moves it back), attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. When the repository holds the Helm chart of issue #27, it also pushes the chart to `oci://ghcr.io/vilnacrm-org/charts` and signs it. The job needs `packages: write` and `id-token: write`, granted on the job only. The job is named `release` and has a timeout of 45 minutes (NFR39). A manual run is accepted only from `main`, and the signer identity to verify is `publish.yml@refs/heads/main` or `publish.yml@refs/tags/vX.Y.Z`; a run of any other ref fails before it signs anything. The optional `linux/arm64` image (repository variable `PUBLISH_ARM64`) is cross-compiled in the same job and must fit in the 45 minutes. The workflow does not run on pull requests, so it is no required check.
++`release-image.yml` runs when `release.yml` publishes a GitHub release (and on demand through `workflow_dispatch` with an existing `vX.Y.Z` tag). It builds the `prod` image of the tag, pushes `ghcr.io/vilnacrm-org/notification-service:<version>` (and `:latest`, on the release event only, so a manual re-publish of an older tag never moves it back), attaches an SBOM and SLSA provenance (`mode=max`) through BuildKit, signs the image digest with cosign keyless (GitHub OIDC) and verifies the signature in the same job. The job needs `packages: write` and `id-token: write`, granted on the job only. The job is named `release` and has a timeout of 45 minutes (NFR39). A manual run is accepted only from `main`, and the signer identity to verify is `release-image.yml@refs/heads/main` or `release-image.yml@refs/tags/vX.Y.Z`; a run of any other ref fails before it signs anything. The optional `linux/arm64` image (repository variable `PUBLISH_ARM64`) is cross-compiled in the same job and must fit in the 45 minutes. The workflow does not run on pull requests, so it is no required check.
+ 
+ A maintainer must, once: create the secrets `VILNACRM_APP_ID` and `VILNACRM_APP_PRIVATE_KEY` (see `.github/AUTORELEASE.md`), and after the first publish set the visibility of the GHCR packages `notification-service` and `charts/notification-service` and let this repository write to them (package settings, "Manage Actions access"). Verification and digest pinning are described in [`operations.md`](operations.md#verify-and-pin-the-release-image).
+ 
+@@ -119,7 +119,7 @@ The file is the PHP template's `.coderabbit.yaml` unchanged (FR97). The test "FR
+ | `PERSONAL_ACCESS_TOKEN` | secret | `template-sync-pat.yml` | the job succeeds with a notice |
+ | `CODECOV_TOKEN` | secret | job `tests` | the upload step is skipped with a notice; the coverage gate is unaffected |
+ | `CODE_SCANNING_ENABLED` | repository variable | `clippy-sarif-upload`, `codeql` and the scheduled `code-scanning` job | unset: published in a public repository, skipped with a notice in a private one |
+-| `PUBLISH_ARM64` | repository variable | `publish.yml` | unset: only `linux/amd64` is published |
++| `PUBLISH_ARM64` | repository variable | `release-image.yml` | unset: only `linux/amd64` is published |
+ | `GITHUB_TOKEN` | automatic | every workflow | not a setting; it is read-only except where a job states otherwise |
+ 
+ No step reads a secret in a condition. A job that needs an optional secret writes a notice to its log when the secret is missing and skips the later steps, so a repository without any of these settings stays green. `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` are not used.
 diff --git a/scripts/check-invariants.sh b/scripts/check-invariants.sh
-index 214cd7f..d9d8dbd 100755
 --- a/scripts/check-invariants.sh
 +++ b/scripts/check-invariants.sh
-@@ -219,7 +219,7 @@
+@@ -219,7 +219,7 @@ check_workflow_hygiene() {
      }
      function flush_job() {
        if (job != "") {
@@ -90,7 +555,7 @@ index 214cd7f..d9d8dbd 100755
          if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
        }
        job = ""
-@@ -356,7 +356,7 @@
+@@ -356,7 +356,7 @@ check_workflow_hygiene() {
        flush_job()
        job = $1
        sub(/:$/, "", job)
@@ -99,7 +564,7 @@ index 214cd7f..d9d8dbd 100755
        next
      }
      in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
-@@ -370,6 +370,8 @@
+@@ -370,6 +370,8 @@ check_workflow_hygiene() {
      in_jobs && job != "" {
        if ($0 ~ /[^[:space:]]/) body = 1
        if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
@@ -109,16 +574,15 @@ index 214cd7f..d9d8dbd 100755
        # steps:), so the `with:` inputs of a step, such as permission-contents: write of create-github-app-token,
        # are no scopes of the job token.
 diff --git a/tests/CLI/bats/check_invariants.bats b/tests/CLI/bats/check_invariants.bats
-index 8523c08..c2c8623 100644
 --- a/tests/CLI/bats/check_invariants.bats
 +++ b/tests/CLI/bats/check_invariants.bats
-@@ -386,6 +386,17 @@
+@@ -386,6 +386,17 @@ EOF
    assert_violation a 'job fmt has no timeout-minutes'
  }
  
 +@test "(a) only a job that calls a reusable workflow of the platform needs no timeout-minutes" {
 +  append .github/workflows/quality.yml "  called:
-+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-ci.yml@${d40} # v0.53.0"
++    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-ci.yml@${d40} # v0.83.0"
 +  append docs/repository-settings.md '| `called` | Called |'
 +  check
 +  assert_success

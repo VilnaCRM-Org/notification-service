@@ -152,7 +152,12 @@ async fn logs_one_access_line_for_a_matched_route() {
     assert_eq!(entry.span_name.as_deref(), Some("http.request"));
     assert_eq!(value(&entry.span_fields, "http.request.method"), "GET");
     assert_eq!(value(&entry.span_fields, "http.route"), "/items/{id}");
-    assert_eq!(value(&entry.span_fields, "url.path"), "/items/7");
+    assert!(
+        entry
+            .span_fields
+            .iter()
+            .all(|(name, _value)| name != "url.path")
+    );
     assert_eq!(value(&entry.span_fields, "request_id"), "req-1");
 }
 
@@ -165,7 +170,7 @@ async fn logs_one_access_line_for_an_unmatched_path() {
     assert_eq!(value(&entry.fields, "http.response.status_code"), "404");
     assert_eq!(entry.span_name.as_deref(), Some("http.request"));
     assert_eq!(value(&entry.span_fields, "http.route"), "unmatched");
-    assert_eq!(value(&entry.span_fields, "url.path"), "/nowhere");
+    assert!(!format!("{entry:?}").contains("nowhere"), "{entry:?}");
     assert_eq!(value(&entry.span_fields, "request_id"), "req-2");
 }
 
@@ -278,5 +283,21 @@ mod exported {
         let span = exported_span_of(&request);
 
         assert_eq!(span.parent_span_id, SpanId::INVALID);
+    }
+
+    #[test]
+    fn a_request_id_that_looks_like_a_token_is_not_exported() {
+        let request = Request::get("/ping")
+            .header("x-request-id", "eyJhbGciOiJub25l.eyJzdWIiOiJqb2huIn0.x")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let span = exported_span_of(&request);
+
+        let id = span
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key.as_str() == "request_id");
+        assert_eq!(id.unwrap().value.as_str(), "[REDACTED]");
     }
 }

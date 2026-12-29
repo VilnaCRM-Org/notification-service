@@ -12,6 +12,7 @@
     "monitoring",
     "canaryAnalysis",
     "smoke",
+    "gatewayRoutes",
     "vilna-service"
   ],
   "properties": {
@@ -80,9 +81,12 @@
     "monitoring": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["serviceMonitor"],
+      "required": ["serviceMonitor", "alerts"],
       "properties": {
         "serviceMonitor": {
+          "type": "boolean"
+        },
+        "alerts": {
           "type": "boolean"
         }
       }
@@ -124,10 +128,21 @@
         }
       }
     },
+    "gatewayRoutes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host"],
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^([a-z0-9-]+(\\.[a-z0-9-]+)+)?$"
+        }
+      }
+    },
     "vilna-service": {
       "description": "Rules of this service on top of the schema of the library.",
       "type": "object",
-      "required": ["metrics", "config"],
+      "required": ["metrics", "config", "resources"],
       "properties": {
         "name": {
           "const": "notification-service"
@@ -206,6 +221,17 @@
               "pattern": "^https://[a-z0-9.-]+(:[0-9]{1,5})?(,https://[a-z0-9.-]+(:[0-9]{1,5})?)*$"
             }
           }
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "limits": {
+              "type": "object",
+              "required": ["cpu", "memory"],
+              "description": "A pod without a limit of the CPU can starve the only node of the test cluster."
+            }
+          },
+          "required": ["limits"]
         }
       }
     }

@@ -6,6 +6,7 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
@@ -145,6 +146,7 @@ release:
   namespace: notification-service-test
 values:
   - ../values-test.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
@@ -160,6 +162,75 @@ tests:
       - equal:
           { path: data.KAFKA_BOOTSTRAP_SERVERS, value: 'kafka.kafka-test.svc.cluster.local:9093' }
 ---
+suite: the installation in the namespace of Kafka
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: kafka-test
+values:
+  - ../values-test.yaml
+  - switched-off.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+  vilna-service.kafka.enabled: true
+  vilna-service.kafka.sealedUsers.platform.notification-service: &platform AgABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB
+tests:
+  - it: renders the declaration, its password and its Job, and nothing of the service
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal: { path: metadata.name, value: provision-notification-service }
+        documentIndex: 0
+      - equal:
+          path: data.declaration
+          value: |
+            topic notification.unread-counts.v1 1 cleanup.policy=delete,max.message.bytes=16384,retention.ms=86400000,segment.ms=21600000
+            user notification-service 1048576 10485760
+            acl notification-service topic literal notification.unread-counts.v1 Read,Write,Describe
+            acl notification-service topic literal notifications Read,Describe
+            acl notification-service topic literal iam.events.v1 Read,Describe
+            acl notification-service group literal notification-history Read
+        documentIndex: 0
+      - equal: { path: kind, value: SealedSecret }
+        documentIndex: 1
+      - equal: { path: spec.encryptedData, value: { notification-service: *platform } }
+        documentIndex: 1
+      - equal: { path: kind, value: Job }
+        documentIndex: 2
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].resources.limits',
+            value: { cpu: '1', memory: 512Mi },
+          }
+        documentIndex: 2
+---
+suite: the password of Kafka in the namespace of the service
+templates:
+  - templates/all.yaml
+release:
+  name: notification-service
+  namespace: notification-service-test
+values:
+  - ../values-test.yaml
+  - switched-off.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+  vilna-service.kafka.enabled: true
+  vilna-service.kafka.sealedUsers.platform.notification-service: AgABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB
+  vilna-service.kafka.sealedUsers.service.notification-service: &service AgACACACACACACACACACACACACACACACACACACACACACACACACACACACACACACACAC
+tests:
+  - it: is the Secret and the key that the pods read, and no declaration
+    documentSelector: { path: metadata.name, value: kafka-user-notification-service }
+    asserts:
+      - equal: { path: kind, value: SealedSecret }
+      - equal: { path: metadata.namespace, value: notification-service-test }
+      - equal: { path: spec.encryptedData, value: { notification-service: *service } }
+  - it: adds that one object to the seven
+    asserts:
+      - hasDocuments:
+          count: 8
+---
 suite: the objects that wait for the platform
 templates:
   - templates/all.yaml
@@ -168,11 +239,25 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
   monitoring.serviceMonitor: true
+  monitoring.alerts: true
   canaryAnalysis.enabled: true
 tests:
+  - it: carries the alerts with their templates untouched
+    documentSelector: { path: kind, value: PrometheusRule }
+    asserts:
+      - equal: { path: metadata.name, value: notification-service }
+      - equal: { path: metadata.namespace, value: notification-service }
+      - equal:
+          path: 'spec.groups[0].rules[?(@.alert == "NotificationRetentionLoss")].expr'
+          value: increase(notification_retention_losses_total[10m]) > 0
+      - matchRegex:
+          path: 'spec.groups[0].rules[?(@.alert == "NotificationRetentionLoss")].annotations.description'
+          pattern: '\{\{ \$labels\.pod \}\}'
+
   - it: measures the new revision after each pause
     documentSelector: { path: kind, value: Rollout }
     asserts:
@@ -225,7 +310,10 @@ tests:
           path: metadata.annotations
           value:
             argocd.argoproj.io/hook: PostSync
-            argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+            argocd.argoproj.io/hook-delete-policy: HookSucceeded,BeforeHookCreation
+      - matchRegex: { path: metadata.name, pattern: '^notification-service-smoke-[0-9a-f]{10}$' }
+      - equal: { path: spec.ttlSecondsAfterFinished, value: 86400 }
+      - equal: { path: 'spec.template.spec.containers[0].resources.limits.cpu', value: 500m }
       - equal: { path: spec.backoffLimit, value: 0 }
       - equal: { path: spec.activeDeadlineSeconds, value: 120 }
       - equal: { path: spec.template.spec.automountServiceAccountToken, value: false }
@@ -236,6 +324,65 @@ tests:
           }
       - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
       - notExists: { path: 'spec.template.metadata.labels["vilna.io/egress-synthetic-load"]' }
+
+  - it: limits the CPU of the service
+    documentSelector: { path: kind, value: Rollout }
+    asserts:
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].resources.limits',
+            value: { cpu: '1', memory: 256Mi },
+          }
+
+  - it: registers the routes after the last weight, once a maintainer switches that on
+    documentSelector: { path: kind, value: Rollout }
+    set: &routes
+      vilna-service.routeRegister.enabled: true
+    asserts:
+      - equal: { path: 'spec.strategy.canary.steps[7]', value: { setWeight: 100 } }
+      - lengthEqual: { path: spec.strategy.canary.steps, count: 9 }
+      - equal:
+          path: 'spec.strategy.canary.steps[8]'
+          value: { analysis: { templates: [{ templateName: route-register }] } }
+
+  - it: runs the client of the gateway that the platform admits, with a CPU limit and no Secret
+    documentSelector: { path: metadata.name, value: route-register }
+    set: *routes
+    asserts:
+      - equal:
+          {
+            path: 'spec.metrics[0].provider.job.spec.template.spec.priorityClassName',
+            value: vilna-prod,
+          }
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].command'
+          value: [/app/service, route-register]
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].image'
+          value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:bbd2f9466441471d5e0f754017eacb1f5644f449fca1ffc55a1861924af1a3d3
+      - equal:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].resources.limits.cpu'
+          value: 500m
+      - contains:
+          path: 'spec.metrics[0].provider.job.spec.template.spec.containers[0].env'
+          content: { name: ROUTE_GATEWAY_URL, value: 'http://iam-control.api-gateway.svc:8081' }
+
+  - it: names itself, its host and the CRM in the routes, and leaves the GraphQL path to user-service
+    documentSelector: { path: metadata.name, value: notification-service-routes }
+    set: *routes
+    asserts:
+      - matchRegex: { path: 'data["routes.json"]', pattern: '"host":"api\.vilnacrm\.com"' }
+      - matchRegex: { path: 'data["routes.json"]', pattern: '"pathPattern":"/api/events/stream"' }
+      - matchRegex:
+          { path: 'data["routes.json"]', pattern: '"origins":\["https://app\.vilnacrm\.com"\]' }
+      - matchRegex:
+          path: 'data["routes.json"]'
+          pattern: '"service":"notification-service".*"upstream":"notification-service"'
+      - notMatchRegex:
+          {
+            path: 'data["routes.json"]',
+            pattern: 'graphql|upstreamId|UPSTREAM|example\.test|"service":"notification"',
+          }
 ---
 suite: the values that the chart refuses
 templates:
@@ -245,6 +392,7 @@ release:
   namespace: notification-service
 values:
   - ../values-prod.yaml
+  - switched-off.yaml
 tests:
   - it: refuses a render without the digest of a release
     asserts:
@@ -255,6 +403,17 @@ tests:
       canaryAnalysis.enabled: true
     asserts:
       - failedTemplate: { errorPattern: canaryAnalysis.enabled needs monitoring.serviceMonitor }
+  - it: refuses a pod without a limit of the CPU
+    set: { vilna-service.image.digest: *digest, vilna-service.resources.limits.cpu: null }
+    asserts:
+      - failedTemplate: { errorPattern: cpu }
+  - it: refuses the registration of the routes without the public host
+    set:
+      vilna-service.image.digest: *digest
+      vilna-service.routeRegister.enabled: true
+      gatewayRoutes.host: ''
+    asserts:
+      - failedTemplate: { errorPattern: routeRegister needs gatewayRoutes.host }
   - it: refuses a keep-alive of which two do not fit into the idle timeout of the route
     set: { vilna-service.image.digest: *digest, vilna-service.config.STREAM_KEEP_ALIVE: 30s }
     asserts:
@@ -313,11 +472,15 @@ tests:
       }
     asserts:
       - failedTemplate: { errorPattern: sealedValkeyUrls }
-  - it: refuses the namespace of Kafka with a library that would start the service there
+  - it: refuses the namespace of Kafka while the declaration is switched off
     release: { namespace: kafka-test }
-    set: { vilna-service.image.digest: *digest }
+    set: { vilna-service.image.digest: *digest, vilna-service.kafka.enabled: false }
     asserts:
-      - failedTemplate: { errorPattern: 'rendered 1 Rollouts in kafka-test, 0 expected' }
+      - failedTemplate: { errorPattern: only a chart with kafka.enabled may be installed there }
+  - it: refuses alerts that nothing can fire
+    set: { vilna-service.image.digest: *digest, monitoring.alerts: true }
+    asserts:
+      - failedTemplate: { errorPattern: monitoring.alerts needs monitoring.serviceMonitor }
   - it: refuses a route from the edge past the gateway
     set: { vilna-service.image.digest: *digest, vilna-service.httpRoute.enabled: true }
     asserts:

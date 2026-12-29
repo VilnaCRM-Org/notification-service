@@ -4,7 +4,7 @@
 # The build, SBOM, SLSA provenance, cosign signatures and the push by digest are the org reusable workflow. The
 # repository variable NOTIFICATION_SERVICE_PUBLISH_ENABLED is the switch: with any other value than `true` the job is
 # skipped. release-pr.yml of bootstrap-infrastructure writes deploy/chart/release.yaml from what this publishes.
-name: service-publish
+name: publish
 
 on:
   push:
@@ -22,16 +22,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  readiness:
+    name: Values of test
+    if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A published chart whose credentials nobody has sealed could only fail in the cluster.
+      - run: scripts/platform-readiness.py --env test
+
   # scripts/check-invariants.sh allows the write permissions only in a job of this name.
   release:
     name: Build, sign and push
+    needs: readiness
     if: vars.NOTIFICATION_SERVICE_PUBLISH_ENABLED == 'true'
     # A called workflow cannot exceed the permissions of its caller.
     permissions:
       contents: read
       packages: write
       id-token: write
-    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@39155cc08fe2907624a978597ceff3ed65ebf4a8 # v0.53.0
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@036cfaf8e260906fcd76efee54c4fb06645e1bb3 # v0.83.0
     with:
       context: .
       dockerfile: Dockerfile

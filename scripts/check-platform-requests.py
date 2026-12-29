@@ -9,6 +9,12 @@ Run by scripts/validate-service-chart.sh; needs PyYAML. Exit status: 0 no findin
 - No route is anonymous and none sends credentials of a browser.
 - The Kafka declaration has one topic of the service, and its user has exactly the operations that it needs, on literal
   names; it writes to its own topic only.
+- The declaration has no other key, and the rates of the user stay below the limits here. The settings of the topic are
+  left to the review.
+- The chart holds the same declaration, switched off, and the values of an environment only switch it on and add the
+  sealed passwords: no environment may widen a right.
+- The alerts and the routes that the chart carries are those of deploy/observability, whose rule tests run in CI, and of
+  deploy/routes.
 - The event types of the chart are those of event-types.yaml, without the type of the load test.
 """
 
@@ -33,6 +39,16 @@ ACCESS = {
 ACL_KEYS = {"user", "type", "name", "pattern", "operations"}
 # The platform gives the topics with this prefix to the service (grants.yaml of its Kafka add-on).
 OWN_PREFIX = "notification."
+KAFKA_KEYS = {"enabled", "topics", "users", "acls"}
+# The most bytes per second for each broker.
+RATES = {"producerByteRate": 1048576, "consumerByteRate": 10485760}
+# A chart can read files of its own directory only.
+COPIES = {
+    "deploy/observability/prometheusrule.yaml": "deploy/chart/files/prometheusrule.yaml",
+    "deploy/routes/notification-service.json": "deploy/chart/files/routes.json",
+}
+# All that the values of one environment may say about Kafka.
+ENVIRONMENT_KEYS = {"enabled", "sealedUsers"}
 
 
 def load(path):
@@ -70,10 +86,31 @@ def check_routes(config):
                 yield f"route ({method.upper()}, {path}): in the OpenAPI document, not in deploy/routes"
 
 
+def check_chart_kafka():
+    requested = {**load("deploy/platform/kafka.yaml")["vilna-service"]["kafka"], "enabled": False}
+    if load("deploy/chart/values.yaml")["vilna-service"].get("kafka") != requested:
+        yield "values.yaml: vilna-service.kafka is not deploy/platform/kafka.yaml, switched off"
+    for path in sorted((ROOT / "deploy/chart").glob("values-*.yaml")):
+        kafka = ((load(f"deploy/chart/{path.name}") or {}).get("vilna-service") or {}).get("kafka") or {}
+        for key in sorted(kafka.keys() - ENVIRONMENT_KEYS):
+            yield f"{path.name}: vilna-service.kafka.{key} belongs into values.yaml, for every environment alike"
+
+
+def check_copies():
+    for source, copy in COPIES.items():
+        if (ROOT / source).read_bytes() != (ROOT / copy).read_bytes():
+            yield f"{copy}: is no copy of {source}"
+
+
 def check_kafka(config):
     kafka = load("deploy/platform/kafka.yaml")["vilna-service"]["kafka"]
     if [user["name"] for user in kafka["users"]] != [config["KAFKA_SASL_USERNAME"]]:
         yield "kafka.yaml: the one user must be KAFKA_SASL_USERNAME of the chart"
+    if kafka.keys() != KAFKA_KEYS:
+        yield f"kafka.yaml: the declaration has the keys {sorted(kafka)}, it needs exactly {sorted(KAFKA_KEYS)}"
+    for user in kafka["users"]:
+        if user.keys() != {"name", *RATES} or any(user[key] > limit for key, limit in RATES.items()):
+            yield f"kafka.yaml: the user {user['name']} needs both rates and no other key, and at most {RATES}"
     access = {}
     for acl in kafka["acls"]:
         if acl.keys() != ACL_KEYS:
@@ -108,7 +145,7 @@ def check_event_types(config):
 
 def main():
     config = load("deploy/chart/values.yaml")["vilna-service"]["config"]
-    findings = [*check_routes(config), *check_kafka(config), *check_event_types(config)]
+    findings = [*check_routes(config), *check_kafka(config), *check_chart_kafka(), *check_copies(), *check_event_types(config)]
     for finding in findings:
         print(f"check-platform-requests: {finding}", file=sys.stderr)
     return 1 if findings else 0

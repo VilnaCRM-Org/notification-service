@@ -135,19 +135,6 @@ impl Tracing {
     }
 }
 
-/// The headers of an HTTP request as a carrier of the trace context.
-struct HeaderCarrier<'headers>(&'headers HeaderMap);
-
-impl Extractor for HeaderCarrier<'_> {
-    fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key)?.to_str().ok()
-    }
-
-    fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(axum::http::HeaderName::as_str).collect()
-    }
-}
-
 /// A `traceparent` value as a carrier of the trace context.
 struct ParentCarrier<'parent>(&'parent str);
 
@@ -162,11 +149,16 @@ impl Extractor for ParentCarrier<'_> {
 }
 
 /// Makes the trace a request brings the parent of `span`: the `traceparent` header of the gateway.
-/// A request without the header, or a node without a trace export, changes nothing.
+///
+/// A request without the header, or a node without a trace export, changes nothing. No other header
+/// is read: `tracestate` is free text of the client and would be exported with every span.
 pub fn adopt_request_context(span: &Span, headers: &HeaderMap) {
-    if headers.contains_key(TRACEPARENT) {
+    let parent = headers
+        .get(TRACEPARENT)
+        .and_then(|value| value.to_str().ok());
+    if let Some(parent) = parent {
         let context = global::get_text_map_propagator(|propagator| {
-            propagator.extract(&HeaderCarrier(headers))
+            propagator.extract(&ParentCarrier(parent))
         });
         drop(span.set_parent(context));
     }

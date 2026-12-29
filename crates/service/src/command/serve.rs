@@ -21,7 +21,7 @@ use crate::background::Running;
 use crate::bootstrap::{self, Adapters, Application};
 use crate::config::{AppEnv, Config, ConfigErrors, ConfigProblem, StreamConfig};
 use crate::otel::Tracing;
-use crate::telemetry;
+use crate::telemetry::{self, format::Identity};
 
 /// Time the runtime gets to drop what is left after a forced shutdown.
 const FORCED_EXIT_LIMIT: Duration = Duration::from_secs(1);
@@ -255,11 +255,14 @@ fn serve_on<F: Future>(runtime: Runtime, serving: F) -> F::Output {
 
 /// Installs the logging and, with `OTEL_EXPORTER_OTLP_ENDPOINT`, the trace export. This runs
 /// before the runtime exists: the exporter builds a blocking HTTP client.
-fn install_telemetry(config: &Config) -> Result<Option<Tracing>, BoxError> {
-    config.tracing.as_ref().map_or_else(
-        || telemetry::init(&config.log_level, std::io::stdout).map(|()| None),
-        |tracing| telemetry::init_traced(&config.log_level, std::io::stdout, tracing).map(Some),
-    )
+fn install_telemetry(config: &Config, identity: Identity) -> Result<Option<Tracing>, BoxError> {
+    let directives = &config.log_level;
+    match &config.tracing {
+        None => telemetry::init(identity, directives, std::io::stdout).map(|()| None),
+        Some(tracing) => {
+            telemetry::init_traced(identity, directives, std::io::stdout, tracing).map(Some)
+        }
+    }
 }
 
 fn log_flush_failed(error: &BoxError) {
@@ -275,8 +278,8 @@ fn flush(tracing: Option<Tracing>) {
     }
 }
 
-fn start(config: &Config) -> Result<Shutdown, BoxError> {
-    let tracing = install_telemetry(config)?;
+fn start(config: &Config, identity: Identity) -> Result<Shutdown, BoxError> {
+    let tracing = install_telemetry(config, identity)?;
     log_file_limit(&raise_file_limit());
     let outcome = serve_on(serving_runtime()?, serve(config));
     flush(tracing);
@@ -293,23 +296,23 @@ fn failed(error: &BoxError) -> ExitCode {
 /// The status is 0 when everything ended within the grace period after a signal, and 1 when the
 /// grace period ended first, the loop died or the service failed (an entry `serve failed` says
 /// why).
-pub fn run(config: &Config) -> ExitCode {
-    match start(config) {
+pub fn run(config: &Config, identity: Identity) -> ExitCode {
+    match start(config, identity) {
         Ok(Shutdown::Drained) => ExitCode::SUCCESS,
         Ok(Shutdown::Forced) => ExitCode::FAILURE,
         Err(error) => failed(&error),
     }
 }
 
-fn report(errors: &ConfigErrors) -> Result<(), BoxError> {
-    telemetry::init(REPORT_LOG_LEVEL, std::io::stdout)?;
+fn report(errors: &ConfigErrors, identity: Identity) -> Result<(), BoxError> {
+    telemetry::init(identity, REPORT_LOG_LEVEL, std::io::stdout)?;
     errors.problems().iter().for_each(log_invalid);
     Ok(())
 }
 
 /// Reports an invalid configuration as one JSON entry per problem and returns 2.
-pub fn reject(errors: &ConfigErrors) -> ExitCode {
-    drop(report(errors));
+pub fn reject(errors: &ConfigErrors, identity: Identity) -> ExitCode {
+    drop(report(errors, identity));
     ExitCode::from(crate::command::REJECTED)
 }
 
